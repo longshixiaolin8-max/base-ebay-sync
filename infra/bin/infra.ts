@@ -53,6 +53,10 @@ const operatorEmail = app.node.tryGetContext("operatorEmail") as string | undefi
 // both successfully deployed together with the POST /signup Route already live), then pass
 // `--context enableSignupRouteThrottle=true` on a later deploy once that's confirmed.
 const enableSignupRouteThrottle = app.node.tryGetContext("enableSignupRouteThrottle") as string | undefined;
+// One-off full-teardown use only. See PlatformConfig.disableDeletionProtection's own doc
+// comment: left unset (protection stays on) unless a deliberate prod teardown explicitly
+// passes `--context disableDeletionProtection=true`.
+const disableDeletionProtection = app.node.tryGetContext("disableDeletionProtection") as string | undefined;
 
 const config = loadConfig(
   envName,
@@ -65,6 +69,7 @@ const config = loadConfig(
   lambdaConcurrencyLimitsEnabled,
   operatorEmail,
   enableSignupRouteThrottle,
+  disableDeletionProtection,
 );
 
 // Region is read from CDK context (`--context region=...`), not from

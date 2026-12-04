@@ -1,0 +1,103 @@
+name: One-off - Full teardown (cdk destroy --all)
+
+# Temporary, one-off teardown workflow. The user has decided to stop running this platform
+# on AWS entirely and wants every costing resource gone. This runs `cdk destroy --all` for
+# the chosen environment.
+#
+# prod only: Aurora's `deletionProtection` (database-stack.ts) must be turned off via its own
+# CDK deploy BEFORE `cdk destroy` can succeed -- this workflow does that automatically when
+# environment=prod, by deploying just the Database stack with
+# --context disableDeletionProtection=true first.
+#
+# Known, intentional residue after this runs (CloudFormation RemovalPolicy.RETAIN, prod only):
+# the S3 admin-hosting bucket, the Cognito user pool, and every Secrets Manager secret survive
+# stack deletion un-managed (CloudFormation deliberately leaves RETAIN resources in place
+# rather than deleting them) -- these need a separate manual delete if truly $0 is required.
+# dev has no RETAIN resources; its `cdk destroy --all` removes everything including the
+# database, with NO snapshot (DatabaseStack's removalPolicy is DESTROY there).
+#
+# Delete this file once it's served its purpose.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment to destroy"
+        required: true
+        type: choice
+        options: [dev, prod]
+      confirm:
+        description: "Type the environment name again to confirm (irreversible data loss)"
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  teardown:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Verify confirmation input matches target environment
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.confirm }}" != "${{ inputs.environment }}" ]; then
+            echo "::error::Confirmation input '${{ inputs.confirm }}' does not match target environment '${{ inputs.environment }}'. Aborting."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        run: pnpm -r --if-present run build
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: "prod only: disable Aurora deletion protection first"
+        if: inputs.environment == 'prod'
+        working-directory: infra
+        run: |
+          set -euo pipefail
+          npx cdk deploy "AiEcPlatform-prod-Database" --exclusively \
+            --context env=prod \
+            --context region=${{ vars.AWS_REGION }} \
+            --context disableDeletionProtection=true \
+            --require-approval never
+
+      - name: cdk destroy --all
+        working-directory: infra
+        run: |
+          set -euo pipefail
+          npx cdk destroy --all --force \
+            --context env=${{ inputs.environment }} \
+            --context region=${{ vars.AWS_REGION }} \
+            --context alarmEmail="${{ vars.ALARM_EMAIL }}" \
+            --context githubRepo=${{ github.repository }} \
+            --context sesFromEmail="${{ vars.SES_FROM_EMAIL }}" \
+            --context operatorEmail="${{ vars.OPERATOR_EMAIL }}"
+
+      - name: Remaining stacks (should be empty, or GithubOidc only -- intentionally untouched)
+        run: |
+          set -euo pipefail
+          aws cloudformation list-stacks \
+            --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE UPDATE_ROLLBACK_COMPLETE \
+            --query "StackSummaries[?starts_with(StackName, 'AiEcPlatform-${{ inputs.environment }}')].StackName" \
+            --output table
