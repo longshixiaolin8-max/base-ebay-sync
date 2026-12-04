@@ -56,7 +56,9 @@ export class DatabaseStack extends cdk.Stack {
       removalPolicy: config.envName === "prod" ? cdk.RemovalPolicy.SNAPSHOT : cdk.RemovalPolicy.DESTROY,
       // Only for prod: a dev cluster still needs to be destroyable via `cdk destroy`
       // (removalPolicy DESTROY above), which deletion protection would otherwise block.
-      deletionProtection: config.envName === "prod",
+      // disableDeletionProtection is the one-off escape hatch for a deliberate prod
+      // teardown -- see PlatformConfig.disableDeletionProtection's own doc comment.
+      deletionProtection: config.envName === "prod" && !config.disableDeletionProtection,
     });
   }
 }

@@ -89,6 +89,15 @@ export interface PlatformConfig {
    * check, so it ships as a plain Lambda env var, not a Secrets Manager entry.
    */
   operatorEmail?: string;
+  /**
+   * One-off full-teardown use only. prod's Aurora cluster has `deletionProtection: true`
+   * (see database-stack.ts) precisely so `cdk destroy` can never accidentally remove it --
+   * that protection has to be turned off via its own CDK deploy (through CDK's own
+   * cfn-exec role, like every other property change) before `cdk destroy` can succeed.
+   * Defaults to false (protection stays on) everywhere; only pass true right before a
+   * deliberate, user-confirmed teardown.
+   */
+  disableDeletionProtection: boolean;
 }
 
 export function loadConfig(
@@ -102,6 +111,7 @@ export function loadConfig(
   lambdaConcurrencyLimitsEnabled?: string,
   operatorEmail?: string,
   enableSignupRouteThrottle?: string,
+  disableDeletionProtection?: string,
 ): PlatformConfig {
   return {
     envName,
@@ -114,5 +124,6 @@ export function loadConfig(
     lambdaConcurrencyLimitsEnabled: lambdaConcurrencyLimitsEnabled === "true",
     operatorEmail,
     enableSignupRouteThrottle: enableSignupRouteThrottle === "true",
+    disableDeletionProtection: disableDeletionProtection === "true",
   };
 }
