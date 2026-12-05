@@ -3345,12 +3345,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     }
 
     // 請求・設定ページの「接続解除」ボタン。deleteOAuthConnectionsForTenant が
-    // oauth_connections の行と、それが指すSecrets Manager上の実トークン(access/refresh
-    // token)の両方を削除する -- DB行だけを消してSecrets Manager側のトークンを孤立させたまま
-    // 残すと、テナントが「解除した」と思っていても有効な認証情報がAWS上に残り続けることに
-    // なるため(セキュリティレビューで発見・修正: 以前はdb.delete()のみでSecrets Manager側
-    // を呼んでいなかった)。削除後は isChannelIsolated/getValidAccessToken が「接続なし」を
-    // real に検知し、次回同期は自然にスキップされる。
+    // oauth_connections の行(暗号化済みトークンそのものを保持)を削除する。削除後は
+    // isChannelIsolated/getValidAccessToken が「接続なし」を検知し、次回同期は自然にスキップ
+    // される。
     if (method === "POST" && /^\/admin\/oauth\/[^/]+\/disconnect$/.test(path)) {
       const channelParsed = ChannelType.safeParse(path.split("/")[3]);
       if (!channelParsed.success || !IMPLEMENTED_CHANNELS.includes(channelParsed.data)) return json(400, { error: "unknown_channel" });

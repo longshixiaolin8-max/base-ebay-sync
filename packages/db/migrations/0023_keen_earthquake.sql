@@ -1,0 +1,1 @@
+ALTER TABLE "oauth_connections" RENAME COLUMN "secret_arn" TO "encrypted_token";

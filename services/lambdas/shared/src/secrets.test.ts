@@ -1,60 +1,60 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { randomBytes } from "node:crypto";
 
-// PLATFORM_ENV is read once at module load time (see secrets.ts's ENV_SEGMENT const), so it
-// must be set before the dynamic import below.
-process.env.PLATFORM_ENV = "prod";
+process.env.ENCRYPTION_MASTER_KEY = randomBytes(32).toString("base64");
 
-interface FakeCommandInput {
-  SecretId?: string;
-  Name?: string;
-  SecretString?: string;
-  ForceDeleteWithoutRecovery?: boolean;
+const {
+  deleteOAuthConnectionsByExternalAccount,
+  deleteOAuthConnectionsForTenant,
+  getAppCredentials,
+  getValidAccessToken,
+  saveOAuthToken,
+} = await import("./secrets.js");
+
+interface Row {
+  tenantId: string;
+  channel: string;
+  externalAccountId: string;
+  encryptedToken: string;
+  expiresAt: Date;
 }
 
-class FakeCommand {
-  constructor(readonly input: FakeCommandInput) {}
-}
-
-const sendMock = vi.fn();
-
-vi.mock("@aws-sdk/client-secrets-manager", () => ({
-  SecretsManagerClient: vi.fn().mockImplementation(() => ({ send: sendMock })),
-  GetSecretValueCommand: FakeCommand,
-  PutSecretValueCommand: FakeCommand,
-  CreateSecretCommand: FakeCommand,
-  DeleteSecretCommand: FakeCommand,
-  ResourceNotFoundException: class ResourceNotFoundException extends Error {},
-}));
-
-const { deleteOAuthConnectionsByExternalAccount, deleteOAuthConnectionsForTenant, saveOAuthToken } = await import("./secrets.js");
-
-function fakeDb() {
+/**
+ * A tiny in-memory stand-in for the oauth_connections table. Real Drizzle `eq`/`and`
+ * calls build opaque SQL AST nodes (not plain JS predicates), so this fake can't actually
+ * evaluate the `where(...)` condition it's handed -- which column-level filtering is
+ * Drizzle's own well-tested responsibility, not secrets.ts's business logic. Each test
+ * below instead seeds `select`/`delete` with exactly the rows that condition is meant to
+ * match, so what's under test here is secrets.ts's own logic: the encryption round-trip,
+ * the refresh-on-expiry decision, and each function's return shape.
+ */
+function fakeDb(initialRows: Row[] = []) {
+  const rows = [...initialRows];
   return {
+    rows,
     insert: () => ({
-      values: () => ({
-        onConflictDoUpdate: async () => undefined,
+      values: (value: Row) => ({
+        onConflictDoUpdate: async ({ set }: { set: Partial<Row> }) => {
+          const existing = rows.find(
+            (r) => r.tenantId === value.tenantId && r.channel === value.channel && r.externalAccountId === value.externalAccountId,
+          );
+          if (existing) Object.assign(existing, set);
+          else rows.push(value);
+        },
       }),
     }),
-  } as never;
-}
-
-function fakeDeleteDb(returningRows: Array<{ tenantId: string; secretArn: string }>) {
-  // Mutable test backing store. A failed Secret Manager call must leave the
-  // corresponding DB row intact so a later notification can retry deletion.
-  const activeRows = returningRows.map((row, index) => ({
-    ...row,
-    channel: "ebay",
-    externalAccountId: `external-${index}`,
-  }));
-  return {
     select: () => ({
-      from: () => ({ where: async () => [...activeRows] }),
+      from: () => ({
+        where: () => ({
+          limit: async () => [...rows],
+        }),
+      }),
     }),
     delete: () => ({
       where: () => ({
         returning: async () => {
-          const row = activeRows.shift();
-          return row ? [{ tenantId: row.tenantId, secretArn: row.secretArn }] : [];
+          const removed = rows.splice(0, rows.length);
+          return removed.map((r) => ({ tenantId: r.tenantId }));
         },
       }),
     }),
@@ -64,152 +64,101 @@ function fakeDeleteDb(returningRows: Array<{ tenantId: string; secretArn: string
 const tokens = {
   accessToken: "at",
   refreshToken: "rt",
-  expiresAt: new Date("2026-01-01T00:00:00Z"),
+  expiresAt: new Date("2099-01-01T00:00:00Z"),
   scope: "read_items",
 };
 
-describe("saveOAuthToken's secret naming", () => {
-  beforeEach(() => {
-    sendMock.mockReset();
-    sendMock.mockImplementation(async (command: FakeCommand) => {
-      const id = command.input.SecretId ?? command.input.Name;
-      return { ARN: `arn:aws:secretsmanager:us-east-2:123456789012:secret:${id}` };
-    });
+const fakeAdapter = { channel: "ebay", refreshToken: async () => tokens } as never;
+
+describe("saveOAuthToken / getValidAccessToken round-trip", () => {
+  it("stores the token encrypted and reads it back decrypted", async () => {
+    const db = fakeDb();
+    await saveOAuthToken(db, "tenant-a", "ebay", "12345", tokens);
+
+    const row = (db as unknown as { rows: Row[] }).rows[0]!;
+    expect(row.encryptedToken).not.toContain("at"); // ciphertext never contains the plaintext token
+    expect(row.encryptedToken.split(".")).toHaveLength(3); // iv.authTag.ciphertext
+
+    const accessToken = await getValidAccessToken(db, "tenant-a", fakeAdapter, "12345");
+    expect(accessToken).toBe("at");
   });
 
-  it("includes the env segment, tenantId, channel, and externalAccountId", async () => {
-    await saveOAuthToken(fakeDb(), "tenant-a", "ebay", "12345", tokens);
+  it("two different tenants with the same channel+externalAccountId get independent rows", async () => {
+    const db = fakeDb();
+    await saveOAuthToken(db, "tenant-a", "base", "default", tokens);
+    await saveOAuthToken(db, "tenant-b", "base", "default", tokens);
 
-    expect(sendMock).toHaveBeenCalledTimes(1);
-    const sentId = (sendMock.mock.calls[0]![0] as FakeCommand).input.SecretId;
-    expect(sentId).toBe("ai-ec-platform/prod/oauth/tenant-a/ebay/12345");
+    const rows = (db as unknown as { rows: Row[] }).rows;
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.tenantId).toBe("tenant-a");
+    expect(rows[1]!.tenantId).toBe("tenant-b");
   });
 
-  it("never produces the same secret name for two different tenants, even with an identical channel + externalAccountId", async () => {
-    await saveOAuthToken(fakeDb(), "tenant-a", "base", "default", tokens);
-    await saveOAuthToken(fakeDb(), "tenant-b", "base", "default", tokens);
+  it("refreshes and re-persists a token within 5 minutes of expiry", async () => {
+    const db = fakeDb();
+    const expiringSoon = { ...tokens, expiresAt: new Date(Date.now() + 60_000) };
+    await saveOAuthToken(db, "tenant-a", "ebay", "12345", expiringSoon);
 
-    expect(sendMock).toHaveBeenCalledTimes(2);
-    const [firstCommand] = sendMock.mock.calls[0]! as [FakeCommand];
-    const [secondCommand] = sendMock.mock.calls[1]! as [FakeCommand];
-    const firstId = firstCommand.input.SecretId;
-    const secondId = secondCommand.input.SecretId;
+    const refreshed = { ...tokens, accessToken: "new-at", expiresAt: new Date("2099-01-01T00:00:00Z") };
+    const adapter = { channel: "ebay", refreshToken: async () => refreshed } as never;
 
-    expect(firstId).not.toBe(secondId);
-    expect(firstId).toContain("tenant-a");
-    expect(secondId).toContain("tenant-b");
+    const accessToken = await getValidAccessToken(db, "tenant-a", adapter, "12345");
+    expect(accessToken).toBe("new-at");
+
+    const row = (db as unknown as { rows: Row[] }).rows[0]!;
+    const stored = JSON.parse((await import("./crypto.js")).decrypt(row.encryptedToken)) as { accessToken: string };
+    expect(stored.accessToken).toBe("new-at");
   });
 
-  it("does the same for eBay, not just BASE", async () => {
-    await saveOAuthToken(fakeDb(), "tenant-a", "ebay", "default", tokens);
-    await saveOAuthToken(fakeDb(), "tenant-b", "ebay", "default", tokens);
-
-    const firstId = (sendMock.mock.calls[0]![0] as FakeCommand).input.SecretId;
-    const secondId = (sendMock.mock.calls[1]![0] as FakeCommand).input.SecretId;
-    expect(firstId).not.toBe(secondId);
-  });
-
-  it("falls back to CreateSecretCommand (by Name, not SecretId) when the secret doesn't exist yet", async () => {
-    const { ResourceNotFoundException } = await import("@aws-sdk/client-secrets-manager");
-    // The mocked class (see vi.mock above) is really just `class extends Error {}`, but its
-    // real (unmocked) type still requires an AWS exception options object -- cast the
-    // constructor to match what's actually mocked at runtime.
-    const MockedResourceNotFoundException = ResourceNotFoundException as unknown as new (message: string) => Error;
-    sendMock.mockReset();
-    sendMock
-      .mockImplementationOnce(async () => {
-        throw new MockedResourceNotFoundException("not found");
-      })
-      .mockImplementationOnce(async (command: FakeCommand) => ({
-        ARN: `arn:aws:secretsmanager:us-east-2:123456789012:secret:${command.input.Name}`,
-      }));
-
-    await saveOAuthToken(fakeDb(), "tenant-a", "ebay", "12345", tokens);
-
-    expect(sendMock).toHaveBeenCalledTimes(2);
-    const createCommand = sendMock.mock.calls[1]![0] as FakeCommand;
-    expect(createCommand.input.Name).toBe("ai-ec-platform/prod/oauth/tenant-a/ebay/12345");
+  it("throws when no connection is stored", async () => {
+    const db = fakeDb();
+    await expect(getValidAccessToken(db, "tenant-a", fakeAdapter, "missing")).rejects.toThrow("No OAuth connection stored");
   });
 });
 
-describe("deleteOAuthConnectionsForTenant", () => {
-  beforeEach(() => {
-    sendMock.mockReset();
-    sendMock.mockResolvedValue({});
-  });
+describe("deleteOAuthConnectionsForTenant / deleteOAuthConnectionsByExternalAccount", () => {
+  function row(tenantId: string, channel: string, externalAccountId: string): Row {
+    return { tenantId, channel, externalAccountId, encryptedToken: "irrelevant", expiresAt: new Date() };
+  }
 
-  it("deletes the Secrets Manager secret for each deleted connection row and returns them", async () => {
-    const rows = [{ tenantId: "tenant-a", secretArn: "arn:aws:secretsmanager:us-east-2:123456789012:secret:s1" }];
-    const db = fakeDeleteDb(rows);
+  it("returns the deleted rows' tenantId and removes them", async () => {
+    const db = fakeDb([row("tenant-a", "ebay", "1")]);
 
     const result = await deleteOAuthConnectionsForTenant(db, "tenant-a", "ebay");
 
-    expect(result).toEqual(rows);
-    expect(sendMock).toHaveBeenCalledTimes(1);
-    const command = sendMock.mock.calls[0]![0] as FakeCommand;
-    expect(command.input.SecretId).toBe(rows[0]!.secretArn);
-    expect(command.input.ForceDeleteWithoutRecovery).toBe(true);
-  });
-
-  it("tolerates a secret that's already gone (a retried offboarding pass) instead of throwing", async () => {
-    const { ResourceNotFoundException } = await import("@aws-sdk/client-secrets-manager");
-    const MockedResourceNotFoundException = ResourceNotFoundException as unknown as new (message: string) => Error;
-    sendMock.mockImplementationOnce(async () => {
-      throw new MockedResourceNotFoundException("not found");
-    });
-    const db = fakeDeleteDb([{ tenantId: "tenant-a", secretArn: "arn:...:s1" }]);
-
-    await expect(deleteOAuthConnectionsForTenant(db, "tenant-a", "ebay")).resolves.toEqual([
-      { tenantId: "tenant-a", secretArn: "arn:...:s1" },
-    ]);
+    expect(result).toEqual([{ tenantId: "tenant-a" }]);
+    expect((db as unknown as { rows: Row[] }).rows).toHaveLength(0);
   });
 
   it("is a no-op when the tenant has no connection for that channel", async () => {
-    const db = fakeDeleteDb([]);
-
+    const db = fakeDb();
     const result = await deleteOAuthConnectionsForTenant(db, "tenant-a", "ebay");
-
     expect(result).toEqual([]);
-    expect(sendMock).not.toHaveBeenCalled();
-  });
-});
-
-describe("deleteOAuthConnectionsByExternalAccount (regression: shared secret-deletion helper still applies here too)", () => {
-  beforeEach(() => {
-    sendMock.mockReset();
-    sendMock.mockResolvedValue({});
   });
 
-  it("preserves a failed deletion's DB reference so a later delivery can retry", async () => {
-    const rows = [
-      { tenantId: "tenant-a", secretArn: "arn:...:a" },
-      { tenantId: "tenant-b", secretArn: "arn:...:b" },
-    ];
-    const db = fakeDeleteDb(rows);
-    sendMock.mockReset().mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("AWS transient 503"));
-
-    await expect(deleteOAuthConnectionsByExternalAccount(db, "ebay", "user")).rejects.toThrow("AWS transient 503");
-    expect(sendMock).toHaveBeenCalledTimes(2);
-    const ids = sendMock.mock.calls.map(call => (call[0] as FakeCommand).input.SecretId);
-    expect(ids).toEqual([rows[0]!.secretArn, rows[1]!.secretArn]);
-
-    sendMock.mockReset().mockResolvedValue({});
-    const retried = await deleteOAuthConnectionsByExternalAccount(db, "ebay", "user");
-    expect(retried).toEqual([rows[1]]);
-    expect(sendMock).toHaveBeenCalledTimes(1);
-    expect((sendMock.mock.calls[0]![0] as FakeCommand).input.SecretId).toBe(rows[1]!.secretArn);
-  });
-
-  it("deletes every connected tenant's secret for the given external account", async () => {
-    const rows = [
-      { tenantId: "tenant-a", secretArn: "arn:...:a" },
-      { tenantId: "tenant-b", secretArn: "arn:...:b" },
-    ];
-    const db = fakeDeleteDb(rows);
+  it("deletes every connected tenant's row for the given external account", async () => {
+    const db = fakeDb([row("tenant-a", "ebay", "ebay-user-123"), row("tenant-b", "ebay", "ebay-user-123")]);
 
     const result = await deleteOAuthConnectionsByExternalAccount(db, "ebay", "ebay-user-123");
 
-    expect(result).toEqual(rows);
-    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(result).toEqual([{ tenantId: "tenant-a" }, { tenantId: "tenant-b" }]);
+    expect((db as unknown as { rows: Row[] }).rows).toHaveLength(0);
+  });
+});
+
+describe("getAppCredentials", () => {
+  // getAppCredentials caches successfully-resolved channels for the process lifetime, so
+  // each case below uses its own channel name -- sharing one would let the first test's
+  // cached result mask the second test's missing-env-var scenario entirely.
+
+  it("parses the {CHANNEL}_APP_CREDENTIALS JSON env var", async () => {
+    process.env.SIGNUP_OTP_APP_CREDENTIALS = JSON.stringify({ otpPepper: "a-very-long-pepper-value-here" });
+    const creds = await getAppCredentials<{ otpPepper: string }>("signup-otp");
+    expect(creds.otpPepper).toBe("a-very-long-pepper-value-here");
+  });
+
+  it("throws a clear error when the env var is missing", async () => {
+    delete process.env.NEVER_SET_APP_CREDENTIALS;
+    await expect(getAppCredentials("never-set")).rejects.toThrow("NEVER_SET_APP_CREDENTIALS");
   });
 });

@@ -427,9 +427,9 @@ export const auditLog = pgTable("audit_log", {
 });
 
 /**
- * OAuth tokens are NEVER stored in plaintext here — only a pointer to the Secrets
- * Manager secret holding the actual access/refresh token, plus non-sensitive metadata
- * needed to decide when to refresh.
+ * OAuth tokens are NEVER stored in plaintext here — `encryptedToken` is an AES-256-GCM
+ * ciphertext (see services/lambdas/shared/src/crypto.ts) of the access/refresh token plus
+ * its scope, decryptable only with the ENCRYPTION_MASTER_KEY env var.
  */
 export const oauthConnections = pgTable(
   "oauth_connections",
@@ -440,7 +440,7 @@ export const oauthConnections = pgTable(
       .references(() => tenants.id),
     channel: text("channel").notNull(),
     externalAccountId: text("external_account_id").notNull(),
-    secretArn: text("secret_arn").notNull(),
+    encryptedToken: text("encrypted_token").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

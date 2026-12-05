@@ -162,6 +162,13 @@
       "when": 1791871329943,
       "tag": "0022_cuddly_nextwave",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796472499101,
+      "tag": "0023_keen_earthquake",
+      "breakpoints": true
     }
   ]
 }

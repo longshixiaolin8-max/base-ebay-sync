@@ -219,9 +219,7 @@ describe("ebay-webhook handler", () => {
   });
 
   it("POST with a MARKETPLACE_ACCOUNT_DELETION notification purges matching connections instead of polling", async () => {
-    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([
-      { tenantId: "tenant-a", secretArn: "arn:aws:secretsmanager:secret-1" },
-    ]);
+    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([{ tenantId: "tenant-a" }]);
 
     const res = (await handler(
       makeEvent({
@@ -247,10 +245,9 @@ describe("ebay-webhook handler", () => {
     );
   });
 
-  it("does not retain deleted account identifiers or secret ARNs in durable audit entries", async () => {
+  it("does not retain deleted account identifiers in durable audit entries", async () => {
     const sensitiveId = "ebay-private-user-identifier";
-    const sensitiveArn = "arn:aws:secretsmanager:private-credential";
-    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([{ tenantId: "tenant-a", secretArn: sensitiveArn }]);
+    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([{ tenantId: "tenant-a" }]);
     const res = await handler(makeEvent({
       requestContext: { http: { method: "POST" } } as never,
       headers: { "x-ebay-signature": "sig-header" },
@@ -262,13 +259,10 @@ describe("ebay-webhook handler", () => {
     expect((res as { statusCode: number }).statusCode).toBe(204);
     const durable = JSON.stringify(recordAuditLogMock.mock.calls);
     expect(durable).not.toContain(sensitiveId);
-    expect(durable).not.toContain(sensitiveArn);
   });
 
   it("purges by userId even when eBay omits username entirely (eBay's own Sept-2025 change for some regions)", async () => {
-    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([
-      { tenantId: "tenant-a", secretArn: "arn:aws:secretsmanager:secret-1" },
-    ]);
+    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([{ tenantId: "tenant-a" }]);
 
     const res = (await handler(
       makeEvent({
@@ -416,8 +410,8 @@ describe("ebay-webhook handler", () => {
 
   it("purges only the matching connections when the same externalAccountId happens to span multiple tenants -- no other tenant's connection is touched", async () => {
     deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([
-      { tenantId: "tenant-a", secretArn: "arn:aws:secretsmanager:secret-a" },
-      { tenantId: "tenant-b", secretArn: "arn:aws:secretsmanager:secret-b" },
+      { tenantId: "tenant-a" },
+      { tenantId: "tenant-b" },
     ]);
 
     const res = (await handler(
@@ -445,7 +439,7 @@ describe("ebay-webhook handler", () => {
       body,
     });
 
-    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValueOnce([{ tenantId: "tenant-a", secretArn: "arn:...:s1" }]);
+    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValueOnce([{ tenantId: "tenant-a" }]);
     const first = (await handler(event)) as { statusCode: number };
 
     // A redelivery finds nothing left to delete -- the real deleteOAuthConnectionsByExternalAccount
