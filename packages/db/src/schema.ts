@@ -71,6 +71,14 @@ export const tenants = pgTable("tenants", {
   contactEmail: text("contact_email"),
 
   /**
+   * The Supabase Auth user id (uuid, as a string) created for this tenant's admin login --
+   * Supabase's admin API only deletes/looks up a user by this id, not by email, unlike
+   * Cognito's AdminDeleteUserCommand which accepted Username=email directly. Set once at
+   * account creation (signup's confirmSignup) and never changed afterward.
+   */
+  authUserId: text("auth_user_id"),
+
+  /**
    * Tenant-wide pricing defaults (価格設定 tab). Null means "use this platform's own
    * hardcoded fallback" (packages/core/src/pricing.ts's DEFAULT_SHIPPING_USD/
    * DEFAULT_TARGET_MARGIN_RATIO) -- these columns exist to let a tenant override that global

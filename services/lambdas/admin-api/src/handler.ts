@@ -1,11 +1,6 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
 import { createAIModelClient, generateSnsScript, suggestStaleProductImprovement } from "@ai-ec/ai";
-import {
-  AdminDeleteUserCommand,
-  CognitoIdentityProviderClient,
-  UserNotFoundException,
-} from "@aws-sdk/client-cognito-identity-provider";
 import { boundedDashboardLimit } from "./query-limits.js";
 import {
   applyStandardAspectFallbacks,
@@ -87,6 +82,7 @@ import {
   createShopifyAdapter,
   createStripeClient,
   deleteOAuthConnectionsForTenant,
+  deleteTenantUser,
   enqueue,
   fetchFxRate,
   getAppCredentials,
@@ -106,6 +102,7 @@ import {
   sendEmail,
   signState,
   signWebhookDestinationToken,
+  verifyBearerToken,
   type EbayAppCredentials,
   type ShopifyAppCredentials,
   type StripeAppCredentials,
@@ -114,10 +111,6 @@ import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, or, sql } f
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 
 const USD_PER_JPY_FALLBACK = 0.0067;
-// Only for DELETE /admin/ops/tenants/{id} -- cleaning up a tenant abandoned before it ever
-// paid (see that route's own doc comment). Every other Cognito user lifecycle action
-// (create/set-password/delete-on-rollback) already lives in signup's own handler.
-const cognitoClient = new CognitoIdentityProviderClient({});
 
 async function currentFxRate(): Promise<number> {
   try {
@@ -190,36 +183,49 @@ function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
   };
 }
 
-function claimsFromEvent(event: APIGatewayProxyEventV2): Record<string, string> | undefined {
-  return (event.requestContext as unknown as { authorizer?: { jwt?: { claims?: Record<string, string> } } }).authorizer
-    ?.jwt?.claims;
-}
-
-/** Identity of the signed-in admin operator, as attached by the Cognito JWT authorizer. */
-function actorFromEvent(event: APIGatewayProxyEventV2): string {
-  const claims = claimsFromEvent(event);
-  return claims?.email ?? claims?.sub ?? "unknown-admin";
-}
-
 export class MissingTenantClaimError extends Error {
   constructor() {
-    super("Request is missing the custom:tenant_id claim");
+    super("Request is missing a verified tenant_id claim");
     this.name = "MissingTenantClaimError";
   }
 }
 
+// Per-invocation only -- keyed by the event object itself (a fresh object every call, never
+// shared across concurrent or sequential invocations), so this can never leak one request's
+// identity into another's. Populated once by verifyAndCacheIdentity below, at the very top
+// of handler(), before any route dispatch runs.
+const identityByEvent = new WeakMap<APIGatewayProxyEventV2, { tenantId: string; actor: string }>();
+
 /**
- * Which tenant this request acts on. Fails closed (never falls back to any default tenant)
- * so a misconfigured Cognito user or a bug stripping the claim can never silently act as a
- * different tenant -- every route in this file relies on this, not a per-route judgment call.
+ * Verifies the request's bearer access token against Supabase Auth (replacing what API
+ * Gateway's HttpJwtAuthorizer + Cognito used to do upstream of this Lambda), and caches the
+ * result for this one event so actorFromEvent below stays a cheap, synchronous read
+ * everywhere else in this file. Fails closed into MissingTenantClaimError -- never falls
+ * back to any default tenant -- so an invalid token or a user with no tenant_id in
+ * app_metadata can never silently act as a different tenant.
  */
-function tenantIdFromEvent(event: APIGatewayProxyEventV2): string {
-  const tenantId = claimsFromEvent(event)?.["custom:tenant_id"];
+async function verifyAndCacheIdentity(event: APIGatewayProxyEventV2): Promise<string> {
+  let tenantId: string | undefined;
+  let actor = "unknown-admin";
+  try {
+    const identity = await verifyBearerToken(event.headers?.["authorization"] ?? event.headers?.["Authorization"]);
+    tenantId = identity.tenantId;
+    actor = identity.email || actor;
+  } catch {
+    // fall through to the fail-closed check below
+  }
   if (!tenantId) {
     emitSecurityDenialMetric("tenant_claim_missing");
     throw new MissingTenantClaimError();
   }
+  identityByEvent.set(event, { tenantId, actor });
   return tenantId;
+}
+
+/** Identity of the signed-in admin operator, from the Supabase-verified identity cached by
+ *  verifyAndCacheIdentity at the top of handler(). */
+function actorFromEvent(event: APIGatewayProxyEventV2): string {
+  return identityByEvent.get(event)?.actor ?? "unknown-admin";
 }
 
 /**
@@ -248,7 +254,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   const path = event.rawPath;
 
   try {
-    const tenantId = tenantIdFromEvent(event);
+    const tenantId = await verifyAndCacheIdentity(event);
 
     // Phase 2 of the SaaS conversion ("self-service signup + Stripe test-mode billing").
     // A tenant created via /signup starts 'pending_payment' and only becomes usable once
@@ -3550,24 +3556,15 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (authError) return authError;
       const opsTenantId = path.split("/")[4]!;
       const [tenant] = await db
-        .select({ id: tenants.id, status: tenants.status, contactEmail: tenants.contactEmail })
+        .select({ id: tenants.id, status: tenants.status, authUserId: tenants.authUserId })
         .from(tenants)
         .where(eq(tenants.id, opsTenantId))
         .limit(1);
       if (!tenant) return json(404, { error: "not_found" });
       if (tenant.status !== "pending_payment") return json(409, { error: "tenant_not_pending" });
 
-      if (tenant.contactEmail) {
-        try {
-          await cognitoClient.send(
-            new AdminDeleteUserCommand({
-              UserPoolId: requireEnv("COGNITO_USER_POOL_ID"),
-              Username: tenant.contactEmail,
-            }),
-          );
-        } catch (err) {
-          if (!(err instanceof UserNotFoundException)) throw err;
-        }
+      if (tenant.authUserId) {
+        await deleteTenantUser(tenant.authUserId);
       }
 
       // audit_log.tenant_id references tenants.id with no ON DELETE CASCADE (confirmed live:

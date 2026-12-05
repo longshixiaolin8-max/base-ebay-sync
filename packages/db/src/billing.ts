@@ -20,14 +20,15 @@ interface BillingStatusRow {
 }
 
 /**
- * Creates the isolated tenant only after Cognito accepted the public SignUp request.
- * Passing the pre-generated id lets Cognito's custom:tenant_id claim and the DB row be
- * created as one compensatable saga rather than creating an unreferenced DB tenant first.
+ * Creates the isolated tenant only after Supabase Auth accepted the public SignUp request.
+ * Passing the pre-generated id lets the auth user's app_metadata.tenant_id claim and the
+ * DB row be created as one compensatable saga rather than creating an unreferenced DB
+ * tenant first.
  */
 export async function createPendingTenant(
   db: Database,
   name: string,
-  options?: { id?: string; contactEmail?: string; plan?: string },
+  options?: { id?: string; contactEmail?: string; plan?: string; authUserId?: string },
 ): Promise<{ id: string }> {
   const [row] = await db
     .insert(tenants)
@@ -36,6 +37,7 @@ export async function createPendingTenant(
       name,
       status: "pending_payment",
       ...(options?.contactEmail ? { contactEmail: options.contactEmail } : {}),
+      ...(options?.authUserId ? { authUserId: options.authUserId } : {}),
       // Multi-tier commercial launch: persists the plan the signer actually chose (Starter/
       // Pro/etc, validated by the caller before this runs), not just whatever price the
       // first Stripe Checkout Session happened to use. Without this, a tenant whose initial

@@ -1,13 +1,23 @@
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-class UserNotFoundExceptionFake extends Error {}
-const cognitoSendMock = vi.fn().mockResolvedValue({});
-vi.mock("@aws-sdk/client-cognito-identity-provider", () => ({
-  CognitoIdentityProviderClient: vi.fn().mockImplementation(() => ({ send: cognitoSendMock })),
-  AdminDeleteUserCommand: vi.fn((input: unknown) => ({ kind: "AdminDeleteUser", input })),
-  UserNotFoundException: UserNotFoundExceptionFake,
-}));
+class UserAlreadyExistsErrorFake extends Error {}
+const deleteTenantUserMock = vi.fn().mockResolvedValue(undefined);
+const createTenantUserMock = vi.fn().mockResolvedValue({ userId: "auth-user-1" });
+
+/**
+ * The real verifyBearerToken makes a network call to Supabase Auth -- here it instead
+ * decodes the fake "claims" JSON that makeEvent's `Authorization` header carries, so every
+ * existing test keeps authenticating exactly as it did when claims came from API Gateway's
+ * (Cognito-backed) authorizer. Missing/absent tenant_id is surfaced as a rejected promise,
+ * matching the real function's "throws on anything not verifiable" contract -- it's
+ * handler.ts's own verifyAndCacheIdentity that turns that into the fail-closed 403.
+ */
+const verifyBearerTokenMock = vi.fn(async (authHeader?: string) => {
+  if (!authHeader?.startsWith("Bearer ")) throw new Error("Missing or malformed Authorization header");
+  const claims = JSON.parse(authHeader.slice("Bearer ".length)) as Record<string, string>;
+  return { userId: "auth-user-1", email: claims.email ?? "", tenantId: claims["custom:tenant_id"] };
+});
 
 const computeSyncConfidenceMock = vi.fn().mockResolvedValue({
   channel: "ebay",
@@ -286,6 +296,10 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   createStripeClient: () => createStripeClientMock(),
   deleteOAuthConnectionsForTenant: (...args: unknown[]) => deleteOAuthConnectionsForTenantMock(...args),
   resolvePlanPriceIds: (...args: unknown[]) => resolvePlanPriceIdsMock(...args),
+  verifyBearerToken: (...args: [string?]) => verifyBearerTokenMock(...args),
+  deleteTenantUser: (...args: unknown[]) => deleteTenantUserMock(...args),
+  createTenantUser: (...args: unknown[]) => createTenantUserMock(...args),
+  UserAlreadyExistsError: UserAlreadyExistsErrorFake,
 }));
 
 const { handler } = await import("./handler.js");
@@ -349,9 +363,9 @@ function makeEvent(
     rawQueryString: "",
     queryStringParameters: query,
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    headers: { authorization: `Bearer ${JSON.stringify(claims)}` },
     requestContext: {
       http: { method, path, protocol: "HTTP/1.1", sourceIp: "0.0.0.0", userAgent: "test" },
-      authorizer: { jwt: { claims, scopes: [] } },
     },
   } as unknown as APIGatewayProxyEventV2;
 }
@@ -380,7 +394,7 @@ describe("admin-api handler", () => {
     getMonthlyEbaySyncCountMock.mockClear().mockResolvedValue(0);
     listTenantsOpsSummaryMock.mockClear().mockResolvedValue([]);
     deletePendingTenantMock.mockClear().mockResolvedValue(undefined);
-    cognitoSendMock.mockClear().mockResolvedValue({});
+    deleteTenantUserMock.mockClear().mockResolvedValue(undefined);
     getTenantMarginHistoryMock.mockClear().mockResolvedValue({ avgMarkupRatio: null, sampleSize: 0 });
     markEbayTrackingSyncedMock.mockClear();
     insertSyncJobMock.mockClear().mockResolvedValue({ id: "job-1", attempts: 0 });
@@ -2754,7 +2768,7 @@ describe("admin-api handler", () => {
       await callHandler(makeEvent("GET", "/admin/oauth/ebay/authorize-url", { tenantId: "some-other-tenant" }));
 
       // The query string is simply never read for this -- tenantId always comes from
-      // tenantIdFromEvent(event)'s authenticated Cognito claims (TENANT_A in these tests).
+      // the caller's own Supabase-verified identity (TENANT_A in these tests).
       expect(signStateMock).toHaveBeenCalledWith("csecret", TENANT_A);
     });
 
@@ -3342,18 +3356,15 @@ describe("admin-api handler", () => {
     });
 
     describe("DELETE /admin/ops/tenants/{id}", () => {
-      it("deletes the Cognito user and the pending tenant row for a signup that never paid", async () => {
+      it("deletes the Supabase auth user and the pending tenant row for a signup that never paid", async () => {
         process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
-        requireEnvMock.mockReturnValueOnce("us-east-2_pool");
-        fakeDb = createFakeDb([[{ id: "tenant-c", status: "pending_payment", contactEmail: "c@example.com" }]]);
+        fakeDb = createFakeDb([[{ id: "tenant-c", status: "pending_payment", authUserId: "auth-user-c" }]]);
 
         const res = await callHandler(opsEvent("DELETE", "/admin/ops/tenants/tenant-c"));
 
         expect(res.statusCode).toBe(200);
         expect(JSON.parse(res.body!)).toEqual({ deleted: true });
-        expect(cognitoSendMock).toHaveBeenCalledWith(
-          expect.objectContaining({ kind: "AdminDeleteUser", input: { UserPoolId: "us-east-2_pool", Username: "c@example.com" } }),
-        );
+        expect(deleteTenantUserMock).toHaveBeenCalledWith("auth-user-c");
         expect(deletePendingTenantMock).toHaveBeenCalledWith(fakeDb, "tenant-c");
         // Recorded with tenantId: null, not "tenant-c" -- that tenant row no longer exists by
         // this point, and audit_log.tenant_id has no ON DELETE CASCADE (see handler.ts's own
@@ -3377,19 +3388,19 @@ describe("admin-api handler", () => {
 
       it("409s (never deletes) a tenant that already completed Stripe Checkout", async () => {
         process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
-        fakeDb = createFakeDb([[{ id: "tenant-b", status: "active", contactEmail: "b@example.com" }]]);
+        fakeDb = createFakeDb([[{ id: "tenant-b", status: "active", authUserId: "auth-user-b" }]]);
 
         const res = await callHandler(opsEvent("DELETE", "/admin/ops/tenants/tenant-b"));
 
         expect(res.statusCode).toBe(409);
-        expect(cognitoSendMock).not.toHaveBeenCalled();
+        expect(deleteTenantUserMock).not.toHaveBeenCalled();
         expect(deletePendingTenantMock).not.toHaveBeenCalled();
       });
 
-      it("still deletes the pending tenant row when the Cognito user is already gone", async () => {
+      it("still deletes the pending tenant row when the Supabase user is already gone", async () => {
         process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
-        fakeDb = createFakeDb([[{ id: "tenant-c", status: "pending_payment", contactEmail: "c@example.com" }]]);
-        cognitoSendMock.mockRejectedValueOnce(new UserNotFoundExceptionFake("gone"));
+        fakeDb = createFakeDb([[{ id: "tenant-c", status: "pending_payment", authUserId: "auth-user-c" }]]);
+        deleteTenantUserMock.mockResolvedValueOnce(undefined); // deleteTenantUser itself tolerates "already gone"
 
         const res = await callHandler(opsEvent("DELETE", "/admin/ops/tenants/tenant-c"));
 
@@ -3399,7 +3410,7 @@ describe("admin-api handler", () => {
 
       it("403s a non-operator caller instead of deleting anything", async () => {
         process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
-        fakeDb = createFakeDb([[{ id: "tenant-c", status: "pending_payment", contactEmail: "c@example.com" }]]);
+        fakeDb = createFakeDb([[{ id: "tenant-c", status: "pending_payment", authUserId: "auth-user-c" }]]);
 
         const res = await callHandler(opsEvent("DELETE", "/admin/ops/tenants/tenant-c", undefined, "someone-else@example.com"));
 

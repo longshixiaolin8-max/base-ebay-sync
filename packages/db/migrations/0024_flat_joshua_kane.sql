@@ -1,0 +1,1 @@
+ALTER TABLE "tenants" ADD COLUMN "auth_user_id" text;

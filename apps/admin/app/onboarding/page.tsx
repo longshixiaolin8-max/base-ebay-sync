@@ -1,9 +1,9 @@
 "use client";
 
-import { fetchUserAttributes } from "aws-amplify/auth";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
+import { getCurrentUser } from "@/lib/supabase-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
@@ -199,9 +199,9 @@ export default function OnboardingPage() {
   async function enableEbayRealtimeNotifications() {
     setBusy("ebayNotifications");
     try {
-      const attrs = await fetchUserAttributes();
-      if (!attrs.email) throw new Error("ログイン中のメールアドレスを取得できませんでした。");
-      await apiPost("/admin/ebay/platform-notification-setup", { alertEmail: attrs.email });
+      const user = await getCurrentUser();
+      if (!user?.email) throw new Error("ログイン中のメールアドレスを取得できませんでした。");
+      await apiPost("/admin/ebay/platform-notification-setup", { alertEmail: user.email });
       setEbayNotificationsEnabled(true);
       notify("eBayのリアルタイム通知を有効にしました。", "success");
     } catch (err) {

@@ -1,11 +1,10 @@
 "use client";
 
-import { confirmResetPassword, resetPassword } from "aws-amplify/auth";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
-import { ensureAmplifyConfigured } from "@/lib/amplify-config";
-import { cognitoErrorMessage } from "@/lib/cognito-error-copy";
+import { getSupabaseClient } from "@/lib/supabase-client";
+import { supabaseErrorMessage } from "@/lib/supabase-error-copy";
 import { OtpInput } from "@/components/OtpInput";
 
 function Brand() {
@@ -22,12 +21,13 @@ function Brand() {
 type Stage = { step: "request" } | { step: "confirm" };
 
 /**
- * Self-service password reset, using Cognito's built-in email-based account recovery
- * (AuthStack's userPool already sets accountRecovery: EMAIL_ONLY, so this needs no new
- * infra -- Cognito sends the confirmation code itself). This is separate from the
- * MFA-device-loss recovery flow (still admin-assisted only, see login page and the
- * README runbook): losing a password is self-serviceable, losing the authenticator app
- * is not, since that would let anyone who resets a password also bypass MFA.
+ * Self-service password reset, using Supabase Auth's email-based recovery. The project's
+ * "Reset Password" email template must use `{{ .Token }}` (a 6-digit code) rather than the
+ * default `{{ .ConfirmationURL }}` magic link, so this page's code-entry UX keeps working
+ * exactly as it did with Cognito's own code-based ForgotPassword flow. This is separate from
+ * the MFA-device-loss recovery flow (still admin-assisted only, see login page and the
+ * README runbook): losing a password is self-serviceable, losing the authenticator app is
+ * not, since that would let anyone who resets a password also bypass MFA.
  */
 export default function ForgotPasswordPage() {
   const router = useRouter();
@@ -44,11 +44,11 @@ export default function ForgotPasswordPage() {
     setSubmitting(true);
     setError(null);
     try {
-      ensureAmplifyConfigured();
-      await resetPassword({ username: email });
+      const { error: resetError } = await getSupabaseClient().auth.resetPasswordForEmail(email);
+      if (resetError) throw resetError;
       setStage({ step: "confirm" });
     } catch (err) {
-      setError(cognitoErrorMessage(err, "確認コードを送信できませんでした。しばらくしてからもう一度お試しください。"));
+      setError(supabaseErrorMessage(err, "確認コードを送信できませんでした。しばらくしてからもう一度お試しください。"));
     } finally {
       setSubmitting(false);
     }
@@ -59,11 +59,16 @@ export default function ForgotPasswordPage() {
     setSubmitting(true);
     setError(null);
     try {
-      await confirmResetPassword({ username: email, confirmationCode: value, newPassword });
+      const supabase = getSupabaseClient();
+      const { error: verifyError } = await supabase.auth.verifyOtp({ email, token: value, type: "recovery" });
+      if (verifyError) throw verifyError;
+      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateError) throw updateError;
+      await supabase.auth.signOut();
       setNotice("パスワードを更新しました。新しいパスワードでログインしてください。");
       setTimeout(() => router.replace("/login"), 1500);
     } catch (err) {
-      setError(cognitoErrorMessage(err, "パスワードを更新できませんでした。もう一度お試しください。"));
+      setError(supabaseErrorMessage(err, "パスワードを更新できませんでした。もう一度お試しください。"));
       setCode("");
     } finally {
       setSubmitting(false);

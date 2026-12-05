@@ -1,20 +1,18 @@
 "use client";
 
-import { confirmSignIn, signIn, signOut } from "aws-amplify/auth";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import QRCode from "qrcode";
 import { type FormEvent, useEffect, useState } from "react";
-import { ensureAmplifyConfigured } from "@/lib/amplify-config";
-import { cognitoErrorMessage } from "@/lib/cognito-error-copy";
+import { getSupabaseClient } from "@/lib/supabase-client";
+import { supabaseErrorMessage } from "@/lib/supabase-error-copy";
 import { OtpInput } from "@/components/OtpInput";
 import { EyeIcon, EyeOffIcon, ShieldIcon } from "@/components/icons";
 
 type Stage =
   | { step: "credentials" }
-  | { step: "new-password" }
-  | { step: "totp-setup"; sharedSecret: string; setupUri: string }
-  | { step: "totp-code" };
+  | { step: "totp-setup"; factorId: string; sharedSecret: string; setupUri: string }
+  | { step: "totp-code"; factorId: string };
 
 function Brand() {
   return (
@@ -72,7 +70,6 @@ export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [newPassword, setNewPassword] = useState("");
   const [code, setCode] = useState("");
   const [stage, setStage] = useState<Stage>({ step: "credentials" });
   const [error, setError] = useState<string | null>(null);
@@ -98,119 +95,67 @@ export default function LoginPage() {
     };
   }, [stage]);
 
-  function handleNextStep(nextStep: { signInStep: string; totpSetupDetails?: { sharedSecret: string; getSetupUri: (appName: string) => URL } }) {
-    if (nextStep.signInStep === "CONTINUE_SIGN_IN_WITH_TOTP_SETUP" && nextStep.totpSetupDetails) {
-      setCode("");
-      setStage({
-        step: "totp-setup",
-        sharedSecret: nextStep.totpSetupDetails.sharedSecret,
-        setupUri: nextStep.totpSetupDetails.getSetupUri("BASE eBay Sync").toString(),
-      });
-    } else if (nextStep.signInStep === "CONFIRM_SIGN_IN_WITH_TOTP_CODE") {
-      setCode("");
-      setStage({ step: "totp-code" });
-    } else if (nextStep.signInStep === "CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED") {
-      // Every admin account is provisioned via admin-create-user (self-signup is
-      // disabled), which always issues a temporary password -- so this challenge fires on
-      // literally every account's first sign-in, not an edge case.
-      setStage({ step: "new-password" });
-    } else {
-      // Other challenge types (SMS, custom) aren't issued by this user pool's current
-      // config -- surfaced as a message rather than silently stuck.
-      setError(`未対応の追加認証手順です: ${nextStep.signInStep}`);
-    }
-  }
-
   async function onSubmitCredentials(e: FormEvent) {
     e.preventDefault();
     setSubmitting(true);
     setError(null);
     try {
-      ensureAmplifyConfigured();
-      let result;
-      try {
-        result = await signIn({ username: email, password });
-      } catch (err) {
-        // Amplify caches a session in the browser across visits; if a previous sign-in
-        // was never explicitly logged out (session left open in another tab, a stale
-        // cached session from before), signIn() refuses to start a new one and throws
-        // this instead of just replacing it. Signing out that stale session first and
-        // retrying is exactly what the operator entering fresh credentials here wants.
-        if ((err as Error).name === "UserAlreadyAuthenticatedException") {
-          await signOut();
-          result = await signIn({ username: email, password });
-        } else {
-          throw err;
-        }
-      }
-      if (result.isSignedIn) {
-        router.replace("/dashboard");
-      } else {
-        handleNextStep(result.nextStep);
-      }
-    } catch (err) {
-      setError(cognitoErrorMessage(err, "ログインできませんでした。しばらくしてからもう一度お試しください。"));
-    } finally {
-      setSubmitting(false);
-    }
-  }
+      const supabase = getSupabaseClient();
+      const { error: signInError } = await supabase.auth.signInWithPassword({ email, password });
+      if (signInError) throw signInError;
 
-  async function onSubmitNewPassword(e: FormEvent) {
-    e.preventDefault();
-    setSubmitting(true);
-    setError(null);
-    try {
-      const result = await confirmSignIn({ challengeResponse: newPassword });
-      if (result.isSignedIn) {
-        router.replace("/dashboard");
-      } else {
-        handleNextStep(result.nextStep);
+      // Every admin account is provisioned via Supabase's admin createUser API (self-signup
+      // is disabled) with MFA required -- so exactly one of these two branches always fires
+      // on a fresh password sign-in: no factor enrolled yet (first-ever login), or an
+      // existing factor whose challenge this session hasn't completed yet.
+      const { data: factorsData, error: factorsError } = await supabase.auth.mfa.listFactors();
+      if (factorsError) throw factorsError;
+      const existingFactor = factorsData.totp[0];
+
+      if (!existingFactor) {
+        const { data: enrollData, error: enrollError } = await supabase.auth.mfa.enroll({ factorType: "totp" });
+        if (enrollError) throw enrollError;
+        setCode("");
+        setStage({
+          step: "totp-setup",
+          factorId: enrollData.id,
+          sharedSecret: enrollData.totp.secret,
+          setupUri: enrollData.totp.uri,
+        });
+        return;
       }
+
+      const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (aal?.currentLevel === "aal2") {
+        router.replace("/dashboard");
+        return;
+      }
+      setCode("");
+      setStage({ step: "totp-code", factorId: existingFactor.id });
     } catch (err) {
-      setError(cognitoErrorMessage(err, "パスワードを設定できませんでした。しばらくしてからもう一度お試しください。"));
+      setError(supabaseErrorMessage(err, "ログインできませんでした。しばらくしてからもう一度お試しください。"));
     } finally {
       setSubmitting(false);
     }
   }
 
   async function submitCode(value: string) {
-    if (submitting) return;
+    if (submitting || stage.step === "credentials") return;
     setSubmitting(true);
     setError(null);
     try {
-      const result = await confirmSignIn({ challengeResponse: value });
-      if (result.isSignedIn) {
-        router.replace("/dashboard");
-      } else {
-        handleNextStep(result.nextStep);
-      }
+      const { error: verifyError } = await getSupabaseClient().auth.mfa.challengeAndVerify({
+        factorId: stage.factorId,
+        code: value,
+      });
+      if (verifyError) throw verifyError;
+      router.replace("/dashboard");
     } catch (err) {
-      setError(cognitoErrorMessage(err, "確認コードを確認できませんでした。もう一度お試しください。"));
+      setError(supabaseErrorMessage(err, "確認コードを確認できませんでした。もう一度お試しください。"));
       setCode("");
     } finally {
       setSubmitting(false);
     }
-  }
-
-  if (stage.step === "new-password") {
-    return (
-      <div className="auth-shell">
-        <div className="auth-card">
-          <Brand />
-          <h1>新しいパスワードの設定</h1>
-          <p style={{ marginTop: "0.5rem", fontSize: "0.85rem", color: "var(--fg-muted)" }}>
-            初回ログインのため、新しいパスワードを設定してください(12文字以上、大文字・小文字・数字・記号を含む)。
-          </p>
-          <form onSubmit={onSubmitNewPassword} style={{ marginTop: "1.25rem" }}>
-            <PasswordField label="新しいパスワード" value={newPassword} onChange={setNewPassword} autoFocus minLength={12} />
-            {error && <p className="auth-error">{error}</p>}
-            <button type="submit" disabled={submitting} style={{ width: "100%" }}>
-              {submitting ? "設定中..." : "パスワードを設定してサインイン"}
-            </button>
-          </form>
-        </div>
-      </div>
-    );
   }
 
   if (stage.step === "totp-setup" || stage.step === "totp-code") {
