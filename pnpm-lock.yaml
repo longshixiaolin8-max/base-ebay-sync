@@ -217,12 +217,12 @@ importers:
       '@ai-ec/core':
         specifier: workspace:*
         version: link:../core
-      '@aws-sdk/client-rds-data':
-        specifier: ^3.687.0
-        version: 3.1120.0
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
+      postgres:
+        specifier: ^4.2.0
+        version: 4.2.0
       zod:
         specifier: ^4.6.6
         version: 4.6.7
@@ -262,7 +262,7 @@ importers:
         version: 3.1127.0
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
     devDependencies:
       '@types/aws-lambda':
         specifier: ^8.10.145
@@ -290,7 +290,7 @@ importers:
         version: link:../shared
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
     devDependencies:
       '@types/aws-lambda':
         specifier: ^8.10.145
@@ -312,7 +312,7 @@ importers:
         version: link:../shared
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
     devDependencies:
       '@types/aws-lambda':
         specifier: ^8.10.145
@@ -356,7 +356,7 @@ importers:
         version: link:../shared
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
     devDependencies:
       '@types/aws-lambda':
         specifier: ^8.10.145
@@ -412,7 +412,7 @@ importers:
         version: link:../shared
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
     devDependencies:
       '@types/aws-lambda':
         specifier: ^8.10.145
@@ -443,7 +443,7 @@ importers:
         version: link:../shared
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
     devDependencies:
       '@types/aws-lambda':
         specifier: ^8.10.145
@@ -537,7 +537,7 @@ importers:
         version: link:../shared
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
     devDependencies:
       '@types/aws-lambda':
         specifier: ^8.10.145
@@ -605,7 +605,7 @@ importers:
         version: 3.1120.0
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
       stripe:
         specifier: ^22.6.1
         version: 22.6.1(@types/node@20.19.43)
@@ -636,7 +636,7 @@ importers:
         version: link:../shared
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
     devDependencies:
       '@types/aws-lambda':
         specifier: ^8.10.145
@@ -717,7 +717,7 @@ importers:
         version: link:../shared
       drizzle-orm:
         specifier: 0.45.2
-        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
     devDependencies:
       '@types/aws-lambda':
         specifier: ^8.10.145
@@ -2959,6 +2959,10 @@ packages:
     resolution: {integrity: sha512-xdB1oSLHbz1vRWgCDalrCqEFTWzFlhqFC5tIHLMOSUIjhm3XXQ1qrFy8S/ESr1JYRRXqM3c1QFiMZUJdUTqyMQ==}
     engines: {node: ^10 || ^12 || >=14}
 
+  postgres@4.2.0:
+    resolution: {integrity: sha512-9/HKJPaDuY7bhg97y8aYcTaF9hNAXGu85Fo/TNGnPkVoTGZWLsJNcLmhjv291K4mxC4glRdsfsbV42986JbntQ==}
+    engines: {node: '>=18'}
+
   prelude-ls@1.2.1:
     resolution: {integrity: sha512-vkcDPrRZo1QZLbn5RLGPpg/WmIQ65qoWWhcGKf/b5eplkkarX0m9z8ppCat4mlOqUsWpyNuYgO3VRyrYHSzX5g==}
     engines: {node: '>= 0.8.0'}
@@ -3472,6 +3476,7 @@ snapshots:
       '@smithy/node-http-handler': 4.11.3
       '@smithy/types': 4.17.2
       tslib: 2.8.1
+    optional: true
 
   '@aws-sdk/client-secrets-manager@3.1120.0':
     dependencies:
@@ -4809,9 +4814,10 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  drizzle-orm@0.45.2(@aws-sdk/client-rds-data@3.1120.0):
+  drizzle-orm@0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0):
     optionalDependencies:
       '@aws-sdk/client-rds-data': 3.1120.0
+      postgres: 4.2.0
 
   emoji-regex@8.0.0: {}
 
@@ -5303,6 +5309,8 @@ snapshots:
       nanoid: 3.3.18
       picocolors: 1.1.1
       source-map-js: 1.2.2
+
+  postgres@4.2.0: {}
 
   prelude-ls@1.2.1: {}
 

@@ -1,26 +1,24 @@
-import { RDSDataClient } from "@aws-sdk/client-rds-data";
-import { drizzle } from "drizzle-orm/aws-data-api/pg";
+import postgres from "postgres";
+import { drizzle } from "drizzle-orm/postgres-js";
 import * as schema from "./schema.js";
 
 export interface DbConfig {
-  resourceArn: string;
-  secretArn: string;
-  database: string;
-  region?: string;
+  /** A Postgres connection string (Supabase: use the transaction-pooler URL, port 6543,
+   *  for serverless/edge runtimes -- a direct-connection URL works fine for long-lived
+   *  processes like a local migration run). */
+  connectionString: string;
 }
 
 /**
- * Aurora Serverless v2 via the RDS Data API — chosen so Lambdas can reach Postgres over
- * HTTPS without a VPC/ENI cold-start tax or NAT gateway cost.
+ * Supabase Postgres via a direct connection (drizzle-orm/postgres-js), replacing the old
+ * Aurora Serverless v2 / RDS Data API setup. `prepare: false` is required when connecting
+ * through Supabase's transaction-mode pooler (Supavisor/PgBouncer): transaction pooling
+ * doesn't support session-level prepared statements, and the `postgres` driver prepares
+ * every query by default.
  */
 export function createDbClient(config: DbConfig) {
-  const client = new RDSDataClient({ region: config.region });
-  return drizzle(client, {
-    database: config.database,
-    secretArn: config.secretArn,
-    resourceArn: config.resourceArn,
-    schema,
-  });
+  const client = postgres(config.connectionString, { prepare: false });
+  return drizzle(client, { schema });
 }
 
 export type Database = ReturnType<typeof createDbClient>;

@@ -3,8 +3,10 @@ import { getDbConfig } from "./env.js";
 
 let cachedDb: Database | undefined;
 
-/** Reuses the client across warm Lambda invocations (RDS Data API is stateless HTTPS, no
- *  connection pooling concerns like a raw TCP driver would have). */
+/** Reuses the client across warm invocations of a serverless function. The connection
+ *  string should point at Supabase's transaction-mode pooler (Supavisor) in this kind of
+ *  environment, which hands back a pooled connection per query rather than holding one
+ *  TCP connection open per warm instance indefinitely. */
 export function getDb(): Database {
   if (!cachedDb) {
     cachedDb = createDbClient(getDbConfig());

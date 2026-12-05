@@ -9,7 +9,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
 }));
 
 const migrateMock = vi.fn().mockResolvedValue(undefined);
-vi.mock("drizzle-orm/aws-data-api/pg/migrator", () => ({
+vi.mock("drizzle-orm/postgres-js/migrator", () => ({
   migrate: (...args: unknown[]) => migrateMock(...args),
 }));
 

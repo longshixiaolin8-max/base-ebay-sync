@@ -6,10 +6,7 @@ function requireEnv(name: string): string {
 
 export function getDbConfig() {
   return {
-    resourceArn: requireEnv("DB_CLUSTER_ARN"),
-    secretArn: requireEnv("DB_SECRET_ARN"),
-    database: requireEnv("DB_NAME"),
-    region: process.env.AWS_REGION,
+    connectionString: requireEnv("DATABASE_URL"),
   };
 }
 
