@@ -34,8 +34,11 @@ import {
   tryReserveMonthlyEbaySync,
 } from "@ai-ec/db";
 import {
+  claimJobs,
+  completeJob,
   createEbayAdapter,
   enqueue,
+  failJob,
   fetchFxRate,
   getAppCredentials,
   getDb,
@@ -49,7 +52,9 @@ import {
 } from "@ai-ec/lambda-shared";
 import { isNonRetryableEbaySellerSetupError } from "./retry-policy.js";
 import { desc, eq, and } from "drizzle-orm";
-import type { SQSEvent, SQSHandler } from "aws-lambda";
+
+// Mirrors the old SQS event source's batchSize (5) -- see infra/lib/lambda-stack.ts.
+const BATCH_SIZE = 5;
 
 interface EbaySyncMessage {
   type: "ebay_publish" | "ebay_update" | "ebay_tracking_upload";
@@ -279,24 +284,24 @@ async function enforceAnomalyFree(
  * Processes a retried ebay_tracking_upload job -- reached only once admin-api's own
  * synchronous first attempt (in its SHIPPED-transition route) has already failed and the
  * resulting sync_errors row was requeued here through the same retry path every other eBay
- * job type uses (POST /admin/sync-errors/{id}/retry, or this queue's own DLQ redrive). Never
- * re-registers a shipment eBay already has a fulfillment record for: SQS's at-least-once
- * delivery means this exact message can arrive more than once even for a single logical
- * retry, and orders.ebayTrackingSyncedAt is the one durable signal of "already succeeded."
+ * job type uses (POST /admin/sync-errors/{id}/retry, or this queue's own dead-job redrive).
+ * Never re-registers a shipment eBay already has a fulfillment record for: a retried job can
+ * still be reprocessed more than once for a single logical retry, and
+ * orders.ebayTrackingSyncedAt is the one durable signal of "already succeeded."
  *
- * The job id itself never travels in the message body (only tenantId/orderId do) -- this
- * reconstructs the same deterministic idempotencyKey admin-api used to create the job and
- * looks it up by that, rather than needing every retry payload to carry it.
+ * The sync_jobs row id itself never travels in the jobs-table payload (only tenantId/orderId
+ * do) -- this reconstructs the same deterministic idempotencyKey admin-api used to create the
+ * sync_jobs row and looks it up by that, rather than needing every retry payload to carry it.
  */
 export async function processTrackingUploadRetry(
   db: ReturnType<typeof getDb>,
   adapter: EbayAdapter,
   message: EbaySyncMessage,
-  messageId: string,
+  jobId: string,
 ): Promise<{ retryable: boolean }> {
   const orderId = message.orderId;
   if (!orderId) {
-    console.error(`ebay-sync-worker: ebay_tracking_upload message ${messageId} is missing orderId`);
+    console.error(`ebay-sync-worker: ebay_tracking_upload job ${jobId} is missing orderId`);
     return { retryable: false };
   }
 
@@ -340,25 +345,39 @@ export async function processTrackingUploadRetry(
       productId: message.productId ?? null,
       errorCode: "ebay_tracking_sync_failed",
       errorMessage: error.message,
-      payload: { messageId },
+      payload: { jobId },
     });
     return { retryable: true };
   }
 }
 
-export const handler: SQSHandler = async (event: SQSEvent) => {
+/**
+ * Claims and processes a batch of pending ebay_sync jobs -- what used to arrive as an
+ * SQSEvent's Records for a batch-sized Lambda invocation. Whatever triggers this (a Vercel
+ * Cron hit, a Supabase database webhook on INSERT) doesn't matter to this function: it just
+ * drains whatever's currently claimable, same as the old SQS consumer did per invocation.
+ */
+export async function handler(): Promise<{ processed: number; failed: number }> {
   const db = getDb();
   const creds = await getAppCredentials<EbayAppCredentials>("ebay");
   const adapter = createEbayAdapter(creds);
+  const batch = await claimJobs<EbaySyncMessage>("ebay_sync", BATCH_SIZE);
 
-  const failures: { itemIdentifier: string }[] = [];
+  let processed = 0;
+  let failed = 0;
 
-  for (const record of event.Records) {
-    const message = JSON.parse(record.body) as EbaySyncMessage;
+  for (const job of batch) {
+    const message = job.payload;
 
     if (message.type === "ebay_tracking_upload") {
-      const { retryable } = await processTrackingUploadRetry(db, adapter, message, record.messageId);
-      if (retryable) failures.push({ itemIdentifier: record.messageId });
+      const { retryable } = await processTrackingUploadRetry(db, adapter, message, job.id);
+      if (retryable) {
+        await failJob(db, job.id, "ebay_tracking_upload failed -- see sync_errors");
+        failed++;
+      } else {
+        await completeJob(db, job.id);
+        processed++;
+      }
       continue;
     }
 
@@ -393,18 +412,20 @@ export const handler: SQSHandler = async (event: SQSEvent) => {
           update(db, message.tenantId, adapter, accessToken, product.id, listing.externalId!),
         );
       }
+      await completeJob(db, job.id);
+      processed++;
     } catch (err) {
       const error = err as Error;
       if (error instanceof EbaySyncQuotaExceededError) {
-        // Not retryable until next month -- not pushed to `failures`, matching how
-        // ai-generate-worker's own AiQuotaExceededError is handled.
+        // Not retryable until next month -- acknowledged (completeJob), not retried, matching
+        // how ai-generate-worker's own AiQuotaExceededError is handled.
         await recordSyncError(db, {
           tenantId: message.tenantId,
           channel: "ebay",
           productId: message.productId,
           errorCode: "ebay_sync_quota_exceeded",
           errorMessage: error.message,
-          payload: { messageId: record.messageId, limit: error.limit },
+          payload: { jobId: job.id, limit: error.limit },
         });
         await db
           .update(channelListings)
@@ -421,6 +442,7 @@ export const handler: SQSHandler = async (event: SQSEvent) => {
             updatedAt: new Date(),
           })
           .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
+        await completeJob(db, job.id);
         continue;
       }
       const sellerSetupRequired = isNonRetryableEbaySellerSetupError(error);
@@ -442,25 +464,29 @@ export const handler: SQSHandler = async (event: SQSEvent) => {
           productId: message.productId,
           errorCode: sellerSetupRequired ? "ebay_seller_setup_required" : `${message.type}_failed`,
           errorMessage: error.message,
-          payload: { messageId: record.messageId, retryable: !sellerSetupRequired },
+          payload: { jobId: job.id, retryable: !sellerSetupRequired },
         });
         await db
           .update(channelListings)
           .set({ status: "error", lastError: displayError, updatedAt: new Date() })
           .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
       }
-      // A seller account blocked by eBay cannot recover through SQS retries.
+      // A seller account blocked by eBay cannot recover through retries.
       // Preserve the actionable error in sync_errors/channel_listings, acknowledge
       // this job, and let the seller requeue it after completing eBay onboarding.
       // Only match explicit seller-privilege messages: errorId 25002 alone can
       // also mean invalid/missing item specifics and is NOT a reliable classifier.
-      if (sellerSetupRequired) continue;
-      failures.push({ itemIdentifier: record.messageId });
+      if (sellerSetupRequired) {
+        await completeJob(db, job.id);
+        continue;
+      }
+      await failJob(db, job.id, error.message);
+      failed++;
     }
   }
 
-  return { batchItemFailures: failures };
-};
+  return { processed, failed };
+}
 
 export async function publish(
   db: ReturnType<typeof getDb>,

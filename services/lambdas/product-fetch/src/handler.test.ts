@@ -26,12 +26,12 @@ vi.mock("@ai-ec/lambda-shared", () => ({
 const { upsertProduct, dispatchPendingOutboxJobs } = await import("./handler.js");
 
 const queues = {
-  aiGenerate: "ai-generate-url",
-  ebaySync: "ebay-sync-url",
-  shopifySync: "shopify-sync-url",
-  inventorySync: "inv-url",
-  ebayPlatformNotificationPoll: "poll-url",
-};
+  aiGenerate: "ai_generate",
+  ebaySync: "ebay_sync",
+  shopifySync: "shopify_sync",
+  inventorySync: "inventory_sync",
+  ebayPlatformNotificationPoll: "ebay_platform_notification_poll",
+} as const;
 const TENANT_ID = "tenant-a";
 
 const item: ExternalProduct = {

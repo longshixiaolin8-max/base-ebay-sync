@@ -21,3 +21,4 @@ export * from "./usage.js";
 export * from "./channel-listings.js";
 export * from "./signup-verifications.js";
 export * from "./sync-jobs.js";
+export * from "./jobs.js";

@@ -262,10 +262,7 @@ const normalizeShopDomainMock = vi.fn((raw: string) => {
 });
 
 const fetchFxRateMock = vi.fn().mockResolvedValue({ fxRateUsdPerJpy: 0.0067, source: "test", fetchedAt: new Date() });
-const getDlqUrlsMock = vi.fn(() => {
-  throw new Error("Missing required environment variable: AI_GENERATE_DLQ_URL");
-});
-const getApproximateMessageCountMock = vi.fn().mockResolvedValue(0);
+const getDeadJobCountMock = vi.fn().mockResolvedValue(0);
 const signStateMock = vi.fn().mockReturnValue("signed-state");
 const signWebhookDestinationTokenMock = vi.fn().mockReturnValue("webhook-token");
 const requireEnvMock = vi.fn().mockReturnValue("https://api.example/oauth/base/callback");
@@ -286,8 +283,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   createShopifyAdapter: (...args: unknown[]) => createShopifyAdapterMock(...args),
   normalizeShopDomain: (...args: [string]) => normalizeShopDomainMock(...args),
   fetchFxRate: (...args: unknown[]) => fetchFxRateMock(...args),
-  getDlqUrls: () => getDlqUrlsMock(),
-  getApproximateMessageCount: (...args: unknown[]) => getApproximateMessageCountMock(...args),
+  getDeadJobCount: (...args: unknown[]) => getDeadJobCountMock(...args),
   signState: (...args: unknown[]) => signStateMock(...args),
   signWebhookDestinationToken: (...args: unknown[]) => signWebhookDestinationTokenMock(...args),
   requireCloudFrontOrigin: (event: unknown) => requireCloudFrontOriginMock(event),
@@ -2538,8 +2534,15 @@ describe("admin-api handler", () => {
       expect(parsed.inventoryInconsistencyCount).toBe(1);
       expect(parsed.aiFailureRate).toEqual({ failureCount: 1, attemptCount: 1, rate: 1 });
       expect(parsed.recentAutoRecoveryEvents).toEqual([{ id: "a1", action: "dlq_redrive_started" }]);
-      // DLQ URL env vars aren't configured in this test environment -- omitted, not a failure.
-      expect(parsed.dlqDepths).toBeNull();
+      expect(parsed.dlqDepths).toEqual({ aiGenerate: 0, ebaySync: 0, inventorySync: 0 });
+    });
+
+    it("GET /admin/slo omits dlqDepths (rather than failing the whole endpoint) when the dead-job count lookup itself fails", async () => {
+      fakeDb = createFakeDb([[{ id: "e1" }], [{ id: "e2" }], [], [{ id: "a1", action: "dlq_redrive_started" }]]);
+      getDeadJobCountMock.mockRejectedValueOnce(new Error("connection reset"));
+      const res = await callHandler(makeEvent("GET", "/admin/slo"));
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body!).dlqDepths).toBeNull();
     });
 
     it("GET /admin/commerce-dashboard aggregates per-product commerce data into one view", async () => {

@@ -16,8 +16,11 @@ import {
   productMaster,
 } from "@ai-ec/db";
 import {
+  claimJobs,
+  completeJob,
   createShopifyAdapter,
   enqueue,
+  failJob,
   fetchFxRate,
   getAppCredentials,
   getDb,
@@ -30,13 +33,15 @@ import {
   type ShopifyAppCredentials,
 } from "@ai-ec/lambda-shared";
 import { and, desc, eq } from "drizzle-orm";
-import type { SQSEvent, SQSHandler } from "aws-lambda";
 
 interface ShopifySyncMessage {
   type: "shopify_publish" | "shopify_update";
   tenantId: string;
   productId: string;
 }
+
+// Mirrors the old SQS event source's batchSize -- see infra/lib/lambda-stack.ts.
+const BATCH_SIZE = 5;
 
 const USD_PER_JPY_FALLBACK = 0.0067; // last-resort rate if the real FX API call itself fails
 
@@ -266,14 +271,16 @@ export async function update(
   });
 }
 
-export const handler: SQSHandler = async (event: SQSEvent) => {
+export async function handler(): Promise<{ processed: number; failed: number }> {
   const db = getDb();
   const creds = await getAppCredentials<ShopifyAppCredentials>("shopify");
+  const batch = await claimJobs<ShopifySyncMessage>("shopify_sync", BATCH_SIZE);
 
-  const failures: { itemIdentifier: string }[] = [];
+  let processed = 0;
+  let failed = 0;
 
-  for (const record of event.Records) {
-    const message = JSON.parse(record.body) as ShopifySyncMessage;
+  for (const job of batch) {
+    const message = job.payload;
     const idempotencyStore = getIdempotencyStore(message.tenantId);
 
     try {
@@ -314,6 +321,8 @@ export const handler: SQSHandler = async (event: SQSEvent) => {
           update(db, message.tenantId, adapter, accessToken, product.id, listing.externalId!),
         );
       }
+      await completeJob(db, job.id);
+      processed++;
     } catch (err) {
       const error = err as Error;
       if (error.name !== "IdempotencyInProgressError") {
@@ -323,16 +332,17 @@ export const handler: SQSHandler = async (event: SQSEvent) => {
           productId: message.productId,
           errorCode: `${message.type}_failed`,
           errorMessage: error.message,
-          payload: { messageId: record.messageId, retryable: true },
+          payload: { jobId: job.id, retryable: true },
         });
         await db
           .update(channelListings)
           .set({ status: "error", lastError: error.message, updatedAt: new Date() })
           .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "shopify")));
       }
-      failures.push({ itemIdentifier: record.messageId });
+      await failJob(db, job.id, error.message);
+      failed++;
     }
   }
 
-  return { batchItemFailures: failures };
-};
+  return { processed, failed };
+}

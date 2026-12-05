@@ -20,6 +20,13 @@ const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const createShopifyAdapterMock = vi.fn();
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
 const getQueueUrlsMock = vi.fn().mockReturnValue({ aiGenerate: "ai-generate-url" });
+const claimJobsMock = vi.fn().mockResolvedValue([]);
+const completeJobMock = vi.fn().mockResolvedValue(undefined);
+const failJobMock = vi.fn().mockResolvedValue(undefined);
+const getDbMock = vi.fn();
+function fakeIdempotencyStore() {
+  return { tryClaim: async () => null, complete: async () => undefined, fail: async () => undefined };
+}
 vi.mock("@ai-ec/lambda-shared", () => ({
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   fetchFxRate: (...args: unknown[]) => fetchFxRateMock(...args),
@@ -28,13 +35,16 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
   createShopifyAdapter: (...args: unknown[]) => createShopifyAdapterMock(...args),
   getAppCredentials: vi.fn().mockResolvedValue({ clientId: "cid", clientSecret: "secret" }),
-  getDb: vi.fn(),
-  getIdempotencyStore: () => ({ claim: vi.fn(), complete: vi.fn() }),
+  getDb: (...args: unknown[]) => getDbMock(...args),
+  getIdempotencyStore: () => fakeIdempotencyStore(),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
   getQueueUrls: (...args: unknown[]) => getQueueUrlsMock(...args),
+  claimJobs: (...args: unknown[]) => claimJobsMock(...args),
+  completeJob: (...args: unknown[]) => completeJobMock(...args),
+  failJob: (...args: unknown[]) => failJobMock(...args),
 }));
 
-const { publish, update } = await import("./handler.js");
+const { publish, update, handler } = await import("./handler.js");
 
 const TENANT_ID = "tenant-a";
 
@@ -205,5 +215,80 @@ describe("update", () => {
 
     await expect(update(db, TENANT_ID, adapter, "token-1", "p1", "my-store::111")).rejects.toThrow(/isolated/);
     expect(updateListingMock).not.toHaveBeenCalled();
+  });
+});
+
+function job(type: "shopify_publish" | "shopify_update", productId: string, id = "job-1") {
+  return { id, type, payload: { type, tenantId: TENANT_ID, productId }, attempts: 0, maxAttempts: 5 };
+}
+
+describe("handler", () => {
+  beforeEach(() => {
+    claimJobsMock.mockReset().mockResolvedValue([]);
+    completeJobMock.mockClear();
+    failJobMock.mockClear();
+    recordSyncErrorMock.mockClear();
+    recordAuditLogMock.mockClear();
+    listConnectedAccountIdsMock.mockClear().mockResolvedValue(["my-store"]);
+    getValidAccessTokenMock.mockClear().mockResolvedValue("token");
+    createShopifyAdapterMock.mockReset();
+    isChannelIsolatedMock.mockClear().mockResolvedValue({ channel: "shopify", isolated: false, reasons: [], windowMinutes: 15 });
+  });
+
+  it("completes a shopify_publish job that succeeds", async () => {
+    const createListingMock = vi.fn().mockResolvedValue({ externalId: "my-store::999" });
+    createShopifyAdapterMock.mockReturnValue({ createListing: createListingMock });
+    const listing = { externalId: null };
+    const inventory = { quantity: 10, safetyStockBuffer: 2, version: 1 };
+    const db = createFakeDb([[product], [listing], [product], [draft], [inventory]]);
+    getDbMock.mockReturnValue(db);
+    claimJobsMock.mockResolvedValue([job("shopify_publish", "p1")]);
+
+    const result = await handler();
+
+    expect(createListingMock).toHaveBeenCalled();
+    expect(completeJobMock).toHaveBeenCalledWith(db, "job-1");
+    expect(failJobMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ processed: 1, failed: 0 });
+  });
+
+  it("fails (retryable) a job when no Shopify account is connected, without ever calling the adapter", async () => {
+    listConnectedAccountIdsMock.mockResolvedValueOnce([]);
+    const db = createFakeDb([]);
+    getDbMock.mockReturnValue(db);
+    claimJobsMock.mockResolvedValue([job("shopify_publish", "p1")]);
+
+    const result = await handler();
+
+    expect(createShopifyAdapterMock).not.toHaveBeenCalled();
+    expect(recordSyncErrorMock).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({ errorCode: "shopify_publish_failed", tenantId: TENANT_ID }),
+    );
+    expect(failJobMock).toHaveBeenCalledWith(db, "job-1", expect.stringContaining("No Shopify account connected"));
+    expect(completeJobMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ processed: 0, failed: 1 });
+  });
+
+  it("completes a shopify_update job that succeeds, re-syncing inventory via setInventory", async () => {
+    const updateListingMock = vi.fn().mockResolvedValue(undefined);
+    const setInventoryMock = vi.fn().mockResolvedValue(undefined);
+    createShopifyAdapterMock.mockReturnValue({ updateListing: updateListingMock, setInventory: setInventoryMock });
+    const listing = { externalId: "my-store::111" };
+    const inventory = { quantity: 10, safetyStockBuffer: 2, version: 1 };
+    const db = createFakeDb([[product], [listing], [inventory], [product], [draft], [inventory]]);
+    getDbMock.mockReturnValue(db);
+    claimJobsMock.mockResolvedValue([job("shopify_update", "p1")]);
+
+    const result = await handler();
+
+    expect(updateListingMock).toHaveBeenCalledWith("token", "my-store::111", {
+      titleEn: "Item",
+      descriptionHtmlEn: "<p>d</p>",
+      priceUsd: 50,
+    });
+    expect(setInventoryMock).toHaveBeenCalledWith("token", "my-store::111", 8);
+    expect(completeJobMock).toHaveBeenCalledWith(db, "job-1");
+    expect(result).toEqual({ processed: 1, failed: 0 });
   });
 });

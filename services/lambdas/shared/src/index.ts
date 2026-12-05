@@ -2,7 +2,7 @@ export * from "./env.js";
 export * from "./auth.js";
 export * from "./db.js";
 export * from "./secrets.js";
-export * from "./sqs.js";
+export * from "./queue.js";
 export * from "./observability.js";
 export * from "./oauth-state.js";
 export * from "./webhook-token.js";

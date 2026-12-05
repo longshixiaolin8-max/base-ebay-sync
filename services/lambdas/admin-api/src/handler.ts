@@ -86,9 +86,8 @@ import {
   enqueue,
   fetchFxRate,
   getAppCredentials,
-  getApproximateMessageCount,
   getDb,
-  getDlqUrls,
+  getDeadJobCount,
   getQueueUrls,
   getValidAccessToken,
   listConnectedAccountIds,
@@ -3288,19 +3287,19 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .orderBy(desc(auditLog.createdAt))
         .limit(20);
 
-      // DLQ depth is best-effort: omitted (rather than failing the whole endpoint) if this
-      // Lambda hasn't been redeployed with the DLQ URL env vars yet.
+      // DLQ depth (now: jobs stuck in "dead" status) is best-effort -- omitted rather than
+      // failing the whole endpoint if this lookup itself fails.
       let dlqDepths: Record<string, number> | null = null;
       try {
-        const dlqUrls = getDlqUrls();
+        const queueUrls = getQueueUrls();
         const [aiGenerate, ebaySync, inventorySync] = await Promise.all([
-          getApproximateMessageCount(dlqUrls.aiGenerate),
-          getApproximateMessageCount(dlqUrls.ebaySync),
-          getApproximateMessageCount(dlqUrls.inventorySync),
+          getDeadJobCount(queueUrls.aiGenerate),
+          getDeadJobCount(queueUrls.ebaySync),
+          getDeadJobCount(queueUrls.inventorySync),
         ]);
         dlqDepths = { aiGenerate, ebaySync, inventorySync };
       } catch {
-        // Missing env vars -- see comment above.
+        // Best-effort -- see comment above.
       }
 
       return json(200, {
