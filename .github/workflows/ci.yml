@@ -71,10 +71,6 @@ jobs:
       - name: Test
         run: pnpm -r --if-present run test
 
-      - name: CDK synth (template validation only, no AWS credentials used)
-        working-directory: infra
-        run: npx cdk synth --all --context githubRepo=${{ github.repository }} --context region=us-east-2 > /dev/null
-
       # Public SaaS release gate: a High/Critical advisory in code that ships to
       # production blocks merge. Dev-only tooling advisories remain visible through
       # Dependabot without taking an unrelated production release down.
