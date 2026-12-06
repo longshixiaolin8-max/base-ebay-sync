@@ -1,6 +1,4 @@
-import { SendEmailCommand, SESv2Client } from "@aws-sdk/client-sesv2";
-
-const sesClient = new SESv2Client({});
+import { Resend } from "resend";
 
 export interface SendEmailInput {
   to: string;
@@ -8,30 +6,45 @@ export interface SendEmailInput {
   bodyText: string;
 }
 
+let client: Resend | undefined;
+
+function getClient(): Resend {
+  const apiKey = process.env.RESEND_API_KEY;
+  if (!apiKey) {
+    throw new Error("RESEND_API_KEY is not configured -- see docs/vercel-cron-setup.md before this can send anything");
+  }
+  client ??= new Resend(apiKey);
+  return client;
+}
+
 /**
- * Sends a plain-text transactional email via Amazon SES v2. Same "CDK provisions the
- * capability, a human fills in the real configuration after deploy" pattern this platform
- * already uses for BASE/eBay/Stripe/OpenAI credentials (see secrets-stack.ts) -- here the
- * missing piece isn't a secret but SES's own domain/address verification, which needs real
- * DNS access this deploy can't automate. SES_FROM_EMAIL must be set to a verified identity
- * (see README's email delivery setup notes) before this can actually deliver anything; until
- * then it throws a clear, specific error rather than silently no-op'ing, so a caller that
- * forgets to catch it fails loudly in testing instead of "working" with nothing ever sent.
+ * Sends a plain-text transactional email via Resend, replacing SES as part of the move off
+ * AWS. EMAIL_FROM_ADDRESS must be a domain verified in the Resend dashboard (same "the
+ * platform provisions the capability, a human verifies the real sending identity"
+ * relationship SES_FROM_EMAIL had before) -- until then this throws a clear, specific error
+ * rather than silently no-op'ing.
  *
- * Deliberately no retry/queue here -- every call site treats a failed send as best-effort
- * (caught, logged, never allowed to fail the business transaction that triggered it), so a
- * transient SES error just means one notification email is missed, not a stuck job.
+ * Resend's own SDK never rejects on an API-level failure (invalid recipient, unverified
+ * domain, quota exceeded, ...) -- it resolves with `{ data: null, error }` instead. Every
+ * existing call site (admin-api/signup/stripe-webhook) already treats a failed send as
+ * best-effort by catching this function's *rejection*, so that error is turned into a thrown
+ * Error here to keep that same contract rather than silently returning success-shaped data.
+ *
+ * Deliberately no retry/queue here, same as before: a transient Resend error just means one
+ * notification email is missed, never a stuck job.
  */
 export async function sendEmail(input: SendEmailInput): Promise<void> {
-  const fromEmail = process.env.SES_FROM_EMAIL;
+  const fromEmail = process.env.EMAIL_FROM_ADDRESS;
   if (!fromEmail) {
-    throw new Error("SES_FROM_EMAIL is not configured -- see README's email delivery setup notes before this can send anything");
+    throw new Error("EMAIL_FROM_ADDRESS is not configured -- see docs/vercel-cron-setup.md before this can send anything");
   }
-  await sesClient.send(
-    new SendEmailCommand({
-      FromEmailAddress: fromEmail,
-      Destination: { ToAddresses: [input.to] },
-      Content: { Simple: { Subject: { Data: input.subject, Charset: "UTF-8" }, Body: { Text: { Data: input.bodyText, Charset: "UTF-8" } } } },
-    }),
-  );
+  const { error } = await getClient().emails.send({
+    from: fromEmail,
+    to: input.to,
+    subject: input.subject,
+    text: input.bodyText,
+  });
+  if (error) {
+    throw new Error(`Resend email send failed: ${error.message}`);
+  }
 }

@@ -25,6 +25,7 @@ Vercel Cronは無料のHobbyプランでは1日1回までしか実行できな�
 ## 1. Vercel側の環境変数
 
 - `CRON_SECRET`: 十分に長いランダム値(`openssl rand -hex 32`など)。このドキュメントの手順2で使う値と同じものを設定する。
+- その他、このアプリ全体で必要な環境変数(`DATABASE_URL`・Supabase・メール・AIプロバイダ等)は`docs/vercel-env-vars.md`に一覧化してある。
 
 ## 2. Supabaseでpg_cron + pg_netを有効化し、ジョブを登録する
 
