@@ -79,7 +79,7 @@ export default function SignupPage() {
     setSubmitting(true);
     setError(null);
     try {
-      await publicApiPost("/signup", {
+      await publicApiPost("/api/signup", {
         action: "start",
         companyName,
         name: name || undefined,
@@ -110,7 +110,7 @@ export default function SignupPage() {
     setSubmitting(true);
     setError(null);
     try {
-      const { checkoutUrl } = await publicApiPost<{ checkoutUrl: string }>("/signup", {
+      const { checkoutUrl } = await publicApiPost<{ checkoutUrl: string }>("/api/signup", {
         action: "confirm",
         companyName,
         name: name || undefined,
@@ -143,7 +143,7 @@ export default function SignupPage() {
     setResending(true);
     setError(null);
     try {
-      await publicApiPost("/signup", { action: "resend", email });
+      await publicApiPost("/api/signup", { action: "resend", email });
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {
         setError("確認コードは1分後に再送できます。");

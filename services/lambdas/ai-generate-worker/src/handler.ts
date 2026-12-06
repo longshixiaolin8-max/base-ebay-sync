@@ -8,15 +8,17 @@ import {
   releaseMonthlyAiGenerationReservation,
   tryReserveMonthlyAiGeneration,
 } from "@ai-ec/db";
-import { getDb, getIdempotencyStore, recordAuditLog, recordSyncError } from "@ai-ec/lambda-shared";
+import { claimJobs, completeJob, failJob, getDb, getIdempotencyStore, recordAuditLog, recordSyncError } from "@ai-ec/lambda-shared";
 import { and, eq } from "drizzle-orm";
-import type { SQSEvent, SQSHandler } from "aws-lambda";
 
 interface AiGenerateMessage {
   type: "ai_generate";
   tenantId: string;
   productId: string;
 }
+
+// Mirrors the old SQS event source's batchSize (5) -- see infra/lib/lambda-stack.ts.
+const BATCH_SIZE = 5;
 
 /** Thrown inside the idempotency-guarded callback when tryReserveMonthlyAiGeneration
  *  refuses the reservation -- distinguishes "quota exhausted, not retryable until next
@@ -28,14 +30,22 @@ class AiQuotaExceededError extends Error {
   }
 }
 
-export const handler: SQSHandler = async (event: SQSEvent) => {
+/**
+ * Claims and processes a batch of pending ai_generate jobs -- what used to arrive as an
+ * SQSEvent's Records for a batch-sized Lambda invocation. Whatever triggers this (a Vercel
+ * Cron hit, a Supabase database webhook on INSERT) doesn't matter to this function: it just
+ * drains whatever's currently claimable, same as the old SQS consumer did per invocation.
+ */
+export async function handler(): Promise<{ processed: number; failed: number }> {
   const db = getDb();
   const modelClient = createAIModelClient(process.env);
+  const batch = await claimJobs<AiGenerateMessage>("ai_generate", BATCH_SIZE);
 
-  const failures: { itemIdentifier: string }[] = [];
+  let processed = 0;
+  let failed = 0;
 
-  for (const record of event.Records) {
-    const message = JSON.parse(record.body) as AiGenerateMessage;
+  for (const job of batch) {
+    const message = job.payload;
     const idempotencyStore = getIdempotencyStore(message.tenantId);
 
     try {
@@ -129,19 +139,23 @@ export const handler: SQSHandler = async (event: SQSEvent) => {
           throw err;
         }
       });
+      await completeJob(db, job.id);
+      processed++;
     } catch (err) {
       const error = err as Error;
       if (error instanceof AiQuotaExceededError) {
-        // Not retryable until next month -- not pushed to `failures`, matching how this
-        // was handled before (a quota-exceeded attempt was never counted as a batch failure).
+        // Not retryable until next month -- acknowledged (completeJob), not retried, matching
+        // how this was handled before (a quota-exceeded attempt was never counted as a batch
+        // failure for SQS to redeliver).
         await recordSyncError(db, {
           tenantId: message.tenantId,
           channel: "ebay",
           productId: message.productId,
           errorCode: "ai_quota_exceeded",
           errorMessage: error.message,
-          payload: { messageId: record.messageId, limit: error.limit },
+          payload: { jobId: job.id, limit: error.limit },
         });
+        await completeJob(db, job.id);
         continue;
       }
       if (error.name !== "IdempotencyInProgressError") {
@@ -151,15 +165,13 @@ export const handler: SQSHandler = async (event: SQSEvent) => {
           productId: message.productId,
           errorCode: "ai_generate_failed",
           errorMessage: error.message,
-          payload: { messageId: record.messageId },
+          payload: { jobId: job.id },
         });
       }
-      failures.push({ itemIdentifier: record.messageId });
+      await failJob(db, job.id, error.message);
+      failed++;
     }
   }
 
-  if (failures.length > 0) {
-    return { batchItemFailures: failures };
-  }
-  return { batchItemFailures: [] };
-};
+  return { processed, failed };
+}

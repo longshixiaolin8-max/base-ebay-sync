@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "./dist/handler.js",
+  "types": "./dist/handler.d.ts",
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -15,7 +17,6 @@
     "@ai-ec/core": "workspace:*",
     "@ai-ec/db": "workspace:*",
     "@ai-ec/lambda-shared": "workspace:*",
-    "@aws-sdk/client-cognito-identity-provider": "^3.687.0",
     "drizzle-orm": "^0.36.1"
   },
   "devDependencies": {

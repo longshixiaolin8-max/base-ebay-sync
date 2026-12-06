@@ -6,9 +6,12 @@ import {
 import { buildIdempotencyKey, type ChannelType } from "@ai-ec/core";
 import { BOOTSTRAP_TENANT_ID } from "@ai-ec/db";
 import {
+  claimJobs,
+  completeJob,
   createEbayAdapter,
   deleteOAuthConnectionsByExternalAccount,
   enqueue,
+  failJob,
   getAppCredentials,
   getDb,
   getIdempotencyStore,
@@ -21,7 +24,10 @@ import {
   verifyWebhookDestinationToken,
   type EbayAppCredentials,
 } from "@ai-ec/lambda-shared";
-import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2, SQSEvent, SQSHandler } from "aws-lambda";
+import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
+
+// Mirrors the old SQS event source's batchSize (5) -- see infra/lib/lambda-stack.ts.
+const DISPATCH_POLL_BATCH_SIZE = 5;
 
 const NOTIFICATION_LOOKBACK_MS = 20 * 60 * 1000;
 const MARKETPLACE_ACCOUNT_DELETION_TOPIC = "MARKETPLACE_ACCOUNT_DELETION";
@@ -292,25 +298,31 @@ async function handlePlatformNotification(event: APIGatewayProxyEventV2): Promis
  * (EbayPlatformNotificationDispatcher in infra/lib/lambda-stack.ts) from this same file,
  * off the public webhook's own request path entirely.
  */
-export const dispatchPoll: SQSHandler = async (event: SQSEvent) => {
+export async function dispatchPoll(): Promise<{ processed: number; failed: number }> {
   const db = getDb();
   const queues = getQueueUrls();
   const creds = await getAppCredentials<EbayAppCredentials>("ebay");
   const adapter = createEbayAdapter(creds);
-  const failures: { itemIdentifier: string }[] = [];
+  const batch = await claimJobs<PollRequestMessage>("ebay_platform_notification_poll", DISPATCH_POLL_BATCH_SIZE);
 
-  for (const record of event.Records) {
+  let processed = 0;
+  let failed = 0;
+
+  for (const job of batch) {
     try {
-      const { tenantId } = JSON.parse(record.body) as PollRequestMessage;
+      const { tenantId } = job.payload;
       await pollChannelSales(tenantId, adapter, new Date(Date.now() - NOTIFICATION_LOOKBACK_MS), db, queues.inventorySync);
+      await completeJob(db, job.id);
+      processed++;
     } catch (err) {
-      console.error("ebay-webhook dispatchPoll: poll failed, will retry via SQS redelivery", (err as Error).message);
-      failures.push({ itemIdentifier: record.messageId });
+      console.error("ebay-webhook dispatchPoll: poll failed, will retry", (err as Error).message);
+      await failJob(db, job.id, (err as Error).message);
+      failed++;
     }
   }
 
-  return { batchItemFailures: failures };
-};
+  return { processed, failed };
+}
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
   const cloudFrontRejection = requireCloudFrontOrigin(event);

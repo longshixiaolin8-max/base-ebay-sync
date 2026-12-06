@@ -10,9 +10,7 @@
     "build": "pnpm -r --if-present run build",
     "test": "pnpm -r --if-present run test",
     "lint": "pnpm -r --if-present run lint",
-    "typecheck": "pnpm -r --if-present run typecheck",
-    "cdk:synth": "pnpm --filter infra run synth",
-    "security:report": "node scripts/security-report.mjs"
+    "typecheck": "pnpm -r --if-present run typecheck"
   },
   "devDependencies": {
     "@types/node": "^20.16.11",

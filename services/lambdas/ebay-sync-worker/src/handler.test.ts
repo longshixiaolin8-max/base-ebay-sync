@@ -83,6 +83,21 @@ const fetchFxRateMock = vi.fn().mockResolvedValue({ fxRateUsdPerJpy: 0.0067, sou
 const listConnectedAccountIdsMock = vi.fn().mockResolvedValue(["acct-1"]);
 const getValidAccessTokenMock = vi.fn().mockResolvedValue("token");
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
+const getAppCredentialsMock = vi.fn().mockResolvedValue({ clientId: "cid", clientSecret: "csecret" });
+const getIdempotencyStoreMock = vi.fn((..._args: unknown[]) => ({
+  tryClaim: async () => null,
+  complete: async () => undefined,
+  fail: async () => undefined,
+}));
+const claimJobsMock = vi.fn().mockResolvedValue([]);
+const completeJobMock = vi.fn().mockResolvedValue(undefined);
+const failJobMock = vi.fn().mockResolvedValue(undefined);
+let handlerFakeDb: ReturnType<typeof createFakeDb>;
+const getDbMock = vi.fn(() => handlerFakeDb);
+const trackingFulfillmentMock = vi.fn().mockResolvedValue(undefined);
+const createEbayAdapterMock = vi.fn(
+  (..._args: unknown[]) => ({ createShippingFulfillment: trackingFulfillmentMock }) as unknown as EbayAdapter,
+);
 vi.mock("@ai-ec/lambda-shared", () => ({
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
@@ -91,9 +106,16 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  getDb: () => getDbMock(),
+  getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
+  getIdempotencyStore: (...args: unknown[]) => getIdempotencyStoreMock(...args),
+  createEbayAdapter: (...args: unknown[]) => createEbayAdapterMock(...args),
+  claimJobs: (...args: unknown[]) => claimJobsMock(...args),
+  completeJob: (...args: unknown[]) => completeJobMock(...args),
+  failJob: (...args: unknown[]) => failJobMock(...args),
 }));
 
-const { publish, update, buildEbayUpdateIdempotencyKey, processTrackingUploadRetry } = await import("./handler.js");
+const { handler, publish, update, buildEbayUpdateIdempotencyKey, processTrackingUploadRetry } = await import("./handler.js");
 
 const TENANT_ID = "tenant-a";
 
@@ -1019,5 +1041,78 @@ describe("processTrackingUploadRetry", () => {
     const result = await processTrackingUploadRetry({} as never, fakeAdapter(), { ...message, orderId: undefined }, "msg-1");
     expect(result).toEqual({ retryable: false });
     expect(getOrderByIdMock).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * Orchestration-level tests: what claimJobs/completeJob/failJob dispatch looks like now
+ * that there's no SQSEvent/batchItemFailures contract to drive it. publish()/update()'s own
+ * business logic is exhaustively covered above and untouched by this phase -- these tests
+ * only exercise the two realistically-reachable dispatch paths without re-simulating a full
+ * publish/update success run: the ebay_tracking_upload branch (which delegates to
+ * processTrackingUploadRetry, itself already covered above) and a generic early failure
+ * (no eBay account connected) for the ebay_publish/ebay_update branch.
+ */
+describe("handler", () => {
+  beforeEach(() => {
+    handlerFakeDb = createFakeDb([]);
+    claimJobsMock.mockReset().mockResolvedValue([]);
+    completeJobMock.mockClear();
+    failJobMock.mockClear();
+    getOrderByIdMock.mockReset();
+    getSyncJobByIdempotencyKeyMock.mockReset().mockResolvedValue(undefined);
+    markSyncJobCompletedMock.mockClear();
+    markSyncJobFailedMock.mockClear();
+    listConnectedAccountIdsMock.mockReset().mockResolvedValue(["acct-1"]);
+    recordSyncErrorMock.mockClear();
+    trackingFulfillmentMock.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("completes an ebay_tracking_upload job that succeeds", async () => {
+    getOrderByIdMock.mockResolvedValue({
+      id: "o1",
+      externalOrderId: "ext-1",
+      ebayLineItemId: "li-1",
+      quantity: 1,
+      trackingNumber: "T1",
+      shippingCarrierCode: "Japan Post",
+      ebayTrackingSyncedAt: null,
+    });
+    claimJobsMock.mockResolvedValue([
+      { id: "job-1", type: "ebay_sync", payload: { type: "ebay_tracking_upload", tenantId: TENANT_ID, orderId: "o1" }, attempts: 0, maxAttempts: 5 },
+    ]);
+
+    const result = await handler();
+
+    expect(claimJobsMock).toHaveBeenCalledWith("ebay_sync", 5);
+    expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-1");
+    expect(failJobMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ processed: 1, failed: 0 });
+  });
+
+  it("fails an ebay_tracking_upload job that comes back retryable", async () => {
+    getOrderByIdMock.mockResolvedValue(undefined); // "order no longer exists" -- processTrackingUploadRetry's own retryable:true case
+    claimJobsMock.mockResolvedValue([
+      { id: "job-2", type: "ebay_sync", payload: { type: "ebay_tracking_upload", tenantId: TENANT_ID, orderId: "o1" }, attempts: 0, maxAttempts: 5 },
+    ]);
+
+    const result = await handler();
+
+    expect(failJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-2", expect.any(String));
+    expect(completeJobMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ processed: 0, failed: 1 });
+  });
+
+  it("fails an ebay_publish job for retry on a generic, non-quota, non-seller-setup error", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue([]); // "No eBay account connected" -- a plain Error
+    claimJobsMock.mockResolvedValue([
+      { id: "job-3", type: "ebay_sync", payload: { type: "ebay_publish", tenantId: TENANT_ID, productId: "p1" }, attempts: 0, maxAttempts: 5 },
+    ]);
+
+    const result = await handler();
+
+    expect(failJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-3", expect.stringContaining("No eBay account connected"));
+    expect(completeJobMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ processed: 0, failed: 1 });
   });
 });

@@ -1,6 +1,6 @@
 import type { ChannelAdapter, SaleEvent } from "@ai-ec/core";
 import type { Database } from "@ai-ec/db";
-import { enqueue } from "./sqs.js";
+import { enqueue } from "./queue.js";
 import { getValidAccessToken, listConnectedAccountIds } from "./secrets.js";
 
 /**

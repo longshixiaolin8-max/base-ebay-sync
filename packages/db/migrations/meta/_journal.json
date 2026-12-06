@@ -162,6 +162,27 @@
       "when": 1791871329943,
       "tag": "0022_cuddly_nextwave",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796472499101,
+      "tag": "0023_keen_earthquake",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1796472971256,
+      "tag": "0024_flat_joshua_kane",
+      "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1796475032028,
+      "tag": "0025_modern_impossible_man",
+      "breakpoints": true
     }
   ]
 }

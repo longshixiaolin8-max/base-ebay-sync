@@ -1,12 +1,11 @@
 "use client";
 
 import type { SyncError } from "@ai-ec/core";
-import { fetchUserAttributes } from "aws-amplify/auth";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ensureAmplifyConfigured } from "@/lib/amplify-config";
 import { apiGet } from "@/lib/api-client";
+import { getCurrentUser } from "@/lib/supabase-client";
 import { useSignOut } from "@/lib/use-sign-out";
 import { useMobileNav } from "@/components/MobileNav";
 import { BellIcon, MenuIcon, SearchIcon } from "@/components/icons";
@@ -45,9 +44,8 @@ export function Topbar({ onSearch, searchPlaceholder }: TopbarProps) {
 
   useEffect(() => {
     if (isLoginPage) return;
-    ensureAmplifyConfigured();
-    fetchUserAttributes()
-      .then((attrs) => setEmail(attrs.email ?? null))
+    getCurrentUser()
+      .then((user) => setEmail(user?.email ?? null))
       .catch(() => setEmail(null));
     apiGet<{ syncErrors: SyncError[] }>("/admin/sync-errors?resolved=false")
       .then((res) => setErrorCount(res.syncErrors.length))

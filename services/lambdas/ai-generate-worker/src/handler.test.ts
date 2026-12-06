@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { IdempotencyStore } from "@ai-ec/core";
-import type { SQSEvent } from "aws-lambda";
 
 const generateEbayListingMock = vi.fn();
 vi.mock("@ai-ec/ai", () => ({
@@ -22,6 +21,9 @@ vi.mock("@ai-ec/db", () => ({
 
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
+const claimJobsMock = vi.fn();
+const completeJobMock = vi.fn().mockResolvedValue(undefined);
+const failJobMock = vi.fn().mockResolvedValue(undefined);
 
 function fakeIdempotencyStore(): IdempotencyStore {
   return {
@@ -36,6 +38,9 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   getIdempotencyStore: vi.fn(() => fakeIdempotencyStore()),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  claimJobs: (...args: unknown[]) => claimJobsMock(...args),
+  completeJob: (...args: unknown[]) => completeJobMock(...args),
+  failJob: (...args: unknown[]) => failJobMock(...args),
 }));
 
 const PRODUCT = {
@@ -78,15 +83,8 @@ function createFakeDb() {
 
 const { handler } = await import("./handler.js");
 
-function sqsEvent(tenantId: string, productId: string, messageId = "msg-1"): SQSEvent {
-  return {
-    Records: [
-      {
-        messageId,
-        body: JSON.stringify({ type: "ai_generate", tenantId, productId }),
-      } as never,
-    ],
-  } as SQSEvent;
+function job(tenantId: string, productId: string, id = "job-1") {
+  return { id, type: "ai_generate", payload: { type: "ai_generate", tenantId, productId }, attempts: 0, maxAttempts: 5 };
 }
 
 describe("ai-generate-worker handler", () => {
@@ -109,36 +107,43 @@ describe("ai-generate-worker handler", () => {
     releaseMonthlyAiGenerationReservationMock.mockClear();
     recordAuditLogMock.mockClear();
     recordSyncErrorMock.mockClear();
+    claimJobsMock.mockReset().mockResolvedValue([job("tenant-a", "product-1")]);
+    completeJobMock.mockClear();
+    failJobMock.mockClear();
   });
 
   it("reserves quota before generating and never releases it on success", async () => {
-    const result = await handler(sqsEvent("tenant-a", "product-1"), {} as never, {} as never);
+    const result = await handler();
 
     expect(tryReserveMonthlyAiGenerationMock).toHaveBeenCalledWith(fakeDb, "tenant-a", 100);
     expect(generateEbayListingMock).toHaveBeenCalledTimes(1);
     expect(releaseMonthlyAiGenerationReservationMock).not.toHaveBeenCalled();
-    expect(result).toEqual({ batchItemFailures: [] });
+    expect(completeJobMock).toHaveBeenCalledWith(fakeDb, "job-1");
+    expect(failJobMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ processed: 1, failed: 0 });
   });
 
-  it("skips generation and records a sync error once the tenant is at its plan's monthly AI limit", async () => {
+  it("skips generation and acknowledges (never retries) once the tenant is at its plan's monthly AI limit", async () => {
     tryReserveMonthlyAiGenerationMock.mockResolvedValue(false);
 
-    const result = await handler(sqsEvent("tenant-a", "product-1"), {} as never, {} as never);
+    const result = await handler();
 
     expect(generateEbayListingMock).not.toHaveBeenCalled();
     expect(recordSyncErrorMock).toHaveBeenCalledWith(
       fakeDb,
       expect.objectContaining({ tenantId: "tenant-a", errorCode: "ai_quota_exceeded" }),
     );
-    // Not retryable until next month -- must not count as an SQS batch item failure.
-    expect(result).toEqual({ batchItemFailures: [] });
+    // Not retryable until next month -- acknowledged (completeJob), never failJob'd for retry.
+    expect(completeJobMock).toHaveBeenCalledWith(fakeDb, "job-1");
+    expect(failJobMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ processed: 0, failed: 0 });
   });
 
   it("inserts one pending_approval channel_listings row per other implemented channel, not just eBay", async () => {
     const insertValuesMock = vi.fn(() => ({ onConflictDoNothing: async () => undefined }));
     fakeDb.insert = vi.fn(() => ({ values: insertValuesMock }));
 
-    await handler(sqsEvent("tenant-a", "product-1"), {} as never, {} as never);
+    await handler();
 
     // otherChannels("base") against today's real IMPLEMENTED_CHANNELS (["base", "ebay"]) --
     // this is the test that would catch a regression back to a single hardcoded
@@ -152,7 +157,7 @@ describe("ai-generate-worker handler", () => {
   it("still generates when the reservation succeeds (just under the plan's monthly AI limit)", async () => {
     tryReserveMonthlyAiGenerationMock.mockResolvedValue(true);
 
-    await handler(sqsEvent("tenant-a", "product-1"), {} as never, {} as never);
+    await handler();
 
     expect(generateEbayListingMock).toHaveBeenCalledTimes(1);
   });
@@ -160,7 +165,7 @@ describe("ai-generate-worker handler", () => {
   it("releases the reservation and records a retryable sync error when generation fails after a successful reservation", async () => {
     generateEbayListingMock.mockRejectedValueOnce(new Error("model provider timed out"));
 
-    const result = await handler(sqsEvent("tenant-a", "product-1"), {} as never, {} as never);
+    const result = await handler();
 
     expect(tryReserveMonthlyAiGenerationMock).toHaveBeenCalledTimes(1);
     expect(releaseMonthlyAiGenerationReservationMock).toHaveBeenCalledWith(fakeDb, "tenant-a");
@@ -168,7 +173,9 @@ describe("ai-generate-worker handler", () => {
       fakeDb,
       expect.objectContaining({ tenantId: "tenant-a", errorCode: "ai_generate_failed" }),
     );
-    // A genuine failure (not a quota block) should be retried -- counts as a batch item failure.
-    expect(result).toEqual({ batchItemFailures: [{ itemIdentifier: "msg-1" }] });
+    // A genuine failure (not a quota block) should be retried.
+    expect(failJobMock).toHaveBeenCalledWith(fakeDb, "job-1", "model provider timed out");
+    expect(completeJobMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ processed: 0, failed: 1 });
   });
 });

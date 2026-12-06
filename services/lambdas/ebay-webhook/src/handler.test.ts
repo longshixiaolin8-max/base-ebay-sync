@@ -21,6 +21,9 @@ const tryClaimMock = vi.fn().mockResolvedValue(null); // null = fresh claim won,
 const getIdempotencyStoreMock = vi.fn((_tenantId: string) => ({ tryClaim: tryClaimMock, complete: vi.fn(), fail: vi.fn() }));
 const verifyWebhookDestinationTokenMock = vi.fn();
 const requireCloudFrontOriginMock = vi.fn((_event: unknown) => null as { statusCode: number; body?: string } | null);
+const claimJobsMock = vi.fn().mockResolvedValue([]);
+const completeJobMock = vi.fn().mockResolvedValue(undefined);
+const failJobMock = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@ai-ec/lambda-shared", () => ({
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
@@ -36,6 +39,9 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   verifyWebhookDestinationToken: (...args: unknown[]) => verifyWebhookDestinationTokenMock(...args),
   requireCloudFrontOrigin: (event: unknown) => requireCloudFrontOriginMock(event),
   emitSecurityDenialMetric: vi.fn(),
+  claimJobs: (...args: unknown[]) => claimJobsMock(...args),
+  completeJob: (...args: unknown[]) => completeJobMock(...args),
+  failJob: (...args: unknown[]) => failJobMock(...args),
 }));
 
 const computeChallengeResponseMock = vi.fn((..._args: unknown[]) => "computed-hash");
@@ -219,9 +225,7 @@ describe("ebay-webhook handler", () => {
   });
 
   it("POST with a MARKETPLACE_ACCOUNT_DELETION notification purges matching connections instead of polling", async () => {
-    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([
-      { tenantId: "tenant-a", secretArn: "arn:aws:secretsmanager:secret-1" },
-    ]);
+    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([{ tenantId: "tenant-a" }]);
 
     const res = (await handler(
       makeEvent({
@@ -247,10 +251,9 @@ describe("ebay-webhook handler", () => {
     );
   });
 
-  it("does not retain deleted account identifiers or secret ARNs in durable audit entries", async () => {
+  it("does not retain deleted account identifiers in durable audit entries", async () => {
     const sensitiveId = "ebay-private-user-identifier";
-    const sensitiveArn = "arn:aws:secretsmanager:private-credential";
-    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([{ tenantId: "tenant-a", secretArn: sensitiveArn }]);
+    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([{ tenantId: "tenant-a" }]);
     const res = await handler(makeEvent({
       requestContext: { http: { method: "POST" } } as never,
       headers: { "x-ebay-signature": "sig-header" },
@@ -262,13 +265,10 @@ describe("ebay-webhook handler", () => {
     expect((res as { statusCode: number }).statusCode).toBe(204);
     const durable = JSON.stringify(recordAuditLogMock.mock.calls);
     expect(durable).not.toContain(sensitiveId);
-    expect(durable).not.toContain(sensitiveArn);
   });
 
   it("purges by userId even when eBay omits username entirely (eBay's own Sept-2025 change for some regions)", async () => {
-    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([
-      { tenantId: "tenant-a", secretArn: "arn:aws:secretsmanager:secret-1" },
-    ]);
+    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([{ tenantId: "tenant-a" }]);
 
     const res = (await handler(
       makeEvent({
@@ -370,33 +370,42 @@ describe("ebay-webhook handler", () => {
     expect(pollChannelSalesMock).not.toHaveBeenCalled(); // still never called inline, regardless of volume
   });
 
-  describe("dispatchPoll (the SQS consumer that actually calls pollChannelSales)", () => {
-    function sqsEvent(bodies: unknown[]) {
-      return {
-        Records: bodies.map((body, i) => ({ messageId: `msg-${i}`, body: JSON.stringify(body) })),
-      } as never;
+  describe("dispatchPoll (the job consumer that actually calls pollChannelSales)", () => {
+    function pollJob(payload: { tenantId: string; channel: string }, id = "job-1") {
+      return { id, type: "ebay_platform_notification_poll", payload, attempts: 0, maxAttempts: 5 };
     }
 
-    it("polls exactly the tenant/channel named in the message", async () => {
-      const result = await dispatchPoll(sqsEvent([{ tenantId: "tenant-a", channel: "ebay" }]), {} as never, {} as never);
+    beforeEach(() => {
+      claimJobsMock.mockReset();
+      completeJobMock.mockClear();
+      failJobMock.mockClear();
+    });
+
+    it("polls exactly the tenant/channel named in the job", async () => {
+      claimJobsMock.mockResolvedValueOnce([pollJob({ tenantId: "tenant-a", channel: "ebay" }, "job-1")]);
+
+      const result = await dispatchPoll();
 
       expect(pollChannelSalesMock).toHaveBeenCalledTimes(1);
       const [tenantIdArg] = pollChannelSalesMock.mock.calls[0]!;
       expect(tenantIdArg).toBe("tenant-a");
-      expect(result).toEqual({ batchItemFailures: [] });
+      expect(completeJobMock).toHaveBeenCalledWith(expect.anything(), "job-1");
+      expect(result).toEqual({ processed: 1, failed: 0 });
     });
 
-    it("processes every message in the batch independently -- one failure doesn't block the rest", async () => {
+    it("processes every job in the batch independently -- one failure doesn't block the rest", async () => {
       pollChannelSalesMock.mockRejectedValueOnce(new Error("eBay API 500")).mockResolvedValueOnce(undefined);
+      claimJobsMock.mockResolvedValueOnce([
+        pollJob({ tenantId: "tenant-fail", channel: "ebay" }, "job-fail"),
+        pollJob({ tenantId: "tenant-ok", channel: "ebay" }, "job-ok"),
+      ]);
 
-      const result = await dispatchPoll(
-        sqsEvent([{ tenantId: "tenant-fail", channel: "ebay" }, { tenantId: "tenant-ok", channel: "ebay" }]),
-        {} as never,
-        {} as never,
-      );
+      const result = await dispatchPoll();
 
       expect(pollChannelSalesMock).toHaveBeenCalledTimes(2);
-      expect(result).toEqual({ batchItemFailures: [{ itemIdentifier: "msg-0" }] });
+      expect(failJobMock).toHaveBeenCalledWith(expect.anything(), "job-fail", "eBay API 500");
+      expect(completeJobMock).toHaveBeenCalledWith(expect.anything(), "job-ok");
+      expect(result).toEqual({ processed: 1, failed: 1 });
     });
   });
 
@@ -416,8 +425,8 @@ describe("ebay-webhook handler", () => {
 
   it("purges only the matching connections when the same externalAccountId happens to span multiple tenants -- no other tenant's connection is touched", async () => {
     deleteOAuthConnectionsByExternalAccountMock.mockResolvedValue([
-      { tenantId: "tenant-a", secretArn: "arn:aws:secretsmanager:secret-a" },
-      { tenantId: "tenant-b", secretArn: "arn:aws:secretsmanager:secret-b" },
+      { tenantId: "tenant-a" },
+      { tenantId: "tenant-b" },
     ]);
 
     const res = (await handler(
@@ -445,7 +454,7 @@ describe("ebay-webhook handler", () => {
       body,
     });
 
-    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValueOnce([{ tenantId: "tenant-a", secretArn: "arn:...:s1" }]);
+    deleteOAuthConnectionsByExternalAccountMock.mockResolvedValueOnce([{ tenantId: "tenant-a" }]);
     const first = (await handler(event)) as { statusCode: number };
 
     // A redelivery finds nothing left to delete -- the real deleteOAuthConnectionsByExternalAccount

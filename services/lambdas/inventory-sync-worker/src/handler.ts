@@ -11,6 +11,9 @@ import {
   type ApplySaleWithOutboxResult,
 } from "@ai-ec/db";
 import {
+  claimJobs,
+  completeJob,
+  failJob,
   getDb,
   getIdempotencyStore,
   getValidAccessToken,
@@ -20,13 +23,15 @@ import {
   recordSyncError,
 } from "@ai-ec/lambda-shared";
 import { and, eq } from "drizzle-orm";
-import type { SQSEvent, SQSHandler } from "aws-lambda";
 
 interface SaleDetectedMessage {
   type: "sale_detected";
   tenantId: string;
   sale: SaleEvent;
 }
+
+// Mirrors the old SQS event source's batchSize (1) -- see infra/lib/lambda-stack.ts.
+const BATCH_SIZE = 1;
 
 /**
  * Marks a failure that already happened *inside* dispatchPhaseB, which has already recorded
@@ -43,15 +48,17 @@ class PhaseBDispatchError extends Error {
   }
 }
 
-export const handler: SQSHandler = async (event: SQSEvent) => {
+export async function handler(): Promise<{ processed: number; failed: number }> {
   const db = getDb();
 
   const adapters = await loadImplementedChannelAdapters();
+  const batch = await claimJobs<SaleDetectedMessage>("inventory_sync", BATCH_SIZE);
 
-  const failures: { itemIdentifier: string }[] = [];
+  let processed = 0;
+  let failed = 0;
 
-  for (const record of event.Records) {
-    const message = JSON.parse(record.body) as SaleDetectedMessage;
+  for (const job of batch) {
+    const message = job.payload;
     const { tenantId, sale } = message;
     const idempotencyStore = getIdempotencyStore(tenantId);
 
@@ -96,6 +103,8 @@ export const handler: SQSHandler = async (event: SQSEvent) => {
       // back whenever Phase A actually ran, so pushing the same already-correct number to
       // BASE/eBay twice is harmless.
       await dispatchPhaseB(db, tenantId, adapters, listing.productId, sale, phaseA);
+      await completeJob(db, job.id);
+      processed++;
     } catch (err) {
       const error = err as Error;
       if (error.name !== "IdempotencyInProgressError" && error.name !== "PhaseBDispatchError") {
@@ -105,15 +114,16 @@ export const handler: SQSHandler = async (event: SQSEvent) => {
           productId: null,
           errorCode: "inventory_sync_failed",
           errorMessage: error.message,
-          payload: { sale, messageId: record.messageId },
+          payload: { sale, jobId: job.id },
         });
       }
-      failures.push({ itemIdentifier: record.messageId });
+      await failJob(db, job.id, error.message);
+      failed++;
     }
   }
 
-  return { batchItemFailures: failures };
-};
+  return { processed, failed };
+}
 
 /**
  * Phase A -- see handler()'s own comment on why withIdempotency wraps exactly this and

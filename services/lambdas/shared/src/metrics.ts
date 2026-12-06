@@ -2,51 +2,33 @@
  * Item #3 of the user's follow-up ask ("直接通知が来る仕組みがない"): nothing previously
  * surfaced a repeated sync failure or channel isolation to the user directly -- both were
  * only visible by opening the admin dashboard. `recordSyncError` already catches every sync
- * failure, and every poller already computes `isChannelIsolated`, so both hook straight into
- * CloudWatch via the Embedded Metric Format (EMF): a specially-shaped JSON log line that
- * CloudWatch Logs turns into a real metric with zero extra IAM permissions (Lambda already
- * has logs:PutLogEvents) and zero extra AWS SDK calls. MonitoringStack alarms on these same
- * metric names and forwards to the existing SNS topic / email subscription.
+ * failure, and every poller already computes `isChannelIsolated`, so both hook into one
+ * structured log line each.
+ *
+ * Simplified off AWS CloudWatch's Embedded Metric Format (the old `_aws.CloudWatchMetrics`
+ * envelope, which only CloudWatch Logs' own ingestion understood) as part of the move to
+ * Vercel: no equivalent log-to-metric pipeline exists there, so that envelope was dead
+ * weight -- a plain structured JSON line is exactly as greppable/queryable in Vercel's own
+ * log search, and costs nothing extra to emit. A real alerting pipeline on top of this
+ * (the old MonitoringStack's alarm+email) is intentionally not rebuilt here -- out of this
+ * phase's scope; these calls remain the hook point for a future one.
  */
-function emitEmfMetric(metricName: string, dimensionValues: Record<string, string>, dimensionSets: string[][]): void {
-  console.log(
-    JSON.stringify({
-      _aws: {
-        Timestamp: Date.now(),
-        CloudWatchMetrics: [
-          {
-            Namespace: "AiEcPlatform",
-            Dimensions: dimensionSets,
-            Metrics: [{ Name: metricName, Unit: "Count" }],
-          },
-        ],
-      },
-      ...dimensionValues,
-      [metricName]: 1,
-    }),
-  );
+function emitMetric(event: string, dimensions: Record<string, string>): void {
+  console.log(JSON.stringify({ event, ...dimensions }));
 }
 
-/**
- * Emitted with two dimension sets from one log line: a Channel-only series (what
- * MonitoringStack alarms on -- "does this channel have a failure problem right now",
- * independent of which specific error it is) and a Channel+ErrorCode series (kept only for
- * ad-hoc CloudWatch Logs Insights/metric-explorer digging into *which* error is recurring).
- */
+/** Channel+ErrorCode together on one line -- enough for Vercel's log search to filter on
+ *  either "does this channel have a failure problem right now" or "which error is recurring". */
 export function emitSyncErrorMetric(channel: string | null | undefined, errorCode: string): void {
-  emitEmfMetric(
-    "SyncErrors",
-    { Channel: channel ?? "unknown", ErrorCode: errorCode },
-    [["Channel"], ["Channel", "ErrorCode"]],
-  );
+  emitMetric("sync_error", { channel: channel ?? "unknown", errorCode });
 }
 
 export function emitChannelIsolatedMetric(channel: string): void {
-  emitEmfMetric("ChannelIsolated", { Channel: channel }, [["Channel"]]);
+  emitMetric("channel_isolated", { channel });
 }
 
 /** Fixed-size, low-cardinality event taxonomy for security anomaly monitoring.
- * Never place IPs, emails, JWTs, request data or tokens in metric dimensions.
+ * Never place IPs, emails, JWTs, request data or tokens in these dimensions.
  * Deterministic detectors remain authoritative: AI can only summarize alerts. */
 export type SecurityDenialType =
   | "ebay_signature_invalid"
@@ -57,5 +39,5 @@ export type SecurityDenialType =
   | "cloudfront_origin_denied";
 
 export function emitSecurityDenialMetric(kind: SecurityDenialType): void {
-  emitEmfMetric("SecurityDenials", { EventType: kind }, [["EventType"]]);
+  emitMetric("security_denial", { eventType: kind });
 }

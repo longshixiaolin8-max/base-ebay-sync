@@ -25,6 +25,9 @@ const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const getIdempotencyStoreMock = vi.fn();
 const getDbMock = vi.fn();
 const loadImplementedChannelAdaptersMock = vi.fn().mockResolvedValue({ base: {}, ebay: {} });
+const claimJobsMock = vi.fn().mockResolvedValue([]);
+const completeJobMock = vi.fn().mockResolvedValue(undefined);
+const failJobMock = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@ai-ec/lambda-shared", () => ({
   getDb: (...args: unknown[]) => getDbMock(...args),
@@ -34,6 +37,9 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   loadImplementedChannelAdapters: (...args: unknown[]) => loadImplementedChannelAdaptersMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  claimJobs: (...args: unknown[]) => claimJobsMock(...args),
+  completeJob: (...args: unknown[]) => completeJobMock(...args),
+  failJob: (...args: unknown[]) => failJobMock(...args),
 }));
 
 const { runPhaseA, dispatchPhaseB, handler } = await import("./handler.js");
@@ -419,10 +425,8 @@ function createInMemoryIdempotencyStore(): IdempotencyStore {
 }
 
 describe("handler (end-to-end idempotency, using a real in-memory IdempotencyStore)", () => {
-  function makeEvent(messageId = "msg-1") {
-    return {
-      Records: [{ messageId, body: JSON.stringify({ type: "sale_detected", tenantId: TENANT_ID, sale }) }],
-    } as never;
+  function job(saleEvent: SaleEvent, id = "job-1") {
+    return { id, type: "inventory_sync", payload: { type: "sale_detected", tenantId: TENANT_ID, sale: saleEvent }, attempts: 0, maxAttempts: 5 };
   }
 
   /** Tracks a real, mutable central-stock counter: only decrements when actually invoked,
@@ -449,9 +453,12 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
     loadImplementedChannelAdaptersMock.mockReset().mockResolvedValue({ base: {}, ebay: {} });
     getDbMock.mockReset();
     applySaleWithOutboxMock.mockReset();
+    claimJobsMock.mockReset();
+    completeJobMock.mockClear();
+    failJobMock.mockClear();
   });
 
-  it("never decrements central stock more than once for the same sale, even across repeated SQS redeliveries where the external push keeps failing", async () => {
+  it("never decrements central stock more than once for the same sale, even across repeated job redeliveries where the external push keeps failing", async () => {
     const tracker = createStockTracker(5);
     applySaleWithOutboxMock.mockImplementation(tracker.apply);
     const store = createInMemoryIdempotencyStore();
@@ -459,6 +466,7 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
 
     const setInventory = vi.fn().mockRejectedValue(new Error("eBay API error 503: temporarily unavailable"));
     loadImplementedChannelAdaptersMock.mockResolvedValue({ base: {}, ebay: { setInventory } });
+    claimJobsMock.mockResolvedValueOnce([job(sale)]);
     getDbMock.mockReturnValue(
       createFakeDb([
         // First delivery: listing lookup, then runPhaseA's productForOrder select, then
@@ -472,15 +480,17 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
       ]),
     );
 
-    const result1 = await handler(makeEvent(), {} as never, {} as never);
-    expect((result1 as { batchItemFailures: unknown[] }).batchItemFailures).toHaveLength(1);
+    const result1 = await handler();
+    expect(result1.failed).toBe(1);
+    expect(failJobMock).toHaveBeenCalledWith(expect.anything(), "job-1", expect.any(String));
     expect(tracker.stock).toBe(4);
     expect(applySaleWithOutboxMock).toHaveBeenCalledTimes(1);
 
-    // Simulate 5 more SQS redeliveries of the exact same message. Each one re-reads the DB
-    // for its own dispatchPhaseB attempt (fresh fake db per call, same running total),
-    // while sharing the same idempotency store instance across all six calls.
+    // Simulate 5 more redeliveries of the exact same job (same idempotency key). Each one
+    // re-reads the DB for its own dispatchPhaseB attempt (fresh fake db per call, same
+    // running total), while sharing the same idempotency store instance across all six calls.
     for (let attempt = 0; attempt < 5; attempt++) {
+      claimJobsMock.mockResolvedValueOnce([job(sale)]);
       getDbMock.mockReturnValue(
         createFakeDb([
           [{ productId: "product-1" }],
@@ -490,7 +500,7 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
           [{ quantity: tracker.stock, safetyStockBuffer: 0 }],
         ]),
       );
-      await handler(makeEvent(), {} as never, {} as never);
+      await handler();
     }
 
     // The core assertion: 6 total handler() invocations for the same real-world sale, and
@@ -509,6 +519,7 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
     loadImplementedChannelAdaptersMock.mockResolvedValue({ base: {}, ebay: { setInventory } });
 
     for (let attempt = 0; attempt < 6; attempt++) {
+      claimJobsMock.mockResolvedValueOnce([job(sale)]);
       getDbMock.mockReturnValue(
         createFakeDb([
           [{ productId: "product-1" }],
@@ -517,7 +528,7 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
           [{ status: "published", externalId: "ebay-sku-1" }],
         ]),
       );
-      await handler(makeEvent(), {} as never, {} as never);
+      await handler();
     }
 
     expect(applySaleWithOutboxMock).toHaveBeenCalledTimes(1);
@@ -532,6 +543,7 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
     const setInventory = vi.fn().mockResolvedValue(undefined);
     loadImplementedChannelAdaptersMock.mockResolvedValue({ base: {}, ebay: { setInventory } });
 
+    claimJobsMock.mockResolvedValueOnce([job(sale, "job-1")]);
     getDbMock.mockReturnValue(
       createFakeDb([
         [{ productId: "product-1" }],
@@ -542,10 +554,11 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
         [{ quantity: 4, safetyStockBuffer: 0 }],
       ]),
     );
-    await handler(makeEvent("msg-1"), {} as never, {} as never);
+    await handler();
     expect(tracker.stock).toBe(4);
 
     const secondSale: SaleEvent = { ...sale, externalOrderId: "order-2" };
+    claimJobsMock.mockResolvedValueOnce([job(secondSale, "job-2")]);
     getDbMock.mockReturnValue(
       createFakeDb([
         [{ productId: "product-1" }],
@@ -556,11 +569,7 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
         [{ quantity: 3, safetyStockBuffer: 0 }],
       ]),
     );
-    await handler(
-      { Records: [{ messageId: "msg-2", body: JSON.stringify({ type: "sale_detected", tenantId: TENANT_ID, sale: secondSale }) }] } as never,
-      {} as never,
-      {} as never,
-    );
+    await handler();
 
     expect(applySaleWithOutboxMock).toHaveBeenCalledTimes(2);
     expect(tracker.stock).toBe(3);

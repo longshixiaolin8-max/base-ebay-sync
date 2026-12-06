@@ -4,7 +4,7 @@ const enqueueMock = vi.fn().mockResolvedValue(undefined);
 const listConnectedAccountIdsMock = vi.fn();
 const getValidAccessTokenMock = vi.fn().mockResolvedValue("token");
 
-vi.mock("./sqs.js", () => ({ enqueue: (...args: unknown[]) => enqueueMock(...args) }));
+vi.mock("./queue.js", () => ({ enqueue: (...args: unknown[]) => enqueueMock(...args) }));
 vi.mock("./secrets.js", () => ({
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),

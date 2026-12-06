@@ -1,16 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  // Every page here is a client component fetching its own data from admin-api at
-  // request time (see lib/api-client.ts) -- nothing needs Next's own server runtime, so
-  // this ships as a plain static export, hostable from Amplify Hosting's manual-deploy
-  // mode (no GitHub App connection/OAuth needed) or any static file host.
-  output: "export",
-  // Emits <route>/index.html instead of <route>.html -- static hosts (Amplify Hosting,
-  // S3+CloudFront, etc.) resolve a directory request to its index.html natively, so
-  // /commerce works with no custom rewrite rule; a flat commerce.html would 404 on a
-  // clean-URL request without one.
-  trailingSlash: true,
+  // This app now also hosts what used to be separate Lambda functions as Route Handlers
+  // (see app/admin/[...path], app/webhooks/*, app/api/*) -- those need Next's own server
+  // runtime, so this can no longer ship as a static export (that's also why it moved from
+  // Amplify Hosting to Vercel). The UI pages themselves stay statically optimized where
+  // Next can still do that; only the new Route Handlers run as real serverless functions.
 };
 
 export default nextConfig;

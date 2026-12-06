@@ -1,12 +1,11 @@
 "use client";
 
 import type { ProductMaster } from "@ai-ec/core";
-import { fetchAuthSession } from "aws-amplify/auth";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
-import { ensureAmplifyConfigured } from "@/lib/amplify-config";
 import { apiGet, apiPost } from "@/lib/api-client";
+import { getCurrentUser } from "@/lib/supabase-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -68,9 +67,8 @@ function LinkExistingListingsInner() {
     setLoading(true);
     setLoadFailed(false);
     try {
-      ensureAmplifyConfigured();
-      const session = await fetchAuthSession();
-      const tid = (session.tokens?.idToken?.payload?.["custom:tenant_id"] as string | undefined) ?? null;
+      const user = await getCurrentUser();
+      const tid = user?.tenantId ?? null;
       setTenantId(tid);
 
       const [listingsRes, productsRes] = await Promise.all([

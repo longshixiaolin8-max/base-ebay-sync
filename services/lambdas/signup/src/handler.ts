@@ -1,11 +1,4 @@
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
-import {
-  AdminCreateUserCommand,
-  AdminDeleteUserCommand,
-  AdminSetUserPasswordCommand,
-  CognitoIdentityProviderClient,
-  UsernameExistsException,
-} from "@aws-sdk/client-cognito-identity-provider";
 import { PLAN_LIMITS } from "@ai-ec/core";
 import {
   claimSignupVerification,
@@ -20,6 +13,8 @@ import {
 } from "@ai-ec/db";
 import {
   createStripeClient,
+  createTenantUser,
+  deleteTenantUser,
   getAppCredentials,
   getDb,
   recordAuditLog,
@@ -27,6 +22,7 @@ import {
   requireEnv,
   resolvePlanPriceIds,
   sendEmail,
+  UserAlreadyExistsError,
   type StripeAppCredentials,
 } from "@ai-ec/lambda-shared";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
@@ -67,7 +63,6 @@ function json(
   };
 }
 
-const cognitoClient = new CognitoIdentityProviderClient({});
 const FREE_TRIAL_DAYS = 30;
 const TERMS_VERSION = "2026-10-03";
 const PRIVACY_VERSION = "2026-10-03";
@@ -308,48 +303,23 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
   if (!claimed) return json(409, { error: "confirmation_already_used" });
 
   const tenantId = randomUUID();
-  const userPoolId = requireEnv("COGNITO_USER_POOL_ID");
-  let cognitoUserCreated = false;
+  // name isn't passed to Supabase today -- Cognito's "name" attribute had no reader
+  // anywhere in this codebase either, so this is unchanged behavior, not a regression.
+  void name;
 
+  let authUserId: string;
   try {
-    await cognitoClient.send(
-      new AdminCreateUserCommand({
-        UserPoolId: userPoolId,
-        Username: email,
-        UserAttributes: [
-          { Name: "email", Value: email },
-          // This flag is safe here because the address was just verified by our own SES OTP.
-          { Name: "email_verified", Value: "true" },
-          { Name: "custom:tenant_id", Value: tenantId },
-          ...(name ? [{ Name: "name", Value: name }] : []),
-        ],
-        TemporaryPassword: password,
-        MessageAction: "SUPPRESS",
-      }),
-    );
-    cognitoUserCreated = true;
-    await cognitoClient.send(
-      new AdminSetUserPasswordCommand({
-        UserPoolId: userPoolId,
-        Username: email,
-        Password: password,
-        Permanent: true,
-      }),
-    );
+    const created = await createTenantUser(email, password, tenantId);
+    authUserId = created.userId;
   } catch (err) {
-    if (cognitoUserCreated) {
-      await cognitoClient
-        .send(new AdminDeleteUserCommand({ UserPoolId: userPoolId, Username: email }))
-        .catch(() => {});
-    }
-    if (err instanceof UsernameExistsException) {
+    if (err instanceof UserAlreadyExistsError) {
       return json(409, { error: "already_registered" });
     }
     throw err;
   }
 
   try {
-    await createPendingTenant(db, companyName, { id: tenantId, contactEmail: email, plan });
+    await createPendingTenant(db, companyName, { id: tenantId, contactEmail: email, plan, authUserId });
     await recordAuditLog(db, {
       tenantId,
       actor: `signup:${email}`,
@@ -360,9 +330,7 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
     });
   } catch (err) {
     await deletePendingTenant(db, tenantId).catch(() => {});
-    await cognitoClient
-      .send(new AdminDeleteUserCommand({ UserPoolId: userPoolId, Username: email }))
-      .catch(() => {});
+    await deleteTenantUser(authUserId).catch(() => {});
     throw err;
   }
 
@@ -420,10 +388,11 @@ async function publicPricing(): Promise<JsonResult> {
 }
 
 /**
- * Public acquisition endpoint. Cognito self-signup is deliberately disabled.
+ * Public acquisition endpoint. There is no Supabase client-side self-signup flow --
+ * accounts are only ever created here, server-side, via the service-role admin API.
  *
  * start/resend: issue a short-lived SES OTP and persist only its HMAC.
- * confirm: atomically consumes the valid OTP, then creates Cognito + tenant + Stripe.
+ * confirm: atomically consumes the valid OTP, then creates the Supabase user + tenant + Stripe.
  * GET /public/pricing: returns non-secret Stripe recurring-price metadata.
  */
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {

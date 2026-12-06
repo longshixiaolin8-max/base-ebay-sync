@@ -1,4 +1,4 @@
-import { boolean, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 /**
  * One row per business using this platform. Every other table's tenant_id column FKs here.
@@ -69,6 +69,14 @@ export const tenants = pgTable("tenants", {
   timezone: text("timezone").default("Asia/Tokyo"),
   language: text("language").default("ja"),
   contactEmail: text("contact_email"),
+
+  /**
+   * The Supabase Auth user id (uuid, as a string) created for this tenant's admin login --
+   * Supabase's admin API only deletes/looks up a user by this id, not by email, unlike
+   * Cognito's AdminDeleteUserCommand which accepted Username=email directly. Set once at
+   * account creation (signup's confirmSignup) and never changed afterward.
+   */
+  authUserId: text("auth_user_id"),
 
   /**
    * Tenant-wide pricing defaults (価格設定 tab). Null means "use this platform's own
@@ -427,9 +435,9 @@ export const auditLog = pgTable("audit_log", {
 });
 
 /**
- * OAuth tokens are NEVER stored in plaintext here — only a pointer to the Secrets
- * Manager secret holding the actual access/refresh token, plus non-sensitive metadata
- * needed to decide when to refresh.
+ * OAuth tokens are NEVER stored in plaintext here — `encryptedToken` is an AES-256-GCM
+ * ciphertext (see services/lambdas/shared/src/crypto.ts) of the access/refresh token plus
+ * its scope, decryptable only with the ENCRYPTION_MASTER_KEY env var.
  */
 export const oauthConnections = pgTable(
   "oauth_connections",
@@ -440,7 +448,7 @@ export const oauthConnections = pgTable(
       .references(() => tenants.id),
     channel: text("channel").notNull(),
     externalAccountId: text("external_account_id").notNull(),
-    secretArn: text("secret_arn").notNull(),
+    encryptedToken: text("encrypted_token").notNull(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -634,3 +642,40 @@ export const snsContent = pgTable("sns_content", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Replaces the 5 SQS queue+DLQ pairs (AiGenerate/EbaySync/ShopifySync/InventorySync/
+ * EbayPlatformNotificationPoll) now that there's no AWS infra to host them on. `type`
+ * plays the role the old queue URL did -- one table, many logical queues, distinguished
+ * by this column. Claiming a batch uses `FOR UPDATE SKIP LOCKED` (see packages/db/src/
+ * jobs.ts's claimPendingJobs) so two concurrent invocations never process the same row,
+ * the same safety property SQS's own visibility timeout provided.
+ *
+ * No dedupeKey column: the old enqueue()'s dedupeId parameter was already a no-op in
+ * production (SQS message deduplication only applies to FIFO queues, and none of the 5
+ * queues this replaces were ever FIFO) -- real duplicate-processing protection has always
+ * come from each worker's own withIdempotency/idempotency_keys usage, not the transport.
+ */
+export const jobs = pgTable(
+  "jobs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    type: text("type").notNull(),
+    payload: jsonb("payload").notNull(),
+    /** 'pending' | 'processing' | 'completed' | 'dead' (this queue's DLQ equivalent --
+     *  attempts reached maxAttempts; see redriveDeadJobs for the operator recovery path). */
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    /** Mirrors each old queue's maxReceiveCount (5) before a message moved to its DLQ. */
+    maxAttempts: integer("max_attempts").notNull().default(5),
+    lastError: text("last_error"),
+    /** A pending job isn't claimable until this time -- used for the backoff delay after a
+     *  failed attempt (SQS's own fixed visibility timeout played this role before). */
+    availableAt: timestamp("available_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    typeStatusAvailableAtIdx: index("jobs_type_status_available_at_idx").on(t.type, t.status, t.availableAt),
+  }),
+);

@@ -1,16 +1,10 @@
 import { createHmac } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-class UsernameExistsExceptionFake extends Error {}
+class UserAlreadyExistsErrorFake extends Error {}
 
-const cognitoSendMock = vi.fn();
-vi.mock("@aws-sdk/client-cognito-identity-provider", () => ({
-  CognitoIdentityProviderClient: vi.fn().mockImplementation(() => ({ send: cognitoSendMock })),
-  AdminCreateUserCommand: vi.fn((input: unknown) => ({ kind: "AdminCreateUser", input })),
-  AdminDeleteUserCommand: vi.fn((input: unknown) => ({ kind: "AdminDeleteUser", input })),
-  AdminSetUserPasswordCommand: vi.fn((input: unknown) => ({ kind: "AdminSetUserPassword", input })),
-  UsernameExistsException: UsernameExistsExceptionFake,
-}));
+const createTenantUserMock = vi.fn();
+const deleteTenantUserMock = vi.fn();
 
 const claimSignupVerificationMock = vi.fn();
 const createPendingTenantMock = vi.fn();
@@ -39,7 +33,6 @@ const getDbMock = vi.fn(() => ({ db: true }));
 const recordAuditLogMock = vi.fn();
 const sendEmailMock = vi.fn();
 const requireEnvMock = vi.fn((name: string) => {
-  if (name === "COGNITO_USER_POOL_ID") return "pool-1";
   if (name === "ADMIN_APP_URL") return "https://admin.example";
   throw new Error(`unexpected env var ${name}`);
 });
@@ -61,6 +54,9 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   sendEmail: (...args: unknown[]) => sendEmailMock(...args),
   createStripeClient: () => createStripeClientMock(),
   resolvePlanPriceIds: (...args: unknown[]) => resolvePlanPriceIdsMock(...(args as [{ priceId: string }])),
+  createTenantUser: (...args: unknown[]) => createTenantUserMock(...args),
+  deleteTenantUser: (...args: unknown[]) => deleteTenantUserMock(...args),
+  UserAlreadyExistsError: UserAlreadyExistsErrorFake,
 }));
 
 const { handler } = await import("./handler.js");
@@ -81,10 +77,6 @@ async function callHandler(body?: unknown, method = "POST", rawPath = "/signup")
   };
 }
 
-function commandKind(callIndex: number): string {
-  return cognitoSendMock.mock.calls[callIndex]?.[0]?.kind;
-}
-
 function otpHash(email: string, code: string): string {
   return createHmac("sha256", OTP_PEPPER).update(`${email}:${code}`).digest("hex");
 }
@@ -102,8 +94,10 @@ function validChallenge(email = "a@example.com", code = "123456") {
 describe("public signup", () => {
   beforeEach(() => {
     process.env.PLATFORM_ENV = "dev";
-    cognitoSendMock.mockReset();
-    cognitoSendMock.mockResolvedValue({});
+    createTenantUserMock.mockReset();
+    createTenantUserMock.mockResolvedValue({ userId: "auth-user-1" });
+    deleteTenantUserMock.mockReset();
+    deleteTenantUserMock.mockResolvedValue(undefined);
 
     claimSignupVerificationMock.mockReset();
     claimSignupVerificationMock.mockResolvedValue(true);
@@ -155,7 +149,7 @@ describe("public signup", () => {
     });
   });
 
-  it("requires terms and a Cognito-compatible strong password before sending email", async () => {
+  it("requires terms and a strong password before sending email", async () => {
     const res = await callHandler({
       action: "start",
       companyName: "Acme",
@@ -165,7 +159,7 @@ describe("public signup", () => {
     });
     expect(res.statusCode).toBe(400);
     expect(sendEmailMock).not.toHaveBeenCalled();
-    expect(cognitoSendMock).not.toHaveBeenCalled();
+    expect(createTenantUserMock).not.toHaveBeenCalled();
   });
 
   it("starts signup by storing only an HMAC challenge and sending SES email", async () => {
@@ -194,7 +188,7 @@ describe("public signup", () => {
         subject: expect.stringContaining("確認コード"),
       }),
     );
-    expect(cognitoSendMock).not.toHaveBeenCalled();
+    expect(createTenantUserMock).not.toHaveBeenCalled();
     expect(createPendingTenantMock).not.toHaveBeenCalled();
     expect(customersCreateMock).not.toHaveBeenCalled();
   });
@@ -264,11 +258,11 @@ describe("public signup", () => {
 
     expect(res.statusCode).toBe(400);
     expect(incrementSignupVerificationAttemptMock).toHaveBeenCalledWith(expect.anything(), "a@example.com");
-    expect(cognitoSendMock).not.toHaveBeenCalled();
+    expect(createTenantUserMock).not.toHaveBeenCalled();
     expect(createPendingTenantMock).not.toHaveBeenCalled();
   });
 
-  it("atomically consumes a valid OTP before creating Cognito, tenant and Stripe Checkout", async () => {
+  it("atomically consumes a valid OTP before creating the Supabase user, tenant and Stripe Checkout", async () => {
     getSignupVerificationMock.mockResolvedValueOnce(validChallenge());
 
     const res = await callHandler({
@@ -291,24 +285,16 @@ describe("public signup", () => {
       }),
     );
 
-    expect(commandKind(0)).toBe("AdminCreateUser");
-    expect(commandKind(1)).toBe("AdminSetUserPassword");
-    const createInput = cognitoSendMock.mock.calls[0]![0].input;
-    const tenantId = createInput.UserAttributes.find((a: { Name: string }) => a.Name === "custom:tenant_id")?.Value;
+    expect(createTenantUserMock).toHaveBeenCalledTimes(1);
+    const [createdEmail, createdPassword, tenantId] = createTenantUserMock.mock.calls[0]!;
+    expect(createdEmail).toBe("a@example.com");
+    expect(createdPassword).toBe("Password!123");
     expect(tenantId).toBeTruthy();
-    expect(createInput).toMatchObject({
-      UserPoolId: "pool-1",
-      Username: "a@example.com",
-      TemporaryPassword: "Password!123",
-      MessageAction: "SUPPRESS",
-    });
-    expect(createInput.UserAttributes).toContainEqual({ Name: "email_verified", Value: "true" });
-    expect(createInput.UserAttributes).toContainEqual({ Name: "name", Value: "Yamada Taro" });
 
     expect(createPendingTenantMock).toHaveBeenCalledWith(
       expect.anything(),
       "Acme",
-      { id: tenantId, contactEmail: "a@example.com", plan: "standard" },
+      { id: tenantId, contactEmail: "a@example.com", plan: "standard", authUserId: "auth-user-1" },
     );
     expect(recordAuditLogMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -350,7 +336,7 @@ describe("public signup", () => {
     expect(res.statusCode).toBe(409);
     expect(JSON.parse(res.body!)).toEqual({ error: "plan_not_available", plan: "pro" });
     expect(claimSignupVerificationMock).not.toHaveBeenCalled();
-    expect(cognitoSendMock).not.toHaveBeenCalled();
+    expect(createTenantUserMock).not.toHaveBeenCalled();
     expect(createPendingTenantMock).not.toHaveBeenCalled();
     expect(customersCreateMock).not.toHaveBeenCalled();
   });
@@ -403,7 +389,7 @@ describe("public signup", () => {
     expect(createPendingTenantMock).toHaveBeenCalledWith(expect.anything(), "Acme", expect.objectContaining({ plan: "pro" }));
   });
 
-  it("rejects an unknown plan name before creating any Cognito user or tenant row", async () => {
+  it("rejects an unknown plan name before creating any account or tenant row", async () => {
     getSignupVerificationMock.mockResolvedValueOnce(validChallenge());
 
     const res = await callHandler({
@@ -418,11 +404,11 @@ describe("public signup", () => {
 
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body!)).toEqual({ error: "unknown_plan", plan: "enterprise-deluxe" });
-    expect(cognitoSendMock).not.toHaveBeenCalled();
+    expect(createTenantUserMock).not.toHaveBeenCalled();
     expect(createPendingTenantMock).not.toHaveBeenCalled();
   });
 
-  it("compensates Cognito if tenant/audit persistence fails", async () => {
+  it("compensates by deleting the Supabase user if tenant/audit persistence fails", async () => {
     getSignupVerificationMock.mockResolvedValueOnce(validChallenge());
     recordAuditLogMock.mockRejectedValueOnce(new Error("audit write failed"));
 
@@ -437,13 +423,13 @@ describe("public signup", () => {
 
     expect(res.statusCode).toBe(500);
     expect(deletePendingTenantMock).toHaveBeenCalled();
-    expect(commandKind(2)).toBe("AdminDeleteUser");
+    expect(deleteTenantUserMock).toHaveBeenCalledWith("auth-user-1");
     expect(customersCreateMock).not.toHaveBeenCalled();
   });
 
-  it("returns already_registered when Cognito already owns the email", async () => {
+  it("returns already_registered when Supabase already has an account for the email", async () => {
     getSignupVerificationMock.mockResolvedValueOnce(validChallenge());
-    cognitoSendMock.mockRejectedValueOnce(new UsernameExistsExceptionFake("exists"));
+    createTenantUserMock.mockRejectedValueOnce(new UserAlreadyExistsErrorFake("exists"));
 
     const res = await callHandler({
       action: "confirm",

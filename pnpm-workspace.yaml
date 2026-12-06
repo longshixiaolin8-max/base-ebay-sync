@@ -2,5 +2,4 @@ packages:
   - "packages/*"
   - "packages/adapters/*"
   - "services/lambdas/*"
-  - "infra"
   - "apps/admin"

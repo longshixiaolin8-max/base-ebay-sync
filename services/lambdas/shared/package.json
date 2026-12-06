@@ -16,10 +16,9 @@
     "@ai-ec/adapter-shopify": "workspace:*",
     "@ai-ec/core": "workspace:*",
     "@ai-ec/db": "workspace:*",
-    "@aws-sdk/client-secrets-manager": "^3.687.0",
-    "@aws-sdk/client-sesv2": "^3.687.0",
-    "@aws-sdk/client-sqs": "^3.687.0",
+    "@supabase/supabase-js": "^2.120.0",
     "drizzle-orm": "^0.36.1",
+    "resend": "^6.42.0",
     "stripe": "^22.6.1"
   },
   "devDependencies": {

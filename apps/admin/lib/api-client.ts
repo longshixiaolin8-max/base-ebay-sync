@@ -1,7 +1,6 @@
 "use client";
 
-import { fetchAuthSession } from "aws-amplify/auth";
-import { ensureAmplifyConfigured, getApiBaseUrl } from "./amplify-config";
+import { getApiBaseUrl, getCurrentSession } from "./supabase-client";
 
 export class ApiError extends Error {
   constructor(
@@ -14,17 +13,16 @@ export class ApiError extends Error {
 }
 
 async function authorizedFetch(path: string, init?: RequestInit): Promise<Response> {
-  ensureAmplifyConfigured();
-  const session = await fetchAuthSession();
-  const idToken = session.tokens?.idToken?.toString();
-  if (!idToken) {
+  const session = await getCurrentSession();
+  const accessToken = session?.access_token;
+  if (!accessToken) {
     throw new ApiError(401, "Not signed in");
   }
 
   const res = await fetch(`${getApiBaseUrl()}${path}`, {
     ...init,
     headers: {
-      Authorization: `Bearer ${idToken}`,
+      Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/json",
       ...init?.headers,
     },
@@ -61,7 +59,7 @@ export async function publicApiGet<T>(path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-/** For /signup, the one route with no Cognito session to attach -- it's what creates one. */
+/** For /signup, the one route with no session to attach -- it's what creates one. */
 export async function publicApiPost<T>(path: string, body: unknown): Promise<T> {
   const res = await fetch(`${getApiBaseUrl()}${path}`, {
     method: "POST",

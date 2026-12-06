@@ -1,12 +1,12 @@
 "use client";
 
-import { fetchMFAPreference, updatePassword } from "aws-amplify/auth";
 import Link from "next/link";
 import { type FormEvent, useEffect, useState } from "react";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { ShieldIcon } from "@/components/icons";
+import { getSupabaseClient } from "@/lib/supabase-client";
 
 export default function SecurityTab() {
   const { notify } = useToast();
@@ -20,8 +20,12 @@ export default function SecurityTab() {
 
   function loadMfaPreference() {
     setMfaError(false);
-    fetchMFAPreference()
-      .then((res) => setMfaEnabled((res.enabled ?? []).includes("TOTP")))
+    getSupabaseClient()
+      .auth.mfa.listFactors()
+      .then(({ data, error: listError }) => {
+        if (listError) throw listError;
+        setMfaEnabled(data.totp.some((f) => f.status === "verified"));
+      })
       .catch(() => {
         setMfaEnabled(null);
         setMfaError(true);
@@ -41,7 +45,16 @@ export default function SecurityTab() {
     }
     setChanging(true);
     try {
-      await updatePassword({ oldPassword, newPassword });
+      const supabase = getSupabaseClient();
+      // Supabase's updateUser() trusts the current session and doesn't itself re-verify
+      // the old password -- re-authenticating with it first (same requirement the old
+      // Cognito updatePassword call enforced) before accepting the new one.
+      const { data: userData, error: userError } = await supabase.auth.getUser();
+      if (userError || !userData.user?.email) throw userError ?? new Error("current user not found");
+      const { error: reauthError } = await supabase.auth.signInWithPassword({ email: userData.user.email, password: oldPassword });
+      if (reauthError) throw new Error("現在のパスワードが正しくありません。");
+      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
+      if (updateError) throw updateError;
       notify("パスワードを変更しました。", "success");
       setOldPassword("");
       setNewPassword("");

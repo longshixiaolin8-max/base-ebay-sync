@@ -17,6 +17,25 @@ concurrency:
 jobs:
   build-test:
     runs-on: ubuntu-latest
+    # packages/db/src/jobs.test.ts runs its claim/complete/fail/redrive logic (raw SQL --
+    # FOR UPDATE SKIP LOCKED, a CASE-driven backoff/dead transition) against a real Postgres
+    # rather than a mock query-builder, since that locking behavior isn't meaningfully
+    # testable against a stand-in. Every other test in the repo ignores this service entirely.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: ai_ec_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/ai_ec_test
     steps:
       - uses: actions/checkout@v4
 
@@ -41,12 +60,16 @@ jobs:
       - name: Typecheck
         run: pnpm -r --if-present run typecheck
 
+      - name: Apply DB migrations to the CI Postgres
+        working-directory: packages/db/migrations
+        run: |
+          set -euo pipefail
+          for f in $(ls *.sql | sort -V); do
+            PGPASSWORD=postgres psql -h localhost -U postgres -d ai_ec_test -v ON_ERROR_STOP=1 -f "$f"
+          done
+
       - name: Test
         run: pnpm -r --if-present run test
-
-      - name: CDK synth (template validation only, no AWS credentials used)
-        working-directory: infra
-        run: npx cdk synth --all --context githubRepo=${{ github.repository }} --context region=us-east-2 > /dev/null
 
       # Public SaaS release gate: a High/Critical advisory in code that ships to
       # production blocks merge. Dev-only tooling advisories remain visible through
