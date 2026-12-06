@@ -37,15 +37,87 @@ importers:
 
   apps/admin:
     dependencies:
+      '@ai-ec/adapter-base':
+        specifier: workspace:*
+        version: link:../../packages/adapters/base
+      '@ai-ec/adapter-ebay':
+        specifier: workspace:*
+        version: link:../../packages/adapters/ebay
+      '@ai-ec/adapter-shopify':
+        specifier: workspace:*
+        version: link:../../packages/adapters/shopify
+      '@ai-ec/ai':
+        specifier: workspace:*
+        version: link:../../packages/ai
       '@ai-ec/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@ai-ec/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@ai-ec/lambda-admin-api':
+        specifier: workspace:*
+        version: link:../../services/lambdas/admin-api
+      '@ai-ec/lambda-ai-generate-worker':
+        specifier: workspace:*
+        version: link:../../services/lambdas/ai-generate-worker
+      '@ai-ec/lambda-db-migrate':
+        specifier: workspace:*
+        version: link:../../services/lambdas/db-migrate
+      '@ai-ec/lambda-dlq-redrive':
+        specifier: workspace:*
+        version: link:../../services/lambdas/dlq-redrive
+      '@ai-ec/lambda-ebay-sync-worker':
+        specifier: workspace:*
+        version: link:../../services/lambdas/ebay-sync-worker
+      '@ai-ec/lambda-ebay-webhook':
+        specifier: workspace:*
+        version: link:../../services/lambdas/ebay-webhook
+      '@ai-ec/lambda-inventory-diff-check':
+        specifier: workspace:*
+        version: link:../../services/lambdas/inventory-diff-check
+      '@ai-ec/lambda-inventory-sync-worker':
+        specifier: workspace:*
+        version: link:../../services/lambdas/inventory-sync-worker
+      '@ai-ec/lambda-oauth-base':
+        specifier: workspace:*
+        version: link:../../services/lambdas/oauth-base
+      '@ai-ec/lambda-oauth-ebay':
+        specifier: workspace:*
+        version: link:../../services/lambdas/oauth-ebay
+      '@ai-ec/lambda-oauth-shopify':
+        specifier: workspace:*
+        version: link:../../services/lambdas/oauth-shopify
+      '@ai-ec/lambda-product-fetch':
+        specifier: workspace:*
+        version: link:../../services/lambdas/product-fetch
+      '@ai-ec/lambda-sales-poller':
+        specifier: workspace:*
+        version: link:../../services/lambdas/sales-poller
+      '@ai-ec/lambda-shared':
+        specifier: workspace:*
+        version: link:../../services/lambdas/shared
+      '@ai-ec/lambda-shopify-sync-worker':
+        specifier: workspace:*
+        version: link:../../services/lambdas/shopify-sync-worker
+      '@ai-ec/lambda-signup':
+        specifier: workspace:*
+        version: link:../../services/lambdas/signup
+      '@ai-ec/lambda-stripe-webhook':
+        specifier: workspace:*
+        version: link:../../services/lambdas/stripe-webhook
+      '@ai-ec/lambda-tenant-offboarding':
+        specifier: workspace:*
+        version: link:../../services/lambdas/tenant-offboarding
       '@supabase/supabase-js':
         specifier: ^2.120.0
         version: 2.120.0
       dompurify:
         specifier: ^3.2.3
         version: 3.4.17
+      drizzle-orm:
+        specifier: 0.45.2
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
       next:
         specifier: ^15.5.28
         version: 15.5.28(@types/node@20.19.43)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
@@ -58,7 +130,13 @@ importers:
       react-dom:
         specifier: ^18.3.1
         version: 18.3.1(react@18.3.1)
+      stripe:
+        specifier: ^22.6.1
+        version: 22.6.1(@types/node@20.19.43)
     devDependencies:
+      '@types/aws-lambda':
+        specifier: ^8.10.145
+        version: 8.10.162
       '@types/dompurify':
         specifier: ^3.0.5
         version: 3.2.0
@@ -257,9 +335,6 @@ importers:
       '@ai-ec/lambda-shared':
         specifier: workspace:*
         version: link:../shared
-      '@aws-sdk/client-cognito-identity-provider':
-        specifier: ^3.687.0
-        version: 3.1127.0
       drizzle-orm:
         specifier: 0.45.2
         version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
@@ -659,9 +734,6 @@ importers:
       '@ai-ec/lambda-shared':
         specifier: workspace:*
         version: link:../shared
-      '@aws-sdk/client-cognito-identity-provider':
-        specifier: ^3.687.0
-        version: 3.1127.0
       stripe:
         specifier: ^22.6.1
         version: 22.6.1(@types/node@20.19.43)
@@ -746,10 +818,6 @@ packages:
 
   '@aws-sdk/client-bedrock-runtime@3.1120.0':
     resolution: {integrity: sha512-Ln7lPnXhssqTwCDW2uxyivW9BEnpt12Bx0T3F2JzwsfKF+X+LJxdC1S7F9UVrS6ShJ7sIaaezT5+nNGjpQ8iEA==}
-    engines: {node: '>=20.0.0'}
-
-  '@aws-sdk/client-cognito-identity-provider@3.1127.0':
-    resolution: {integrity: sha512-h0mINSImCeIbXxvr3b4e1ae5ZU5bedsyXUH13peYmhtjOW/fH/vZWwf01hnv371WAa/P4HlqaYJ3aF7yJ2BD3g==}
     engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-rds-data@3.1120.0':
@@ -3151,17 +3219,6 @@ snapshots:
       '@smithy/fetch-http-handler': 5.7.2
       '@smithy/node-http-handler': 4.11.3
       '@smithy/types': 4.17.2
-      tslib: 2.8.1
-
-  '@aws-sdk/client-cognito-identity-provider@3.1127.0':
-    dependencies:
-      '@aws-sdk/core': 3.978.1
-      '@aws-sdk/credential-provider-node': 3.972.84
-      '@aws-sdk/types': 3.974.6
-      '@smithy/core': 3.35.0
-      '@smithy/fetch-http-handler': 5.8.0
-      '@smithy/node-http-handler': 4.12.1
-      '@smithy/types': 4.19.0
       tslib: 2.8.1
 
   '@aws-sdk/client-rds-data@3.1120.0':
