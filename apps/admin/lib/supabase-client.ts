@@ -17,7 +17,7 @@ export function getSupabaseClient(): SupabaseClient {
 }
 
 export function getApiBaseUrl(): string {
-  return process.env.NEXT_PUBLIC_API_BASE_URL!;
+  return process.env.NEXT_PUBLIC_API_BASE_URL ?? "";
 }
 
 /** The signed-in user's own email and tenant_id (app_metadata, never user-writable) --

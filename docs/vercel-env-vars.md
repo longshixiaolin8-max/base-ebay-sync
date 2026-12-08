@@ -8,7 +8,7 @@ AWS時代はSecrets Manager・Cognito・CloudFormation出力に分散してい�
 |---|---|
 | `NEXT_PUBLIC_SUPABASE_URL` | SupabaseプロジェクトURL |
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabaseの匿名(公開)キー。各テーブルのRow Level Securityが実際のアクセス制御。 |
-| `NEXT_PUBLIC_API_BASE_URL` | APIの向き先。フェーズ5でAPIも同一Next.jsアプリに統合したため、空文字(同一オリジン)を設定する。 |
+| `NEXT_PUBLIC_API_BASE_URL` | APIの向き先。フェーズ5でAPIも同一Next.jsアプリに統合したため、未設定のままでよい(同一オリジン扱いになる)。 |
 | `NEXT_PUBLIC_LEGAL_EMAIL` | 特定商取引法に基づく開示請求の問い合わせ先(監視必須のメールアドレス)。 |
 | `NEXT_PUBLIC_OPERATOR_EMAIL` | `/ops`(運営者用クロステナントダッシュボード)ナビリンクの表示条件。サーバー側の`OPERATOR_EMAIL`と同じ値にする。 |
 
