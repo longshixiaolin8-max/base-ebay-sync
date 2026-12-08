@@ -6,7 +6,7 @@ import { apiGet } from "./api-client";
 import { getSupabaseClient } from "./supabase-client";
 
 interface BillingStatus {
-  status: "pending_payment" | "active" | "past_due" | "canceled_grace" | "canceled";
+  status: "trialing" | "trial_expired" | "pending_payment" | "active" | "past_due" | "canceled_grace" | "canceled";
 }
 
 interface OAuthStatus {
@@ -69,11 +69,14 @@ export function useRequireAuth(): { ready: boolean } {
       let confirmedActive = false;
       try {
         const billing = await apiGet<BillingStatus>("/admin/billing/status");
-        if (billing.status !== "active" && billing.status !== "canceled_grace") {
+        // A running card-free trial ("trialing") is as usable as "active"; once it ends the
+        // server reports "trial_expired", which lands on /billing like any unpaid state.
+        const usable = billing.status === "active" || billing.status === "trialing";
+        if (!usable && billing.status !== "canceled_grace") {
           router.replace("/billing");
           return;
         }
-        confirmedActive = billing.status === "active";
+        confirmedActive = usable;
       } catch {
         // fail open -- see doc comment above.
       }

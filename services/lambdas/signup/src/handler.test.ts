@@ -7,7 +7,7 @@ const createTenantUserMock = vi.fn();
 const deleteTenantUserMock = vi.fn();
 
 const claimSignupVerificationMock = vi.fn();
-const createPendingTenantMock = vi.fn();
+const createTrialTenantMock = vi.fn();
 const deleteExpiredSignupVerificationsMock = vi.fn();
 const deletePendingTenantMock = vi.fn();
 const deleteSignupVerificationMock = vi.fn();
@@ -17,7 +17,7 @@ const setPendingTenantStripeCustomerIdMock = vi.fn();
 const upsertSignupVerificationMock = vi.fn();
 vi.mock("@ai-ec/db", () => ({
   claimSignupVerification: (...args: unknown[]) => claimSignupVerificationMock(...args),
-  createPendingTenant: (...args: unknown[]) => createPendingTenantMock(...args),
+  createTrialTenant: (...args: unknown[]) => createTrialTenantMock(...args),
   deleteExpiredSignupVerifications: (...args: unknown[]) => deleteExpiredSignupVerificationsMock(...args),
   deletePendingTenant: (...args: unknown[]) => deletePendingTenantMock(...args),
   deleteSignupVerification: (...args: unknown[]) => deleteSignupVerificationMock(...args),
@@ -102,8 +102,8 @@ describe("public signup", () => {
 
     claimSignupVerificationMock.mockReset();
     claimSignupVerificationMock.mockResolvedValue(true);
-    createPendingTenantMock.mockReset();
-    createPendingTenantMock.mockImplementation(async (_db: unknown, _name: string, options: { id: string }) => ({ id: options.id }));
+    createTrialTenantMock.mockReset();
+    createTrialTenantMock.mockImplementation(async (_db: unknown, _name: string, options: { id: string }) => ({ id: options.id }));
     deleteExpiredSignupVerificationsMock.mockReset();
     deleteExpiredSignupVerificationsMock.mockResolvedValue(undefined);
     deletePendingTenantMock.mockReset();
@@ -190,7 +190,7 @@ describe("public signup", () => {
       }),
     );
     expect(createTenantUserMock).not.toHaveBeenCalled();
-    expect(createPendingTenantMock).not.toHaveBeenCalled();
+    expect(createTrialTenantMock).not.toHaveBeenCalled();
     expect(customersCreateMock).not.toHaveBeenCalled();
   });
 
@@ -260,10 +260,10 @@ describe("public signup", () => {
     expect(res.statusCode).toBe(400);
     expect(incrementSignupVerificationAttemptMock).toHaveBeenCalledWith(expect.anything(), "a@example.com");
     expect(createTenantUserMock).not.toHaveBeenCalled();
-    expect(createPendingTenantMock).not.toHaveBeenCalled();
+    expect(createTrialTenantMock).not.toHaveBeenCalled();
   });
 
-  it("atomically consumes a valid OTP before creating the Supabase user, tenant and Stripe Checkout", async () => {
+  it("atomically consumes a valid OTP before creating the Supabase user and a card-free trial tenant", async () => {
     getSignupVerificationMock.mockResolvedValueOnce(validChallenge());
 
     const res = await callHandler({
@@ -292,11 +292,15 @@ describe("public signup", () => {
     expect(createdPassword).toBe("Password!123");
     expect(tenantId).toBeTruthy();
 
-    expect(createPendingTenantMock).toHaveBeenCalledWith(
+    expect(createTrialTenantMock).toHaveBeenCalledWith(
       expect.anything(),
       "Acme",
-      { id: tenantId, contactEmail: "a@example.com", plan: "standard", authUserId: "auth-user-1" },
+      { id: tenantId, contactEmail: "a@example.com", plan: "standard", authUserId: "auth-user-1", trialEndsAt: expect.any(Date) },
     );
+    const { trialEndsAt } = createTrialTenantMock.mock.calls[0]![2] as { trialEndsAt: Date };
+    const trialMs = trialEndsAt.getTime() - Date.now();
+    expect(trialMs).toBeGreaterThan(29.9 * 86_400_000);
+    expect(trialMs).toBeLessThanOrEqual(30 * 86_400_000);
     expect(recordAuditLogMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
@@ -305,18 +309,10 @@ describe("public signup", () => {
         after: { termsVersion: "2026-10-03", privacyVersion: "2026-10-03" },
       }),
     );
-    expect(customersCreateMock).toHaveBeenCalledWith({
-      email: "a@example.com",
-      metadata: { tenantId },
-    });
-    expect(checkoutSessionsCreateMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        customer: "cus_new",
-        cancel_url: "https://admin.example/login?signup=pending-payment",
-        subscription_data: { trial_period_days: 30 },
-      }),
-    );
-    expect(JSON.parse(res.body!)).toEqual({ checkoutUrl: "https://checkout.stripe.example/session" });
+    // Card-free trial: nothing is created in Stripe at signup.
+    expect(customersCreateMock).not.toHaveBeenCalled();
+    expect(checkoutSessionsCreateMock).not.toHaveBeenCalled();
+    expect(JSON.parse(res.body!)).toEqual({ trialEndsAt: trialEndsAt.toISOString() });
   });
 
   it("rejects an unconfigured paid tier before consuming OTP or creating an account", async () => {
@@ -338,11 +334,11 @@ describe("public signup", () => {
     expect(JSON.parse(res.body!)).toEqual({ error: "plan_not_available", plan: "pro" });
     expect(claimSignupVerificationMock).not.toHaveBeenCalled();
     expect(createTenantUserMock).not.toHaveBeenCalled();
-    expect(createPendingTenantMock).not.toHaveBeenCalled();
+    expect(createTrialTenantMock).not.toHaveBeenCalled();
     expect(customersCreateMock).not.toHaveBeenCalled();
   });
 
-  it("uses the requested plan's own Stripe price for checkout when one is specified", async () => {
+  it("persists the requested plan on the trial tenant so payment later charges that tier", async () => {
     getSignupVerificationMock.mockResolvedValueOnce(validChallenge());
     resolvePlanPriceIdsMock.mockReturnValueOnce({ standard: "price_1", pro: "price_pro" });
 
@@ -357,37 +353,8 @@ describe("public signup", () => {
     });
 
     expect(res.statusCode).toBe(200);
-    expect(checkoutSessionsCreateMock).toHaveBeenCalledWith(expect.objectContaining({ line_items: [{ price: "price_pro", quantity: 1 }] }));
-    // The originally selected tier is persisted onto the pending tenant row itself, not just
-    // used transiently for this Checkout Session -- otherwise, if Stripe checkout creation
-    // failed right after this (a real, handled failure mode -- see the next test), there
-    // would be no record anywhere of which plan this signer actually chose, and resuming
-    // payment later would silently fall back to Standard.
-    expect(createPendingTenantMock).toHaveBeenCalledWith(expect.anything(), "Acme", expect.objectContaining({ plan: "pro" }));
-  });
-
-  it("persists the selected plan on the pending tenant even when Stripe checkout creation fails right after account creation", async () => {
-    getSignupVerificationMock.mockResolvedValueOnce(validChallenge());
-    resolvePlanPriceIdsMock.mockReturnValueOnce({ standard: "price_1", pro: "price_pro" });
-    checkoutSessionsCreateMock.mockRejectedValueOnce(new Error("Stripe outage"));
-
-    const res = await callHandler({
-      action: "confirm",
-      companyName: "Acme",
-      email: "a@example.com",
-      password: "Password!123",
-      confirmationCode: "123456",
-      acceptedTerms: true,
-      plan: "pro",
-    });
-
-    expect(res.statusCode).toBe(503);
-    expect(JSON.parse(res.body!)).toEqual({ error: "checkout_unavailable", accountCreated: true });
-    // The account (and its originally selected plan) is already durably recorded before the
-    // Stripe call that just failed -- this is exactly the gap POST /admin/billing/checkout-
-    // session's own plan fallback (admin-api's handler.ts) depends on to resume payment for
-    // the right tier later, instead of defaulting to Standard.
-    expect(createPendingTenantMock).toHaveBeenCalledWith(expect.anything(), "Acme", expect.objectContaining({ plan: "pro" }));
+    expect(createTrialTenantMock).toHaveBeenCalledWith(expect.anything(), "Acme", expect.objectContaining({ plan: "pro" }));
+    expect(checkoutSessionsCreateMock).not.toHaveBeenCalled();
   });
 
   it("rejects an unknown plan name before creating any account or tenant row", async () => {
@@ -406,7 +373,7 @@ describe("public signup", () => {
     expect(res.statusCode).toBe(400);
     expect(JSON.parse(res.body!)).toEqual({ error: "unknown_plan", plan: "enterprise-deluxe" });
     expect(createTenantUserMock).not.toHaveBeenCalled();
-    expect(createPendingTenantMock).not.toHaveBeenCalled();
+    expect(createTrialTenantMock).not.toHaveBeenCalled();
   });
 
   it("compensates by deleting the Supabase user if tenant/audit persistence fails", async () => {
@@ -442,25 +409,7 @@ describe("public signup", () => {
     });
 
     expect(res.statusCode).toBe(409);
-    expect(createPendingTenantMock).not.toHaveBeenCalled();
-  });
-
-  it("keeps the verified account recoverable when Stripe Checkout is temporarily unavailable", async () => {
-    getSignupVerificationMock.mockResolvedValueOnce(validChallenge());
-    checkoutSessionsCreateMock.mockRejectedValueOnce(new Error("Stripe outage"));
-
-    const res = await callHandler({
-      action: "confirm",
-      companyName: "Acme",
-      email: "a@example.com",
-      password: "Password!123",
-      confirmationCode: "123456",
-      acceptedTerms: true,
-    });
-
-    expect(res.statusCode).toBe(503);
-    expect(JSON.parse(res.body!)).toEqual({ error: "checkout_unavailable", accountCreated: true });
-    expect(deletePendingTenantMock).not.toHaveBeenCalled();
+    expect(createTrialTenantMock).not.toHaveBeenCalled();
   });
 
   it("returns the live Stripe price metadata publicly", async () => {

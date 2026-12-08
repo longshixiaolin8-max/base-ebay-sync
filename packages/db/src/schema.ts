@@ -11,7 +11,8 @@ export const tenants = pgTable("tenants", {
   /** Single flat plan for now (Phase 2 of the SaaS conversion) -- multi-tier pricing and
    *  actual feature/quota enforcement are a later phase, not this column's job. */
   plan: text("plan").notNull().default("standard"),
-  /** 'pending_payment' (created via self-service signup, checkout not completed yet) |
+  /** 'trialing' (created via self-service signup: a card-free free trial until
+   *  trialEndsAt) | 'pending_payment' (legacy signup flow: checkout not completed yet) |
    *  'active' | 'past_due' | 'canceled_grace' | 'canceled'. Defaults to 'active' so the
    *  column add itself never touches the existing bootstrap tenant's access -- self-service
    *  signup explicitly overrides this to 'pending_payment' at insert time. */
@@ -22,6 +23,10 @@ export const tenants = pgTable("tenants", {
    *  (GET-only) access until this instant so it can still export its own data, then the
    *  billing gate treats it the same as 'canceled'. Null otherwise. */
   gracePeriodEndsAt: timestamp("grace_period_ends_at", { withTimezone: true }),
+  /** Set only for status 'trialing': the card-free free trial lasts until this instant.
+   *  After it, the billing gate blocks everything but the billing routes until the tenant
+   *  completes Stripe Checkout (which moves it to 'active'). Null otherwise. */
+  trialEndsAt: timestamp("trial_ends_at", { withTimezone: true }),
   /** The `created` timestamp (as a real Date, not the Stripe unix seconds) of the most
    *  recent Stripe event that was actually applied to this tenant's status/subscription
    *  fields -- an out-of-order-delivery guard: an incoming event older than this is

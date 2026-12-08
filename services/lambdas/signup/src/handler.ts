@@ -2,13 +2,12 @@ import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto"
 import { PLAN_LIMITS } from "@ai-ec/core";
 import {
   claimSignupVerification,
-  createPendingTenant,
+  createTrialTenant,
   deleteExpiredSignupVerifications,
   deletePendingTenant,
   deleteSignupVerification,
   getSignupVerification,
   incrementSignupVerificationAttempt,
-  setPendingTenantStripeCustomerId,
   upsertSignupVerification,
 } from "@ai-ec/db";
 import {
@@ -20,7 +19,6 @@ import {
   recordAuditLog,
   requireCredentialFields,
   requireCloudFrontOrigin,
-  requireEnv,
   resolvePlanPriceIds,
   sendEmail,
   UserAlreadyExistsError,
@@ -319,8 +317,13 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
     throw err;
   }
 
+  // Card-free free trial: the tenant is usable right away and no Stripe object is created
+  // here at all. Payment is collected later from the billing page (POST
+  // /admin/billing/checkout-session), at the latest once the trial ends and admin-api's
+  // billing gate starts returning 402 for everything else.
+  const trialEndsAt = new Date(now.getTime() + FREE_TRIAL_DAYS * 24 * 60 * 60 * 1000);
   try {
-    await createPendingTenant(db, companyName, { id: tenantId, contactEmail: email, plan, authUserId });
+    await createTrialTenant(db, companyName, { id: tenantId, contactEmail: email, plan, authUserId, trialEndsAt });
     await recordAuditLog(db, {
       tenantId,
       actor: `signup:${email}`,
@@ -335,29 +338,7 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
     throw err;
   }
 
-  try {
-    const stripe = createStripeClient(stripeCreds);
-    const customer = await stripe.customers.create({ email, metadata: { tenantId } });
-    await setPendingTenantStripeCustomerId(db, tenantId, customer.id);
-
-    const adminAppUrl = requireEnv("ADMIN_APP_URL");
-    const session = await stripe.checkout.sessions.create({
-      mode: "subscription",
-      customer: customer.id,
-      line_items: [{ price: priceId, quantity: 1 }],
-      success_url: `${adminAppUrl}/login?checkout=success`,
-      cancel_url: `${adminAppUrl}/login?signup=pending-payment`,
-      metadata: { tenantId },
-      subscription_data: { trial_period_days: FREE_TRIAL_DAYS },
-    });
-
-    return json(200, { checkoutUrl: session.url });
-  } catch (err) {
-    // The verified account remains intentionally usable so the operator can sign in and
-    // resume payment setup through POST /admin/billing/checkout-session.
-    console.error("signup: Stripe checkout creation failed after account creation", (err as Error).message);
-    return json(503, { error: "checkout_unavailable", accountCreated: true });
-  }
+  return json(200, { trialEndsAt: trialEndsAt.toISOString() });
 }
 
 async function publicPricing(): Promise<JsonResult> {

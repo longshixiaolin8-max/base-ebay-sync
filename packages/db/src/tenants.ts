@@ -57,6 +57,7 @@ export interface WorkerEligibleTenant {
   id: string;
   status: TenantStatus;
   marketplaceOffboardedAt: Date | null;
+  trialEndsAt: Date | null;
 }
 
 export interface TenantSyncCapabilities {
@@ -88,10 +89,22 @@ export interface TenantSyncCapabilities {
  *                      actually confirmed marketplaceOffboardedAt -- stopping any earlier
  *                      would abandon a still-live listing with nothing left keeping its
  *                      inventory in sync. Once offboarded, no capability remains.
+ *   trialing       -> card-free free trial: same as active until trialEndsAt; afterwards
+ *                      same as past_due (existing listings keep syncing, nothing new).
  *   pending_payment-> never had a paid subscription; nothing to protect from overselling yet.
  */
-export function tenantSyncCapabilities(tenant: { status: TenantStatus; marketplaceOffboardedAt: Date | null }): TenantSyncCapabilities {
+export function tenantSyncCapabilities(tenant: {
+  status: TenantStatus;
+  marketplaceOffboardedAt: Date | null;
+  trialEndsAt?: Date | null;
+}): TenantSyncCapabilities {
   switch (tenant.status) {
+    case "trialing": {
+      // An ended trial behaves like past_due: whatever it already listed keeps syncing so
+      // nothing oversells, but nothing new is onboarded until it subscribes.
+      const trialActive = !!tenant.trialEndsAt && tenant.trialEndsAt.getTime() > Date.now();
+      return { syncExistingInventory: true, onboardNewProducts: trialActive };
+    }
     case "active":
       return { syncExistingInventory: true, onboardNewProducts: true };
     case "past_due":
@@ -120,7 +133,12 @@ export function tenantSyncCapabilities(tenant: { status: TenantStatus; marketpla
  */
 export async function listWorkerEligibleTenants(db: Database): Promise<WorkerEligibleTenant[]> {
   const rows = await db
-    .select({ id: tenants.id, status: tenants.status, marketplaceOffboardedAt: tenants.marketplaceOffboardedAt })
+    .select({
+      id: tenants.id,
+      status: tenants.status,
+      marketplaceOffboardedAt: tenants.marketplaceOffboardedAt,
+      trialEndsAt: tenants.trialEndsAt,
+    })
     .from(tenants)
     .where(and(ne(tenants.status, "pending_payment"), or(ne(tenants.status, "canceled"), isNull(tenants.marketplaceOffboardedAt))));
   return rows as WorkerEligibleTenant[];

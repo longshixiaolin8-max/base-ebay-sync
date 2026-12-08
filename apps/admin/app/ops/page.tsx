@@ -27,6 +27,7 @@ const STATUS_LABEL: Record<string, string> = {
   canceled_grace: "解約猶予中",
   canceled: "解約済み",
   pending_payment: "決済未完了",
+  trialing: "無料体験中",
 };
 
 /** Operator-only cross-tenant dashboard -- see requireOperator()'s own doc comment in
