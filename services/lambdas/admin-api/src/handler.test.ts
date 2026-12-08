@@ -1,4 +1,4 @@
-import { contentHash } from "@ai-ec/core";
+import { contentHash, DEFAULT_SCALING_POLICY } from "@ai-ec/core";
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -112,7 +112,16 @@ const AP_OFF = { enabled: false, acknowledgedListingFees: false, minPriceJpy: nu
 const getAutoPublishPolicyMock = vi.fn().mockResolvedValue(AP_OFF);
 const setAutoPublishPolicyMock = vi.fn().mockResolvedValue(undefined);
 const getAutoPublishedTodayMock = vi.fn().mockResolvedValue(0);
+const SERVICE_NORMAL = { serviceMode: "normal", signupsOpen: true, reason: null };
+const getServiceStateMock = vi.fn().mockResolvedValue(SERVICE_NORMAL);
+const getScalingPolicyMock = vi.fn();
+const setScalingPolicyMock = vi.fn();
+const getScalingHistoryMock = vi.fn().mockResolvedValue([]);
 vi.mock("@ai-ec/db", () => ({
+  getServiceState: (...args: unknown[]) => getServiceStateMock(...args),
+  getScalingPolicy: (...args: unknown[]) => getScalingPolicyMock(...args),
+  setScalingPolicy: (...args: unknown[]) => setScalingPolicyMock(...args),
+  getScalingHistory: (...args: unknown[]) => getScalingHistoryMock(...args),
   getAutoPublishPolicy: (...args: unknown[]) => getAutoPublishPolicyMock(...args),
   setAutoPublishPolicy: (...args: unknown[]) => setAutoPublishPolicyMock(...args),
   getAutoPublishedToday: (...args: unknown[]) => getAutoPublishedTodayMock(...args),
@@ -393,6 +402,10 @@ function makeEvent(
 
 describe("admin-api handler", () => {
   beforeEach(() => {
+    getServiceStateMock.mockReset().mockResolvedValue(SERVICE_NORMAL);
+    getScalingPolicyMock.mockReset();
+    setScalingPolicyMock.mockReset();
+    getScalingHistoryMock.mockReset().mockResolvedValue([]);
     enqueueMock.mockClear();
     recordAuditLogMock.mockClear();
     finalizeOrderProfitMock.mockClear();
@@ -2404,6 +2417,23 @@ describe("admin-api handler", () => {
       expect(releaseAiProcessingMock).not.toHaveBeenCalled();
     });
 
+    it("POST /admin/products/{id}/stale-suggestion answers 503 in protect mode without reserving AI budget", async () => {
+      fakeDb = createFakeDb([
+        [{ id: "p1", title: "T", descriptionJa: "d", brand: null, material: null, sizeLabel: null, priceJpy: 3000, images: [], createdAt: new Date() }],
+      ]);
+      getServiceStateMock.mockResolvedValue({ serviceMode: "protect", signupsOpen: false, reason: "deficit" });
+      admitAiProcessingMock.mockClear();
+
+      const res = await callHandler(makeEvent("POST", "/admin/products/p1/stale-suggestion"));
+
+      expect(res.statusCode).toBe(503);
+      const body = JSON.parse(res.body!);
+      expect(body.error).toBe("ai_paused");
+      expect(JSON.stringify(body)).not.toContain("deficit");
+      expect(admitAiProcessingMock).not.toHaveBeenCalled();
+      expect(suggestStaleProductImprovementMock).not.toHaveBeenCalled();
+    });
+
     it("POST /admin/products/{id}/stale-suggestion returns 429 once the tenant is at its plan's monthly AI limit", async () => {
       fakeDb = createFakeDb([
         [{ id: "p1", title: "T", descriptionJa: "d", brand: null, material: null, sizeLabel: null, priceJpy: 3000, images: [], createdAt: new Date() }],
@@ -3658,6 +3688,56 @@ describe("admin-api handler", () => {
       const res = await callHandler(opsEvent("POST", "/admin/ops/tenants/tenant-b/channel-isolation/amazon/clear"));
 
       expect(res.statusCode).toBe(400);
+    });
+
+    it("GET /admin/ops/scaling returns the policy, recent decisions and the upgrade guide (operator only)", async () => {
+      process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
+      fakeDb = createFakeDb([]);
+      getScalingPolicyMock.mockResolvedValueOnce(DEFAULT_SCALING_POLICY);
+      getScalingHistoryMock.mockResolvedValueOnce([{ takenOn: "2026-12-07", readings: {}, decision: { action: "none" } }]);
+
+      const res = await callHandler(opsEvent("GET", "/admin/ops/scaling"));
+
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.body!);
+      expect(body.policy).toEqual(DEFAULT_SCALING_POLICY);
+      expect(body.latest).toMatchObject({ takenOn: "2026-12-07" });
+      expect(body.serviceState).toEqual(SERVICE_NORMAL);
+      expect(body.upgradeOptions.map((o: { id: string }) => o.id)).toEqual(expect.arrayContaining(["supabase_pro", "cloudflare_workers_paid"]));
+
+      const denied = await callHandler(opsEvent("GET", "/admin/ops/scaling", undefined, "someone-else@example.com"));
+      expect(denied.statusCode).toBe(403);
+    });
+
+    it("PATCH /admin/ops/scaling-policy rejects an invalid policy and saves nothing", async () => {
+      process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
+      fakeDb = createFakeDb([]);
+      getScalingPolicyMock.mockResolvedValueOnce(DEFAULT_SCALING_POLICY);
+
+      const res = await callHandler(opsEvent("PATCH", "/admin/ops/scaling-policy", { approvedMonthlyBudgetJpy: -1, surprise: true }));
+
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body!).error).toBe("invalid_scaling_policy");
+      expect(setScalingPolicyMock).not.toHaveBeenCalled();
+      expect(recordAuditLogMock).not.toHaveBeenCalled();
+    });
+
+    it("PATCH /admin/ops/scaling-policy merges onto the current policy, saves it and audits before/after", async () => {
+      process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
+      fakeDb = createFakeDb([]);
+      getScalingPolicyMock.mockResolvedValueOnce(DEFAULT_SCALING_POLICY);
+      setScalingPolicyMock.mockImplementationOnce(async (_db: unknown, p: unknown) => p);
+
+      const res = await callHandler(opsEvent("PATCH", "/admin/ops/scaling-policy", { approvedMonthlyBudgetJpy: 5000 }));
+
+      expect(res.statusCode).toBe(200);
+      const saved = { ...DEFAULT_SCALING_POLICY, approvedMonthlyBudgetJpy: 5000 };
+      expect(JSON.parse(res.body!).policy).toEqual(saved);
+      expect(setScalingPolicyMock).toHaveBeenCalledWith(fakeDb, saved, expect.any(String));
+      expect(recordAuditLogMock).toHaveBeenCalledWith(
+        fakeDb,
+        expect.objectContaining({ tenantId: null, action: "scaling_policy_updated", before: DEFAULT_SCALING_POLICY, after: saved }),
+      );
     });
   });
 });

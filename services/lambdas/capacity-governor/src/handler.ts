@@ -1,0 +1,220 @@
+import {
+  DEFAULT_COST_COEFFICIENTS,
+  DEFAULT_RESERVE_POLICY,
+  PLAN_CATALOG,
+  type ResourceReading,
+  type ScalingDecision,
+  type ScalingResource,
+  type UsagePoint,
+  freeTierLimitFor,
+  isPlanId,
+  scalingDecision,
+  treasuryPosition,
+} from "@ai-ec/core";
+import {
+  type Database,
+  getScalingHistory,
+  getScalingPolicy,
+  jstDay,
+  measurePlatformUsage,
+  recordScalingSnapshot,
+  tenants,
+} from "@ai-ec/db";
+import {
+  createStripeClient,
+  getAppCredentials,
+  getDb,
+  recordAuditLog,
+  sendEmail,
+  type StripeAppCredentials,
+} from "@ai-ec/lambda-shared";
+import { inArray, sql } from "drizzle-orm";
+
+/**
+ * Capacity governor (V14.1 収益連動型自動スケーリング), run once a day.
+ *
+ * Measures what the platform uses, reads the money at Stripe, combines it with the
+ * operator's bank confirmation and approved budget, and records the day's decision
+ * (scalingDecision in @ai-ec/core). Signup and the AI paths read that decision
+ * (getServiceState); inventory and order sync never do, so they always keep running.
+ *
+ * It spends nothing and changes no customer's plan, limit or price. An upgrade is a request
+ * to the operator with instructions: no provider offers an official API for these plan
+ * changes today, so `auto_upgrade` cannot come out of the decision (see upgradeOptions).
+ */
+
+export interface StripeMoney {
+  availableJpy: number;
+  pendingJpy: number;
+  /** Payouts on their way whose arrival date is more than 2 days past. */
+  overduePayouts: number;
+  /** Sum of active subscriptions' monthly prices (JPY is zero-decimal in Stripe). */
+  monthlyRecurringRevenueJpy: number;
+}
+
+const PAYOUT_GRACE_MS = 2 * 86_400_000;
+
+export async function readStripeMoney(now: Date = new Date()): Promise<StripeMoney | null> {
+  let creds: StripeAppCredentials;
+  try {
+    creds = await getAppCredentials<StripeAppCredentials>("stripe");
+  } catch {
+    return null; // not configured: the decision runs on the operator's numbers alone
+  }
+  const stripe = createStripeClient(creds);
+  const balance = await stripe.balance.retrieve();
+  const jpy = (list: Array<{ amount: number; currency: string }>) => list.filter((b) => b.currency === "jpy").reduce((s, b) => s + b.amount, 0);
+  const payouts = await stripe.payouts.list({ limit: 50 });
+  const overduePayouts = payouts.data.filter(
+    (p) => (p.status === "pending" || p.status === "in_transit") && p.arrival_date * 1000 < now.getTime() - PAYOUT_GRACE_MS,
+  ).length;
+  let mrr = 0;
+  for await (const sub of stripe.subscriptions.list({ status: "active", limit: 100 })) {
+    for (const item of sub.items.data) {
+      if (item.price.currency !== "jpy" || item.price.recurring?.interval !== "month") continue;
+      mrr += (item.price.unit_amount ?? 0) * (item.quantity ?? 1);
+    }
+  }
+  return { availableJpy: jpy(balance.available), pendingJpy: jpy(balance.pending), overduePayouts, monthlyRecurringRevenueJpy: mrr };
+}
+
+export interface GovernorDeps {
+  readStripe: (now: Date) => Promise<StripeMoney | null>;
+  notify: (subject: string, body: string) => Promise<void>;
+}
+
+export interface GovernorResult {
+  takenOn: string;
+  decision: ScalingDecision;
+  changed: boolean;
+  stripe: "ok" | "unavailable" | "error";
+}
+
+/** Sum of the AI budgets of tenants that can use AI: the platform's AI ceiling this month. */
+async function platformAiBudgetJpy(db: Database): Promise<number> {
+  const rows = await db
+    .select({ plan: tenants.plan, n: sql<number>`count(*)::int` })
+    .from(tenants)
+    .where(inArray(tenants.status, ["active", "trialing", "past_due"]))
+    .groupBy(tenants.plan);
+  return rows.reduce((s, r) => s + (isPlanId(r.plan) ? PLAN_CATALOG[r.plan].aiCostBudgetJpyPerMonth : 0) * r.n, 0);
+}
+
+function historyOf(snapshots: Array<{ takenOn: string; readings: unknown }>, resource: ScalingResource): UsagePoint[] {
+  return snapshots.flatMap((s) => {
+    const r = (s.readings as ResourceReading[] | null)?.find?.((x) => x.resource === resource);
+    return r ? [{ day: s.takenOn, used: r.used }] : [];
+  });
+}
+
+const actionKey = (d: ScalingDecision) => `${d.action.kind}|${d.serviceMode}|${d.signupsOpen}`;
+
+export async function governCapacity(db: Database, deps: GovernorDeps, now: Date = new Date()): Promise<GovernorResult> {
+  const takenOn = jstDay(now);
+  const policy = await getScalingPolicy(db);
+  const usage = await measurePlatformUsage(db, now);
+
+  let stripe: StripeMoney | null = null;
+  let stripeStatus: GovernorResult["stripe"] = "ok";
+  try {
+    stripe = await deps.readStripe(now);
+    if (!stripe) stripeStatus = "unavailable";
+  } catch (err) {
+    stripeStatus = "error";
+    console.error("capacity-governor: Stripe read failed", (err as Error).message);
+  }
+
+  const aiBudgetJpy = await platformAiBudgetJpy(db);
+  const readings: ResourceReading[] = [
+    { resource: "dbStorage", used: usage.dbBytes, limit: freeTierLimitFor("dbStorage", policy.activeUpgrades), unit: "bytes" },
+    {
+      resource: "jobsPerDay",
+      used: usage.jobsYesterday * DEFAULT_COST_COEFFICIENTS.queueOpsPerJob,
+      limit: freeTierLimitFor("jobsPerDay", policy.activeUpgrades),
+      unit: "queue ops/day",
+    },
+    { resource: "aiCost", used: usage.aiCostMonthMilliJpy / 1000, limit: aiBudgetJpy, unit: "JPY/month" },
+  ];
+
+  const past = await getScalingHistory(db, 30);
+  const earlier = past.filter((s) => s.takenOn < takenOn);
+  const history = Object.fromEntries(
+    (["dbStorage", "jobsPerDay", "aiCost"] as const).map((r) => [
+      r,
+      [...historyOf(earlier, r), { day: takenOn, used: readings.find((x) => x.resource === r)!.used }],
+    ]),
+  );
+
+  // AI spend today = month-to-date minus yesterday's month-to-date (same month only).
+  const dayOfMonth = now.getUTCDate();
+  const prevAi = historyOf(earlier, "aiCost").at(-1);
+  const sameMonth = prevAi && prevAi.day.slice(0, 7) === takenOn.slice(0, 7);
+  const aiTodayMilli = Math.max(0, usage.aiCostMonthMilliJpy - (sameMonth ? prevAi.used * 1000 : 0));
+
+  const mrr = stripe?.monthlyRecurringRevenueJpy ?? 0;
+  const treasury = treasuryPosition(
+    {
+      confirmedBankBalanceJpy: policy.bankBalanceJpy,
+      bankBalanceConfirmedOn: policy.bankBalanceConfirmedOn,
+      stripeAvailableJpy: stripe?.availableJpy ?? 0,
+      stripePendingJpy: stripe?.pendingJpy ?? 0,
+      taxableCollectedJpy: mrr,
+      unpaidBillsJpy: policy.unpaidBillsJpy,
+      upcomingFixedCostsJpy: policy.upcomingFixedCostsJpy,
+    },
+    { ...DEFAULT_RESERVE_POLICY, lastMonthGrossJpy: mrr },
+    now,
+  );
+
+  const decision = scalingDecision({
+    readings,
+    history,
+    treasury,
+    policy,
+    monthlyRecurringRevenueJpy: mrr,
+    overduePayouts: stripe?.overduePayouts ?? 0,
+    aiCostTodayMilliJpy: aiTodayMilli,
+    aiCostDailyAverageMilliJpy: dayOfMonth > 1 ? (usage.aiCostMonthMilliJpy - aiTodayMilli) / (dayOfMonth - 1) : aiTodayMilli,
+    usdJpyMarket: null,
+  });
+
+  const previous = await recordScalingSnapshot(db, takenOn, readings, decision);
+  const changed = !previous || actionKey(previous.decision) !== actionKey(decision);
+  if (changed) {
+    await recordAuditLog(db, {
+      tenantId: null,
+      actor: "system:capacity-governor",
+      action: "scaling_decision_changed",
+      entityType: "platform",
+      entityId: "scaling",
+      before: previous ? { takenOn: previous.takenOn, action: previous.decision.action, serviceMode: previous.decision.serviceMode } : null,
+      after: { takenOn, action: decision.action, serviceMode: decision.serviceMode, signupsOpen: decision.signupsOpen, stripe: stripeStatus },
+    });
+    if (decision.action.kind !== "none" || decision.serviceMode !== "normal" || !decision.signupsOpen) {
+      const lines = [
+        `判定: ${decision.action.kind}`,
+        "detail" in decision.action ? decision.action.detail : "",
+        `運用モード: ${decision.serviceMode}${decision.signupsOpen ? "" : `(新規受付停止: ${decision.signupsClosedReason})`}`,
+        ...decision.alerts.map((a) => `注意: ${a.detail}`),
+        "",
+        "管理画面の /ops で詳細の確認と承認ができます。",
+      ];
+      try {
+        await deps.notify(`[容量管理] ${decision.action.kind} / ${decision.serviceMode}`, lines.filter(Boolean).join("\n"));
+      } catch (err) {
+        console.error("capacity-governor: notify failed", (err as Error).message);
+      }
+    }
+  }
+  return { takenOn, decision, changed, stripe: stripeStatus };
+}
+
+export async function handler(): Promise<GovernorResult> {
+  return governCapacity(getDb(), {
+    readStripe: readStripeMoney,
+    notify: async (subject, bodyText) => {
+      const to = process.env.OPERATOR_EMAIL;
+      if (to) await sendEmail({ to, subject, bodyText });
+    },
+  });
+}

@@ -6,6 +6,7 @@ import {
   deleteExpiredSignupVerifications,
   deletePendingTenant,
   deleteSignupVerification,
+  getServiceState,
   getSignupVerification,
   incrementSignupVerificationAttempt,
   upsertSignupVerification,
@@ -211,10 +212,27 @@ async function startSignup(body: SignupRequestBody): Promise<JsonResult> {
     return json(400, { error: "missing_fields_or_terms" });
   }
 
+  const paused = await signupsPaused();
+  if (paused) return paused;
+
   // No tenant, Cognito identity, Stripe Customer, or password is persisted before email
   // ownership is proven. This keeps arbitrary anonymous traffic out of all durable
   // commercial/customer stores.
   return issueVerificationCode(email);
+}
+
+/**
+ * V14.1: the capacity governor closes signups while a resource is near its limit (an
+ * upgrade is pending) or funds are short, so that existing customers keep their service.
+ * The public answer never includes the internal reason (it can mention money).
+ */
+async function signupsPaused(): Promise<JsonResult | null> {
+  const state = await getServiceState(getDb());
+  if (state.signupsOpen) return null;
+  return json(503, {
+    error: "signups_paused",
+    message: "ただいま、ご利用中のお客様のサービス品質を守るため、新規のお申し込みを一時停止しています。時間をおいて再度お試しください。",
+  });
 }
 
 async function resendConfirmation(body: SignupRequestBody): Promise<JsonResult> {
@@ -293,6 +311,10 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
   if (liveBillingError) return liveBillingError;
   const priceId = resolvePlanPriceIds(stripeCreds)[plan];
   if (!priceId) return json(409, { error: "plan_not_available", plan });
+
+  // Checked again here: signups may have closed between the code being sent and used.
+  const paused = await signupsPaused();
+  if (paused) return paused;
 
   const claimed = await claimSignupVerification(db, {
     email,

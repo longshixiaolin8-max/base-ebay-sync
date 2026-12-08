@@ -12,6 +12,7 @@ const deleteExpiredSignupVerificationsMock = vi.fn();
 const deletePendingTenantMock = vi.fn();
 const deleteSignupVerificationMock = vi.fn();
 const getSignupVerificationMock = vi.fn();
+const getServiceStateMock = vi.fn();
 const incrementSignupVerificationAttemptMock = vi.fn();
 const setPendingTenantStripeCustomerIdMock = vi.fn();
 const upsertSignupVerificationMock = vi.fn();
@@ -22,6 +23,7 @@ vi.mock("@ai-ec/db", () => ({
   deletePendingTenant: (...args: unknown[]) => deletePendingTenantMock(...args),
   deleteSignupVerification: (...args: unknown[]) => deleteSignupVerificationMock(...args),
   getSignupVerification: (...args: unknown[]) => getSignupVerificationMock(...args),
+  getServiceState: (...args: unknown[]) => getServiceStateMock(...args),
   incrementSignupVerificationAttempt: (...args: unknown[]) => incrementSignupVerificationAttemptMock(...args),
   setPendingTenantStripeCustomerId: (...args: unknown[]) => setPendingTenantStripeCustomerIdMock(...args),
   upsertSignupVerification: (...args: unknown[]) => upsertSignupVerificationMock(...args),
@@ -103,6 +105,7 @@ describe("public signup", () => {
 
     claimSignupVerificationMock.mockReset();
     claimSignupVerificationMock.mockResolvedValue(true);
+    getServiceStateMock.mockReset().mockResolvedValue({ serviceMode: "normal", signupsOpen: true, reason: null });
     createTrialTenantMock.mockReset();
     createTrialTenantMock.mockImplementation(async (_db: unknown, _name: string, options: { id: string }) => ({ id: options.id }));
     deleteExpiredSignupVerificationsMock.mockReset();
@@ -260,6 +263,31 @@ describe("public signup", () => {
 
     expect(res.statusCode).toBe(400);
     expect(incrementSignupVerificationAttemptMock).toHaveBeenCalledWith(expect.anything(), "a@example.com");
+    expect(createTenantUserMock).not.toHaveBeenCalled();
+    expect(createTrialTenantMock).not.toHaveBeenCalled();
+  });
+
+  it("while signups are paused (V14.1), sends no code and creates nothing, without revealing why", async () => {
+    getServiceStateMock.mockResolvedValue({ serviceMode: "protect", signupsOpen: false, reason: "利用可能資金が不足しています(¥-1,000)" });
+    const start = await callHandler({ action: "start", companyName: "Acme", email: "a@example.com", password: "Password!123", acceptedTerms: true });
+    expect(start.statusCode).toBe(503);
+    expect(JSON.parse(start.body as string)).toMatchObject({ error: "signups_paused" });
+    expect(start.body).not.toContain("資金");
+    expect(upsertSignupVerificationMock).not.toHaveBeenCalled();
+    expect(sendEmailMock).not.toHaveBeenCalled();
+
+    // A code issued before the pause can't be used to open an account during it.
+    getSignupVerificationMock.mockResolvedValueOnce(validChallenge());
+    const confirm = await callHandler({
+      action: "confirm",
+      companyName: "Acme",
+      email: "a@example.com",
+      password: "Password!123",
+      confirmationCode: "123456",
+      acceptedTerms: true,
+    });
+    expect(confirm.statusCode).toBe(503);
+    expect(claimSignupVerificationMock).not.toHaveBeenCalled();
     expect(createTenantUserMock).not.toHaveBeenCalled();
     expect(createTrialTenantMock).not.toHaveBeenCalled();
   });

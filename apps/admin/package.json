@@ -18,6 +18,7 @@
     "@ai-ec/core": "workspace:*",
     "@ai-ec/db": "workspace:*",
     "@ai-ec/lambda-admin-api": "workspace:*",
+    "@ai-ec/lambda-capacity-governor": "workspace:*",
     "@ai-ec/lambda-ai-generate-worker": "workspace:*",
     "@ai-ec/lambda-db-migrate": "workspace:*",
     "@ai-ec/lambda-dlq-redrive": "workspace:*",

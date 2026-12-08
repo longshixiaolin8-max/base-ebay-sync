@@ -61,6 +61,9 @@ importers:
       '@ai-ec/lambda-ai-generate-worker':
         specifier: workspace:*
         version: link:../../services/lambdas/ai-generate-worker
+      '@ai-ec/lambda-capacity-governor':
+        specifier: workspace:*
+        version: link:../../services/lambdas/capacity-governor
       '@ai-ec/lambda-db-migrate':
         specifier: workspace:*
         version: link:../../services/lambdas/db-migrate
@@ -333,6 +336,31 @@ importers:
       '@types/aws-lambda':
         specifier: ^8.10.145
         version: 8.10.162
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.6
+        version: 3.2.7(@types/node@20.19.43)
+
+  services/lambdas/capacity-governor:
+    dependencies:
+      '@ai-ec/core':
+        specifier: workspace:*
+        version: link:../../../packages/core
+      '@ai-ec/db':
+        specifier: workspace:*
+        version: link:../../../packages/db
+      '@ai-ec/lambda-shared':
+        specifier: workspace:*
+        version: link:../shared
+      drizzle-orm:
+        specifier: 0.45.2
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
+      stripe:
+        specifier: ^22.6.1
+        version: 22.6.1(@types/node@20.19.43)
+    devDependencies:
       typescript:
         specifier: ^5.6.3
         version: 5.9.3

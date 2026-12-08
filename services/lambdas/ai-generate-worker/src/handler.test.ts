@@ -20,7 +20,9 @@ const ON_POLICY = { ...OFF_POLICY, enabled: true, acknowledgedListingFees: true 
 const getAutoPublishPolicyMock = vi.fn().mockResolvedValue(OFF_POLICY);
 const tryReserveAutoPublishSlotMock = vi.fn().mockResolvedValue(true);
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
+const getServiceStateMock = vi.fn().mockResolvedValue({ serviceMode: "normal", signupsOpen: true, reason: null });
 vi.mock("@ai-ec/db", () => ({
+  getServiceState: (...args: unknown[]) => getServiceStateMock(...args),
   getAutoPublishPolicy: (...args: unknown[]) => getAutoPublishPolicyMock(...args),
   tryReserveAutoPublishSlot: (...args: unknown[]) => tryReserveAutoPublishSlotMock(...args),
   nextAiAdmissionTime: (reason: string) => new Date(reason === "daily_limit" ? "2026-12-08T15:00:00Z" : "2027-01-01T00:00:00Z"),
@@ -178,6 +180,14 @@ describe("ai-generate-worker handler", () => {
     expect(completeJobMock).not.toHaveBeenCalled();
     expect(failJobMock).not.toHaveBeenCalled();
     expect(result).toEqual({ processed: 0, failed: 0 });
+  });
+
+  it("in protect mode (V14.1) claims nothing, so queued jobs wait untouched", async () => {
+    getServiceStateMock.mockResolvedValueOnce({ serviceMode: "protect", signupsOpen: false, reason: "funds" });
+    claimJobsMock.mockClear();
+    expect(await handler()).toEqual({ processed: 0, failed: 0 });
+    expect(claimJobsMock).not.toHaveBeenCalled();
+    expect(generateEbayListingMock).not.toHaveBeenCalled();
   });
 
   it("uses the tenant's own plan for the admission", async () => {
