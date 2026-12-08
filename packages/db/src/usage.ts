@@ -1,6 +1,6 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, gt, ne, or, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
-import { productMaster, usageCounters } from "./schema.js";
+import { inventoryMaster, productMaster, usageCounters } from "./schema.js";
 
 const AI_GENERATION_METRIC = "ai_generation";
 /** Commercial-launch metric: publish+update calls to eBay, the other metered, real-cost
@@ -60,6 +60,32 @@ export async function countProducts(db: Queryable, tenantId: string): Promise<nu
     .select({ count: sql<number>`count(*)::int` })
     .from(productMaster)
     .where(eq(productMaster.tenantId, tenantId));
+  return row?.count ?? 0;
+}
+
+/**
+ * What the plan's product limit counts: products managed right now. A product counts once
+ * however many channels it is listed on (one product_master row), and an archived product
+ * counts only while it still has stock -- so archiving a sold-out product frees its slot,
+ * but archiving (or restocking after archiving) something that can still be bought on a
+ * marketplace cannot be used to slip past the limit.
+ */
+export const MANAGED_PRODUCT_CONDITION = or(ne(productMaster.status, "archived"), gt(inventoryMaster.quantity, 0));
+
+export interface ManagedCountQueryable {
+  select: Database["select"];
+}
+
+export function managedProductsCountQuery(db: ManagedCountQueryable, tenantId: string) {
+  return db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(productMaster)
+    .leftJoin(inventoryMaster, eq(inventoryMaster.productId, productMaster.id))
+    .where(and(eq(productMaster.tenantId, tenantId), MANAGED_PRODUCT_CONDITION));
+}
+
+export async function countManagedProducts(db: ManagedCountQueryable, tenantId: string): Promise<number> {
+  const [row] = await managedProductsCountQuery(db, tenantId);
   return row?.count ?? 0;
 }
 

@@ -1,3 +1,5 @@
+// Browser-safe subpath: the package root also exports node:crypto-based helpers.
+import { PLAN_CATALOG, isPlanId } from "@ai-ec/core/pricing";
 /** For fast triage at a glance -- the absolute timestamp (still shown alongside it, where
  *  space allows) is the exact record; this is just how long it's been sitting.
  *  Previously duplicated in sync-errors/page.tsx; centralized here now that the dashboard's
@@ -13,18 +15,12 @@ export function relativeTime(date: Date | string): string {
   return `${days}日前`;
 }
 
-/** Every plan tier this platform currently sells (packages/core/src/plan-limits.ts's own
- *  PLAN_LIMITS keys); falls back to the raw plan id so an unrecognized future tier still
+/** Every plan tier this platform currently sells (the Pricing Registry,
+ *  packages/core/src/pricing-registry.ts); falls back to the raw plan id so an unrecognized future tier still
  *  renders something instead of silently showing nothing. Shared between /billing and the
  *  sidebar's plan-usage widget. */
-const PLAN_LABELS: Record<string, string> = {
-  starter: "スタータープラン",
-  standard: "スタンダードプラン",
-  pro: "プロプラン",
-};
-
 export function planLabel(plan: string): string {
-  return PLAN_LABELS[plan] ?? plan;
+  return isPlanId(plan) ? PLAN_CATALOG[plan].label : plan;
 }
 
 const STRIPE_ZERO_DECIMAL_CURRENCIES = new Set([

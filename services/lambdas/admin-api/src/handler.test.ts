@@ -79,6 +79,9 @@ const computeChannelSyncStateMock = vi.fn();
 const getLatestSyncedAtMock = vi.fn().mockResolvedValue(null);
 const getTenantBillingStatusMock = vi.fn().mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
 const countProductsMock = vi.fn().mockResolvedValue(0);
+const countManagedProductsMock = vi.fn().mockResolvedValue(0);
+const archiveProductMock = vi.fn();
+const unarchiveProductMock = vi.fn();
 const countProductsByStatusMock = vi.fn().mockResolvedValue(0);
 const countChannelListingsByStatusMock = vi.fn().mockResolvedValue(0);
 const getMonthlyAiGenerationCountMock = vi.fn().mockResolvedValue(0);
@@ -145,6 +148,9 @@ vi.mock("@ai-ec/db", () => ({
   effectiveBillingStatus: (row: { status: string; trialEndsAt?: Date | null }) =>
     row.status === "trialing" && (!row.trialEndsAt || row.trialEndsAt.getTime() <= Date.now()) ? "trial_expired" : row.status,
   countProducts: (...args: unknown[]) => countProductsMock(...args),
+  countManagedProducts: (...args: unknown[]) => countManagedProductsMock(...args),
+  archiveProduct: (...args: unknown[]) => archiveProductMock(...args),
+  unarchiveProduct: (...args: unknown[]) => unarchiveProductMock(...args),
   countProductsByStatus: (...args: unknown[]) => countProductsByStatusMock(...args),
   countChannelListingsByStatus: (...args: unknown[]) => countChannelListingsByStatusMock(...args),
   getMonthlyAiGenerationCount: (...args: unknown[]) => getMonthlyAiGenerationCountMock(...args),
@@ -3379,7 +3385,7 @@ describe("admin-api handler", () => {
     });
 
     it("GET /admin/usage returns product, AI-generation, and eBay-sync usage against the plan's limits", async () => {
-      countProductsMock.mockResolvedValueOnce(12);
+      countManagedProductsMock.mockResolvedValueOnce(12);
       getMonthlyAiGenerationCountMock.mockResolvedValueOnce(3);
       getMonthlyEbaySyncCountMock.mockResolvedValueOnce(7);
 
@@ -3387,11 +3393,46 @@ describe("admin-api handler", () => {
 
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.body!);
-      expect(body.products).toEqual({ used: 12, limit: 300 });
+      // Standard: 500 managed products (Pricing Registry), counted by countManagedProducts.
+      expect(body.products).toEqual({ used: 12, limit: 500 });
       expect(body.aiGenerations).toMatchObject({ used: 3, limit: 100 });
       expect(typeof body.aiGenerations.periodStart).toBe("string");
-      expect(body.ebaySyncs).toMatchObject({ used: 7, limit: 300 });
+      expect(body.ebaySyncs).toMatchObject({ used: 7, limit: 2500 });
       expect(typeof body.ebaySyncs.periodStart).toBe("string");
+    });
+
+    it("archives a sold product and records it in the audit log", async () => {
+      archiveProductMock.mockResolvedValueOnce({ ok: true, alreadyArchived: false });
+      recordAuditLogMock.mockClear();
+      const res = await callHandler(makeEvent("POST", "/admin/products/p-1/archive"));
+      expect(res.statusCode).toBe(200);
+      expect(archiveProductMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, "p-1");
+      expect(recordAuditLogMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "product_archived", entityId: "p-1" }));
+    });
+
+    it("refuses (409) to archive a product that is still for sale", async () => {
+      archiveProductMock.mockResolvedValueOnce({ ok: false, error: "product_still_for_sale", quantity: 2 });
+      const res = await callHandler(makeEvent("POST", "/admin/products/p-1/archive"));
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body!)).toMatchObject({ error: "product_still_for_sale", quantity: 2 });
+    });
+
+    it("unarchives only within the plan's managed-product limit", async () => {
+      unarchiveProductMock.mockResolvedValueOnce({ ok: false, error: "product_quota_exceeded", used: 500, limit: 500 });
+      const res = await callHandler(makeEvent("POST", "/admin/products/p-1/unarchive"));
+      expect(res.statusCode).toBe(409);
+      expect(unarchiveProductMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, "p-1", 500);
+
+      unarchiveProductMock.mockResolvedValueOnce({ ok: true, restoredStatus: "sold_out", countsTowardLimit: true });
+      const ok = await callHandler(makeEvent("POST", "/admin/products/p-1/unarchive"));
+      expect(ok.statusCode).toBe(200);
+      expect(JSON.parse(ok.body!)).toEqual({ status: "sold_out" });
+    });
+
+    it("404s archiving a product of another tenant", async () => {
+      archiveProductMock.mockResolvedValueOnce({ ok: false, error: "not_found" });
+      const res = await callHandler(makeEvent("POST", "/admin/products/other/archive"));
+      expect(res.statusCode).toBe(404);
     });
 
     it("GET /admin/usage is blocked (402) when the tenant isn't active, like every other non-billing route", async () => {

@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const applyBaseStockReportMock = vi.fn().mockResolvedValue({ applied: true, quantity: 5 });
 const getTenantBillingStatusMock = vi.fn().mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
-const countProductsMock = vi.fn().mockResolvedValue(0);
+const countManagedProductsMock = vi.fn().mockResolvedValue(0);
 vi.mock("@ai-ec/db", () => ({
   productMaster: { __table: "productMaster", sku: "sku" },
   inventoryMaster: { __table: "inventoryMaster" },
@@ -11,7 +11,7 @@ vi.mock("@ai-ec/db", () => ({
   syncJobs: { __table: "syncJobs", tenantId: "tenantId", idempotencyKey: "idempotencyKey", id: "id", type: "type", status: "status" },
   applyBaseStockReport: (...args: unknown[]) => applyBaseStockReportMock(...args),
   getTenantBillingStatus: (...args: unknown[]) => getTenantBillingStatusMock(...args),
-  countProducts: (...args: unknown[]) => countProductsMock(...args),
+  countManagedProducts: (...args: unknown[]) => countManagedProductsMock(...args),
 }));
 
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
@@ -227,7 +227,7 @@ describe("upsertProduct", () => {
     recordAuditLogMock.mockClear();
     recordSyncErrorMock.mockClear();
     getTenantBillingStatusMock.mockClear().mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
-    countProductsMock.mockClear().mockResolvedValue(0);
+    countManagedProductsMock.mockClear().mockResolvedValue(0);
   });
 
   it("reconciles BASE's reported stock into inventory_master on every poll of an existing product, even when nothing else changed", async () => {
@@ -487,7 +487,7 @@ describe("upsertProduct", () => {
   });
 
   it("skips creating a new product and records a sync error once the tenant is at its plan's product limit", async () => {
-    countProductsMock.mockResolvedValue(300);
+    countManagedProductsMock.mockResolvedValue(500); // Standard's limit
     const jobsStore: FakeJobRow[] = [];
     const db = createFakeDb({ existingProduct: null, jobsStore });
 
@@ -501,7 +501,7 @@ describe("upsertProduct", () => {
   });
 
   it("still allows creating a new product just under the plan's product limit", async () => {
-    countProductsMock.mockResolvedValue(299);
+    countManagedProductsMock.mockResolvedValue(499);
     const jobsStore: FakeJobRow[] = [];
     const db = createFakeDb({ existingProduct: null, jobsStore });
 
@@ -512,14 +512,14 @@ describe("upsertProduct", () => {
   });
 
   it("runs the quota check and the insert inside one transaction, not two separate round-trips", async () => {
-    countProductsMock.mockResolvedValue(299);
+    countManagedProductsMock.mockResolvedValue(499);
     const db = createFakeDb({ existingProduct: null });
     const transactionSpy = vi.spyOn(db as unknown as { transaction: (...a: unknown[]) => unknown }, "transaction");
 
     await upsertProduct(db, TENANT_ID, item, true);
 
     expect(transactionSpy).toHaveBeenCalledTimes(1);
-    const [txArg] = countProductsMock.mock.calls.at(-1)!;
+    const [txArg] = countManagedProductsMock.mock.calls.at(-1)!;
     expect(txArg).not.toBe(db);
   });
 
@@ -532,7 +532,7 @@ describe("upsertProduct", () => {
 
     expect(jobsStore).toHaveLength(0);
     expect(transactionSpy).not.toHaveBeenCalled(); // never even attempts the quota-check/insert
-    expect(countProductsMock).not.toHaveBeenCalled();
+    expect(countManagedProductsMock).not.toHaveBeenCalled();
     expect(recordSyncErrorMock).not.toHaveBeenCalled(); // silently skipped, not treated as an error
   });
 

@@ -34,7 +34,10 @@ import {
   computeDynamicSafetyStock,
   computeSyncConfidence,
   countChannelListingsByStatus,
+  archiveProduct,
+  countManagedProducts,
   countProducts,
+  unarchiveProduct,
   countProductsByStatus,
   DEFAULT_NOTIFICATION_PREFERENCES,
   DdpConfirmationRequiredError,
@@ -693,7 +696,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const billing = await getTenantBillingStatus(db, tenantId);
       const limits = getPlanLimits(billing?.plan ?? "standard");
       const [productsUsed, aiGenerationsUsed, ebaySyncsUsed] = await Promise.all([
-        countProducts(db, tenantId),
+        countManagedProducts(db, tenantId),
         getMonthlyAiGenerationCount(db, tenantId),
         getMonthlyEbaySyncCount(db, tenantId),
       ]);
@@ -971,6 +974,27 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .orderBy(desc(aiListingDraft.createdAt))
         .limit(1);
       return json(200, { product, listings, inventory, draft: draft ?? null });
+    }
+
+    // Archive a sold product to free its slot under the plan's managed-product limit, or
+    // bring it back. Never deletes the product, its listings or its orders; a product with
+    // stock left (still for sale somewhere) cannot be archived.
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/(archive|unarchive)$/.test(path)) {
+      const [, , , id, action] = path.split("/") as [string, string, string, string, "archive" | "unarchive"];
+      if (action === "archive") {
+        const result = await archiveProduct(db, tenantId, id);
+        if (!result.ok) return json(result.error === "not_found" ? 404 : 409, result);
+        if (!result.alreadyArchived) {
+          await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "product_archived", entityType: "product", entityId: id });
+        }
+        return json(200, { status: "archived" });
+      }
+      const billing = await getTenantBillingStatus(db, tenantId);
+      const limit = getPlanLimits(billing?.plan ?? "standard").maxProducts;
+      const result = await unarchiveProduct(db, tenantId, id, limit);
+      if (!result.ok) return json(result.error === "not_found" ? 404 : 409, result);
+      await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "product_unarchived", entityType: "product", entityId: id });
+      return json(200, { status: result.restoredStatus });
     }
 
     if (method === "POST" && /^\/admin\/products\/[^/]+\/approve-ebay-listing$/.test(path)) {

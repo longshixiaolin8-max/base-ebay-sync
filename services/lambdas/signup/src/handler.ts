@@ -1,5 +1,5 @@
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
-import { PLAN_LIMITS } from "@ai-ec/core";
+import { PLAN_CATALOG, isPlanId } from "@ai-ec/core";
 import {
   claimSignupVerification,
   createTrialTenant,
@@ -17,6 +17,7 @@ import {
   getAppCredentials,
   getDb,
   recordAuditLog,
+  pricingConfigMismatches,
   requireCredentialFields,
   requireCloudFrontOrigin,
   resolvePlanPriceIds,
@@ -260,7 +261,7 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
   }
   // Validated before any Cognito user/tenant row is created below -- an invalid plan name
   // fails fast with no side effects to roll back, unlike every check after account creation.
-  if (!(plan in PLAN_LIMITS)) {
+  if (!isPlanId(plan) || !PLAN_CATALOG[plan].acceptsNewSignups) {
     return json(400, { error: "unknown_plan", plan });
   }
 
@@ -357,6 +358,10 @@ async function publicPricing(): Promise<JsonResult> {
   if (liveBillingError) return liveBillingError;
 
   const live = stripeCreds.secretKey.startsWith("sk_live_");
+  // Prices are charged from STRIPE_APP_CREDENTIALS; the UI, limits and revenue figures come
+  // from the Pricing Registry. Say loudly when the two disagree (no secrets in the message).
+  const mismatches = pricingConfigMismatches(stripeCreds);
+  if (mismatches.length > 0) console.error("signup: STRIPE_APP_CREDENTIALS disagrees with the pricing registry", mismatches.join("; "));
   const cacheKey = `${live ? "live" : "test"}:${stripeCreds.priceId}`;
   if (pricingCache?.key === cacheKey && pricingCache.expiresAt > Date.now()) {
     return json(200, pricingCache.value);
