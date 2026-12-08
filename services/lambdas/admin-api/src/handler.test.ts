@@ -1,5 +1,5 @@
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 class UserAlreadyExistsErrorFake extends Error {}
 const deleteTenantUserMock = vi.fn().mockResolvedValue(undefined);
@@ -141,6 +141,9 @@ vi.mock("@ai-ec/db", () => ({
   upsertSnsScript: (...args: unknown[]) => upsertSnsScriptMock(...args),
   computeChannelSyncState: (...args: unknown[]) => computeChannelSyncStateMock(...args),
   getTenantBillingStatus: (...args: unknown[]) => getTenantBillingStatusMock(...args),
+  // Same logic as @ai-ec/db's real effectiveBillingStatus (pure; tested there).
+  effectiveBillingStatus: (row: { status: string; trialEndsAt?: Date | null }) =>
+    row.status === "trialing" && (!row.trialEndsAt || row.trialEndsAt.getTime() <= Date.now()) ? "trial_expired" : row.status,
   countProducts: (...args: unknown[]) => countProductsMock(...args),
   countProductsByStatus: (...args: unknown[]) => countProductsByStatusMock(...args),
   countChannelListingsByStatus: (...args: unknown[]) => countChannelListingsByStatusMock(...args),
@@ -298,7 +301,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   UserAlreadyExistsError: UserAlreadyExistsErrorFake,
 }));
 
-const { handler } = await import("./handler.js");
+const { handler, checkoutTrialData, missingChannelConfig } = await import("./handler.js");
 
 /** The handler always returns the {statusCode, body} shape; narrow away the union for tests. */
 async function callHandler(event: APIGatewayProxyEventV2) {
@@ -2737,6 +2740,24 @@ describe("admin-api handler", () => {
   });
 
   describe("GET /admin/oauth/{channel}/authorize-url", () => {
+    const CONFIG_ENV = ["BASE_APP_CREDENTIALS", "EBAY_APP_CREDENTIALS", "SHOPIFY_APP_CREDENTIALS", "BASE_OAUTH_REDIRECT_URI", "SHOPIFY_OAUTH_REDIRECT_URI"];
+    beforeEach(() => {
+      for (const name of CONFIG_ENV) process.env[name] = "set";
+    });
+    afterEach(() => {
+      for (const name of CONFIG_ENV) delete process.env[name];
+    });
+
+    it("returns 503 channel_not_configured (not a bare 500) when the operator has not set up that channel's app yet", async () => {
+      fakeDb = createFakeDb([]);
+      delete process.env.BASE_APP_CREDENTIALS;
+      getAppCredentialsMock.mockClear();
+      const res = await callHandler(makeEvent("GET", "/admin/oauth/base/authorize-url"));
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(res.body!)).toEqual({ error: "channel_not_configured", channel: "base" });
+      expect(getAppCredentialsMock).not.toHaveBeenCalled();
+    });
+
     it("mints a signed state from the caller's own tenantId and returns eBay's consent URL", async () => {
       fakeDb = createFakeDb([]);
       getAppCredentialsMock.mockResolvedValueOnce({ clientId: "cid", clientSecret: "csecret", ruName: "ru-1" });
@@ -2832,7 +2853,7 @@ describe("admin-api handler", () => {
       const res = await callHandler(makeEvent("GET", "/admin/products"));
 
       expect(res.statusCode).toBe(402);
-      expect(JSON.parse(res.body!)).toEqual({ error: "billing_inactive", status: "pending_payment", gracePeriodEndsAt: null });
+      expect(JSON.parse(res.body!)).toEqual({ error: "billing_inactive", status: "pending_payment", gracePeriodEndsAt: null, trialEndsAt: null });
     });
 
     it("GET /admin/billing/status is reachable even when the tenant is inactive, and reports Stripe test-mode", async () => {
@@ -2842,7 +2863,7 @@ describe("admin-api handler", () => {
       const res = await callHandler(makeEvent("GET", "/admin/billing/status"));
 
       expect(res.statusCode).toBe(200);
-      expect(JSON.parse(res.body!)).toEqual({ plan: "standard", status: "past_due", testMode: true, gracePeriodEndsAt: null });
+      expect(JSON.parse(res.body!)).toEqual({ plan: "standard", status: "past_due", testMode: true, gracePeriodEndsAt: null, trialEndsAt: null });
     });
 
     it("GET /admin/billing/status reports testMode false for a live Stripe secret key", async () => {
@@ -2851,7 +2872,7 @@ describe("admin-api handler", () => {
 
       const res = await callHandler(makeEvent("GET", "/admin/billing/status"));
 
-      expect(JSON.parse(res.body!)).toEqual({ plan: "standard", status: "active", testMode: false, gracePeriodEndsAt: null });
+      expect(JSON.parse(res.body!)).toEqual({ plan: "standard", status: "active", testMode: false, gracePeriodEndsAt: null, trialEndsAt: null });
     });
 
     it("GET /admin/billing/status still succeeds with testMode:true when the Stripe secret isn't configured (not JSON)", async () => {
@@ -2864,7 +2885,7 @@ describe("admin-api handler", () => {
       const res = await callHandler(makeEvent("GET", "/admin/billing/status"));
 
       expect(res.statusCode).toBe(200);
-      expect(JSON.parse(res.body!)).toEqual({ plan: "standard", status: "active", testMode: true, gracePeriodEndsAt: null });
+      expect(JSON.parse(res.body!)).toEqual({ plan: "standard", status: "active", testMode: true, gracePeriodEndsAt: null, trialEndsAt: null });
     });
 
     it("GET /admin/billing/status reports gracePeriodEndsAt for a canceled_grace tenant", async () => {
@@ -2884,6 +2905,7 @@ describe("admin-api handler", () => {
         status: "canceled_grace",
         testMode: true,
         gracePeriodEndsAt: endsAt.toISOString(),
+        trialEndsAt: null,
       });
     });
 
@@ -3184,6 +3206,65 @@ describe("admin-api handler", () => {
       expect(billingPortalSessionsCreateMock).not.toHaveBeenCalled();
     });
 
+    it("lets a trialing tenant use every route until its trial ends", async () => {
+      getTenantBillingStatusMock.mockResolvedValue({
+        plan: "standard",
+        status: "trialing",
+        stripeCustomerId: null,
+        trialEndsAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      });
+
+      const res = await callHandler(makeEvent("POST", "/admin/billing/change-plan", {}, { plan: "pro" }));
+
+      expect(res.statusCode).not.toBe(402);
+    });
+
+    it("blocks everything but billing with 402 trial_expired once the trial has ended", async () => {
+      const trialEndsAt = new Date(Date.now() - 1000);
+      getTenantBillingStatusMock.mockResolvedValue({ plan: "standard", status: "trialing", stripeCustomerId: null, trialEndsAt });
+
+      const blocked = await callHandler(makeEvent("GET", "/admin/products"));
+      expect(blocked.statusCode).toBe(402);
+      expect(JSON.parse(blocked.body!)).toEqual({
+        error: "billing_inactive",
+        status: "trial_expired",
+        gracePeriodEndsAt: null,
+        trialEndsAt: trialEndsAt.toISOString(),
+      });
+
+      const status = await callHandler(makeEvent("GET", "/admin/billing/status"));
+      expect(status.statusCode).toBe(200);
+      expect(JSON.parse(status.body!)).toEqual(expect.objectContaining({ status: "trial_expired", trialEndsAt: trialEndsAt.toISOString() }));
+    });
+
+    it("POST /admin/billing/checkout-session during a trial defers the first charge to the trial's own end date", async () => {
+      const trialEndsAt = new Date(Date.now() + 10 * 24 * 60 * 60 * 1000);
+      getTenantBillingStatusMock.mockResolvedValue({ plan: "standard", status: "trialing", stripeCustomerId: "cus_1", trialEndsAt });
+      getAppCredentialsMock.mockResolvedValueOnce({ secretKey: "sk_test_abc123", priceId: "price_standard" });
+
+      const res = await callHandler(makeEvent("POST", "/admin/billing/checkout-session"));
+
+      expect(res.statusCode).toBe(200);
+      expect(checkoutSessionsCreateMock).toHaveBeenCalledWith(
+        expect.objectContaining({ subscription_data: { trial_end: Math.floor(trialEndsAt.getTime() / 1000) } }),
+      );
+    });
+
+    it("POST /admin/billing/checkout-session after the trial has ended charges immediately (no trial)", async () => {
+      getTenantBillingStatusMock.mockResolvedValue({
+        plan: "standard",
+        status: "trialing",
+        stripeCustomerId: "cus_1",
+        trialEndsAt: new Date(Date.now() - 1000),
+      });
+      getAppCredentialsMock.mockResolvedValueOnce({ secretKey: "sk_test_abc123", priceId: "price_standard" });
+
+      const res = await callHandler(makeEvent("POST", "/admin/billing/checkout-session"));
+
+      expect(res.statusCode).toBe(200);
+      expect(checkoutSessionsCreateMock).toHaveBeenCalledWith(expect.objectContaining({ subscription_data: undefined }));
+    });
+
     it("POST /admin/billing/checkout-session defaults to the standard plan's price when no plan is specified", async () => {
       getTenantBillingStatusMock.mockResolvedValue({ plan: "standard", status: "pending_payment", stripeCustomerId: "cus_1" });
       getAppCredentialsMock.mockResolvedValueOnce({ secretKey: "sk_test_abc123", priceId: "price_standard" });
@@ -3285,7 +3366,7 @@ describe("admin-api handler", () => {
       const res = await callHandler(makeEvent("POST", "/admin/billing/change-plan", {}, { plan: "pro" }));
 
       expect(res.statusCode).toBe(402);
-      expect(JSON.parse(res.body!)).toEqual({ error: "billing_inactive", status: "past_due", gracePeriodEndsAt: null });
+      expect(JSON.parse(res.body!)).toEqual({ error: "billing_inactive", status: "past_due", gracePeriodEndsAt: null, trialEndsAt: null });
       expect(subscriptionsUpdateMock).not.toHaveBeenCalled();
     });
 
@@ -3475,5 +3556,32 @@ describe("admin-api handler", () => {
 
       expect(res.statusCode).toBe(400);
     });
+  });
+});
+
+describe("missingChannelConfig", () => {
+  it("lists the app credentials and, for BASE/Shopify, the redirect URI that are not set", () => {
+    expect(missingChannelConfig("base", {})).toEqual(["BASE_APP_CREDENTIALS", "BASE_OAUTH_REDIRECT_URI"]);
+    expect(missingChannelConfig("ebay", { EBAY_APP_CREDENTIALS: " " })).toEqual(["EBAY_APP_CREDENTIALS"]);
+    expect(missingChannelConfig("shopify", { SHOPIFY_APP_CREDENTIALS: "{}", SHOPIFY_OAUTH_REDIRECT_URI: "https://x" })).toEqual([]);
+  });
+});
+
+describe("checkoutTrialData", () => {
+  const now = new Date("2027-01-01T00:00:00Z");
+
+  it("keeps the original 30-day trial for a legacy pending_payment tenant", () => {
+    expect(checkoutTrialData({ status: "pending_payment", trialEndsAt: null }, now)).toEqual({ trial_period_days: 30 });
+  });
+
+  it("never asks Stripe for a trial_end under its 48h minimum, even with less trial left", () => {
+    const trialEndsAt = new Date(now.getTime() + 60 * 60 * 1000);
+    expect(checkoutTrialData({ status: "trialing", trialEndsAt }, now)).toEqual({
+      trial_end: Math.floor((now.getTime() + 49 * 60 * 60 * 1000) / 1000),
+    });
+  });
+
+  it("returns no trial once the trial is over", () => {
+    expect(checkoutTrialData({ status: "trialing", trialEndsAt: now }, now)).toBeUndefined();
   });
 });

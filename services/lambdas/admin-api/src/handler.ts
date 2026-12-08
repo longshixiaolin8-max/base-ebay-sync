@@ -47,6 +47,7 @@ import {
   getMonthlyAiGenerationCount,
   getMonthlyEbaySyncCount,
   getSnsContent,
+  effectiveBillingStatus,
   getTenantBillingStatus,
   getTenantMarginHistory,
   InvalidOrderTransitionError,
@@ -244,6 +245,39 @@ function requireOperator(event: APIGatewayProxyEventV2): APIGatewayProxyResultV2
   return undefined;
 }
 
+/** Stripe requires a subscription's trial_end to be at least 48 hours out; an hour of slack
+ *  keeps a request that takes a moment to reach Stripe from being rejected. */
+const MIN_STRIPE_TRIAL_MS = 49 * 60 * 60 * 1000;
+
+/**
+ * Trial terms for a subscription started from the billing page:
+ *   - legacy 'pending_payment' tenant (signed up before the card-free trial existed): the
+ *     original 30-day trial, as before;
+ *   - 'trialing' tenant subscribing before its trial ends: no charge until the trial it
+ *     already has ends (never less than Stripe's 48h minimum), so paying early forfeits
+ *     nothing;
+ *   - trial already over: no trial at all, the first payment is taken immediately.
+ */
+/** Environment variables an OAuth connect for `channel` needs that are not set. */
+export function missingChannelConfig(channel: string, env: Record<string, string | undefined> = process.env): string[] {
+  const required = [`${channel.toUpperCase()}_APP_CREDENTIALS`];
+  if (channel === "base") required.push("BASE_OAUTH_REDIRECT_URI");
+  if (channel === "shopify") required.push("SHOPIFY_OAUTH_REDIRECT_URI");
+  return required.filter((name) => !env[name]?.trim());
+}
+
+export function checkoutTrialData(
+  billing: { status: string; trialEndsAt: Date | null },
+  now: Date = new Date(),
+): { trial_period_days: number } | { trial_end: number } | undefined {
+  if (billing.status === "pending_payment") return { trial_period_days: 30 };
+  if (billing.status === "trialing" && billing.trialEndsAt && billing.trialEndsAt.getTime() > now.getTime()) {
+    const trialEndMs = Math.max(billing.trialEndsAt.getTime(), now.getTime() + MIN_STRIPE_TRIAL_MS);
+    return { trial_end: Math.floor(trialEndMs / 1000) };
+  }
+  return undefined;
+}
+
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
   const cloudFrontRejection = requireCloudFrontOrigin(event);
   if (cloudFrontRejection) return cloudFrontRejection;
@@ -280,14 +314,19 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // family's real gate.
     if (!billingExemptRoutes.has(`${method} ${path}`) && !path.startsWith("/admin/ops/")) {
       const billing = await getTenantBillingStatus(db, tenantId);
+      const status = billing ? effectiveBillingStatus(billing) : "unknown";
       const inGracePeriod =
         billing?.status === "canceled_grace" && !!billing.gracePeriodEndsAt && billing.gracePeriodEndsAt.getTime() > Date.now();
-      const allowed = billing?.status === "active" || (inGracePeriod && method === "GET");
+      // A card-free trial ('trialing' until trialEndsAt) has full access; once it ends
+      // (effective status 'trial_expired') everything but the billing routes 402s until
+      // the tenant subscribes.
+      const allowed = status === "active" || status === "trialing" || (inGracePeriod && method === "GET");
       if (!allowed) {
         return json(402, {
           error: "billing_inactive",
-          status: billing?.status ?? "unknown",
+          status,
           gracePeriodEndsAt: billing?.gracePeriodEndsAt?.toISOString() ?? null,
+          trialEndsAt: billing?.trialEndsAt?.toISOString() ?? null,
         });
       }
     }
@@ -312,16 +351,17 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
       return json(200, {
         plan: billing.plan,
-        status: billing.status,
+        status: effectiveBillingStatus(billing),
         testMode,
         gracePeriodEndsAt: billing.gracePeriodEndsAt?.toISOString() ?? null,
+        trialEndsAt: billing.trialEndsAt?.toISOString() ?? null,
       });
     }
 
     if (method === "POST" && path === "/admin/billing/checkout-session") {
       const billing = await getTenantBillingStatus(db, tenantId);
       if (!billing) return json(404, { error: "not_found" });
-      if (billing.status !== "pending_payment") {
+      if (billing.status !== "pending_payment" && billing.status !== "trialing") {
         return json(409, { error: "checkout_not_required", status: billing.status });
       }
 
@@ -369,7 +409,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         success_url: `${requireEnv("ADMIN_APP_URL")}/login?checkout=success`,
         cancel_url: `${requireEnv("ADMIN_APP_URL")}/billing`,
         metadata: { tenantId },
-        subscription_data: { trial_period_days: 30 },
+        subscription_data: checkoutTrialData(billing),
       });
       return json(200, { url: session.url });
     }
@@ -3216,6 +3256,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const channelParsed = ChannelType.safeParse(path.split("/")[3]);
       if (!channelParsed.success || !IMPLEMENTED_CHANNELS.includes(channelParsed.data)) return json(400, { error: "unknown_channel" });
       const channel = channelParsed.data;
+      // The operator has not registered this platform's app with the channel yet (no
+      // *_APP_CREDENTIALS / redirect URI in the environment): say so plainly instead of a
+      // bare 500, so the UI can tell the merchant this channel is not available yet.
+      if (missingChannelConfig(channel).length > 0) return json(503, { error: "channel_not_configured", channel });
       if (channel === "ebay") {
         const creds = await getAppCredentials<EbayAppCredentials>("ebay");
         const adapter = createEbayAdapter(creds);

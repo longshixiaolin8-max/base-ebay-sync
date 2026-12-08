@@ -9,6 +9,19 @@ describe("tenantSyncCapabilities", () => {
     });
   });
 
+  it("trialing: like active until the trial ends, then like past_due (existing listings keep syncing)", () => {
+    const future = new Date(Date.now() + 86_400_000);
+    const past = new Date(Date.now() - 1000);
+    expect(tenantSyncCapabilities({ status: "trialing", marketplaceOffboardedAt: null, trialEndsAt: future })).toEqual({
+      syncExistingInventory: true,
+      onboardNewProducts: true,
+    });
+    expect(tenantSyncCapabilities({ status: "trialing", marketplaceOffboardedAt: null, trialEndsAt: past })).toEqual({
+      syncExistingInventory: true,
+      onboardNewProducts: false,
+    });
+  });
+
   it("past_due: existing listings keep syncing (avoid an oversell), but no new onboarding", () => {
     expect(tenantSyncCapabilities({ status: "past_due", marketplaceOffboardedAt: null })).toEqual({
       syncExistingInventory: true,

@@ -11,7 +11,10 @@ const createShopifyAdapterMock = vi.fn().mockReturnValue({
   exchangeCodeForToken: exchangeCodeForTokenMock,
 });
 
+const oauthCallbackResultMock = vi.fn((_channel: string, _outcome: string, fallback: unknown) => fallback);
+
 vi.mock("@ai-ec/lambda-shared", () => ({
+  oauthCallbackResult: (...args: [string, string, unknown]) => oauthCallbackResultMock(...args),
   createShopifyAdapter: (...args: unknown[]) => createShopifyAdapterMock(...args),
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
   getDb: (...args: unknown[]) => getDbMock(...args),

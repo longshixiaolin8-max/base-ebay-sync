@@ -10,6 +10,8 @@ import { Badge } from "@/components/ui/Badge";
 import type { BillingDetails, BillingStatus, TenantInfo, UsageStatus } from "./types";
 
 const STATUS_LABEL: Record<BillingStatus["status"], string> = {
+  trialing: "無料体験中",
+  trial_expired: "無料体験終了",
   pending_payment: "決済待ち",
   active: "有効",
   past_due: "支払い失敗",
@@ -24,6 +26,9 @@ const STATUS_LABEL: Record<BillingStatus["status"], string> = {
 const AVAILABLE_PLANS = ["starter", "standard", "pro"] as const;
 
 const STATUS_MESSAGE: Record<BillingStatus["status"], string | null> = {
+  // Both trial messages need the actual end date and are built in the component below.
+  trialing: null,
+  trial_expired: null,
   pending_payment: "決済が完了していません。Stripeの決済画面で登録を完了してください。",
   active: null,
   past_due: "お支払いに失敗しました。下のボタンからお支払い方法を更新してください。",
@@ -32,6 +37,11 @@ const STATUS_MESSAGE: Record<BillingStatus["status"], string | null> = {
   canceled_grace: null,
   canceled: "サブスクリプションが解約されています。継続するには再度お手続きください。",
 };
+
+/** Whole days left in a trial, rounded up so the last partial day still reads "1日". */
+function trialDaysLeft(trialEndsAt: string): number {
+  return Math.max(0, Math.ceil((new Date(trialEndsAt).getTime() - Date.now()) / 86_400_000));
+}
 
 function formatPrice(amount: number, currency: string, interval: string | null): string {
   const formatted = formatStripeAmount(amount, currency);
@@ -260,12 +270,34 @@ export default function PlanTab() {
               </span>
             </div>
           )}
+          {billing.status === "trialing" && billing.trialEndsAt && (
+            <div className="auth-callout" style={{ marginTop: "1rem" }}>
+              <span>
+                無料体験中です(残り{trialDaysLeft(billing.trialEndsAt)}日)。
+                {new Date(billing.trialEndsAt).toLocaleDateString("ja-JP")}
+                まで無料でご利用いただけます。それ以降も使い続けるには、お支払い方法の登録が必要です。今登録しても、無料期間が終わるまで請求は発生しません。
+              </span>
+            </div>
+          )}
+          {billing.status === "trial_expired" && (
+            <div className="auth-callout warn" style={{ marginTop: "1rem" }}>
+              <span>
+                無料体験期間が
+                {billing.trialEndsAt ? `${new Date(billing.trialEndsAt).toLocaleDateString("ja-JP")}に` : ""}
+                終了しました。引き続きご利用いただくには、お支払い方法を登録してください。
+              </span>
+            </div>
+          )}
           {STATUS_MESSAGE[billing.status] && (
             <p style={{ marginTop: "1rem", fontSize: "0.85rem", color: "var(--fg-muted)" }}>{STATUS_MESSAGE[billing.status]}</p>
           )}
-          {billing.status === "pending_payment" ? (
+          {billing.status === "pending_payment" || billing.status === "trialing" || billing.status === "trial_expired" ? (
             <button type="button" onClick={resumeCheckout} disabled={openingCheckout} style={{ marginTop: "1.25rem", width: "100%" }}>
-              {openingCheckout ? "開いています..." : "Stripeでお支払い設定を続ける"}
+              {openingCheckout
+                ? "開いています..."
+                : billing.status === "pending_payment"
+                  ? "Stripeでお支払い設定を続ける"
+                  : "お支払い方法を登録する"}
             </button>
           ) : (
             <button type="button" onClick={openPortal} disabled={openingPortal} style={{ marginTop: "1.25rem", width: "100%" }}>

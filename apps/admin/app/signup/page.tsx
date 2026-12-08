@@ -28,7 +28,7 @@ function Brand() {
   );
 }
 
-const STEPS = ["アカウント情報", "メール確認", "お支払い設定", "2段階認証"];
+const STEPS = ["アカウント情報", "メール確認", "2段階認証"];
 
 function Stepper({ stage }: { stage: Stage }) {
   const active = stage === "account" ? 0 : 1;
@@ -110,7 +110,7 @@ export default function SignupPage() {
     setSubmitting(true);
     setError(null);
     try {
-      const { checkoutUrl } = await publicApiPost<{ checkoutUrl: string }>("/api/signup", {
+      await publicApiPost<{ trialEndsAt: string }>("/api/signup", {
         action: "confirm",
         companyName,
         name: name || undefined,
@@ -119,7 +119,8 @@ export default function SignupPage() {
         confirmationCode: value,
         acceptedTerms,
       });
-      window.location.href = checkoutUrl;
+      // Card-free trial: the account is ready now; sign in (and set up 2FA) next.
+      window.location.href = "/login?signup=trial";
     } catch (err) {
       if (err instanceof ApiError && err.status === 503 && err.message.includes('"accountCreated":true')) {
         window.location.href = "/login?signup=pending-payment";
@@ -163,7 +164,7 @@ export default function SignupPage() {
         <p style={{ marginTop: "0.5rem", fontSize: "0.85rem", color: "var(--fg-muted)" }}>
           {pricingUnavailable
             ? "新規受付状況を確認できません。"
-            : `${pricing?.trialDays ?? 30}日間無料。その後 ${formatPrice(pricing)} で継続できます。`}
+            : `カード登録不要で${pricing?.trialDays ?? 30}日間無料。その後も使い続ける場合は ${formatPrice(pricing)} です。`}
         </p>
 
         <div style={{ marginTop: "1.25rem" }}>
@@ -251,7 +252,7 @@ export default function SignupPage() {
               <OtpInput value={code} onChange={setCode} onComplete={confirmEmail} disabled={submitting} />
               {error && <p className="auth-error" style={{ marginTop: "1rem" }}>{error}</p>}
               <button type="submit" disabled={submitting || code.length !== 6} style={{ width: "100%", marginTop: "1rem" }}>
-                {submitting ? "確認中..." : "メール確認してお支払い設定へ"}
+                {submitting ? "確認中..." : "メール確認して登録を完了"}
               </button>
             </form>
             <div style={{ display: "flex", justifyContent: "space-between", marginTop: "0.9rem", gap: "0.75rem" }}>

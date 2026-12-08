@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { Database } from "./client.js";
 import {
   createPendingTenant,
+  createTrialTenant,
+  effectiveBillingStatus,
   findTenantByStripeCustomerId,
   getTenantBillingStatus,
   markTenantActive,
@@ -145,6 +147,7 @@ describe("markTenantActive", () => {
       stripeCustomerId: "cus_123",
       stripeSubscriptionId: "sub_456",
       gracePeriodEndsAt: null,
+      trialEndsAt: null,
       lastBillingEventAt: eventCreatedAt,
     });
   });
@@ -161,6 +164,7 @@ describe("markTenantActive", () => {
       stripeCustomerId: "cus_123",
       stripeSubscriptionId: "sub_456",
       gracePeriodEndsAt: null,
+      trialEndsAt: null,
       lastBillingEventAt: eventCreatedAt,
       plan: "pro",
     });
@@ -253,5 +257,51 @@ describe("findTenantByStripeCustomerId", () => {
     } as unknown as Database;
 
     expect(await findTenantByStripeCustomerId(db, "cus_unknown")).toBeUndefined();
+  });
+});
+
+describe("createTrialTenant", () => {
+  it("inserts a trialing tenant with its trial end date", async () => {
+    let inserted: Record<string, unknown> | undefined;
+    const db = {
+      insert: () => ({
+        values: (v: Record<string, unknown>) => {
+          inserted = v;
+          return { returning: async () => [{ id: "t1" }] };
+        },
+      }),
+    } as unknown as Database;
+    const trialEndsAt = new Date("2027-01-07T00:00:00Z");
+
+    const result = await createTrialTenant(db, "Acme", { id: "t1", contactEmail: "a@example.com", plan: "standard", trialEndsAt });
+
+    expect(result).toEqual({ id: "t1" });
+    expect(inserted).toEqual({
+      id: "t1",
+      name: "Acme",
+      status: "trialing",
+      trialEndsAt,
+      contactEmail: "a@example.com",
+      plan: "standard",
+    });
+  });
+});
+
+describe("effectiveBillingStatus", () => {
+  const now = new Date("2027-01-01T00:00:00Z");
+
+  it("keeps trialing while the trial end is in the future", () => {
+    expect(effectiveBillingStatus({ status: "trialing", trialEndsAt: new Date("2027-01-02T00:00:00Z") }, now)).toBe("trialing");
+  });
+
+  it("reports trial_expired once the trial end has passed (or was never set)", () => {
+    expect(effectiveBillingStatus({ status: "trialing", trialEndsAt: new Date("2026-12-31T23:59:59Z") }, now)).toBe("trial_expired");
+    expect(effectiveBillingStatus({ status: "trialing", trialEndsAt: now }, now)).toBe("trial_expired");
+    expect(effectiveBillingStatus({ status: "trialing", trialEndsAt: null }, now)).toBe("trial_expired");
+  });
+
+  it("passes every non-trial status through unchanged", () => {
+    expect(effectiveBillingStatus({ status: "active", trialEndsAt: null }, now)).toBe("active");
+    expect(effectiveBillingStatus({ status: "pending_payment", trialEndsAt: null }, now)).toBe("pending_payment");
   });
 });

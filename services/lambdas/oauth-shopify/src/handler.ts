@@ -4,6 +4,7 @@ import {
   getDb,
   normalizeShopDomain,
   recordAuditLog,
+  oauthCallbackResult,
   requireCloudFrontOrigin,
   requireEnv,
   saveOAuthToken,
@@ -28,21 +29,27 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
   const cloudFrontRejection = requireCloudFrontOrigin(event);
   if (cloudFrontRejection) return cloudFrontRejection;
 
+  // The merchant clicked "cancel" on the provider's consent screen: it redirects back with
+  // ?error=... and no code. Send them back to the settings page rather than a raw 400.
+  if (event.queryStringParameters?.error) {
+    return oauthCallbackResult("shopify", "denied", { statusCode: 400, body: "Authorization was not granted" });
+  }
+
   const code = event.queryStringParameters?.code;
   const state = event.queryStringParameters?.state;
   const shop = event.queryStringParameters?.shop;
   if (!code || !state || !shop) {
-    return { statusCode: 400, body: "Missing code, state or shop" };
+    return oauthCallbackResult("shopify", "invalid_request", { statusCode: 400, body: "Missing code, state or shop" });
   }
   if (code.length > 2048 || state.length > 1024 || shop.length > 128) {
-    return { statusCode: 400, body: "Invalid OAuth callback parameters" };
+    return oauthCallbackResult("shopify", "invalid_request", { statusCode: 400, body: "Invalid OAuth callback parameters" });
   }
 
   let shopDomain: string;
   try {
     shopDomain = normalizeShopDomain(shop);
   } catch {
-    return { statusCode: 400, body: "Invalid shop domain" };
+    return oauthCallbackResult("shopify", "invalid_request", { statusCode: 400, body: "Invalid shop domain" });
   }
 
   const creds = await getAppCredentials<ShopifyAppCredentials>("shopify");
@@ -52,7 +59,7 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
   } catch {
     // Never echo errors containing signed state, authorization codes or
     // remote-provider payloads into public responses.
-    return { statusCode: 400, body: "Invalid OAuth state" };
+    return oauthCallbackResult("shopify", "invalid_state", { statusCode: 400, body: "Invalid OAuth state" });
   }
 
   const adapter = createShopifyAdapter(creds, shopDomain);
@@ -63,7 +70,7 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
     // Also covers a mismatched shop: Shopify's own token endpoint rejects a code that wasn't
     // issued for the exact store this request names, the same way a forged `shop` value
     // would -- no separate cross-check needed here beyond this call itself failing.
-    return { statusCode: 502, body: "Shopify authorization failed" };
+    return oauthCallbackResult("shopify", "provider_error", { statusCode: 502, body: "Shopify authorization failed" });
   }
 
   const db = getDb();
@@ -76,5 +83,5 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
     entityId: `shopify/${shopDomain}`,
   });
 
-  return { statusCode: 200, body: "Shopify connected successfully. You may close this window." };
+  return oauthCallbackResult("shopify", "connected", { statusCode: 200, body: "Shopify connected successfully. You may close this window." });
 }

@@ -1,8 +1,11 @@
 export interface BillingStatus {
   plan: string;
-  status: "pending_payment" | "active" | "past_due" | "canceled_grace" | "canceled";
+  /** "trialing": card-free free trial until trialEndsAt; "trial_expired": that trial has
+   *  ended and nothing but billing works until a subscription is started. */
+  status: "trialing" | "trial_expired" | "pending_payment" | "active" | "past_due" | "canceled_grace" | "canceled";
   testMode: boolean;
   gracePeriodEndsAt: string | null;
+  trialEndsAt: string | null;
 }
 
 export interface UsageStatus {

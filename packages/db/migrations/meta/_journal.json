@@ -183,6 +183,13 @@
       "when": 1796475032028,
       "tag": "0025_modern_impossible_man",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1796718064716,
+      "tag": "0026_sad_klaw",
+      "breakpoints": true
     }
   ]
 }

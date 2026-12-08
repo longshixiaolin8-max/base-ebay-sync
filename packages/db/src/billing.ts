@@ -1,8 +1,26 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { tenants } from "./schema.js";
 
-export type TenantStatus = "pending_payment" | "active" | "past_due" | "canceled_grace" | "canceled";
+export type TenantStatus = "trialing" | "pending_payment" | "active" | "past_due" | "canceled_grace" | "canceled";
+
+/** The status the billing gate and the UI act on: the stored status, except that a
+ *  'trialing' tenant whose trialEndsAt has passed reports 'trial_expired'. Derived on read
+ *  so a trial ends exactly on time without any scheduled job flipping the column. */
+export type EffectiveBillingStatus = TenantStatus | "trial_expired";
+
+export function effectiveBillingStatus(
+  row: { status: TenantStatus; trialEndsAt: Date | null },
+  now: Date = new Date(),
+): EffectiveBillingStatus {
+  if (row.status === "trialing" && (!row.trialEndsAt || row.trialEndsAt.getTime() <= now.getTime())) {
+    return "trial_expired";
+  }
+  return row.status;
+}
+
+/** Statuses whose tenant has never paid and may still start a subscription via Checkout. */
+const UNPAID_SIGNUP_STATUSES: TenantStatus[] = ["trialing", "pending_payment"];
 
 interface BillingWriteDb {
   select: Database["select"];
@@ -16,6 +34,7 @@ interface BillingStatusRow {
   stripeSubscriptionId: string | null;
   name: string;
   gracePeriodEndsAt: Date | null;
+  trialEndsAt: Date | null;
   lastBillingEventAt: Date | null;
 }
 
@@ -51,9 +70,34 @@ export async function createPendingTenant(
   return row!;
 }
 
+/**
+ * Public signup's tenant: usable immediately, with no card on file, until trialEndsAt. Payment
+ * is only collected (via POST /admin/billing/checkout-session) when the tenant chooses to,
+ * at the latest once the trial has ended and the billing gate starts blocking it.
+ */
+export async function createTrialTenant(
+  db: Database,
+  name: string,
+  options: { id?: string; contactEmail?: string; plan?: string; authUserId?: string; trialEndsAt: Date },
+): Promise<{ id: string }> {
+  const [row] = await db
+    .insert(tenants)
+    .values({
+      ...(options.id ? { id: options.id } : {}),
+      name,
+      status: "trialing",
+      trialEndsAt: options.trialEndsAt,
+      ...(options.contactEmail ? { contactEmail: options.contactEmail } : {}),
+      ...(options.authUserId ? { authUserId: options.authUserId } : {}),
+      ...(options.plan ? { plan: options.plan } : {}),
+    })
+    .returning({ id: tenants.id });
+  return row!;
+}
+
 /** Compensation used only when public signup fails before any paid subscription exists. */
 export async function deletePendingTenant(db: Database, tenantId: string): Promise<void> {
-  await db.delete(tenants).where(and(eq(tenants.id, tenantId), eq(tenants.status, "pending_payment")));
+  await db.delete(tenants).where(and(eq(tenants.id, tenantId), inArray(tenants.status, UNPAID_SIGNUP_STATUSES)));
 }
 
 /**
@@ -64,7 +108,7 @@ export async function setPendingTenantStripeCustomerId(db: Database, tenantId: s
   await db
     .update(tenants)
     .set({ stripeCustomerId })
-    .where(and(eq(tenants.id, tenantId), eq(tenants.status, "pending_payment")));
+    .where(and(eq(tenants.id, tenantId), inArray(tenants.status, UNPAID_SIGNUP_STATUSES)));
 }
 
 export async function getTenantBillingStatus(db: Database, tenantId: string): Promise<BillingStatusRow | undefined> {
@@ -76,6 +120,7 @@ export async function getTenantBillingStatus(db: Database, tenantId: string): Pr
       stripeSubscriptionId: tenants.stripeSubscriptionId,
       name: tenants.name,
       gracePeriodEndsAt: tenants.gracePeriodEndsAt,
+      trialEndsAt: tenants.trialEndsAt,
       lastBillingEventAt: tenants.lastBillingEventAt,
     })
     .from(tenants)
@@ -103,6 +148,7 @@ export async function markTenantActive(
       stripeCustomerId: stripe.stripeCustomerId,
       stripeSubscriptionId: stripe.stripeSubscriptionId,
       gracePeriodEndsAt: null,
+      trialEndsAt: null,
       lastBillingEventAt: eventCreatedAt,
       // Multi-tier commercial launch: resolved from the subscription's actual Stripe Price
       // id (see resolvePlanFromPriceId), never from client-supplied metadata -- the price
