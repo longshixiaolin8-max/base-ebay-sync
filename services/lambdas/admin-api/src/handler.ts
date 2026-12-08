@@ -3934,6 +3934,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (err instanceof MissingTenantClaimError) {
       return json(403, { error: "missing_tenant_claim" });
     }
+    console.error("admin-api: request failed", method, path, (err as Error).message);
     return json(500, { error: "internal_error", message: (err as Error).message });
   }
 }
