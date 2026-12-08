@@ -707,3 +707,28 @@ export const jobs = pgTable(
     typeStatusAvailableAtIdx: index("jobs_type_status_available_at_idx").on(t.type, t.status, t.availableAt),
   }),
 );
+
+/**
+ * Platform-wide (not per-tenant) operator settings, one JSON value per key -- V14.1's
+ * scaling policy ("scaling_policy": approved budget, bank confirmation, active upgrades).
+ * Written only by the operator routes; every change is audit-logged.
+ */
+export const platformSettings = pgTable("platform_settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  updatedBy: text("updated_by"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * One row per JST day: what the capacity governor measured and decided (V14.1). The day is
+ * the idempotency key -- a re-run the same day replaces that day's row, never adds one -- and
+ * the history is the forecast's input.
+ */
+export const scalingSnapshots = pgTable("scaling_snapshots", {
+  takenOn: text("taken_on").primaryKey(),
+  readings: jsonb("readings").notNull(),
+  decision: jsonb("decision").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

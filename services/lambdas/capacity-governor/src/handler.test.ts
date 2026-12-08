@@ -1,0 +1,73 @@
+import { DEFAULT_SCALING_POLICY } from "@ai-ec/core";
+import { getScalingHistory, getServiceState, setScalingPolicy } from "@ai-ec/db";
+import { getDb } from "@ai-ec/lambda-shared";
+import { sql } from "drizzle-orm";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { type StripeMoney, governCapacity } from "./handler.js";
+
+/**
+ * Mock test of the daily governor on a real Postgres (V14.1 模擬試験): fake Stripe, real
+ * measurement, decision, snapshot, audit log and service state. Skipped without DATABASE_URL.
+ */
+const DATABASE_URL = process.env.DATABASE_URL;
+const NOW = new Date("2027-03-10T00:30:00Z"); // 09:30 JST
+
+describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)", () => {
+  const db = DATABASE_URL ? getDb() : (undefined as never);
+  const notify = vi.fn().mockResolvedValue(undefined);
+  const stripeOk = (over: Partial<StripeMoney> = {}) =>
+    vi.fn().mockResolvedValue({ availableJpy: 0, pendingJpy: 2_980, overduePayouts: 0, monthlyRecurringRevenueJpy: 2_980, ...over });
+
+  beforeEach(async () => {
+    notify.mockClear();
+    await db.execute(sql`DELETE FROM scaling_snapshots`);
+    await db.execute(sql`DELETE FROM platform_settings`);
+    await db.execute(sql`DELETE FROM audit_log WHERE action = 'scaling_decision_changed'`);
+  });
+  afterAll(async () => {
+    if (!DATABASE_URL) return;
+    await db.execute(sql`DELETE FROM scaling_snapshots`);
+    await db.execute(sql`DELETE FROM platform_settings`);
+    await db.execute(sql`DELETE FROM audit_log WHERE action = 'scaling_decision_changed'`);
+  });
+
+  const auditCount = async () =>
+    Number((await db.execute<{ n: string }>(sql`SELECT count(*)::text AS n FROM audit_log WHERE action = 'scaling_decision_changed'`))[0]!.n);
+
+  it("a quiet free platform: records the day, stays normal, tells no one; a re-run is idempotent", async () => {
+    const r1 = await governCapacity(db, { readStripe: stripeOk(), notify }, NOW);
+    expect(r1).toMatchObject({ takenOn: "2027-03-10", changed: true, stripe: "ok" });
+    expect(r1.decision).toMatchObject({ serviceMode: "normal", signupsOpen: true, monthlyInfraCostJpy: 0 });
+    expect(notify).not.toHaveBeenCalled();
+
+    const r2 = await governCapacity(db, { readStripe: stripeOk(), notify }, new Date(NOW.getTime() + 3_600_000));
+    expect(r2.changed).toBe(false);
+    expect(await getScalingHistory(db, 30)).toHaveLength(1);
+    expect(await auditCount()).toBe(1);
+    expect(await getServiceState(db, NOW)).toEqual({ serviceMode: "normal", signupsOpen: true, reason: null });
+  });
+
+  it("a funds shortfall puts the platform in protect mode, audits it once and notifies the operator", async () => {
+    await setScalingPolicy(db, { ...DEFAULT_SCALING_POLICY, bankBalanceJpy: 1_000, bankBalanceConfirmedOn: "2027-03-09", unpaidBillsJpy: 20_000 }, "op");
+    const r = await governCapacity(db, { readStripe: stripeOk(), notify }, NOW);
+    expect(r.decision.serviceMode).toBe("protect");
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0]![0]).toContain("protect");
+    expect(await getServiceState(db, NOW)).toMatchObject({ serviceMode: "protect", signupsOpen: false });
+    expect(await auditCount()).toBe(1);
+  });
+
+  it("a Stripe outage doesn't stop the day's decision, and an overdue payout is flagged", async () => {
+    const failing = vi.fn().mockRejectedValue(new Error("stripe down"));
+    expect((await governCapacity(db, { readStripe: failing, notify }, NOW)).stripe).toBe("error");
+    const late = await governCapacity(db, { readStripe: stripeOk({ overduePayouts: 1 }), notify }, NOW);
+    expect(late.decision.alerts.map((a) => a.kind)).toContain("payout_delay");
+  });
+
+  it("the forecast uses the recorded history of earlier days", async () => {
+    for (let d = 1; d <= 3; d++) await governCapacity(db, { readStripe: stripeOk(), notify }, new Date(Date.UTC(2027, 2, d, 1)));
+    const r = await governCapacity(db, { readStripe: stripeOk(), notify }, new Date(Date.UTC(2027, 2, 4, 1)));
+    expect(r.decision.resources.map((x) => x.resource).sort()).toEqual(["aiCost", "dbStorage", "jobsPerDay"]);
+    expect(await getScalingHistory(db, 30)).toHaveLength(4);
+  });
+});

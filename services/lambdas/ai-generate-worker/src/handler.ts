@@ -5,6 +5,7 @@ import {
   aiListingDraft,
   channelListings,
   getAutoPublishPolicy,
+  getServiceState,
   getTenantBillingStatus,
   nextAiAdmissionTime,
   productMaster,
@@ -131,6 +132,9 @@ async function isLiveOnEbay(db: Db, productId: string): Promise<boolean> {
  */
 export async function handler(): Promise<{ processed: number; failed: number }> {
   const db = getDb();
+  // V14.1 protect mode (funds short): paid AI work waits -- jobs stay queued, untouched --
+  // while inventory and order sync, which never read this, keep running.
+  if ((await getServiceState(db)).serviceMode === "protect") return { processed: 0, failed: 0 };
   const modelClient = createAIModelClient(process.env);
   const batch = await claimJobs<AiGenerateMessage>("ai_generate", BATCH_SIZE);
 

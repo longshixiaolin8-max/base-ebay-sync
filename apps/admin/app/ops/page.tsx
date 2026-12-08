@@ -6,6 +6,7 @@ import { ApiError, apiGet, apiPost } from "@/lib/api-client";
 import { planLabel, relativeTime } from "@/lib/format";
 import { ERROR_CODE_LABEL } from "@/lib/sync-error-copy";
 import { useRequireAuth } from "@/lib/use-require-auth";
+import { ScalingPanel } from "@/components/ScalingPanel";
 import { EmptyState, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
@@ -122,6 +123,8 @@ export default function OpsPage() {
             <p className="page-lead">全テナントの同期状況を横断して確認し、必要なら再試行・隔離解除を行います。お客様からの連絡を待たずに障害に気付くための画面です。</p>
           </div>
         </div>
+
+        {ready && !forbidden && <ScalingPanel />}
 
         {!ready || loading ? (
           <SkeletonRows count={4} />

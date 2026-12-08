@@ -12,6 +12,7 @@ EventBridgeのように「何かが自動的に叩いてくれる」仕組みを
 | `POST /api/cron/inventory-diff-check` | EventBridge `InventoryDiffCheckSchedule` | 6時間 |
 | `POST /api/cron/tenant-offboarding` | EventBridge `TenantOffboardingSchedule` | 1時間 |
 | `POST /api/cron/dlq-redrive` | EventBridge `DlqRedriveSchedule` | 30分 |
+| `POST /api/cron/capacity-governor` | (新設・V14.1 収益連動スケーリング) | 1日1回 |
 | `POST /api/jobs/ai-generate` | SQS `ai_generate`キューのLambdaイベントソース | 1分 |
 | `POST /api/jobs/ebay-sync` | SQS `ebay_sync`キューのLambdaイベントソース | 1分 |
 | `POST /api/jobs/shopify-sync` | SQS `shopify_sync`キューのLambdaイベントソース | 1分 |
@@ -67,6 +68,14 @@ $$);
 select cron.schedule('dlq-redrive', '*/30 * * * *', $$
   select net.http_post(
     url := 'https://<your-app>.vercel.app/api/cron/dlq-redrive',
+    headers := jsonb_build_object('Authorization', 'Bearer <CRON_SECRET>')
+  );
+$$);
+
+-- V14.1: 1日1回(JST 9:17)。無料枠の使用量とStripe残高を測り、判断を記録して運営者に通知する。
+select cron.schedule('capacity-governor', '17 0 * * *', $$
+  select net.http_post(
+    url := 'https://<your-app>.vercel.app/api/cron/capacity-governor',
     headers := jsonb_build_object('Authorization', 'Bearer <CRON_SECRET>')
   );
 $$);

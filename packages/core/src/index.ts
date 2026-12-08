@@ -26,3 +26,5 @@ export * from "./provider-pricing.js";
 export * from "./unit-economics.js";
 export * from "./treasury.js";
 export * from "./auto-publish.js";
+export * from "./scaling.js";
+export * from "./scaling-simulation.js";

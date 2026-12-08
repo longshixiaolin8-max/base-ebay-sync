@@ -23,7 +23,9 @@ import {
   matchProductIdentity,
   OrderStatus,
   PLAN_LIMITS,
+  ScalingPolicy,
   draftFreshness,
+  upgradeOptions,
   type ProductIdentityCandidate,
   ProductStatus,
 } from "@ai-ec/core";
@@ -33,6 +35,10 @@ import {
   auditLog,
   getAutoPublishPolicy,
   getAutoPublishedToday,
+  getScalingHistory,
+  getScalingPolicy,
+  getServiceState,
+  setScalingPolicy,
   setAutoPublishPolicy,
   channelListings,
   computeChannelSyncState,
@@ -247,6 +253,13 @@ function actorFromEvent(event: APIGatewayProxyEventV2): string {
  * infra/lib/lambda-stack.ts) once PlatformConfig.operatorEmail is configured; left unset,
  * every "/admin/ops/*" call 403s for everyone, fail-closed rather than fail-open.
  */
+/** V14.1 protect mode: optional paid AI work waits; the merchant's existing listings keep
+ *  syncing. The reason (which can involve money) stays on the operator dashboard. */
+const AI_PAUSED_BODY = {
+  error: "ai_paused",
+  message: "ただいまAI機能を一時停止しています。在庫・注文の同期は通常どおり動いています。時間をおいて再度お試しください。",
+};
+
 function requireOperator(event: APIGatewayProxyEventV2): APIGatewayProxyResultV2 | undefined {
   const operatorEmail = process.env.OPERATOR_EMAIL;
   if (!operatorEmail || actorFromEvent(event) !== operatorEmail) {
@@ -3164,6 +3177,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!product) return json(404, { error: "product_not_found" });
 
+      if ((await getServiceState(db)).serviceMode === "protect") return json(503, AI_PAUSED_BODY);
       // Same all-or-nothing admission as ai-generate-worker (monthly count, JST-day count,
       // worst-case cost against the plan's AI budget), settled to the measured cost on
       // success and released on failure, so a failed attempt never consumes quota.
@@ -3216,6 +3230,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (!product) return json(404, { error: "product_not_found" });
 
       // Same admission as the stale-suggestion route above.
+      if ((await getServiceState(db)).serviceMode === "protect") return json(503, AI_PAUSED_BODY);
       const snsBilling = await getTenantBillingStatus(db, tenantId);
       const snsAdmission = await admitAiProcessing(db, tenantId, snsBilling?.plan ?? "standard", process.env);
       if (!snsAdmission.ok) {
@@ -3699,6 +3714,37 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       });
 
       return json(200, { deleted: true });
+    }
+
+    // V14.1 収益連動型自動スケーリング: the governor's daily decisions, and the operator's
+    // policy (approved budget, bank confirmation, upgrades done). Nothing here spends money
+    // or changes any customer's plan; an upgrade is done by the operator in the provider's
+    // dashboard and then recorded here in activeUpgrades.
+    if (method === "GET" && path === "/admin/ops/scaling") {
+      const authError = requireOperator(event);
+      if (authError) return authError;
+      const [policy, history, state] = await Promise.all([getScalingPolicy(db), getScalingHistory(db, 30), getServiceState(db)]);
+      return json(200, { policy, history, latest: history.at(-1) ?? null, serviceState: state, upgradeOptions: upgradeOptions() });
+    }
+
+    if (method === "PATCH" && path === "/admin/ops/scaling-policy") {
+      const authError = requireOperator(event);
+      if (authError) return authError;
+      const body = JSON.parse(event.body ?? "{}") as Record<string, unknown>;
+      const before = await getScalingPolicy(db);
+      const parsed = ScalingPolicy.safeParse({ ...before, ...body });
+      if (!parsed.success) return json(400, { error: "invalid_scaling_policy", issues: parsed.error.issues.map((i) => i.message) });
+      const saved = await setScalingPolicy(db, parsed.data, actorFromEvent(event));
+      await recordAuditLog(db, {
+        tenantId: null,
+        actor: actorFromEvent(event),
+        action: "scaling_policy_updated",
+        entityType: "platform",
+        entityId: "scaling_policy",
+        before,
+        after: saved,
+      });
+      return json(200, { policy: saved });
     }
 
     if (method === "GET" && /^\/admin\/ops\/tenants\/[^/]+\/sync-errors$/.test(path)) {

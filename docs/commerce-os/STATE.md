@@ -13,7 +13,9 @@ BASE に商品を登録するだけで、AI が翻訳・タイトル・カテゴ
 
 | 領域 | 状態 |
 |---|---|
-| 本番 | Vercel(Hobby、`base-ebay-sync-kjo2`)+ Supabase Free(Postgres・Auth・pg_cron)+ Resend + Gemini + Stripe(live) |
+| 本番 | Vercel(Hobby、`base-ebay-sync-kjo2`)+ Supabase Free(Postgres・Auth)+ Resend + Gemini + Stripe(live) |
+| 定期実行 | **本番で動いていない。** 本番 DB に pg_cron・pg_net 拡張が入っておらず(2026-12-08 確認)、`docs/vercel-cron-setup.md` の登録が未実施。商品取得・売上取得・AI・eBay 同期のジョブはどれも自動では起動しない |
+| 収益連動スケーリング | V14.1。1日1回、無料枠の使用量と Stripe の残高を測り、有料化の要否・保護モード・新規登録の停止を判定して記録・通知する。**契約や課金は自動では一切行わない**(下の Decisions 16) |
 | AWS | ソースコードから AWS SDK と CDK への依存はなくなった。CloudFront 用ヘッダ検査は `CLOUDFRONT_SHARED_SECRET` 未設定なら素通しで、本番は未設定 |
 | 料金 | Pricing Registry(`packages/core/src/pricing-registry.ts`)が正本。Free ¥0・Standard ¥2,980・Pro ¥7,980・Business ¥34,800(税込)。販売中は Standard と Pro のみ |
 | 商品上限 | Free 20・Standard 1,500・Pro 10,000・Business 50,000 件(同時管理数、V14)。売り切れ商品のアーカイブで枠を再利用できる |
@@ -93,6 +95,16 @@ BASE に商品を登録するだけで、AI が翻訳・タイトル・カテゴ
 14. **AI 上限による待機は、テナント単位でまとめて行う。**
     - 1件が上限で断られたら、同じテナントの待機中の AI ジョブをすべて、1つの SQL で再開時刻まで延ばす(`deferTenantJobs`)。
     - 理由: 1件ずつ延ばすと、上限を超えた残り全件について、cron のたびに「取得 → 拒否 → 延期」とエラー記録が繰り返される。例: 1万件なら1日に8,500件のエラー行。
+16. **収益連動スケーリング(V14.1)は、判定・記録・通知・制限までを自動にし、契約は人が行う。**
+    - 構成(既存の treasury と容量モデルを再利用し、新規は最小限):
+      - `packages/core/src/scaling.ts`: 純粋な判定関数 `scalingDecision`。使用率・到達日予測(最小二乗)・資金・予算から、行動(なし / 準備 / 承認依頼 / 事前承認内の自動化 / 資金不足)と、保護モード・新規登録の可否・警告を返す。
+      - `services/lambdas/capacity-governor`: 1日1回 `/api/cron/capacity-governor` から起動。DB 容量(`pg_database_size`)・今月の AI 原価・前日のジョブ数・Stripe(残高・入金遅延・MRR)を読み、判定を `scaling_snapshots` に1日1行で保存する(同日の再実行は上書き、監査も重複しない)。判定が変わったときだけ `audit_log` に `scaling_decision_changed` を書き、運営者にメールする。
+      - 運営者が入力する値(承認済み予算・銀行残高と確認日・未払い・固定費・利用中の有料プラン)は `platform_settings` に保存し、変更は `scaling_policy_updated` として前後の値を監査ログに残す(`/ops` 画面)。
+    - しきい値: 使用率 70% で準備(予測・試算を開始)、90% または上限まで14日以内で有料化を判定。90% 以上の資源があれば新規登録を止める(承認がない場合の歯止め)。
+    - 有料化の条件: 予算の承認があり、かつ「入金済み + 入金予定 − 税・返金・チャージバック準備 − 次の請求」が、有料化費用の3か月分(既定)以上あること。Stripe の残高は、保留中を含めて未着金として扱い、銀行残高の確認が7日より古ければ判断を保留する。
+    - 自動契約はしない: Supabase Pro・Cloudflare Workers Paid は、どちらも公式 API で契約を変更できるか確認できていない(`automatable: false`)。判定は「承認依頼」と管理画面での手順の通知に留める。`autoUpgradePreapproved` は既定でオフ。
+    - 保護モード: 資金がマイナス、承認予算の超過、または必要な有料化の資金が足りないとき。AI 生成(ワーカーと画面からの AI 提案)だけを止め(503「AI機能を一時停止しています」)、在庫・注文の同期は止めない。新規登録も止める(503、理由は顧客に見せない)。顧客のプラン・上限・価格は変えない。判定が3日以上更新されなければ通常運転に戻る(governor が止まっても顧客を巻き込まない)。
+    - AI 原価は警告だけにする。テナントごとの上限は既存の AI 予約(Decisions 10)が守っている。
 
 ## Pricing Registry
 
@@ -167,6 +179,19 @@ Standard と Pro の Product はどちらも `prod_VlpTUD4UgGEP8B`。旧プラ�
 | Resend | メール | 無料枠の商用条件を要確認 | 維持 |
 | Gemini(AI_PROVIDER 既定) | AI 生成 | 無料枠の商用・データ利用条件を要確認。有料 API への依存は禁止 | ルールベース・辞書・キャッシュとの併用。AI がなくても同期は動く |
 
+## 収益連動スケーリングのシミュレーション(V14.1、モデル推定)
+
+`simulateRevenueLinkedScaling`(`packages/core/src/scaling-simulation.ts`)で、自己資金0円から24か月を計算した。各契約が商品上限の50%を使い、収入は最大利用時の貢献利益(税・Stripe 手数料・AI 原価を差し引いた後。サポート・法人税は差し引く前)。為替は ¥160/USD(未確認)。**実測ではない。**
+
+| シナリオ | 有料化の時期と、その時点の手元資金 | 24か月後 |
+|---|---|---|
+| Standard が月5件ずつ増え、運営者が承認する | 8か月目(40契約、MRR ¥119,200)に Cloudflare Workers Paid(¥800/月)、資金 ¥343,952。14か月目(70契約)に Supabase Pro(¥4,000/月)、資金 ¥995,927 | 120契約、インフラ ¥4,800/月 |
+| 同じで、運営者が承認しない | 有料化しない | 12か月目に40契約で新規登録が止まる(ジョブ数が無料枠の96%)。既存顧客の同期は継続 |
+| Standard 3件・Pro 1件ずつ増え、承認する | 10か月目に Supabase Pro、11か月目に Cloudflare Workers Paid(資金 ¥581,946〜¥683,682) | 92契約、インフラ ¥4,800/月 |
+
+- どのシナリオでも、有料化は「承認済みの予算」と「費用の3か月分以上の手元資金」がそろってから。自己資金を使う月はない。
+- 最初に無料枠を超えるのは、Standard 中心ならジョブ数(Cloudflare)、Pro が混ざると DB 容量(Supabase)。
+
 ## Security Risks
 
 - チャットに貼られた Stripe の `sk_live` キーは、まだ作り直していない(運営者の対応待ち)。不要な `rk_live` キーも削除待ち。
@@ -178,6 +203,7 @@ Standard と Pro の Product はどちらも `prod_VlpTUD4UgGEP8B`。旧プラ�
 |---|---|
 | `pnpm -r test` | 全パッケージ成功(数は PR 本文に記載) |
 | 実 Postgres 16 | AI 予約の同時実行(300 並列で日間上限100件ちょうど、原価予算の超過なし、拒否時に途中まで予約された分が残らない)。`deferJob`。`DATABASE_URL` を設定して実行(CI は常に実行) |
+| V14.1 スケーリング | 判定関数とシミュレーション(core 16件)、実 Postgres での方針保存・使用量測定・1日1行の記録・3日で失効する保護モード(db 4件)、governor の通知と同日再実行の冪等性・Stripe 障害時の動作(4件)、保護モード中の AI 停止・新規登録停止・運営者 API(admin-api・signup・ai-generate-worker) |
 | 行サイズの実測 | `scripts/measure/row-bytes.sql`。合成データ1万件で、圧縮が効く文章と効かない文章の両方を測定 |
 | `pnpm -r typecheck` | エラーなし |
 | `next lint` | エラーなし |
@@ -244,8 +270,12 @@ BASE 取り込み(`upsertProduct`)→ outbox 送出 → AI 生成ワーカー �
    - この環境は `developers.cloudflare.com`、`vercel.com`、`supabase.com` へ接続できない。
    - 商用公開の前に、運営者が確認して `verified` を更新する必要がある。
 6. 画像: BASE・eBay への公式 API による直接アップロードで、自前ストレージを0にできるか(API 仕様の確認が必要)。
+7. **本番の定期実行(pg_cron)を有効にしてよいか。** 有効にすると、商品取得・同期・AI 生成が本番で動き始める(AI は Gemini の課金区分による)。
+8. **収益連動スケーリングの初期値。** 承認済み予算は0円(=無料のまま)、自動の有料化はオフ。有料化する場合は、`/ops` で予算を入れ、各サービスの管理画面で契約した後に「利用中の有料プラン」に記録する。
 
 ## Next Actions
+
+-1. **本番の定期実行を動かす(運営者の承認が必要):** 本番 DB に pg_cron・pg_net を有効化し、`docs/vercel-cron-setup.md` のジョブ(V14.1 の `capacity-governor` を含む)を登録する。登録には本番の `CRON_SECRET` が必要。本番 DB の変更なので、承認があるまで実施しない。
 
 0. **自動出品の実 API 検証(V14 優先1):**
    - eBay Sandbox のキーを入れたうえで、BASE 登録 → AI → 自動出品 → eBay Sandbox を一通り流す。
@@ -260,7 +290,7 @@ BASE 取り込み(`upsertProduct`)→ outbox 送出 → AI 生成ワーカー �
 2. **AI Gateway:**
    - 翻訳キャッシュ、複数モデルの自動選択(低原価・高性能)、Workers AI クライアント。
    - 選択は予算の残りに応じて切り替える。
-3. **Capacity Governor:** 日次の使用量を記録し、システム全体の無料枠の使用率で受付と並列度を制御する。
+3. **Capacity Governor:** 日次の記録・判定・通知・新規登録の停止・保護モードは実装済み(V14.1)。残り: 有料化後の並列度・AI モデルの自動調整、為替の実勢値の取得(現在は計画値のみ)。
 4. **管理者ダッシュボード:**
    - MRR・ARR・契約数・AI原価(実測、`ai_cost_mjpy`)・資金の状況(`treasuryPosition`)。
    - 事業・容量シミュレーター。

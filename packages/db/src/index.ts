@@ -24,3 +24,4 @@ export * from "./sync-jobs.js";
 export * from "./jobs.js";
 export * from "./product-archive.js";
 export * from "./auto-publish.js";
+export * from "./scaling.js";
