@@ -44,7 +44,15 @@ AWS時代はSecrets Manager・Cognito・CloudFormation出力に分散してい�
 | `BASE_APP_CREDENTIALS` | `{ clientId, clientSecret }` |
 | `EBAY_APP_CREDENTIALS` | `{ clientId, clientSecret, ruName, webhookVerificationToken }` |
 | `SHOPIFY_APP_CREDENTIALS` | `{ clientId, clientSecret }` |
-| `STRIPE_APP_CREDENTIALS` | `{ secretKey, webhookSecret, priceIds... }` |
+| `STRIPE_APP_CREDENTIALS` | `{ secretKey, publishableKey, priceId, priceIds: { pro }, webhookSigningSecret }`。`priceId`(Standardプランのprice)は必須で、`priceIds.standard`では代替できない。Proは`priceIds.pro`。webhookのキー名は`webhookSigningSecret`(`webhookSecret`ではない)。例は下記。 |
 | `SIGNUP_OTP_APP_CREDENTIALS` | 署名用シークレットなど(signupハンドラのOTPチャレンジ用)。 |
+
+`STRIPE_APP_CREDENTIALS`の例(1行のJSONとしてそのまま貼る。外側を引用符で囲まない。ライブキーとpriceは同じStripeアカウント・同じモードのもの):
+
+```json
+{"secretKey":"sk_live_...","publishableKey":"pk_live_...","priceId":"price_(Standard)","priceIds":{"pro":"price_(Pro)"},"webhookSigningSecret":"whsec_..."}
+```
+
+環境変数を変更したら、反映には再デプロイが必要。
 
 ジョブ/スケジュール系ルートの起動設定(pg_cron)は`docs/vercel-cron-setup.md`、外部連携先(OAuth redirect_uri・Stripe webhook URL)の実際の向き先変更はフェーズ7で別途扱う。
