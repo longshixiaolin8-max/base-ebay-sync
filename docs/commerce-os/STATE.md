@@ -13,8 +13,8 @@ BASE に商品を登録するだけで、AI が翻訳・タイトル・カテゴ
 
 | 領域 | 状態 |
 |---|---|
-| 本番 | Vercel(Hobby、`base-ebay-sync-kjo2`)+ Supabase Free(Postgres・Auth)+ Resend + Gemini + Stripe(live) |
-| 定期実行 | **本番で動いていない。** 本番 DB に pg_cron・pg_net 拡張が入っておらず(2026-12-08 確認)、`docs/vercel-cron-setup.md` の登録が未実施。商品取得・売上取得・AI・eBay 同期のジョブはどれも自動では起動しない |
+| 本番 | Vercel(Hobby、`base-ebay-sync-kjo2`)+ Supabase Free(Postgres・Auth)+ Resend + Gemini + Stripe(live)。**Cloudflare Workers への移行を決定(2026-12-08)。** Worker 版のビルドとローカル検証は済み。デプロイには運営者の Cloudflare アカウントが必要(`docs/cloudflare-migration.md`) |
+| 定期実行 | **本番で動いていない。** 本番 DB に pg_cron・pg_net 拡張が入っておらず(2026-12-08 確認)、商品取得・売上取得・AI・eBay 同期のジョブはどれも自動では起動しない。Cloudflare 移行後は Worker の Cron Trigger が担うため、pg_cron は不要になる |
 | 収益連動スケーリング | V14.1。1日1回、無料枠の使用量と Stripe の残高を測り、有料化の要否・保護モード・新規登録の停止を判定して記録・通知する。**契約や課金は自動では一切行わない**(下の Decisions 16) |
 | AWS | ソースコードから AWS SDK と CDK への依存はなくなった。CloudFront 用ヘッダ検査は `CLOUDFRONT_SHARED_SECRET` 未設定なら素通しで、本番は未設定 |
 | 料金 | Pricing Registry(`packages/core/src/pricing-registry.ts`)が正本。Free ¥0・Standard ¥2,980・Pro ¥7,980・Business ¥34,800(税込)。販売中は Standard と Pro のみ |
@@ -105,6 +105,12 @@ BASE に商品を登録するだけで、AI が翻訳・タイトル・カテゴ
     - 自動契約はしない: Supabase Pro・Cloudflare Workers Paid は、どちらも公式 API で契約を変更できるか確認できていない(`automatable: false`)。判定は「承認依頼」と管理画面での手順の通知に留める。`autoUpgradePreapproved` は既定でオフ。
     - 保護モード: 資金がマイナス、承認予算の超過、または必要な有料化の資金が足りないとき。AI 生成(ワーカーと画面からの AI 提案)だけを止め(503「AI機能を一時停止しています」)、在庫・注文の同期は止めない。新規登録も止める(503、理由は顧客に見せない)。顧客のプラン・上限・価格は変えない。判定が3日以上更新されなければ通常運転に戻る(governor が止まっても顧客を巻き込まない)。
     - AI 原価は警告だけにする。テナントごとの上限は既存の AI 予約(Decisions 10)が守っている。
+17. **本番は Cloudflare Workers(無料プラン)で動かす(運営者の決定、2026-12-08)。**
+    - Next.js アプリはそのまま、OpenNext で Worker にする。画面・API・webhook の URL パスは変えない。
+    - 定期実行は Worker の Cron Trigger 1本(毎分)。期限が来たルートを、Worker 自身へのサービスバインディングで別リクエストとして呼ぶ。そのため各ジョブが自分の CPU・接続数の枠を持つ。pg_cron は使わない。
+    - DB 接続はリクエストごとに作って閉じる(Workers の制約)。Supabase の transaction pooler(6543)を使う前提は変わらない。
+    - R2(カード登録が必要)、ISR、画像最適化は使わない。
+    - 無料プランの CPU 時間(10ms/リクエスト、未確認)が最大のリスク。本番で実測し、超えるなら Workers Paid(月$5)を V14.1 の承認依頼として扱う。
 
 ## Pricing Registry
 
@@ -171,7 +177,7 @@ Standard と Pro の Product はどちらも `prod_VlpTUD4UgGEP8B`。旧プラ�
 
 | 依存先 | 現状 | 0円・商用での問題 | 移行先の候補 |
 |---|---|---|---|
-| Vercel Hobby(Next.js・Route Handlers・関数) | 本番 | Hobby は非商用の個人利用に限られる(Vercel 公式の利用規定。この環境から再確認できず要確認)。ランタイムログも1時間しか残らない | Cloudflare Workers + Static Assets(OpenNext) |
+| Vercel Hobby(Next.js・Route Handlers・関数) | 本番 | Hobby は非商用の個人利用に限られる(Vercel 公式の利用規定。この環境から再確認できず要確認)。ランタイムログも1時間しか残らない | Cloudflare Workers + Static Assets(OpenNext)。**移行を決定し、Worker 版を実装済み** |
 | Vercel 環境変数 | 本番の機密情報 | 上と同じ | Workers Secrets |
 | AWS SDK・CDK | なし(コードから除去済み) | なし | なし |
 | CloudFront ヘッダ検査 | 9ハンドラーに残る。未設定なら素通し | なし(死蔵コード) | 移行時に削除を検討 |
@@ -270,12 +276,12 @@ BASE 取り込み(`upsertProduct`)→ outbox 送出 → AI 生成ワーカー �
    - この環境は `developers.cloudflare.com`、`vercel.com`、`supabase.com` へ接続できない。
    - 商用公開の前に、運営者が確認して `verified` を更新する必要がある。
 6. 画像: BASE・eBay への公式 API による直接アップロードで、自前ストレージを0にできるか(API 仕様の確認が必要)。
-7. **本番の定期実行(pg_cron)を有効にしてよいか。** 有効にすると、商品取得・同期・AI 生成が本番で動き始める(AI は Gemini の課金区分による)。
+7. **本番の定期実行の開始。** Cloudflare 移行後は、デプロイした時点で Cron Trigger が動き始め、商品取得・同期・AI 生成が本番で動き出す(AI は Gemini の課金区分による)。pg_cron の有効化は不要になった。
 8. **収益連動スケーリングの初期値。** 承認済み予算は0円(=無料のまま)、自動の有料化はオフ。有料化する場合は、`/ops` で予算を入れ、各サービスの管理画面で契約した後に「利用中の有料プラン」に記録する。
 
 ## Next Actions
 
--1. **本番の定期実行を動かす(運営者の承認が必要):** 本番 DB に pg_cron・pg_net を有効化し、`docs/vercel-cron-setup.md` のジョブ(V14.1 の `capacity-governor` を含む)を登録する。登録には本番の `CRON_SECRET` が必要。本番 DB の変更なので、承認があるまで実施しない。
+-1. **Cloudflare へのデプロイ(運営者のアカウントが必要):** `docs/cloudflare-migration.md` の手順4。アカウント作成と API トークンの登録を運営者が行えば、秘密情報の登録・デプロイ・確認・外部 URL の切り替え手順はこちらで進められる。これで定期実行も動き始める。
 
 0. **自動出品の実 API 検証(V14 優先1):**
    - eBay Sandbox のキーを入れたうえで、BASE 登録 → AI → 自動出品 → eBay Sandbox を一通り流す。
@@ -283,10 +289,7 @@ BASE 取り込み(`upsertProduct`)→ outbox 送出 → AI 生成ワーカー �
    - キーが未設定のため、この環境では未実施。
 
 0.6. **件数が増えると遅くなる2か所を直す:** 上の「件数が増えると遅くなる箇所」。直したあと、10万件で同じ測定をする。
-1. **Cloudflare 互換性の検証(Phase 1):**
-   - OpenNext で `apps/admin` を Workers 向けにビルドする。
-   - `wrangler dev` でローカル起動し、Supabase との接続を確認する。
-   - 本番デプロイには、運営者の Cloudflare アカウントが必要。
+1. **Cloudflare 互換性の検証(Phase 1):** ローカルの workerd での検証は完了(`docs/cloudflare-migration.md` の2)。残りはデプロイ後に行う。ログインが必要な管理 API の確認と、CPU 時間の実測。
 2. **AI Gateway:**
    - 翻訳キャッシュ、複数モデルの自動選択(低原価・高性能)、Workers AI クライアント。
    - 選択は予算の残りに応じて切り替える。

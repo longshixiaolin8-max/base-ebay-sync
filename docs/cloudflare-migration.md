@@ -1,0 +1,69 @@
+# Cloudflare Workers への移行(Vercel Hobby からの移行)
+
+運営者の決定(2026-12-08):本番を Vercel Hobby から Cloudflare Workers(無料プラン)へ移す。
+理由:Vercel Hobby は非商用の個人利用に限られる(Vercel の利用規定。この環境から再確認できていない)。
+
+## 1. 変わること
+
+| 項目 | Vercel(現在) | Cloudflare(移行後) |
+|---|---|---|
+| アプリの実行 | Next.js(Vercel Functions) | 同じ Next.js を OpenNext で Worker 化(`apps/admin/worker.ts`) |
+| 静的ページ | Vercel CDN | Workers Static Assets(Worker を通らない) |
+| 定期実行 | pg_cron + pg_net を想定(**本番では未設定で、何も動いていない**) | Worker の Cron Trigger(毎分1本)。期限が来たルートを Worker 自身へのサービスバインディングで呼ぶ(`lib/cron-schedule.ts`)。**Supabase で pg_cron を有効にする必要はなくなる** |
+| DB 接続 | 関数インスタンスごとに使い回し | リクエストごとに接続し、終了時に閉じる(Workers はリクエストをまたいだ接続の再利用を許さない。`lambda-shared/src/request-scope.ts`) |
+| 秘密情報 | Vercel の環境変数 | Workers Secrets(`wrangler secret put`) |
+| 変わらないもの | Supabase(DB・Auth)、Stripe、Resend、Gemini、全ルートの URL パス、`CRON_SECRET` による認証 |
+
+## 2. この環境での検証結果(2026-12-08、ローカルの workerd)
+
+| 検証 | 結果 |
+|---|---|
+| OpenNext ビルド | 成功 |
+| バンドルサイズ | 8,477 KiB、gzip 1,614 KiB。無料プランの上限(3 MiB と認識、未確認)の 53%。CI で毎回測る(`pnpm run cf:check`) |
+| 静的ページ(`/login`・`/dashboard`・`/ops`) | 200 |
+| DB を使うジョブ(`sales-poller`・`product-fetch`・`dlq-redrive`・`capacity-governor`) | Workers 上でローカルの Postgres 16 に接続して成功 |
+| 同時実行 | 40件・20件の同時リクエストがすべて 200。リクエストをまたいだ I/O エラーは 0件。終了後に残った DB 接続は 0本 |
+| Cron Trigger | 毎分の発火で、期限が来た6ルートを Worker 自身経由で呼び出すことを確認 |
+| Stripe webhook の署名検証 | 正しい署名は 200 で DB に記録、改ざんした署名は 400(Workers 版 Stripe SDK の同期検証が動くことを確認) |
+| `CRON_SECRET` なしの呼び出し | 401 |
+| **未検証** | ログインが必要な管理 API(Supabase Auth への問い合わせ)。この環境では Worker からの外部通信がプロキシ経由になり、偽の Supabase に届かないため。本番デプロイ後の確認項目に入れた |
+| **未検証** | BASE・eBay・Shopify・Gemini・Resend との実通信(キーがない)。どれも `fetch` を使うだけで、Node 固有の通信はしていない |
+
+## 3. 無料プランの制約とリスク(公式値は未確認)
+
+| 制約(認識している値) | この構成での見込み |
+|---|---|
+| リクエスト数 10万件/日 | cron だけで約 8,800 件/日(テストで固定)。残りを画面・API・webhook が使う |
+| CPU 時間 10ms/リクエスト | **最大のリスク。** DB や外部 API の待ち時間は数えないが、AI 下書きの処理やページの描画が 10ms を超えると、そのリクエストが失敗する。ローカルでは測れない。本番で `observability`(有効化済み)のログを見て判断する。超える場合は Workers Paid(月$5)が必要で、V14.1 の容量判定の「承認依頼」の対象 |
+| 外部への同時接続 6本、サブリクエスト 50件/リクエスト | ジョブは1回の起動で処理する件数を絞っているため、当面は収まる見込み。超えた場合は1回あたりの件数を下げる |
+| Cron Trigger の数 | 1本だけ使う |
+
+## 4. 運営者の作業(ここからはアカウントが必要)
+
+1. **Cloudflare アカウントを作る**(無料プラン、カード登録不要)。
+2. **API トークンを発行する。** 権限は「Workers Scripts: 編集」と「Account Settings: 読み取り」。
+   - Claude に作業させる場合:セッションの安全な入力フォームから `api.cloudflare.com` の認証情報として登録する。チャットには貼らない。
+   - 自分で作業する場合:`npx wrangler login`。
+3. **秘密情報を Worker に登録する。** Vercel にある同じ値を、`apps/admin` で `npx wrangler secret put <名前>` で1つずつ入れる。
+   - サーバー側:`DATABASE_URL`、`ENCRYPTION_MASTER_KEY`、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`、`CRON_SECRET`、`OPERATOR_EMAIL`、`PLATFORM_ENV`(`prod`)、`EMAIL_FROM_ADDRESS`、`RESEND_API_KEY`、`GEMINI_API_KEY`、`STRIPE_APP_CREDENTIALS`、`SIGNUP_OTP_APP_CREDENTIALS`、`ADMIN_APP_URL`。設定済みなら `AI_PROVIDER`、`GEMINI_MODEL`、各チャネルの `*_APP_CREDENTIALS` と URL も。
+   - **`NEXT_PUBLIC_*` は Worker の秘密情報ではない。** ビルド時に画面へ埋め込まれるので、`pnpm run cf:deploy` を実行する環境の環境変数に入れておく(`NEXT_PUBLIC_SUPABASE_URL`、`NEXT_PUBLIC_SUPABASE_ANON_KEY`、`NEXT_PUBLIC_LEGAL_EMAIL`、`NEXT_PUBLIC_OPERATOR_EMAIL`)。
+4. **デプロイする。** `apps/admin` で `pnpm run cf:deploy`。URL は `https://base-ebay-sync.<アカウントのサブドメイン>.workers.dev`。
+5. **確認する。** ログイン → ダッシュボード表示 → `/ops`。Cloudflare のダッシュボードで、Cron の実行と CPU 時間を見る。
+6. **外部サービスに登録した URL を新しい URL に変える。**
+   - Stripe の webhook エンドポイント(`/webhooks/stripe`)。新しい署名シークレットが発行されるので、`STRIPE_APP_CREDENTIALS` の `webhookSigningSecret` も更新する。
+   - Supabase Auth の Site URL とリダイレクト URL。
+   - `ADMIN_APP_URL`、`EBAY_WEBHOOK_ENDPOINT_URL`、`EBAY_PLATFORM_NOTIFICATION_ENDPOINT_URL`、`BASE_OAUTH_REDIRECT_URI`、`SHOPIFY_OAUTH_REDIRECT_URI`。OAuth キーが未設定のチャネルは、キーを入れるときに新しい URL で登録する。
+7. **Vercel を止める。** 新しい URL での動作を確認してから、Vercel のプロジェクトを一時停止する。確認が済むまでは Vercel を残し、問題があれば外部サービスの URL を戻すだけで元に戻せる。
+
+独自ドメインを使う場合は、ドメインを Cloudflare に追加して Worker の Custom Domain に設定する(無料)。そのときは手順6の URL を独自ドメインで登録する。
+
+## 5. 開発者向けコマンド(`apps/admin`)
+
+| コマンド | 内容 |
+|---|---|
+| `pnpm run cf:build` | OpenNext で Worker をビルドする |
+| `pnpm run cf:check` | バンドルサイズを無料プランの上限と比べる(アカウント不要) |
+| `pnpm run cf:preview` | ローカルの workerd で起動する。`.dev.vars` に環境変数を書く(git 管理外)。`/__scheduled?cron=*+*+*+*+*` で cron を手動で発火できる |
+| `pnpm run cf:deploy` | ビルド → サイズ確認 → デプロイ |
+
+ローカルの workerd は、ループバック(127.0.0.1)への TCP 接続を許さない。ローカルの Postgres に繋ぐときは、コンテナ自身の IP アドレスで待ち受けさせ、`.dev.vars` の `DATABASE_URL` にその IP を書く。

@@ -8,7 +8,11 @@
     "start": "next start",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "cf:build": "opennextjs-cloudflare build",
+    "cf:check": "node scripts/check-worker-size.mjs",
+    "cf:preview": "opennextjs-cloudflare build && wrangler dev --test-scheduled",
+    "cf:deploy": "opennextjs-cloudflare build && node scripts/check-worker-size.mjs && wrangler deploy"
   },
   "dependencies": {
     "@ai-ec/adapter-base": "workspace:*",
@@ -18,8 +22,8 @@
     "@ai-ec/core": "workspace:*",
     "@ai-ec/db": "workspace:*",
     "@ai-ec/lambda-admin-api": "workspace:*",
-    "@ai-ec/lambda-capacity-governor": "workspace:*",
     "@ai-ec/lambda-ai-generate-worker": "workspace:*",
+    "@ai-ec/lambda-capacity-governor": "workspace:*",
     "@ai-ec/lambda-db-migrate": "workspace:*",
     "@ai-ec/lambda-dlq-redrive": "workspace:*",
     "@ai-ec/lambda-ebay-sync-worker": "workspace:*",
@@ -46,6 +50,7 @@
     "stripe": "^22.6.1"
   },
   "devDependencies": {
+    "@opennextjs/cloudflare": "^1.20.20",
     "@types/aws-lambda": "^8.10.145",
     "@types/dompurify": "^3.0.5",
     "@types/node": "^20.16.11",
@@ -53,6 +58,7 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "typescript": "^5.6.3",
-    "vitest": "^3.2.6"
+    "vitest": "^3.2.6",
+    "wrangler": "^4.171.1"
   }
 }

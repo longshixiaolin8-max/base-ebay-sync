@@ -71,6 +71,15 @@ jobs:
       - name: Test
         run: pnpm -r --if-present run test
 
+      # The admin app ships as a Cloudflare Worker (OpenNext). Building it here catches
+      # code that runs on Node but not on Workers, and a bundle that outgrows the Workers
+      # Free size limit. Dry run only: no Cloudflare account or upload is involved.
+      - name: Cloudflare Worker build and size check
+        working-directory: apps/admin
+        run: |
+          pnpm run cf:build
+          pnpm run cf:check
+
       # Public SaaS release gate: a High/Critical advisory in code that ships to
       # production blocks merge. Dev-only tooling advisories remain visible through
       # Dependabot without taking an unrelated production release down.

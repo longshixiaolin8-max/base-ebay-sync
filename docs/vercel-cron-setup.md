@@ -1,5 +1,7 @@
 # ジョブ/スケジュール系ルートの起動設定(Vercel + Supabase pg_cron)
 
+> **Cloudflare Workers へ移行する場合は、この手順は不要。** Worker の Cron Trigger が同じルートを同じ間隔で呼ぶ(`apps/admin/lib/cron-schedule.ts`、`docs/cloudflare-migration.md`)。この文書は Vercel に残す場合の手順として残す。2026-12-08 時点で、本番の Supabase には pg_cron・pg_net が入っておらず、この手順は実施されていない。
+
 フェーズ5(「17個のLambdaハンドラをVercel API Routesへ統合」)で、旧SQSキュー+DLQ・EventBridge Scheduled Ruleに相当する10個のエンドポイントを`apps/admin`配下のRoute Handlerとして実装した。これらはAPI Gatewayや
 EventBridgeのように「何かが自動的に叩いてくれる」仕組みを自分では持たないため、デプロイ後に外部から定期的にHTTPで叩く設定が別途必要。このドキュメントはSupabase/Vercelのアカウントが実在する段階で実行する手順(このセッションでは実行できていない)。
 

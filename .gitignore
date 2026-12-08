@@ -13,3 +13,8 @@ coverage/
 *.log
 .pnpm-store/
 infra/cdk.context.json
+
+# Cloudflare Workers build output (OpenNext / wrangler)
+.open-next/
+.wrangler/
+.dev.vars
