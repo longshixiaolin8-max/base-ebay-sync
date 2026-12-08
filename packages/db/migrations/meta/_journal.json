@@ -211,6 +211,13 @@
       "when": 1796734446724,
       "tag": "0029_massive_vulcan",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796752689378,
+      "tag": "0030_real_cable",
+      "breakpoints": true
     }
   ]
 }

@@ -251,15 +251,16 @@ async function pollTenant(
       let cursor: string | undefined;
       do {
         const { items, nextCursor } = await adapter.listProducts(accessToken, { cursor });
+        const page: ExternalProduct[] = [];
         for (const item of items) {
           // BASE's list endpoint (items/search) only ever returns up to 5 image slots
           // (img1_origin..img5_origin) by design -- confirmed against BASE's own API
           // reference -- while items/detail supports the full 20. A real product with 6+
           // photos would silently lose the rest if we trusted the list response's images,
           // so re-fetch the authoritative per-item detail before upserting.
-          const detail = await adapter.getProduct(accessToken, item.externalId);
-          await upsertProduct(db, tenantId, detail ?? item, canOnboardNewProducts);
+          page.push((await adapter.getProduct(accessToken, item.externalId)) ?? item);
         }
+        await upsertProducts(db, tenantId, page, canOnboardNewProducts);
         cursor = nextCursor;
       } while (cursor);
     }
@@ -283,12 +284,59 @@ async function pollTenant(
   }
 }
 
+/** A BASE product this platform doesn't have yet, waiting for insertNewProducts. */
+interface NewProduct {
+  item: ExternalProduct;
+  sku: string;
+  hash: string;
+}
+
+/**
+ * Upserts one page of BASE products. Products already known are reconciled one by one, as
+ * before. New ones are collected and created together by insertNewProducts: one plan-limit
+ * count per page instead of one per product. Counting the tenant's managed products per new
+ * product made a large first import slow down as the catalog grew (232 -> 136 products/s
+ * from 1,000 to 10,000 products in the pipeline E2E).
+ */
+export async function upsertProducts(
+  db: Database,
+  tenantId: string,
+  items: ExternalProduct[],
+  canOnboardNewProducts: boolean,
+): Promise<void> {
+  const newProducts: NewProduct[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const pending = await upsertKnownProduct(db, tenantId, item);
+    // The same BASE item twice in one page would otherwise be inserted twice.
+    if (pending && !seen.has(pending.sku)) {
+      seen.add(pending.sku);
+      newProducts.push(pending);
+    }
+  }
+  // Tenant lifecycle (past_due/canceled_grace/canceled-not-yet-offboarded): this platform
+  // must not keep growing a lapsed or canceling tenant's footprint on either marketplace,
+  // even though its *existing* listings above still get their stock reconciled to avoid an
+  // oversell. A brand-new BASE product simply isn't onboarded while this is false -- it's
+  // re-evaluated fresh on every poll, so it picks up automatically the moment the tenant is
+  // active again, with no separate backfill/reconciliation step needed.
+  if (!canOnboardNewProducts || newProducts.length === 0) return;
+  await insertNewProducts(db, tenantId, newProducts);
+}
+
+/** One product: the same path as a one-item page. */
 export async function upsertProduct(
   db: Database,
   tenantId: string,
   item: ExternalProduct,
   canOnboardNewProducts: boolean,
 ): Promise<void> {
+  await upsertProducts(db, tenantId, [item], canOnboardNewProducts);
+}
+
+/** Reconciles a product this platform already has. Returns the product instead when it's
+ *  new, for insertNewProducts. */
+async function upsertKnownProduct(db: Database, tenantId: string, item: ExternalProduct): Promise<NewProduct | null> {
   const sku = `base-${item.externalId}`;
   const hash = contentHash({
     title: item.title,
@@ -324,7 +372,7 @@ export async function upsertProduct(
     if (stockReport?.applied) {
       await propagateStockOnlyChangeToOtherChannels(db, tenantId, existing.id, item.updatedAt);
     }
-    return; // no other field changed since last import
+    return null; // no other field changed since last import
   }
 
   if (existing) {
@@ -355,16 +403,16 @@ export async function upsertProduct(
         });
       }
     });
-    return;
+    return null;
   }
 
-  // Tenant lifecycle (past_due/canceled_grace/canceled-not-yet-offboarded): this platform
-  // must not keep growing a lapsed or canceling tenant's footprint on either marketplace,
-  // even though its *existing* listings above still get their stock reconciled to avoid an
-  // oversell. A brand-new BASE product simply isn't onboarded while this is false -- it's
-  // re-evaluated fresh on every poll, so it picks up automatically the moment the tenant is
-  // active again, with no separate backfill/reconciliation step needed.
-  if (!canOnboardNewProducts) return;
+  return { item, sku, hash };
+}
+
+/**
+ * Creates a page of new products, up to the plan's product limit.
+ */
+async function insertNewProducts(db: Database, tenantId: string, newProducts: NewProduct[]): Promise<void> {
 
   // Phase 3 of the SaaS conversion ("plan quota enforcement"). Only gates *new*
   // product creation -- a tenant already over quota keeps full visibility into (and
@@ -381,81 +429,91 @@ export async function upsertProduct(
   const billing = await getTenantBillingStatus(db, tenantId);
   const limit = getPlanLimits(billing?.plan ?? "standard").maxProducts;
 
+  //
+  // Batched per page: the lock, one count and every insert of the page commit together, so
+  // the guarantee is unchanged (a concurrent poll waits on the lock and then counts this
+  // page's committed inserts) at one count per page. If any insert fails, the whole page
+  // rolls back and is retried on the next poll -- nothing half-created is left behind.
   const result = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${tenantId} || ':product_quota')::bigint)`);
 
     const currentCount = await countManagedProducts(tx, tenantId);
-    if (currentCount >= limit) {
-      return { ok: false as const, currentCount };
+    const room = Math.max(0, limit - currentCount);
+    const admitted = newProducts.slice(0, room);
+    const created: Array<{ productId: string; sku: string; title: string }> = [];
+
+    for (const { item, sku, hash } of admitted) {
+      const [inserted] = await tx
+        .insert(productMaster)
+        .values({
+          tenantId,
+          sku,
+          sourceChannel: "base",
+          title: item.title,
+          descriptionJa: item.descriptionHtml,
+          priceJpy: item.priceJpy,
+          images: item.images,
+          status: "draft",
+          contentHash: hash,
+        })
+        .returning();
+      const newProductId = inserted!.id;
+
+      await tx.insert(inventoryMaster).values({
+        tenantId,
+        productId: newProductId,
+        quantity: item.quantity,
+        version: 0,
+        soldOut: item.quantity === 0,
+        // Baseline the logical clock watermark to this first-seen BASE state, so the next
+        // poll's applyBaseStockReport has something to compare against.
+        lastBaseSeq: item.updatedAt,
+      });
+      await tx.insert(channelListings).values({
+        tenantId,
+        productId: newProductId,
+        channel: "base",
+        externalId: item.externalId,
+        status: "published",
+        lastSyncedAt: new Date(),
+      });
+
+      await insertOutboxJob(tx, tenantId, "ai_generate", `${tenantId}:ai-generate:${newProductId}`, newProductId, {
+        type: "ai_generate",
+        tenantId,
+        productId: newProductId,
+      });
+      created.push({ productId: newProductId, sku, title: item.title });
     }
 
-    const [inserted] = await tx
-      .insert(productMaster)
-      .values({
-        tenantId,
-        sku,
-        sourceChannel: "base",
-        title: item.title,
-        descriptionJa: item.descriptionHtml,
-        priceJpy: item.priceJpy,
-        images: item.images,
-        status: "draft",
-        contentHash: hash,
-      })
-      .returning();
-    const newProductId = inserted!.id;
-
-    await tx.insert(inventoryMaster).values({
-      tenantId,
-      productId: newProductId,
-      quantity: item.quantity,
-      version: 0,
-      soldOut: item.quantity === 0,
-      // Baseline the logical clock watermark to this first-seen BASE state, so the next
-      // poll's applyBaseStockReport has something to compare against.
-      lastBaseSeq: item.updatedAt,
-    });
-    await tx.insert(channelListings).values({
-      tenantId,
-      productId: newProductId,
-      channel: "base",
-      externalId: item.externalId,
-      status: "published",
-      lastSyncedAt: new Date(),
-    });
-
-    await insertOutboxJob(tx, tenantId, "ai_generate", `${tenantId}:ai-generate:${newProductId}`, newProductId, {
-      type: "ai_generate",
-      tenantId,
-      productId: newProductId,
-    });
-
-    return { ok: true as const, productId: newProductId };
+    return { created, currentCount, skipped: newProducts.slice(room).map((p) => p.sku) };
   });
 
-  if (!result.ok) {
+  if (result.skipped.length > 0) {
+    // One row per page, not one per product: a tenant at its limit would otherwise add a
+    // page's worth of identical errors on every poll.
     await recordSyncError(db, {
       tenantId,
       channel: "base",
       productId: null,
       errorCode: "product_quota_exceeded",
-      errorMessage: `Tenant has reached its plan's product limit (${limit})`,
-      payload: { sku, currentCount: result.currentCount, limit },
+      errorMessage: `Tenant has reached its plan's product limit (${limit}); ${result.skipped.length} new product(s) not imported`,
+      payload: { skus: result.skipped, currentCount: result.currentCount, limit },
     });
-    return;
   }
-  const productId = result.productId;
 
   // BASE登録 lifecycle stage (commercial-features round, item #4). This is the first
   // moment this platform ever knows about the product -- 仕入 (cost/purchase date) is a
   // separate, human-entered stage (see admin-api's purchase-info endpoint), since BASE's
   // own API has no concept of acquisition cost.
-  await recordAuditLog(db, {
-    tenantId,
-    actor: "system:product-fetch",
-    action: "product_listed_base",
-    entityType: "product",
-    entityId: productId,
-    after: { sku, title: item.title },
-  });
+  for (const { productId, sku, title } of result.created) {
+    await recordAuditLog(db, {
+      tenantId,
+      actor: "system:product-fetch",
+      action: "product_listed_base",
+      entityType: "product",
+      entityId: productId,
+      after: { sku, title },
+    });
+  }
 }

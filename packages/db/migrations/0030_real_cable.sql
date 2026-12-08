@@ -1,0 +1,3 @@
+CREATE INDEX IF NOT EXISTS "channel_listings_tenant_channel_synced_idx" ON "channel_listings" USING btree ("tenant_id","channel","last_synced_at");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "inventory_events_tenant_channel_created_idx" ON "inventory_events" USING btree ("tenant_id","channel","created_at");--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS "sync_errors_tenant_channel_created_idx" ON "sync_errors" USING btree ("tenant_id","channel","created_at");
