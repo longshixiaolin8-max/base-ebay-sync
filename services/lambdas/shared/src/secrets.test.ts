@@ -8,6 +8,8 @@ const {
   deleteOAuthConnectionsForTenant,
   getAppCredentials,
   getValidAccessToken,
+  parseAppCredentialsJson,
+  requireCredentialFields,
   saveOAuthToken,
 } = await import("./secrets.js");
 
@@ -160,5 +162,37 @@ describe("getAppCredentials", () => {
   it("throws a clear error when the env var is missing", async () => {
     delete process.env.NEVER_SET_APP_CREDENTIALS;
     await expect(getAppCredentials("never-set")).rejects.toThrow("NEVER_SET_APP_CREDENTIALS");
+  });
+});
+
+describe("parseAppCredentialsJson", () => {
+  it("tolerates surrounding whitespace and one layer of wrapping quotes", () => {
+    expect(parseAppCredentialsJson("X", '  {"a":"b"}\n')).toEqual({ a: "b" });
+    expect(parseAppCredentialsJson("X", `'{"a":"b"}'`)).toEqual({ a: "b" });
+    expect(parseAppCredentialsJson("X", `"{"a":"b"}"`)).toEqual({ a: "b" });
+  });
+
+  it("names the variable but never echoes secret values on invalid JSON", () => {
+    let message = "";
+    try {
+      parseAppCredentialsJson("STRIPE_APP_CREDENTIALS", '{"secretKey":"sk_live_SECRET","priceId":"price_1"');
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toContain("STRIPE_APP_CREDENTIALS is not valid JSON");
+    expect(message).not.toContain("sk_live_SECRET");
+  });
+
+  it("rejects non-object JSON", () => {
+    expect(() => parseAppCredentialsJson("X", '"just a string"')).toThrow("must be a JSON object");
+  });
+});
+
+describe("requireCredentialFields", () => {
+  it("lists missing fields and present keys without values", () => {
+    expect(() => requireCredentialFields("X", { secret_key: "sk_live_SECRET" }, ["secretKey", "priceId"])).toThrow(
+      "X is missing required string field(s): secretKey, priceId (present keys: secret_key)",
+    );
+    expect(() => requireCredentialFields("X", { secretKey: "a", priceId: "b" }, ["secretKey", "priceId"])).not.toThrow();
   });
 });

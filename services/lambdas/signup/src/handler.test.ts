@@ -47,6 +47,7 @@ const createStripeClientMock = vi.fn(() => ({
 const resolvePlanPriceIdsMock = vi.fn((creds: { priceId: string }): Record<string, string> => ({ standard: creds.priceId }));
 vi.mock("@ai-ec/lambda-shared", () => ({
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
+  requireCredentialFields: () => undefined,
   getDb: () => getDbMock(),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   requireCloudFrontOrigin: () => null,

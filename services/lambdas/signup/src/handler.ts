@@ -18,6 +18,7 @@ import {
   getAppCredentials,
   getDb,
   recordAuditLog,
+  requireCredentialFields,
   requireCloudFrontOrigin,
   requireEnv,
   resolvePlanPriceIds,
@@ -361,6 +362,7 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
 
 async function publicPricing(): Promise<JsonResult> {
   const stripeCreds = await getAppCredentials<StripeAppCredentials>("stripe");
+  requireCredentialFields("STRIPE_APP_CREDENTIALS", stripeCreds, ["secretKey", "priceId"]);
   const liveBillingError = assertLiveBillingInProd(stripeCreds);
   if (liveBillingError) return liveBillingError;
 
@@ -387,6 +389,18 @@ async function publicPricing(): Promise<JsonResult> {
   return json(200, value);
 }
 
+/** One log line that says *which* layer failed -- env-var config vs. a Stripe API rejection
+ *  (and Stripe's own type/code/status, e.g. `resource_missing` for a price that doesn't exist
+ *  in the key's account/mode, `authentication_error` for a truncated or revoked key) --
+ *  without ever including credential values. */
+function describePricingError(err: unknown): string {
+  const e = err as { message?: string; type?: string; code?: string; statusCode?: number; param?: string };
+  if (typeof e?.type === "string" && e.type.startsWith("Stripe")) {
+    return `stripe_api_error type=${e.type} code=${e.code ?? "-"} status=${e.statusCode ?? "-"} param=${e.param ?? "-"}: ${e.message ?? ""}`;
+  }
+  return `config_or_runtime_error: ${e?.message ?? String(err)}`;
+}
+
 /**
  * Public acquisition endpoint. There is no Supabase client-side self-signup flow --
  * accounts are only ever created here, server-side, via the service-role admin API.
@@ -406,7 +420,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     try {
       return await publicPricing();
     } catch (err) {
-      console.error("signup: public pricing failed", (err as Error).message);
+      console.error("signup: public pricing failed", describePricingError(err));
       return json(503, { error: "pricing_unavailable" });
     }
   }
