@@ -317,6 +317,9 @@ export const channelListings = pgTable(
       t.productId,
       t.channel,
     ),
+    // computeSyncConfidence (before every eBay publish): this tenant's listings of one
+    // channel synced in the trailing window.
+    tenantChannelSyncedIdx: index("channel_listings_tenant_channel_synced_idx").on(t.tenantId, t.channel, t.lastSyncedAt),
   }),
 );
 
@@ -404,7 +407,10 @@ export const inventoryEvents = pgTable("inventory_events", {
   /** Why an event was recorded but not applied, e.g. "out_of_order". Null when applied. */
   skippedReason: text("skipped_reason"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  // computeSyncConfidence: this tenant's events of one channel in the trailing window.
+  tenantChannelCreatedIdx: index("inventory_events_tenant_channel_created_idx").on(t.tenantId, t.channel, t.createdAt),
+}));
 
 export const syncJobs = pgTable(
   "sync_jobs",
@@ -443,7 +449,11 @@ export const syncErrors = pgTable("sync_errors", {
   payload: jsonb("payload").$type<Record<string, unknown> | null>(),
   resolved: boolean("resolved").notNull().default(false),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({
+  // computeSyncConfidence and the channel isolation/throttle checks: this tenant's errors on
+  // one channel in a trailing window.
+  tenantChannelCreatedIdx: index("sync_errors_tenant_channel_created_idx").on(t.tenantId, t.channel, t.createdAt),
+}));
 
 /**
  * tenant_id is nullable here, uniquely among tenant-scoped tables: some rows are genuinely

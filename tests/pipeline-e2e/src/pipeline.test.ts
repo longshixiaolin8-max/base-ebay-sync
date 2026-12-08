@@ -95,11 +95,14 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => {
 
 const { getDb, getQueueUrls } = await import("@ai-ec/lambda-shared");
 const { setAutoPublishPolicy } = await import("@ai-ec/db");
-const { upsertProduct, dispatchPendingOutboxJobs } = await import("@ai-ec/lambda-product-fetch");
+const { upsertProduct, upsertProducts, dispatchPendingOutboxJobs } = await import("@ai-ec/lambda-product-fetch");
 const aiWorker = await import("@ai-ec/lambda-ai-generate-worker");
 const ebayWorker = await import("@ai-ec/lambda-ebay-sync-worker");
 
 type Db = ReturnType<typeof getDb>;
+
+/** BASE's items/search page size (adapter-base). */
+const PAGE = 100;
 
 /** Kind of each synthetic product: what the auto-publish gate must decide for it. */
 function kindOf(i: number): "publish" | "restricted" | "no_condition" {
@@ -219,7 +222,11 @@ describe.skipIf(!DATABASE_URL)(`BASE -> AI -> eBay pipeline, ${N} products (real
     const admitted = Math.min(N, limits.maxAiGenerationsPerDay);
 
     const imported = await timed(async () => {
-      for (let i = 0; i < N; i++) await upsertProduct(db, tenantId, baseItem(i), true);
+      // Pages of 100, like BASE's items/search (product-fetch upserts one page at a time).
+      for (let start = 0; start < N; start += PAGE) {
+        const page = Array.from({ length: Math.min(PAGE, N - start) }, (_, k) => baseItem(start + k));
+        await upsertProducts(db, tenantId, page, true);
+      }
     });
     timings.import = imported.ms;
 
@@ -362,4 +369,55 @@ describe.skipIf(!DATABASE_URL)(`BASE -> AI -> eBay pipeline, ${N} products (real
       WHERE pm.tenant_id = ${tenantId} AND pm.sku = ${live!.sku} AND cl.channel = 'ebay'`);
     expect(row).toEqual({ status: "published", last_synced_price_jpy: newPrice });
   }, 5 * 60_000);
+});
+
+describe.skipIf(!DATABASE_URL)("plan product limit with page-batched import (real Postgres)", () => {
+  let db: Db;
+  let tenantId: string;
+
+  beforeAll(async () => {
+    db = getDb();
+    const [row] = await db.execute<{ id: string }>(
+      sql`INSERT INTO tenants (name, plan, status) VALUES ('pipeline-e2e-quota', 'free', 'active') RETURNING id`,
+    );
+    tenantId = row!.id;
+  }, 60_000);
+
+  afterAll(async () => {
+    if (tenantId) await deleteTenant(db, tenantId);
+  }, 60_000);
+
+  it("two overlapping polls of new products stop at exactly the limit, with one error row per refused page", async () => {
+    const limit = getPlanLimits("free").maxProducts;
+    const pageA = Array.from({ length: 15 }, (_, k) => baseItem(100_000 + k));
+    const pageB = Array.from({ length: 15 }, (_, k) => baseItem(200_000 + k));
+
+    await Promise.all([upsertProducts(db, tenantId, pageA, true), upsertProducts(db, tenantId, pageB, true)]);
+
+    expect(await count(db, sql`SELECT count(*) AS n FROM product_master WHERE tenant_id = ${tenantId}`)).toBe(limit);
+    expect(await count(db, sql`SELECT count(*) AS n FROM inventory_master WHERE tenant_id = ${tenantId}`)).toBe(limit);
+    expect(await count(db, sql`SELECT count(*) AS n FROM sync_jobs WHERE tenant_id = ${tenantId} AND type = 'ai_generate'`)).toBe(limit);
+    const errors = await db.execute<{ payload: { skus: string[] } }>(
+      sql`SELECT payload FROM sync_errors WHERE tenant_id = ${tenantId} AND error_code = 'product_quota_exceeded'`,
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]!.payload.skus).toHaveLength(30 - limit);
+
+    // Re-polling the same pages changes nothing for the admitted products and refuses the rest again.
+    await upsertProducts(db, tenantId, [...pageA, ...pageB], true);
+    expect(await count(db, sql`SELECT count(*) AS n FROM product_master WHERE tenant_id = ${tenantId}`)).toBe(limit);
+  });
+
+  it("the same item twice in one page is created once", async () => {
+    const [row] = await db.execute<{ id: string }>(
+      sql`INSERT INTO tenants (name, plan, status) VALUES ('pipeline-e2e-dup', 'standard', 'active') RETURNING id`,
+    );
+    const dupTenant = row!.id;
+    try {
+      await upsertProducts(db, dupTenant, [baseItem(300_000), baseItem(300_000)], true);
+      expect(await count(db, sql`SELECT count(*) AS n FROM product_master WHERE tenant_id = ${dupTenant}`)).toBe(1);
+    } finally {
+      await deleteTenant(db, dupTenant);
+    }
+  });
 });
