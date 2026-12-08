@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import { PLAN_CATALOG, PLAN_IDS, isPlanId } from "@ai-ec/core";
+import { PLAN_CATALOG, PLAN_IDS, isPlanId, legacyEntitlementPlan } from "@ai-ec/core";
 
 export interface StripeAppCredentials {
   secretKey: string;
@@ -37,7 +37,7 @@ export function resolvePlanPriceIds(creds: StripeAppCredentials): Record<string,
  *  unrecognized plan name, so an unmapped price never silently grants an unintended tier. */
 export function resolvePlanFromPriceId(creds: StripeAppCredentials, priceId: string): string {
   const entries = Object.entries(resolvePlanPriceIds(creds));
-  return entries.find(([, id]) => id === priceId)?.[0] ?? "standard";
+  return entries.find(([, id]) => id === priceId)?.[0] ?? legacyEntitlementPlan(priceId) ?? "standard";
 }
 
 /**
@@ -50,7 +50,13 @@ export function pricingConfigMismatches(creds: StripeAppCredentials): string[] {
   const configured = resolvePlanPriceIds(creds);
   const problems: string[] = [];
   for (const id of PLAN_IDS) {
-    const expected = PLAN_CATALOG[id].stripe.priceId;
+    const expected = PLAN_CATALOG[id].stripe?.priceId;
+    if (expected === undefined) {
+      // No approved Stripe Price for this plan (Free; Business until approval). One showing up
+      // in the env config means someone created a price the registry doesn't know about.
+      if (configured[id] !== undefined) problems.push(`${id}: configured ${configured[id]} but the registry has no Stripe price for it`);
+      continue;
+    }
     if (configured[id] !== expected) problems.push(`${id}: configured ${configured[id] ?? "(none)"} but the registry says ${expected}`);
   }
   for (const plan of Object.keys(configured)) {

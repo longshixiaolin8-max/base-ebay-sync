@@ -115,9 +115,16 @@ export const DEFAULT_COST_COEFFICIENTS: CostCoefficients = {
   rowsWrittenPerOrder: 6,
   uiRequestsPerTenantPerDay: 100,
   rowsReadPerUiRequest: 60,
-  bytesPerProduct: 6 * 1024,
-  bytesPerOrder: 3 * 1024,
-  bytesPerAuditEntry: 400,
+  // Measured 2026-12-08 on Postgres 16 with scripts/measure/row-bytes.sql (10,000 synthetic
+  // products, heap + TOAST + indexes): product_master + inventory_master + 2 channel_listings
+  // + ai_listing_draft = 2,771 B with compressible text, 6,258 B with random text. The
+  // incompressible upper bound is used.
+  bytesPerProduct: 6_300,
+  // Measured order row 320-374 B; the rest is an allowance for the inventory_events /
+  // processed_webhook_events rows an order also writes (not measured yet).
+  bytesPerOrder: 1_024,
+  // Measured 293-299 B.
+  bytesPerAuditEntry: 300,
   auditEntriesPerJob: 1,
 };
 
@@ -256,4 +263,132 @@ export function peakManagedProducts(tenants: Partial<Record<PlanId, number>>): n
 /** Image bytes per day if images were kept on our own storage (they are not -- see docs). */
 export function dailyImageBytes(tenants: number, workload: TenantWorkload, bytesPerImage = 300 * 1024): number {
   return tenants * workload.newProductsPerDay * workload.imagesPerProduct * bytesPerImage;
+}
+
+// ---------------------------------------------------------------------------------------
+// V12 §3/§14: the decided stack is Cloudflare Workers + Supabase PostgreSQL, not D1. D1's
+// per-row read/write quotas don't apply; Supabase's free plan instead caps database size
+// and egress. Same daily load model, different binding resources.
+// ---------------------------------------------------------------------------------------
+
+export interface SupabaseStackLimits {
+  workerRequestsPerDay: number;
+  queueOperationsPerDay: number;
+  dbBytes: number;
+  egressBytesPerMonth: number;
+}
+
+/** Built from the provider registry so the numbers live in exactly one place. */
+export function supabaseStackFreeLimits(registry: {
+  cloudflareWorkersRequestsPerDay: { value: number };
+  cloudflareQueuesOpsPerDay: { value: number };
+  supabaseDbBytes: { value: number };
+  supabaseUncachedEgressBytesPerMonth: { value: number };
+}): SupabaseStackLimits {
+  return {
+    workerRequestsPerDay: registry.cloudflareWorkersRequestsPerDay.value,
+    queueOperationsPerDay: registry.cloudflareQueuesOpsPerDay.value,
+    dbBytes: registry.supabaseDbBytes.value,
+    egressBytesPerMonth: registry.supabaseUncachedEgressBytesPerMonth.value,
+  };
+}
+
+export interface SupabaseCostCoefficients {
+  /** Average bytes leaving Postgres per row read (row payload + protocol overhead). */
+  egressBytesPerRowRead: number;
+  /** Bytes per admin UI request sent back to the browser through Workers (not DB egress,
+   *  but counted conservatively in case responses are proxied from Supabase). */
+  egressBytesPerUiRequest: number;
+  /** Months of order/audit history kept before archiving, for the storage horizon. */
+  historyMonthsRetained: number;
+}
+
+export const DEFAULT_SUPABASE_COEFFICIENTS: SupabaseCostCoefficients = {
+  egressBytesPerRowRead: 400,
+  egressBytesPerUiRequest: 0,
+  historyMonthsRetained: 12,
+};
+
+export type SupabaseResource = "workerRequests" | "queueOperations" | "dbEgress" | "dbStorage";
+
+export interface SupabaseUtilization {
+  utilization: Record<SupabaseResource, number>;
+  binding: SupabaseResource;
+  withinSafetyBudget: boolean;
+  /** Database bytes when every tenant fills its product limit and history is retained. */
+  peakDbBytes: number;
+  egressBytesPerMonth: number;
+}
+
+/**
+ * Utilization of the Supabase stack for a scenario. Storage is evaluated at the worst case
+ * the contracts allow -- every tenant at its plan's managed-product limit -- plus
+ * `historyMonthsRetained` of orders and audit entries, because an admission decision has to
+ * hold for the customer's whole contract, not just today's row count.
+ */
+export function supabaseUtilization(
+  scenario: CapacityScenario,
+  limits: SupabaseStackLimits,
+  safety = DEFAULT_SAFETY_FRACTION,
+  c: CostCoefficients = DEFAULT_COST_COEFFICIENTS,
+  s: SupabaseCostCoefficients = DEFAULT_SUPABASE_COEFFICIENTS,
+): SupabaseUtilization {
+  const load = dailyLoad(scenario, c);
+  const n = tenantCount(scenario.tenants);
+  const egressPerMonth = (load.d1RowsRead * s.egressBytesPerRowRead + n * c.uiRequestsPerTenantPerDay * s.egressBytesPerUiRequest) * 30;
+  const historyBytesPerDay = load.storageBytesAdded - n * scenario.workload.newProductsPerDay * c.bytesPerProduct;
+  const peakDbBytes = peakManagedProducts(scenario.tenants) * c.bytesPerProduct + historyBytesPerDay * 30 * s.historyMonthsRetained;
+  const util: Record<SupabaseResource, number> = {
+    workerRequests: load.workerRequests / limits.workerRequestsPerDay,
+    queueOperations: load.queueOperations / limits.queueOperationsPerDay,
+    dbEgress: egressPerMonth / limits.egressBytesPerMonth,
+    dbStorage: peakDbBytes / limits.dbBytes,
+  };
+  const binding = (Object.keys(util) as SupabaseResource[]).reduce((a, b) => (util[b] > util[a] ? b : a));
+  return { utilization: util, binding, withinSafetyBudget: util[binding] <= safety, peakDbBytes, egressBytesPerMonth: egressPerMonth };
+}
+
+/** Largest tenant count, split by `planShare`, that fits the Supabase stack's free limits. */
+export function maxTenantsSupabase(
+  base: Omit<CapacityScenario, "tenants">,
+  planShare: Partial<Record<PlanId, number>>,
+  limits: SupabaseStackLimits,
+  safety = DEFAULT_SAFETY_FRACTION,
+  c: CostCoefficients = DEFAULT_COST_COEFFICIENTS,
+  s: SupabaseCostCoefficients = DEFAULT_SUPABASE_COEFFICIENTS,
+  upperBound = 1_000_000,
+): { maxTenants: number; binding: SupabaseResource; atMax: SupabaseUtilization } {
+  const scenarioFor = (n: number): CapacityScenario => ({
+    ...base,
+    tenants: Object.fromEntries(Object.entries(planShare).map(([plan, share]) => [plan, n * (share ?? 0)])) as Partial<Record<PlanId, number>>,
+  });
+  const fits = (n: number) => supabaseUtilization(scenarioFor(n), limits, safety, c, s).withinSafetyBudget;
+  let lo = 0;
+  let hi = upperBound;
+  if (fits(hi)) lo = hi;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (fits(mid)) lo = mid;
+    else hi = mid - 1;
+  }
+  return {
+    maxTenants: lo,
+    binding: supabaseUtilization(scenarioFor(lo + 1), limits, safety, c, s).binding,
+    atMax: supabaseUtilization(scenarioFor(lo), limits, safety, c, s),
+  };
+}
+
+/** Stage 3 (Workers Paid + Supabase Pro) limits from the base fees' included amounts. */
+export function supabaseStackPaidLimits(registry: {
+  cloudflareWorkersPaidIncludedRequestsPerMonth: { value: number };
+  cloudflareQueuesPaidIncludedOpsPerMonth: { value: number };
+  supabaseProIncludedDbBytes: { value: number };
+  supabaseProIncludedEgressBytesPerMonth: { value: number };
+}): SupabaseStackLimits {
+  return {
+    workerRequestsPerDay: registry.cloudflareWorkersPaidIncludedRequestsPerMonth.value / 30,
+    queueOperationsPerDay: registry.cloudflareQueuesPaidIncludedOpsPerMonth.value / 30,
+    dbBytes: registry.supabaseProIncludedDbBytes.value,
+    egressBytesPerMonth: registry.supabaseProIncludedEgressBytesPerMonth.value,
+  };
 }

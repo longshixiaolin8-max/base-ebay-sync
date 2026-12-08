@@ -46,6 +46,10 @@ describe("resolvePlanFromPriceId", () => {
     // fallback getPlanLimits() itself uses for an unrecognized plan name.
     expect(resolvePlanFromPriceId(baseCreds, "price_unknown")).toBe("standard");
   });
+
+  it("honours a legacy ¥7,000 subscription with Pro entitlements (V12 §5)", () => {
+    expect(resolvePlanFromPriceId(baseCreds, "price_1UOYeaB2xz6AKQNb4VqK6KnD")).toBe("pro");
+  });
 });
 
 describe("pricingConfigMismatches", () => {
@@ -61,6 +65,13 @@ describe("pricingConfigMismatches", () => {
     expect(problems.join("\n")).toMatch(/standard: configured price_1UOYea/);
     expect(problems.join("\n")).toMatch(/pro: configured \(none\)/);
     expect(problems.join("\n")).toMatch(/starter: configured but not a plan/);
+  });
+
+  it("flags a price configured for a plan that has no approved Stripe price (Business, Free)", () => {
+    const problems = pricingConfigMismatches(
+      live({ priceId: "price_1UkHp5B2xz6AKQNbFRDo4vGY", priceIds: { pro: "price_1UkHp7B2xz6AKQNbhHaWHt2o", business: "price_biz" } }),
+    );
+    expect(problems).toEqual(["business: configured price_biz but the registry has no Stripe price for it"]);
   });
 
   it("skips test-mode configs, whose price ids differ by design", () => {

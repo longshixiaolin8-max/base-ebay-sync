@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAIModelClient, GeminiModelClient, OpenAIModelClient, parseModelJson } from "./model-client.js";
+import { createAIModelClient, GeminiModelClient, MAX_OUTPUT_TOKENS, meterModelClient, OpenAIModelClient, parseModelJson } from "./model-client.js";
 
 describe("parseModelJson", () => {
   it("parses plain JSON", () => {
@@ -84,5 +84,46 @@ describe("GeminiModelClient", () => {
     await expect(new GeminiModelClient({ apiKey: "g-key" }).generateJson({ system: "s", user: "u" })).rejects.toThrow(
       /contained no text content/,
     );
+  });
+});
+
+describe("metering", () => {
+  it("reports Gemini token usage (thinking counted as output) and caps output tokens", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        candidates: [{ content: { parts: [{ text: '{"a":1}' }] } }],
+        usageMetadata: { promptTokenCount: 2500, candidatesTokenCount: 1000, thoughtsTokenCount: 200 },
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const metered = meterModelClient(new GeminiModelClient({ apiKey: "k", model: "gemini-2.5-flash-lite" }));
+    expect(await metered.client.generateJson({ system: "s", user: "u" })).toEqual({ a: 1 });
+    expect(metered.calls).toEqual([{ model: "gemini-2.5-flash-lite", usage: { inputTokens: 2500, outputTokens: 1200 } }]);
+    const body = JSON.parse(fetchMock.mock.calls[0]![1].body);
+    expect(body.generationConfig.maxOutputTokens).toBe(MAX_OUTPUT_TOKENS);
+    vi.unstubAllGlobals();
+  });
+
+  it("reports OpenAI usage, and null usage when the provider omits it", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({ ok: true, json: async () => ({ choices: [{ message: { content: "{}" } }], usage: { prompt_tokens: 10, completion_tokens: 5 } }) }),
+    );
+    const a = meterModelClient(new OpenAIModelClient({ apiKey: "k" }));
+    await a.client.generateJson({ system: "s", user: "u" });
+    expect(a.calls).toEqual([{ model: "gpt-4o-mini", usage: { inputTokens: 10, outputTokens: 5 } }]);
+
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ choices: [{ message: { content: "{}" } }] }) }));
+    const b = meterModelClient(new OpenAIModelClient({ apiKey: "k" }));
+    await b.client.generateJson({ system: "s", user: "u" });
+    expect(b.calls[0]!.usage).toBeNull();
+    vi.unstubAllGlobals();
+  });
+
+  it("records an unmetered call from a plain client as unknown usage", async () => {
+    const m = meterModelClient({ generateJson: async () => ({ ok: true }) });
+    await m.client.generateJson({ system: "s", user: "u" });
+    expect(m.calls).toEqual([{ model: "unknown", usage: null }]);
   });
 });

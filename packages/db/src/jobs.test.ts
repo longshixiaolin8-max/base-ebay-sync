@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
-import { claimPendingJobs, completeJob, countJobs, enqueueJob, failJob, redriveDeadJobs } from "./jobs.js";
+import { claimPendingJobs, completeJob, countJobs, deferJob, enqueueJob, failJob, redriveDeadJobs } from "./jobs.js";
 import { sql } from "drizzle-orm";
 
 /**
@@ -120,5 +120,20 @@ describe.skipIf(!DATABASE_URL)("jobs (real Postgres)", () => {
     expect(retried).toEqual({ status: "pending", attempts: 0 });
     const [untouched] = await db.execute<{ status: string }>(sql`SELECT status FROM jobs WHERE id = ${notRetryableId}`);
     expect(untouched!.status).toBe("dead");
+  });
+
+  it("defers a claimed job until a set time without spending an attempt", async () => {
+    await enqueueJob(db, "ai_generate", { p: 1 });
+    const [job] = await claimPendingJobs(db, "ai_generate", 1);
+    const until = new Date(Date.now() + 3_600_000);
+    await deferJob(db, job!.id, until, "ai daily_limit");
+
+    expect(await claimPendingJobs(db, "ai_generate", 1)).toHaveLength(0); // not due yet
+    const [row] = await db.execute<{ status: string; attempts: number; available_at: string }>(
+      sql`SELECT status, attempts, available_at FROM jobs WHERE id = ${job!.id}`,
+    );
+    expect(row!.status).toBe("pending");
+    expect(row!.attempts).toBe(0);
+    expect(new Date(row!.available_at).getTime()).toBe(until.getTime());
   });
 });

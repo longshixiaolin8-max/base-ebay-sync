@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LEGACY_PRICES, PLAN_CATALOG, PLAN_IDS, isPlanId, monthlyRevenueJpy, productLimitNoticeLevel } from "./pricing-registry.js";
+import { LEGACY_PRICES, PLAN_CATALOG, PLAN_IDS, isPlanId, legacyEntitlementPlan, monthlyRevenueJpy, productLimitNoticeLevel, sellablePlanIds } from "./pricing-registry.js";
 import { PLAN_LIMITS, getPlanLimits } from "./plan-limits.js";
 
 describe("pricing registry", () => {
@@ -18,14 +18,41 @@ describe("pricing registry", () => {
     });
   });
 
-  it("keeps the legacy ¥7,000 price registered but closed to new signups and unmapped", () => {
+  it("keeps the legacy ¥7,000 price closed to new signups and honoured as Pro (V12 §5)", () => {
     expect(LEGACY_PRICES).toEqual([
-      expect.objectContaining({ priceId: "price_1UOYeaB2xz6AKQNb4VqK6KnD", monthlyPriceJpy: 7000, acceptsNewSignups: false, entitlementPlan: null }),
+      expect.objectContaining({ priceId: "price_1UOYeaB2xz6AKQNb4VqK6KnD", monthlyPriceJpy: 7000, acceptsNewSignups: false, entitlementPlan: "pro" }),
     ]);
+    expect(legacyEntitlementPlan("price_1UOYeaB2xz6AKQNb4VqK6KnD")).toBe("pro");
+    expect(legacyEntitlementPlan("price_1UkHp5B2xz6AKQNbFRDo4vGY")).toBeUndefined();
+  });
+
+  it("defines the four V12 plans with their exact limits", () => {
+    const pick = (id: keyof typeof PLAN_CATALOG) => {
+      const p = PLAN_CATALOG[id];
+      return [p.monthlyPriceJpy, p.maxManagedProducts, p.maxAiGenerationsPerMonth, p.maxAiGenerationsPerDay, p.aiCostBudgetJpyPerMonth];
+    };
+    expect(pick("free")).toEqual([0, 20, 20, 5, 0]);
+    expect(pick("standard")).toEqual([2980, 500, 2000, 100, 700]);
+    expect(pick("pro")).toEqual([7980, 1000, 5000, 250, 1800]);
+    expect(pick("business")).toEqual([34800, 10000, 30000, 1500, 11000]);
+  });
+
+  it("never lets a daily AI limit exceed the monthly one, or a month of days fall short of it", () => {
+    for (const id of PLAN_IDS) {
+      const p = PLAN_CATALOG[id];
+      expect(p.maxAiGenerationsPerDay).toBeLessThanOrEqual(p.maxAiGenerationsPerMonth);
+      expect(p.maxAiGenerationsPerDay * 31).toBeGreaterThanOrEqual(p.maxAiGenerationsPerMonth);
+    }
+  });
+
+  it("sells only plans that have an approved Stripe price (Business waits for approval)", () => {
+    expect(PLAN_CATALOG.business.stripe).toBeNull();
+    expect(PLAN_CATALOG.free.stripe).toBeNull();
+    expect(sellablePlanIds()).toEqual(["standard", "pro"]);
   });
 
   it("never reuses a Stripe price id across plans or legacy prices", () => {
-    const ids = [...PLAN_IDS.map((p) => PLAN_CATALOG[p].stripe.priceId), ...LEGACY_PRICES.map((l) => l.priceId)];
+    const ids = [...PLAN_IDS.flatMap((p) => PLAN_CATALOG[p].stripe?.priceId ?? []), ...LEGACY_PRICES.map((l) => l.priceId)];
     expect(new Set(ids).size).toBe(ids.length);
   });
 
@@ -35,14 +62,15 @@ describe("pricing registry", () => {
     expect(getPlanLimits("starter").maxProducts).toBe(500); // retired/unknown tier -> Standard
   });
 
-  it("only sells Standard and Pro", () => {
-    expect(PLAN_IDS.sort()).toEqual(["pro", "standard"]);
+  it("knows exactly the four plans", () => {
+    expect([...PLAN_IDS].sort()).toEqual(["business", "free", "pro", "standard"]);
     expect(isPlanId("starter")).toBe(false);
     expect(isPlanId("toString")).toBe(false);
   });
 
   it("computes tax-inclusive MRR from real prices", () => {
     expect(monthlyRevenueJpy({ standard: 1, pro: 1 })).toBe(10_960);
+    expect(monthlyRevenueJpy({ free: 100, standard: 1, pro: 1, business: 1 })).toBe(45_760);
     expect(monthlyRevenueJpy({})).toBe(0);
   });
 

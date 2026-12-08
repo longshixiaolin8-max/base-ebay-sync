@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_COST_COEFFICIENTS, checksPerTenantPerDay, dailyImageBytes, dailyLoad, maxTenants, peakManagedProducts, utilization } from "./capacity-model.js";
+import { DEFAULT_COST_COEFFICIENTS, checksPerTenantPerDay, dailyImageBytes, dailyLoad, maxTenants, maxTenantsSupabase, peakManagedProducts, supabaseStackFreeLimits, supabaseUtilization, utilization } from "./capacity-model.js";
+import { PLATFORM_FREE_TIER } from "./provider-pricing.js";
 
 const BRIEF_WORKLOAD = { newProductsPerDay: 50, changeEventsPerDay: 20, ordersPerDay: 10, imagesPerProduct: 5 };
 
@@ -58,5 +59,29 @@ describe("capacity model", () => {
     const packed = maxTenants(base, { standard: 1 }, undefined, undefined, { ...DEFAULT_COST_COEFFICIENTS, workItemsPerMessage: 10 });
     expect(packed.maxTenants).toBeGreaterThan(one.maxTenants * 3);
     expect(packed.binding).not.toBe("queueOperations");
+  });
+});
+
+describe("Supabase stack capacity (V12: Workers + Supabase, not D1)", () => {
+  const limits = supabaseStackFreeLimits(PLATFORM_FREE_TIER);
+  const workload = { newProductsPerDay: 50, changeEventsPerDay: 20, ordersPerDay: 10, imagesPerProduct: 5 };
+  const base = { workload, syncIntervalMinutes: 5, strategy: "adaptive" as const };
+
+  it("reads its limits from the provider registry", () => {
+    expect(limits).toEqual({ workerRequestsPerDay: 100_000, queueOperationsPerDay: 10_000, dbBytes: 500 * 1024 ** 2, egressBytesPerMonth: 5 * 1024 ** 3 });
+  });
+
+  it("fits the minimum target (1 Standard + 1 Pro) well inside 70%", () => {
+    const u = supabaseUtilization({ ...base, tenants: { standard: 1, pro: 1 } }, limits);
+    expect(u.withinSafetyBudget).toBe(true);
+    expect(u.utilization[u.binding]).toBeLessThan(0.25);
+  });
+
+  it("is bound by database size once contracts can fill their product limits", () => {
+    const r = maxTenantsSupabase(base, { standard: 0.5, pro: 0.5 }, limits);
+    expect(r.binding).toBe("dbStorage");
+    expect(r.atMax.utilization.dbStorage).toBeLessThanOrEqual(0.7);
+    // A Business contract alone can hold 10,000 products: few fit a 500MB free database.
+    expect(maxTenantsSupabase(base, { business: 1 }, limits).maxTenants).toBeLessThan(r.maxTenants);
   });
 });

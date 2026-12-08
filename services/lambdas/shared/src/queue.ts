@@ -1,4 +1,4 @@
-import { claimPendingJobs, completeJob, countJobs, enqueueJob, failJob, redriveDeadJobs, type Job } from "@ai-ec/db";
+import { claimPendingJobs, completeJob, countJobs, deferJob, enqueueJob, failJob, redriveDeadJobs, type Job } from "@ai-ec/db";
 import { getDb } from "./db.js";
 
 export type { Job };
@@ -54,7 +54,7 @@ export async function claimJobs<T = unknown>(jobType: string, limit: number): Pr
   return claimPendingJobs<T>(getDb(), jobType, limit);
 }
 
-export { completeJob, failJob };
+export { completeJob, deferJob, failJob };
 
 /**
  * Redrives dead jobs of this type back to 'pending' -- the recovery step dlq-redrive used

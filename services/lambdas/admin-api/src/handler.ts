@@ -1,6 +1,6 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
-import { createAIModelClient, generateSnsScript, suggestStaleProductImprovement } from "@ai-ec/ai";
+import { createAIModelClient, generateSnsScript, meterModelClient, suggestStaleProductImprovement } from "@ai-ec/ai";
 import { boundedDashboardLimit } from "./query-limits.js";
 import {
   applyStandardAspectFallbacks,
@@ -47,7 +47,8 @@ import {
   getInventoryBreakdown,
   getLatestSyncedAt,
   getLiveOrderProfit,
-  getMonthlyAiGenerationCount,
+  getAiUsage,
+  startOfJstDay,
   getMonthlyEbaySyncCount,
   getSnsContent,
   effectiveBillingStatus,
@@ -69,7 +70,6 @@ import {
   productMaster,
   PROFIT_AFFECTING_EXTRA_KEYS,
   reconstructInventory,
-  releaseMonthlyAiGenerationReservation,
   resolveNotificationPreferences,
   setPendingTenantStripeCustomerId,
   syncErrors,
@@ -78,10 +78,13 @@ import {
   traceSyncHistory,
   transitionOrderStatus,
   type Database,
-  tryReserveMonthlyAiGeneration,
   upsertSnsScript,
 } from "@ai-ec/db";
 import {
+  admitAiProcessing,
+  aiRefusalMessage,
+  releaseAiProcessing,
+  settleAiCalls,
   createEbayAdapter,
   createShopifyAdapter,
   createStripeClient,
@@ -695,16 +698,20 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && path === "/admin/usage") {
       const billing = await getTenantBillingStatus(db, tenantId);
       const limits = getPlanLimits(billing?.plan ?? "standard");
-      const [productsUsed, aiGenerationsUsed, ebaySyncsUsed] = await Promise.all([
+      const [productsUsed, ai, ebaySyncsUsed] = await Promise.all([
         countManagedProducts(db, tenantId),
-        getMonthlyAiGenerationCount(db, tenantId),
+        getAiUsage(db, tenantId),
         getMonthlyEbaySyncCount(db, tenantId),
       ]);
+      const aiGenerationsUsed = ai.monthCount;
       const now = new Date();
       const periodStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
       return json(200, {
         products: { used: productsUsed, limit: limits.maxProducts },
         aiGenerations: { used: aiGenerationsUsed, limit: limits.maxAiGenerationsPerMonth, periodStart: periodStart.toISOString() },
+        aiGenerationsToday: { used: ai.dayCount, limit: limits.maxAiGenerationsPerDay, periodStart: startOfJstDay(now).toISOString() },
+        // Yen, rounded up from the milli-yen counter. Budget 0 = free AI tiers only.
+        aiCost: { usedJpy: Math.ceil(ai.monthCostMilliJpy / 1000), budgetJpy: limits.aiCostBudgetMilliJpyPerMonth / 1000, periodStart: periodStart.toISOString() },
         // 在庫監視ページの「監視対象商品数」と同じ real signal -- この基盤には商品カタログ
         // 全体とは別の「監視SKU」概念がないため、同じ数値・上限を再利用する。
         monitoredSkus: { used: productsUsed, limit: limits.maxProducts },
@@ -3111,24 +3118,21 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!product) return json(404, { error: "product_not_found" });
 
-      // Phase 3 of the SaaS conversion ("plan quota enforcement"). Reserved atomically
-      // before the OpenAI call (a separate check-then-increment pair left a real race
-      // where two concurrent requests could both read the same pre-increment count and
-      // both proceed, breaching the monthly limit); released again if the generation
-      // attempt then fails, so a failed attempt never permanently consumes quota.
+      // Same all-or-nothing admission as ai-generate-worker (monthly count, JST-day count,
+      // worst-case cost against the plan's AI budget), settled to the measured cost on
+      // success and released on failure, so a failed attempt never consumes quota.
       const staleBilling = await getTenantBillingStatus(db, tenantId);
-      const staleLimit = getPlanLimits(staleBilling?.plan ?? "standard").maxAiGenerationsPerMonth;
-      const staleReserved = await tryReserveMonthlyAiGeneration(db, tenantId, staleLimit);
-      if (!staleReserved) {
-        return json(429, { error: "ai_quota_exceeded", limit: staleLimit });
+      const staleAdmission = await admitAiProcessing(db, tenantId, staleBilling?.plan ?? "standard", process.env);
+      if (!staleAdmission.ok) {
+        return json(429, { error: "ai_quota_exceeded", reason: staleAdmission.reason, message: aiRefusalMessage(staleAdmission.reason) });
       }
 
       const daysListed = Math.max(0, Math.floor((Date.now() - product.createdAt.getTime()) / (24 * 60 * 60 * 1000)));
-      const modelClient = createAIModelClient(process.env);
+      const staleMetered = meterModelClient(createAIModelClient(process.env));
       let suggestion;
       try {
         suggestion = await suggestStaleProductImprovement(
-          modelClient,
+          staleMetered.client,
           {
             titleJa: product.title,
             descriptionJa: product.descriptionJa,
@@ -3140,8 +3144,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           },
           daysListed,
         );
+        await settleAiCalls(db, staleAdmission.reservation, staleMetered.calls, process.env);
       } catch (err) {
-        await releaseMonthlyAiGenerationReservation(db, tenantId);
+        await releaseAiProcessing(db, staleAdmission.reservation);
         throw err;
       }
       return json(200, { productId: id, daysListed, ...suggestion });
@@ -3164,23 +3169,18 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!product) return json(404, { error: "product_not_found" });
 
-      // Phase 3 of the SaaS conversion ("plan quota enforcement"). Reserved atomically
-      // before the OpenAI call (a separate check-then-increment pair left a real race
-      // where two concurrent requests could both read the same pre-increment count and
-      // both proceed, breaching the monthly limit); released again if the generation
-      // attempt then fails, so a failed attempt never permanently consumes quota.
+      // Same admission as the stale-suggestion route above.
       const snsBilling = await getTenantBillingStatus(db, tenantId);
-      const snsLimit = getPlanLimits(snsBilling?.plan ?? "standard").maxAiGenerationsPerMonth;
-      const snsReserved = await tryReserveMonthlyAiGeneration(db, tenantId, snsLimit);
-      if (!snsReserved) {
-        return json(429, { error: "ai_quota_exceeded", limit: snsLimit });
+      const snsAdmission = await admitAiProcessing(db, tenantId, snsBilling?.plan ?? "standard", process.env);
+      if (!snsAdmission.ok) {
+        return json(429, { error: "ai_quota_exceeded", reason: snsAdmission.reason, message: aiRefusalMessage(snsAdmission.reason) });
       }
 
-      const modelClient = createAIModelClient(process.env);
+      const snsMetered = meterModelClient(createAIModelClient(process.env));
       let saved;
       let script;
       try {
-        script = await generateSnsScript(modelClient, {
+        script = await generateSnsScript(snsMetered.client, {
           titleJa: product.title,
           descriptionJa: product.descriptionJa,
           brand: product.brand,
@@ -3191,8 +3191,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         });
         const promptVersion = "sns-script-v1";
         saved = await upsertSnsScript(db, tenantId, id, script.scriptText, promptVersion);
+        await settleAiCalls(db, snsAdmission.reservation, snsMetered.calls, process.env);
       } catch (err) {
-        await releaseMonthlyAiGenerationReservation(db, tenantId);
+        await releaseAiProcessing(db, snsAdmission.reservation);
         throw err;
       }
 

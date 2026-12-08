@@ -10,6 +10,9 @@ export interface PlanLimits {
   /** Products managed at the same time (see PlanDefinition.maxManagedProducts). */
   maxProducts: number;
   maxAiGenerationsPerMonth: number;
+  maxAiGenerationsPerDay: number;
+  /** Monthly AI spend ceiling in milli-yen (integer, so it fits usage_counters.count). */
+  aiCostBudgetMilliJpyPerMonth: number;
   maxEbaySyncsPerMonth: number;
 }
 
@@ -19,6 +22,8 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = Object.fromEntries(
     {
       maxProducts: plan.maxManagedProducts,
       maxAiGenerationsPerMonth: plan.maxAiGenerationsPerMonth,
+      maxAiGenerationsPerDay: plan.maxAiGenerationsPerDay,
+      aiCostBudgetMilliJpyPerMonth: plan.aiCostBudgetJpyPerMonth * 1000,
       maxEbaySyncsPerMonth: plan.maxEbaySyncsPerMonth,
     },
   ]),

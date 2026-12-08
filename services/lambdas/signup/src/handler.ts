@@ -1,5 +1,5 @@
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
-import { PLAN_CATALOG, isPlanId } from "@ai-ec/core";
+import { isPlanId, sellablePlanIds } from "@ai-ec/core";
 import {
   claimSignupVerification,
   createTrialTenant,
@@ -261,7 +261,7 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
   }
   // Validated before any Cognito user/tenant row is created below -- an invalid plan name
   // fails fast with no side effects to roll back, unlike every check after account creation.
-  if (!isPlanId(plan) || !PLAN_CATALOG[plan].acceptsNewSignups) {
+  if (!isPlanId(plan) || !sellablePlanIds().includes(plan)) {
     return json(400, { error: "unknown_plan", plan });
   }
 

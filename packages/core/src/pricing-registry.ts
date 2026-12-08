@@ -10,7 +10,7 @@
  * real charge, and a mismatch is what the consistency check exists to catch.
  */
 
-export type PlanId = "standard" | "pro";
+export type PlanId = "free" | "standard" | "pro" | "business";
 
 export interface PlanDefinition {
   id: PlanId;
@@ -19,8 +19,11 @@ export interface PlanDefinition {
   /** Monthly price in yen, tax included (Stripe tax_behavior "inclusive"). */
   monthlyPriceJpy: number;
   taxBehavior: "inclusive";
-  /** Live-mode Stripe ids this plan is sold through. */
-  stripe: { productId: string; priceId: string };
+  /**
+   * Live-mode Stripe ids this plan is sold through. null = no Stripe Price exists (Free,
+   * or Business until its Product/Price is created with the operator's approval).
+   */
+  stripe: { productId: string; priceId: string } | null;
   /** Whether new customers can sign up for it. */
   acceptsNewSignups: boolean;
   /**
@@ -29,15 +32,44 @@ export interface PlanDefinition {
    * products that are sold out do not count -- see packages/db countManagedProducts.
    */
   maxManagedProducts: number;
+  /** AI product processings (translation, title, category, attributes, checks) per month. */
   maxAiGenerationsPerMonth: number;
+  /** ...and per day (JST calendar day), so a month's allowance can't be burned in one burst. */
+  maxAiGenerationsPerDay: number;
+  /**
+   * Monthly AI spend ceiling in yen. 0 = free AI tiers only (a call with a non-zero
+   * estimated cost is refused). Design values from the V11 brief, to be validated against
+   * measured cost before launch.
+   */
+  aiCostBudgetJpyPerMonth: number;
   /** eBay publish + revise calls per month (rate-limited external API, not free to spam). */
   maxEbaySyncsPerMonth: number;
   /** Relative scheduling weight; Standard is never starved (see Decisions in docs). */
   schedulingWeight: number;
+  /** Stores (BASE shops) one contract can connect; usage limits are shared across them. */
+  maxStores: number;
   features: string[];
 }
 
 export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
+  free: {
+    id: "free",
+    label: "フリープラン",
+    monthlyPriceJpy: 0,
+    taxBehavior: "inclusive",
+    stripe: null,
+    // How a tenant lands on Free (after the 30-day trial? at signup?) is an open decision;
+    // until it is made, Free is defined and enforced but not offered.
+    acceptsNewSignups: false,
+    maxManagedProducts: 20,
+    maxAiGenerationsPerMonth: 20,
+    maxAiGenerationsPerDay: 5,
+    aiCostBudgetJpyPerMonth: 0,
+    maxEbaySyncsPerMonth: 300,
+    schedulingWeight: 1,
+    maxStores: 1,
+    features: ["BASE・eBay連携", "商品登録", "在庫同期", "無料AI枠のみ"],
+  },
   standard: {
     id: "standard",
     label: "スタンダードプラン",
@@ -46,10 +78,13 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     stripe: { productId: "prod_VlpTUD4UgGEP8B", priceId: "price_1UkHp5B2xz6AKQNbFRDo4vGY" },
     acceptsNewSignups: true,
     maxManagedProducts: 500,
-    maxAiGenerationsPerMonth: 100,
-    // 50 new listings/day + 20 revisions/day for a 31-day month = 2,170, with headroom.
-    maxEbaySyncsPerMonth: 2500,
+    maxAiGenerationsPerMonth: 2000,
+    maxAiGenerationsPerDay: 100,
+    aiCostBudgetJpyPerMonth: 700,
+    // 100 AI-processed listings/day + 20 revisions/day over a 31-day month = 3,720.
+    maxEbaySyncsPerMonth: 4000,
     schedulingWeight: 1,
+    maxStores: 1,
     features: ["BASE・eBay連携", "商品登録", "在庫同期", "注文管理", "基本分析"],
   },
   pro: {
@@ -60,10 +95,43 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     stripe: { productId: "prod_VlpTUD4UgGEP8B", priceId: "price_1UkHp7B2xz6AKQNbhHaWHt2o" },
     acceptsNewSignups: true,
     maxManagedProducts: 1000,
-    maxAiGenerationsPerMonth: 1000,
-    maxEbaySyncsPerMonth: 5000,
+    maxAiGenerationsPerMonth: 5000,
+    maxAiGenerationsPerDay: 250,
+    aiCostBudgetJpyPerMonth: 1800,
+    maxEbaySyncsPerMonth: 10000,
     schedulingWeight: 2,
+    maxStores: 1,
     features: ["スタンダードの全機能", "高度な自動化", "優先処理", "高度な利益分析", "為替・価格最適化支援"],
+  },
+  business: {
+    id: "business",
+    label: "ビジネスプラン",
+    monthlyPriceJpy: 34800,
+    taxBehavior: "inclusive",
+    // No Stripe Product/Price yet: creating them changes the live Stripe account and needs
+    // the operator's approval first. Not sellable until then.
+    stripe: null,
+    acceptsNewSignups: false,
+    maxManagedProducts: 10000,
+    maxAiGenerationsPerMonth: 30000,
+    maxAiGenerationsPerDay: 1500,
+    aiCostBudgetJpyPerMonth: 11000,
+    maxEbaySyncsPerMonth: 60000,
+    schedulingWeight: 4,
+    // Shared across all of the contract's stores; the store and staff counts are to be
+    // fixed from measured load and cost (V11 brief §2) -- provisional until then.
+    maxStores: 5,
+    features: [
+      "プロの全機能",
+      "複数店舗管理(利用枠は契約全体で共有)",
+      "従業員アカウント",
+      "ロール・権限管理",
+      "大規模一括出品",
+      "高度な利益分析",
+      "優先処理",
+      "法人向けレポート",
+      "詳細監査ログ",
+    ],
   },
 };
 
@@ -77,12 +145,11 @@ export interface LegacyPrice {
   /** Never offered to new customers. */
   acceptsNewSignups: false;
   /**
-   * Which plan's entitlements a subscription on this price gets. null = not decided yet
-   * (Open Question in docs/commerce-os/STATE.md). Until then the existing fallback in
-   * resolvePlanFromPriceId applies (unknown price -> standard). As of 2026-12-08 no
-   * subscription exists on it, so no customer is affected either way.
+   * Which plan's entitlements a subscription on this price gets. The V12 brief settles it:
+   * a legitimate legacy contract gets Pro-equivalent entitlements (it pays ¥7,000, close to
+   * Pro's ¥7,980). As of 2026-12-08 no subscription exists on it, so nobody changes today.
    */
-  entitlementPlan: PlanId | null;
+  entitlementPlan: PlanId;
 }
 
 /**
@@ -96,12 +163,22 @@ export const LEGACY_PRICES: LegacyPrice[] = [
     monthlyPriceJpy: 7000,
     taxBehavior: "unspecified",
     acceptsNewSignups: false,
-    entitlementPlan: null,
+    entitlementPlan: "pro",
   },
 ];
 
+/** The plan a legacy Stripe price is honoured as, or undefined for a non-legacy price. */
+export function legacyEntitlementPlan(priceId: string): PlanId | undefined {
+  return LEGACY_PRICES.find((l) => l.priceId === priceId)?.entitlementPlan;
+}
+
 export function isPlanId(value: string): value is PlanId {
   return Object.prototype.hasOwnProperty.call(PLAN_CATALOG, value);
+}
+
+/** Plans that can actually be bought right now: a Stripe Price exists and signups are open. */
+export function sellablePlanIds(): PlanId[] {
+  return PLAN_IDS.filter((id) => PLAN_CATALOG[id].acceptsNewSignups && PLAN_CATALOG[id].stripe !== null);
 }
 
 /** Monthly recurring revenue in yen (tax included) for a given mix of active subscriptions. */
