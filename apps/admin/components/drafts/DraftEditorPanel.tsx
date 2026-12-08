@@ -58,10 +58,11 @@ export function DraftEditorPanel({
         </div>
       </div>
 
-      {(missingAspectsCount > 0 || draft.sourceContentHash !== product.contentHash || draft.needsHumanReview) && (
+      {(missingAspectsCount > 0 || draft.freshness !== "current" || draft.needsHumanReview) && (
         <div className="draft-editor-warnings">
           {missingAspectsCount > 0 && <Badge tone="error">必須項目不足({missingAspectsCount}件)</Badge>}
-          {draft.sourceContentHash !== product.contentHash && <Badge tone="error">ソース内容不一致</Badge>}
+          {draft.freshness === "stale" && <Badge tone="error">ソース内容不一致</Badge>}
+          {draft.freshness === "price_changed" && <Badge tone="warn">BASEの価格変更あり(eBay価格は自動で再計算)</Badge>}
           {draft.needsHumanReview && <Badge tone="warn">要確認</Badge>}
         </div>
       )}

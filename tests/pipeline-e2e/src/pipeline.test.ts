@@ -68,6 +68,7 @@ vi.mock("@ai-ec/ai", async (importOriginal) => {
 // ---- fake eBay ----------------------------------------------------------------------
 const created: string[] = [];
 const updated: string[] = [];
+const updatedPrices = new Map<string, number>();
 const fakeEbay = {
   getApplicationAccessToken: async () => "app-token",
   getRequiredItemAspects: async () => ["Brand"],
@@ -75,8 +76,9 @@ const fakeEbay = {
     created.push(input.sku);
     return { externalId: input.sku };
   },
-  updateListing: async (_token: string, externalId: string) => {
+  updateListing: async (_token: string, externalId: string, input: { priceUsd?: number }) => {
     updated.push(externalId);
+    if (input.priceUsd !== undefined) updatedPrices.set(externalId, input.priceUsd);
   },
   createShippingFulfillment: async () => ({ fulfillmentId: "f-1" }),
 };
@@ -332,5 +334,32 @@ describe.skipIf(!DATABASE_URL)(`BASE -> AI -> eBay pipeline, ${N} products (real
     const [product] = await db.execute<{ status: string }>(sql`
       SELECT status FROM product_master WHERE tenant_id = ${tenantId} AND sku = ${`base-e2e-${i}`}`);
     expect(product!.status).toBe("active");
+  }, 5 * 60_000);
+
+  it("a price-only edit on BASE reaches eBay at once, repriced, with no AI regeneration", async () => {
+    // A live listing other than the one the previous test edited.
+    const [live] = await db.execute<{ sku: string }>(sql`
+      SELECT pm.sku FROM channel_listings cl JOIN product_master pm ON pm.id = cl.product_id
+      WHERE cl.tenant_id = ${tenantId} AND cl.channel = 'ebay' AND cl.status = 'published' ORDER BY pm.sku DESC LIMIT 1`);
+    const i = Number(live!.sku.replace("base-e2e-", ""));
+    const before = baseItem(i);
+    const aiBefore = aiCalls;
+    const createdBefore = created.length;
+
+    // +10%: inside the price-anomaly gate's tolerance.
+    const newPrice = Math.round(before.priceJpy * 1.1);
+    await upsertProduct(db, tenantId, { ...before, priceJpy: newPrice, updatedAt: new Date(Date.UTC(2026, 11, 3)) }, true);
+    await dispatchPendingOutboxJobs(db, getQueueUrls(), tenantId);
+    const e = await drain(ebayWorker.handler);
+
+    expect(e).toEqual({ processed: 1, failed: 0 });
+    expect(aiCalls).toBe(aiBefore); // no regeneration, so the AI limit can't delay it
+    expect(created.length).toBe(createdBefore);
+    // The draft's USD price (24.5) moved in proportion to the yen price.
+    expect(updatedPrices.get(live!.sku)).toBe(Math.round(((24.5 * newPrice) / before.priceJpy) * 100) / 100);
+    const [row] = await db.execute<{ status: string; last_synced_price_jpy: number }>(sql`
+      SELECT cl.status, cl.last_synced_price_jpy FROM channel_listings cl JOIN product_master pm ON pm.id = cl.product_id
+      WHERE pm.tenant_id = ${tenantId} AND pm.sku = ${live!.sku} AND cl.channel = 'ebay'`);
+    expect(row).toEqual({ status: "published", last_synced_price_jpy: newPrice });
   }, 5 * 60_000);
 });

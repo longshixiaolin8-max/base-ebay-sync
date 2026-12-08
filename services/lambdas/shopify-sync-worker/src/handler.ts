@@ -5,6 +5,9 @@ import {
   DEFAULT_TARGET_MARGIN_RATIO,
   finalSafetyCheckForNewListing,
   finalSafetyCheckForUpdate,
+  type DraftFreshness,
+  draftFreshness,
+  repriceUsdForBaseChange,
   withIdempotency,
 } from "@ai-ec/core";
 import {
@@ -83,10 +86,12 @@ async function enforceChannelNotIsolated(db: ReturnType<typeof getDb>, tenantId:
 async function enforceContentConsistency(
   db: ReturnType<typeof getDb>,
   tenantId: string,
-  product: { id: string; contentHash: string },
-  draft: { sourceContentHash: string },
-): Promise<void> {
-  if (draft.sourceContentHash === product.contentHash) return;
+  product: { id: string; title: string; descriptionJa: string; priceJpy: number; images: string[]; contentHash: string },
+  draft: { sourceContentHash: string; sourcePriceJpy: number | null },
+): Promise<Exclude<DraftFreshness, "stale">> {
+  // A price-only change keeps the draft and is repriced -- see ebay-sync-worker.
+  const freshness = draftFreshness(draft, product);
+  if (freshness !== "stale") return freshness;
 
   const queues = getQueueUrls();
   await enqueue(
@@ -140,7 +145,7 @@ export async function publish(
     .orderBy(desc(aiListingDraft.createdAt))
     .limit(1);
   if (!draft) throw new Error(`no AI listing draft found for product ${productId}`);
-  await enforceContentConsistency(db, tenantId, product, draft);
+  const freshness = await enforceContentConsistency(db, tenantId, product, draft);
 
   const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, productId)).limit(1);
   const availableQuantity = calculateChannelAvailableQuantity(
@@ -150,7 +155,11 @@ export async function publish(
     product.sourceChannel,
   );
 
-  const priceUsd = draft.suggestedPriceUsd ? draft.suggestedPriceUsd / 100 : await computeFallbackPriceUsd(product);
+  const priceUsd = !draft.suggestedPriceUsd
+    ? await computeFallbackPriceUsd(product)
+    : freshness === "price_changed" && draft.sourcePriceJpy !== null
+      ? repriceUsdForBaseChange(draft.suggestedPriceUsd / 100, draft.sourcePriceJpy, product.priceJpy)
+      : draft.suggestedPriceUsd / 100;
 
   const listingPayload = {
     titleEn: draft.titleEn,

@@ -4,11 +4,14 @@ import {
   buildIdempotencyKey,
   computeDynamicPrice,
   DEFAULT_SHIPPING_USD,
+  type DraftFreshness,
+  draftFreshness,
   DEFAULT_TARGET_MARGIN_RATIO,
   findMissingRequiredAspects,
   finalSafetyCheckForNewListing,
   finalSafetyCheckForUpdate,
   getPlanLimits,
+  repriceUsdForBaseChange,
   withIdempotency,
 } from "@ai-ec/core";
 import {
@@ -216,10 +219,13 @@ async function enforceChannelNotIsolated(db: ReturnType<typeof getDb>, tenantId:
 async function enforceContentConsistency(
   db: ReturnType<typeof getDb>,
   tenantId: string,
-  product: { id: string; contentHash: string },
-  draft: { sourceContentHash: string } | undefined,
-): Promise<void> {
-  if (draft && draft.sourceContentHash === product.contentHash) return;
+  product: { id: string; title: string; descriptionJa: string; priceJpy: number; images: string[]; contentHash: string },
+  draft: { sourceContentHash: string; sourcePriceJpy: number | null } | undefined,
+): Promise<Exclude<DraftFreshness, "stale">> {
+  // A price-only change keeps the draft (its English text still describes the product) and
+  // is repriced on the way out -- see draftFreshness and draftPriceUsd.
+  const freshness = draft ? draftFreshness(draft, product) : "stale";
+  if (freshness !== "stale") return freshness;
 
   const queues = getQueueUrls();
   await enqueue(
@@ -255,6 +261,23 @@ export class StaleDraftError extends Error {
     );
     this.name = "StaleDraftError";
   }
+}
+
+/**
+ * The eBay price the draft implies for the product's current BASE price: the draft's own USD
+ * price (AI-suggested or merchant-set), moved in proportion when only the BASE price changed
+ * since the draft was written. Null when the draft carries no USD price.
+ */
+function draftPriceUsd(
+  draft: { suggestedPriceUsd: number | null; sourcePriceJpy: number | null },
+  freshness: Exclude<DraftFreshness, "stale">,
+  currentPriceJpy: number,
+): number | null {
+  if (!draft.suggestedPriceUsd) return null;
+  const usd = draft.suggestedPriceUsd / 100;
+  return freshness === "price_changed" && draft.sourcePriceJpy !== null
+    ? repriceUsdForBaseChange(usd, draft.sourcePriceJpy, currentPriceJpy)
+    : usd;
 }
 
 /** How long a publish waits before checking again for the regenerated draft. */
@@ -553,7 +576,7 @@ export async function publish(
     .limit(1);
   if (!draft) throw new Error(`no AI listing draft found for product ${productId}`);
 
-  await enforceContentConsistency(db, tenantId, product, draft);
+  const freshness = await enforceContentConsistency(db, tenantId, product, draft);
 
   const [listing] = await db
     .select()
@@ -564,7 +587,7 @@ export async function publish(
 
   const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, productId)).limit(1);
 
-  const priceUsd = draft.suggestedPriceUsd ? draft.suggestedPriceUsd / 100 : await computeFallbackPriceUsd(product);
+  const priceUsd = draftPriceUsd(draft, freshness, product.priceJpy) ?? (await computeFallbackPriceUsd(product));
   const primaryCategory = draft.categoryCandidates[0];
   if (!primaryCategory) throw new Error(`AI draft for product ${productId} has no category candidate`);
 
@@ -674,7 +697,7 @@ export async function update(
     .orderBy(desc(aiListingDraft.createdAt))
     .limit(1);
 
-  await enforceContentConsistency(db, tenantId, product, draft);
+  const freshness = await enforceContentConsistency(db, tenantId, product, draft);
 
   const [listing] = await db
     .select()
@@ -682,6 +705,13 @@ export async function update(
     .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
     .limit(1);
   await enforceAnomalyFree(db, tenantId, productId, product.priceJpy, listing?.lastSyncedPriceJpy ?? null);
+
+  // A draft with no USD price of its own used to send no price at all here, so a BASE price
+  // change never reached eBay. Recompute it (as publish() does) whenever the yen price moved
+  // since the last successful sync; otherwise leave eBay's price as it is.
+  const priceMoved = listing?.lastSyncedPriceJpy != null && listing.lastSyncedPriceJpy !== product.priceJpy;
+  const priceUsd =
+    (draft ? draftPriceUsd(draft, freshness, product.priceJpy) : null) ?? (priceMoved ? await computeFallbackPriceUsd(product) : undefined);
 
   // Also re-syncs quantity (with the safety-stock buffer applied) on every content update —
   // previously only the initial publish ever pushed a quantity, so a BASE restock after
@@ -714,7 +744,7 @@ export async function update(
     titleEn: draft?.titleEn,
     descriptionHtmlEn: draft?.descriptionHtmlEn,
     images: product.images,
-    priceUsd: draft?.suggestedPriceUsd ? draft.suggestedPriceUsd / 100 : undefined,
+    priceUsd: priceUsd === undefined ? undefined : Math.round(priceUsd * 100) / 100,
     quantity: availableQuantity,
     condition: draft?.condition,
   };
