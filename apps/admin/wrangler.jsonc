@@ -1,0 +1,24 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Cloudflare Workers deployment of the admin app (replaces Vercel). See
+  // docs/cloudflare-migration.md. Secrets are set with `wrangler secret put`, never here.
+  "name": "base-ebay-sync",
+  "main": "worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "services": [
+    // Self-reference: lets the cron handler call the job routes as separate requests.
+    { "binding": "WORKER_SELF_REFERENCE", "service": "base-ebay-sync" }
+  ],
+  "triggers": {
+    // One per-minute trigger; worker.ts decides which routes are due (lib/cron-schedule.ts).
+    "crons": ["* * * * *"]
+  },
+  "observability": { "enabled": true }
+  // No "vars": every setting (PLATFORM_ENV included) is set per environment as a secret,
+  // so a local `wrangler dev` never runs with production values by accident.
+}
