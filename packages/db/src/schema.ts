@@ -249,6 +249,15 @@ export const aiListingDraft = pgTable("ai_listing_draft", {
    * possibly-stale listing to eBay.
    */
   sourceContentHash: text("source_content_hash").notNull(),
+  /**
+   * product_master.price_jpy at the moment this draft was generated (V14 priority 2). With it,
+   * a BASE edit that changed *only* the price is recognizable (the hash of the current text
+   * and images at this price equals sourceContentHash): the English text is still accurate,
+   * so the change goes to eBay at once, repriced, without waiting for an AI regeneration.
+   * Null for drafts written before this column -- those keep the old "any change
+   * regenerates" behavior.
+   */
+  sourcePriceJpy: integer("source_price_jpy"),
   titleEn: text("title_en").notNull(),
   descriptionHtmlEn: text("description_html_en").notNull(),
   categoryCandidates: jsonb("category_candidates").notNull().$type<

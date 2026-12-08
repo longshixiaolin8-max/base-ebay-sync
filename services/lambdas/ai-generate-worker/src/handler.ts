@@ -191,6 +191,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
             tenantId: message.tenantId,
             productId: product.id,
             sourceContentHash: product.contentHash,
+            sourcePriceJpy: product.priceJpy,
             titleEn: listing.titleEn,
             descriptionHtmlEn: listing.descriptionHtmlEn,
             categoryCandidates: listing.categoryCandidates,

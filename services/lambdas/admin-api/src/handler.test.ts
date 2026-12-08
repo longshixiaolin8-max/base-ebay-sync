@@ -1,3 +1,4 @@
+import { contentHash } from "@ai-ec/core";
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -864,15 +865,20 @@ describe("admin-api handler", () => {
   });
 
   it("GET /admin/products/{id} includes the latest AI draft when one exists", async () => {
-    fakeDb = createFakeDb([
-      [{ id: "p1" }],
-      [{ channel: "ebay" }],
-      [{ quantity: 3 }],
-      [{ id: "draft-1", titleEn: "Vintage Ring", itemSpecifics: { Brand: "Unbranded" } }],
-    ]);
+    // The draft was written at ¥3,000; BASE now says ¥3,500 and nothing else changed.
+    const facts = { title: "指輪", descriptionHtml: "<p>中古</p>", images: ["https://img/1.jpg"] };
+    const product = { id: "p1", ...facts, descriptionJa: facts.descriptionHtml, priceJpy: 3500, contentHash: contentHash({ ...facts, priceJpy: 3500 }) };
+    const draft = {
+      id: "draft-1",
+      titleEn: "Vintage Ring",
+      itemSpecifics: { Brand: "Unbranded" },
+      sourceContentHash: contentHash({ ...facts, priceJpy: 3000 }),
+      sourcePriceJpy: 3000,
+    };
+    fakeDb = createFakeDb([[product], [{ channel: "ebay" }], [{ quantity: 3 }], [draft]]);
     const res = await callHandler(makeEvent("GET", "/admin/products/p1"));
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!).draft).toEqual({ id: "draft-1", titleEn: "Vintage Ring", itemSpecifics: { Brand: "Unbranded" } });
+    expect(JSON.parse(res.body!).draft).toEqual({ ...draft, freshness: "price_changed" });
   });
 
   it("approve-ebay-listing returns 404 when there is no eBay draft yet", async () => {

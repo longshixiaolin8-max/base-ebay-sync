@@ -1,0 +1,1 @@
+ALTER TABLE "ai_listing_draft" ADD COLUMN "source_price_jpy" integer;

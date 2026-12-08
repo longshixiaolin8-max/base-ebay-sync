@@ -23,6 +23,7 @@ import {
   matchProductIdentity,
   OrderStatus,
   PLAN_LIMITS,
+  draftFreshness,
   type ProductIdentityCandidate,
   ProductStatus,
 } from "@ai-ec/core";
@@ -1018,7 +1019,14 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, id)))
         .orderBy(desc(aiListingDraft.createdAt))
         .limit(1);
-      return json(200, { product, listings, inventory, draft: draft ?? null });
+      // "price_changed" is not a mismatch: the draft's text still fits and the sync workers
+      // reprice it on the way out (draftFreshness). Only "stale" needs a regenerated draft.
+      return json(200, {
+        product,
+        listings,
+        inventory,
+        draft: draft ? { ...draft, freshness: draftFreshness(draft, product) } : null,
+      });
     }
 
     // Archive a sold product to free its slot under the plan's managed-product limit, or
@@ -1274,7 +1282,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           categoryLabel: draft.categoryCandidates[0]?.label ?? null,
           confidenceScore: draftConfidenceScore(draft.confidenceFlags),
           needsHumanReview: draft.needsHumanReview,
-          sourceMismatch: draft.sourceContentHash !== product.contentHash,
+          sourceMismatch: draftFreshness(draft, product) === "stale",
           createdAt: draft.createdAt.toISOString(),
         })),
         kpi: {

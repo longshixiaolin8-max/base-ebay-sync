@@ -57,6 +57,11 @@ export interface AiListingDraftRow {
   reviewNotes: string[];
   internalNotes: string | null;
   sourceContentHash: string;
+  /** BASE yen price the draft was written from; null for drafts older than this field. */
+  sourcePriceJpy: number | null;
+  /** Server-computed (draftFreshness): "price_changed" is repriced automatically, only
+   *  "stale" needs a regenerated draft. */
+  freshness: "current" | "price_changed" | "stale";
   createdAt: string;
 }
 
