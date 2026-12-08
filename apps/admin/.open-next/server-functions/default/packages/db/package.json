@@ -1,0 +1,25 @@
+{
+  "name": "@ai-ec/db",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "generate": "drizzle-kit generate --config drizzle.config.ts"
+  },
+  "dependencies": {
+    "@ai-ec/core": "workspace:*",
+    "drizzle-orm": "0.45.2",
+    "postgres": "^4.2.0",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.28.0",
+    "typescript": "^5.6.3",
+    "vitest": "^3.2.6"
+  }
+}
