@@ -98,9 +98,50 @@ export async function getAppCredentials<T>(channel: string): Promise<T> {
   if (!raw) {
     throw new Error(`Missing ${envVar} environment variable (app credentials for "${channel}")`);
   }
-  const value = JSON.parse(raw) as T;
+  const value = parseAppCredentialsJson(envVar, raw) as T;
   appCredentialsCache = { ...appCredentialsCache, [channel]: value };
   return value;
+}
+
+/**
+ * Parses an `*_APP_CREDENTIALS` value pasted into a dashboard by hand. Tolerates the two
+ * kinds of copy-paste damage that are unambiguous to undo -- surrounding whitespace/newlines
+ * and the whole JSON wrapped once more in quotes (e.g. `'{...}'` copied from a shell
+ * command) -- and otherwise fails with an error that names the variable and what is wrong
+ * with it, never echoing the value itself (it holds secrets and ends up in runtime logs).
+ */
+export function parseAppCredentialsJson(envVar: string, raw: string): Record<string, unknown> {
+  let text = raw.trim();
+  if (text.length >= 2 && (text[0] === "'" || text[0] === '"') && text[text.length - 1] === text[0]) {
+    const inner = text.slice(1, -1).trim();
+    if (inner.startsWith("{")) text = inner;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    const detail = (err as Error).message.replace(/"[^"]*"/g, '"…"');
+    throw new Error(
+      `${envVar} is not valid JSON (length ${text.length}, starts with ${JSON.stringify(text[0] ?? "")}, ` +
+        `ends with ${JSON.stringify(text[text.length - 1] ?? "")}): ${detail}`,
+    );
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${envVar} must be a JSON object ({...}), got ${Array.isArray(parsed) ? "array" : typeof parsed}`);
+  }
+  return parsed as Record<string, unknown>;
+}
+
+/** Throws a clear, value-free error when a credentials object lacks a required string field. */
+export function requireCredentialFields(envVar: string, creds: object, fields: readonly string[]): void {
+  const record = creds as Record<string, unknown>;
+  const missing = fields.filter((f) => typeof record[f] !== "string" || (record[f] as string).trim() === "");
+  if (missing.length) {
+    throw new Error(
+      `${envVar} is missing required string field(s): ${missing.join(", ")} (present keys: ${Object.keys(record).join(", ") || "none"})`,
+    );
+  }
 }
 
 export interface DeletedOAuthConnection {

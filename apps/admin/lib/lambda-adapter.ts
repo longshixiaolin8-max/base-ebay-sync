@@ -54,7 +54,10 @@ export async function toApiGatewayEvent(req: NextRequest, params?: RouteParams):
         userAgent: req.headers.get("user-agent") ?? "",
       },
     } as APIGatewayProxyEventV2["requestContext"],
-    body: body ?? undefined,
+    // API Gateway sends no body (undefined) for a bodiless POST; a Request's text() is ""
+    // instead. Handlers do `JSON.parse(event.body ?? "{}")`, which throws on "" -- e.g.
+    // POST /admin/billing/checkout-session (sent with no body) 500'd before reaching Stripe.
+    body: body ? body : undefined,
     isBase64Encoded: false,
   } as APIGatewayProxyEventV2;
 }
