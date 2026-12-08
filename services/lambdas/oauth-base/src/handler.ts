@@ -3,6 +3,7 @@ import {
   getAppCredentials,
   getDb,
   recordAuditLog,
+  oauthCallbackResult,
   requireCloudFrontOrigin,
   requireEnv,
   saveOAuthToken,
@@ -20,13 +21,19 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
   const cloudFrontRejection = requireCloudFrontOrigin(event);
   if (cloudFrontRejection) return cloudFrontRejection;
 
+  // The merchant clicked "cancel" on the provider's consent screen: it redirects back with
+  // ?error=... and no code. Send them back to the settings page rather than a raw 400.
+  if (event.queryStringParameters?.error) {
+    return oauthCallbackResult("base", "denied", { statusCode: 400, body: "Authorization was not granted" });
+  }
+
   const code = event.queryStringParameters?.code;
   const state = event.queryStringParameters?.state;
   if (!code || !state) {
-    return { statusCode: 400, body: "Missing code or state" };
+    return oauthCallbackResult("base", "invalid_request", { statusCode: 400, body: "Missing code or state" });
   }
   if (code.length > 2048 || state.length > 1024) {
-    return { statusCode: 400, body: "Invalid OAuth callback parameters" };
+    return oauthCallbackResult("base", "invalid_request", { statusCode: 400, body: "Invalid OAuth callback parameters" });
   }
 
   const creds = await getAppCredentials<BaseAppCredentials>("base");
@@ -36,7 +43,7 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
   } catch {
     // Never echo errors containing signed state, authorization codes or
     // remote-provider payloads into public responses.
-    return { statusCode: 400, body: "Invalid OAuth state" };
+    return oauthCallbackResult("base", "invalid_state", { statusCode: 400, body: "Invalid OAuth state" });
   }
 
   const adapter = new BaseAdapter({ clientId: creds.clientId, clientSecret: creds.clientSecret });
@@ -44,7 +51,7 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
   try {
     tokens = await adapter.exchangeCodeForToken(code, redirectUri());
   } catch {
-    return { statusCode: 502, body: "BASE authorization failed" };
+    return oauthCallbackResult("base", "provider_error", { statusCode: 502, body: "BASE authorization failed" });
   }
 
   // Tenant-isolation fix: this used to fall back to the literal string "default" for every
@@ -57,7 +64,7 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
   try {
     externalAccountId = await adapter.getAuthenticatedShopId(tokens.accessToken);
   } catch {
-    return { statusCode: 502, body: "Could not identify the connected BASE shop" };
+    return oauthCallbackResult("base", "account_lookup_failed", { statusCode: 502, body: "Could not identify the connected BASE shop" });
   }
 
   const db = getDb();
@@ -70,5 +77,5 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
     entityId: `base/${externalAccountId}`,
   });
 
-  return { statusCode: 200, body: "BASE connected successfully. You may close this window." };
+  return oauthCallbackResult("base", "connected", { statusCode: 200, body: "BASE connected successfully. You may close this window." });
 }

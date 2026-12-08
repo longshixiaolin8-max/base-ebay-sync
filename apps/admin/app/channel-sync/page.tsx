@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
+import { describeConnectError, describeConnectionsLoadError, fetchConnectUrl } from "@/lib/channel-connect";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -35,6 +36,8 @@ export default function ChannelSyncPage() {
   const [connections, setConnections] = useState<ConnectionsResponse | null>(null);
   const [connectionsLoading, setConnectionsLoading] = useState(true);
   const [checkingConnections, setCheckingConnections] = useState(false);
+  const [connectionsError, setConnectionsError] = useState<string | null>(null);
+  const [redirecting, setRedirecting] = useState<"base" | "ebay" | null>(null);
 
   const [slo, setSlo] = useState<SloSummary | null>(null);
 
@@ -60,8 +63,9 @@ export default function ChannelSyncPage() {
     try {
       const res = await apiGet<ConnectionsResponse>("/admin/sync/connections");
       setConnections(res);
+      setConnectionsError(null);
     } catch (err) {
-      notify(`接続状況の取得に失敗しました: ${(err as Error).message}`);
+      setConnectionsError(describeConnectionsLoadError(err));
     } finally {
       setConnectionsLoading(false);
       setCheckingConnections(false);
@@ -128,13 +132,13 @@ export default function ChannelSyncPage() {
   }, [ready, loadJobs]);
 
   async function handleReconnect(channel: "base" | "ebay") {
+    setRedirecting(channel);
     try {
-      const res = await apiGet<{ url: string }>(`/admin/oauth/${channel}/authorize-url`);
-      if (!window.open(res.url, "_blank", "noopener,noreferrer")) {
-        notify(`ポップアップがブロックされました。次のURLを手動で開いて連携してください: ${res.url}`);
-      }
+      // Same tab: the OAuth callback brings the merchant back to the connection settings.
+      window.location.assign(await fetchConnectUrl(channel));
     } catch (err) {
-      notify(`再接続用リンクの取得に失敗しました: ${(err as Error).message}`);
+      notify(describeConnectError(channel, err));
+      setRedirecting(null);
     }
   }
 
@@ -249,6 +253,8 @@ export default function ChannelSyncPage() {
             onCheck={handleCheckConnections}
             onReconnect={() => handleReconnect("base")}
             checking={checkingConnections}
+            loadError={connectionsError}
+            redirecting={redirecting === "base"}
           />
           <ConnectionCard
             channel="ebay"
@@ -257,6 +263,8 @@ export default function ChannelSyncPage() {
             onCheck={handleCheckConnections}
             onReconnect={() => handleReconnect("ebay")}
             checking={checkingConnections}
+            loadError={connectionsError}
+            redirecting={redirecting === "ebay"}
           />
           <div className="card card-pad">
             <IsolationCard base={connections?.base ?? null} ebay={connections?.ebay ?? null} confidenceScore={confidenceScore} />

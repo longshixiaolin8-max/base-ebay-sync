@@ -13,6 +13,9 @@ interface ConnectionCardProps {
   onCheck: () => void;
   onReconnect: () => void;
   checking: boolean;
+  /** Why the connection state could not be loaded -- shown instead of "確認中..." forever. */
+  loadError?: string | null;
+  redirecting?: boolean;
 }
 
 /** "あと58日" style countdown -- negative (already expired) shown separately, since a plain
@@ -25,7 +28,7 @@ function expiresAtLabel(expiresAt: string | null): string {
   return `${absolute}(あと${days}日)`;
 }
 
-export function ConnectionCard({ channel, detail, loading, onCheck, onReconnect, checking }: ConnectionCardProps) {
+export function ConnectionCard({ channel, detail, loading, onCheck, onReconnect, checking, loadError, redirecting }: ConnectionCardProps) {
   const meta = CHANNEL_META[channel];
   const Icon = meta.icon;
 
@@ -42,8 +45,12 @@ export function ConnectionCard({ channel, detail, loading, onCheck, onReconnect,
         {detail && <StatusBadge state={detail.state} />}
       </div>
 
-      {loading || !detail ? (
+      {loading ? (
         <div className="connection-card-loading">確認中...</div>
+      ) : !detail ? (
+        <div className="connection-card-loading" role="alert">
+          {loadError ?? "接続状況を取得できませんでした。"}
+        </div>
       ) : (
         <dl className="connection-card-rows">
           <div>
@@ -71,8 +78,8 @@ export function ConnectionCard({ channel, detail, loading, onCheck, onReconnect,
         <button type="button" className="secondary" onClick={onCheck} disabled={checking}>
           <RefreshIcon /> 接続確認
         </button>
-        <button type="button" className="secondary" onClick={onReconnect}>
-          再接続
+        <button type="button" className={detail && !detail.connected ? undefined : "secondary"} onClick={onReconnect} disabled={redirecting || loading}>
+          {redirecting ? `${meta.title}へ移動中...` : detail && !detail.connected ? "接続する" : "再接続"}
         </button>
         <DropdownMenu label={`${meta.title}の詳細メニュー`} trigger={<span aria-hidden="true">⋯</span>}>
           <Link href="/audit-log" className="dropdown-menu-item">

@@ -1,5 +1,5 @@
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 class UserAlreadyExistsErrorFake extends Error {}
 const deleteTenantUserMock = vi.fn().mockResolvedValue(undefined);
@@ -301,7 +301,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   UserAlreadyExistsError: UserAlreadyExistsErrorFake,
 }));
 
-const { handler, checkoutTrialData } = await import("./handler.js");
+const { handler, checkoutTrialData, missingChannelConfig } = await import("./handler.js");
 
 /** The handler always returns the {statusCode, body} shape; narrow away the union for tests. */
 async function callHandler(event: APIGatewayProxyEventV2) {
@@ -2740,6 +2740,24 @@ describe("admin-api handler", () => {
   });
 
   describe("GET /admin/oauth/{channel}/authorize-url", () => {
+    const CONFIG_ENV = ["BASE_APP_CREDENTIALS", "EBAY_APP_CREDENTIALS", "SHOPIFY_APP_CREDENTIALS", "BASE_OAUTH_REDIRECT_URI", "SHOPIFY_OAUTH_REDIRECT_URI"];
+    beforeEach(() => {
+      for (const name of CONFIG_ENV) process.env[name] = "set";
+    });
+    afterEach(() => {
+      for (const name of CONFIG_ENV) delete process.env[name];
+    });
+
+    it("returns 503 channel_not_configured (not a bare 500) when the operator has not set up that channel's app yet", async () => {
+      fakeDb = createFakeDb([]);
+      delete process.env.BASE_APP_CREDENTIALS;
+      getAppCredentialsMock.mockClear();
+      const res = await callHandler(makeEvent("GET", "/admin/oauth/base/authorize-url"));
+      expect(res.statusCode).toBe(503);
+      expect(JSON.parse(res.body!)).toEqual({ error: "channel_not_configured", channel: "base" });
+      expect(getAppCredentialsMock).not.toHaveBeenCalled();
+    });
+
     it("mints a signed state from the caller's own tenantId and returns eBay's consent URL", async () => {
       fakeDb = createFakeDb([]);
       getAppCredentialsMock.mockResolvedValueOnce({ clientId: "cid", clientSecret: "csecret", ruName: "ru-1" });
@@ -3538,6 +3556,14 @@ describe("admin-api handler", () => {
 
       expect(res.statusCode).toBe(400);
     });
+  });
+});
+
+describe("missingChannelConfig", () => {
+  it("lists the app credentials and, for BASE/Shopify, the redirect URI that are not set", () => {
+    expect(missingChannelConfig("base", {})).toEqual(["BASE_APP_CREDENTIALS", "BASE_OAUTH_REDIRECT_URI"]);
+    expect(missingChannelConfig("ebay", { EBAY_APP_CREDENTIALS: " " })).toEqual(["EBAY_APP_CREDENTIALS"]);
+    expect(missingChannelConfig("shopify", { SHOPIFY_APP_CREDENTIALS: "{}", SHOPIFY_OAUTH_REDIRECT_URI: "https://x" })).toEqual([]);
   });
 });
 

@@ -21,7 +21,10 @@ const saveOAuthTokenMock = vi.fn().mockResolvedValue(undefined);
 const verifyStateMock = vi.fn().mockReturnValue("tenant-a");
 const requireEnvMock = vi.fn().mockReturnValue("https://api.example/oauth/base/callback");
 
+const oauthCallbackResultMock = vi.fn((_channel: string, _outcome: string, fallback: unknown) => fallback);
+
 vi.mock("@ai-ec/lambda-shared", () => ({
+  oauthCallbackResult: (...args: [string, string, unknown]) => oauthCallbackResultMock(...args),
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
   getDb: (...args: unknown[]) => getDbMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
@@ -114,5 +117,16 @@ describe("oauth-base callback", () => {
 
     expect(saveOAuthTokenMock).toHaveBeenNthCalledWith(1, expect.anything(), "tenant-a", "base", "shopA", expect.anything());
     expect(saveOAuthTokenMock).toHaveBeenNthCalledWith(2, expect.anything(), "tenant-b", "base", "shopB", expect.anything());
+  });
+
+  it("sends the merchant back to the settings page with the outcome of each callback", async () => {
+    getAuthenticatedShopIdMock.mockResolvedValue("my-real-shop");
+    oauthCallbackResultMock.mockClear();
+    await callback(makeEvent({ code: "abc", state: "signed-state" }));
+    expect(oauthCallbackResultMock).toHaveBeenLastCalledWith("base", "connected", expect.objectContaining({ statusCode: 200 }));
+
+    await callback(makeEvent({ error: "access_denied" }));
+    expect(oauthCallbackResultMock).toHaveBeenLastCalledWith("base", "denied", expect.objectContaining({ statusCode: 400 }));
+    expect(exchangeCodeForTokenMock).toHaveBeenCalledTimes(1);
   });
 });

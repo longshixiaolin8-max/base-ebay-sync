@@ -258,6 +258,14 @@ const MIN_STRIPE_TRIAL_MS = 49 * 60 * 60 * 1000;
  *     nothing;
  *   - trial already over: no trial at all, the first payment is taken immediately.
  */
+/** Environment variables an OAuth connect for `channel` needs that are not set. */
+export function missingChannelConfig(channel: string, env: Record<string, string | undefined> = process.env): string[] {
+  const required = [`${channel.toUpperCase()}_APP_CREDENTIALS`];
+  if (channel === "base") required.push("BASE_OAUTH_REDIRECT_URI");
+  if (channel === "shopify") required.push("SHOPIFY_OAUTH_REDIRECT_URI");
+  return required.filter((name) => !env[name]?.trim());
+}
+
 export function checkoutTrialData(
   billing: { status: string; trialEndsAt: Date | null },
   now: Date = new Date(),
@@ -3248,6 +3256,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const channelParsed = ChannelType.safeParse(path.split("/")[3]);
       if (!channelParsed.success || !IMPLEMENTED_CHANNELS.includes(channelParsed.data)) return json(400, { error: "unknown_channel" });
       const channel = channelParsed.data;
+      // The operator has not registered this platform's app with the channel yet (no
+      // *_APP_CREDENTIALS / redirect URI in the environment): say so plainly instead of a
+      // bare 500, so the UI can tell the merchant this channel is not available yet.
+      if (missingChannelConfig(channel).length > 0) return json(503, { error: "channel_not_configured", channel });
       if (channel === "ebay") {
         const creds = await getAppCredentials<EbayAppCredentials>("ebay");
         const adapter = createEbayAdapter(creds);

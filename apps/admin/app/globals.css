@@ -4925,3 +4925,22 @@ tr[data-active="true"] {
     outline-offset: 1px;
   }
 }
+
+/* Connection settings: what "接続する" does, and Shopify's inline store-domain field. */
+.connection-card-hint {
+  margin: 0;
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--fg-subtle);
+}
+
+.connection-card-shop {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+}
+
+.connection-card-shop input {
+  width: 100%;
+}
