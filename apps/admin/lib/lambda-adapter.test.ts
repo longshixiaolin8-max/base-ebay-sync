@@ -32,6 +32,12 @@ describe("toApiGatewayEvent", () => {
     expect(event.isBase64Encoded).toBe(false);
   });
 
+  it("maps an empty POST body to undefined, as API Gateway does, so `event.body ?? \"{}\"` parses", async () => {
+    const req = new NextRequest("https://admin.example/admin/billing/checkout-session", { method: "POST" });
+    const event = await toApiGatewayEvent(req);
+    expect(event.body).toBeUndefined();
+  });
+
   it("flattens a dynamic route param (e.g. [token]) into pathParameters, the only shape any migrated handler reads", async () => {
     const req = new NextRequest("https://admin.example/webhooks/ebay/notifications/tok-1", { method: "POST" });
 
