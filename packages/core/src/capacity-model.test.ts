@@ -36,7 +36,7 @@ describe("capacity model", () => {
     const load = dailyLoad({ tenants: { standard: 1, pro: 1 }, workload: BRIEF_WORKLOAD, syncIntervalMinutes: 5, strategy: "batched" });
     const report = utilization(load);
     expect(report.withinSafetyBudget).toBe(true);
-    expect(peakManagedProducts({ standard: 1, pro: 1 })).toBe(1500);
+    expect(peakManagedProducts({ standard: 1, pro: 1 })).toBe(11_500);
   });
 
   it("reports storage as a time horizon and images separately", () => {

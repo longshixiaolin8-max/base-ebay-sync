@@ -13,6 +13,10 @@
     "./pricing": {
       "types": "./dist/pricing-registry.d.ts",
       "default": "./dist/pricing-registry.js"
+    },
+    "./auto-publish": {
+      "types": "./dist/auto-publish.d.ts",
+      "default": "./dist/auto-publish.js"
     }
   },
   "scripts": {

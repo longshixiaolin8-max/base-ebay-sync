@@ -107,7 +107,14 @@ class DdpConfirmationRequiredErrorFake extends Error {
 }
 class OrderStatusConflictErrorFake extends Error {}
 
+const AP_OFF = { enabled: false, acknowledgedListingFees: false, minPriceJpy: null, maxPriceJpy: null, maxPerDay: 50, allowSellerStatedBrands: false };
+const getAutoPublishPolicyMock = vi.fn().mockResolvedValue(AP_OFF);
+const setAutoPublishPolicyMock = vi.fn().mockResolvedValue(undefined);
+const getAutoPublishedTodayMock = vi.fn().mockResolvedValue(0);
 vi.mock("@ai-ec/db", () => ({
+  getAutoPublishPolicy: (...args: unknown[]) => getAutoPublishPolicyMock(...args),
+  setAutoPublishPolicy: (...args: unknown[]) => setAutoPublishPolicyMock(...args),
+  getAutoPublishedToday: (...args: unknown[]) => getAutoPublishedTodayMock(...args),
   productMaster: {},
   channelListings: { productId: "productId" },
   tenants: { id: "id", status: "status", contactEmail: "contactEmail", ebayFulfillmentPolicyId: "ebayFulfillmentPolicyId", ebayPaymentPolicyId: "ebayPaymentPolicyId", ebayReturnPolicyId: "ebayReturnPolicyId" },
@@ -3160,6 +3167,41 @@ describe("admin-api handler", () => {
       });
     });
 
+    it("GET /admin/tenant/auto-publish returns the policy, today's count and recent holds", async () => {
+      getAutoPublishPolicyMock.mockResolvedValueOnce(AP_OFF);
+      getAutoPublishedTodayMock.mockResolvedValueOnce(4);
+      fakeDb = createFakeDb([[{ productId: "p1", after: { reasons: ["branded_item"] }, createdAt: "2026-12-08T00:00:00Z" }]]);
+      const res = await callHandler(makeEvent("GET", "/admin/tenant/auto-publish"));
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body!)).toEqual({
+        policy: AP_OFF,
+        publishedToday: 4,
+        recentHolds: [{ productId: "p1", after: { reasons: ["branded_item"] }, createdAt: "2026-12-08T00:00:00Z" }],
+      });
+    });
+
+    it("PATCH /admin/tenant/auto-publish refuses to turn on without the listing-fee acknowledgement", async () => {
+      getAutoPublishPolicyMock.mockResolvedValueOnce(AP_OFF);
+      setAutoPublishPolicyMock.mockClear();
+      const res = await callHandler(makeEvent("PATCH", "/admin/tenant/auto-publish", {}, { enabled: true }));
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body!).error).toBe("invalid_auto_publish_policy");
+      expect(setAutoPublishPolicyMock).not.toHaveBeenCalled();
+    });
+
+    it("PATCH /admin/tenant/auto-publish saves a valid policy and audit-logs before/after", async () => {
+      getAutoPublishPolicyMock.mockResolvedValueOnce(AP_OFF);
+      setAutoPublishPolicyMock.mockClear();
+      const res = await callHandler(makeEvent("PATCH", "/admin/tenant/auto-publish", {}, { enabled: true, acknowledgedListingFees: true, maxPerDay: 20 }));
+      expect(res.statusCode).toBe(200);
+      const saved = { ...AP_OFF, enabled: true, acknowledgedListingFees: true, maxPerDay: 20 };
+      expect(setAutoPublishPolicyMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, saved);
+      expect(recordAuditLogMock).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ action: "auto_publish_policy_updated", before: AP_OFF, after: saved }),
+      );
+    });
+
     it("GET /admin/tenant/pricing-defaults returns the tenant's stored defaults", async () => {
       fakeDb = createFakeDb([[{ defaultShippingCostJpyDomestic: 800, defaultShippingCostJpyIntl: 2000, defaultTargetMarginBasisPoints: 2000 }]]);
       const res = await callHandler(makeEvent("GET", "/admin/tenant/pricing-defaults"));
@@ -3405,13 +3447,13 @@ describe("admin-api handler", () => {
 
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.body!);
-      // Standard: 500 managed products (Pricing Registry), counted by countManagedProducts.
-      expect(body.products).toEqual({ used: 12, limit: 500 });
+      // Standard: 1,500 managed products (Pricing Registry), counted by countManagedProducts.
+      expect(body.products).toEqual({ used: 12, limit: 1500 });
       expect(body.aiGenerations).toMatchObject({ used: 3, limit: 2000 });
       expect(typeof body.aiGenerations.periodStart).toBe("string");
       expect(body.aiGenerationsToday).toMatchObject({ used: 2, limit: 100 });
       expect(body.aiCost).toMatchObject({ usedJpy: 2, budgetJpy: 700 });
-      expect(body.ebaySyncs).toMatchObject({ used: 7, limit: 4000 });
+      expect(body.ebaySyncs).toMatchObject({ used: 7, limit: 6000 });
       expect(typeof body.ebaySyncs.periodStart).toBe("string");
     });
 
@@ -3435,7 +3477,7 @@ describe("admin-api handler", () => {
       unarchiveProductMock.mockResolvedValueOnce({ ok: false, error: "product_quota_exceeded", used: 500, limit: 500 });
       const res = await callHandler(makeEvent("POST", "/admin/products/p-1/unarchive"));
       expect(res.statusCode).toBe(409);
-      expect(unarchiveProductMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, "p-1", 500);
+      expect(unarchiveProductMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, "p-1", 1500);
 
       unarchiveProductMock.mockResolvedValueOnce({ ok: true, restoredStatus: "sold_out", countsTowardLimit: true });
       const ok = await callHandler(makeEvent("POST", "/admin/products/p-1/unarchive"));

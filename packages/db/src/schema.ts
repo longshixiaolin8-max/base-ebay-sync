@@ -113,6 +113,20 @@ export const tenants = pgTable("tenants", {
     importantNotice?: boolean;
   }>(),
 
+  /**
+   * The merchant's prior approval for automatic eBay publishing (V14 §3): enabled flag,
+   * listing-fee acknowledgement, price range, daily cap, brand handling. Validated by
+   * AutoPublishPolicy in @ai-ec/core. null = never configured = off.
+   */
+  autoPublishPolicy: jsonb("auto_publish_policy").$type<{
+    enabled: boolean;
+    acknowledgedListingFees: boolean;
+    minPriceJpy: number | null;
+    maxPriceJpy: number | null;
+    maxPerDay: number;
+    allowSellerStatedBrands: boolean;
+  }>(),
+
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

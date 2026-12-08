@@ -1,0 +1,141 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { AUTO_PUBLISH_HOLD_LABELS, type AutoPublishHoldReason, type AutoPublishPolicy } from "@ai-ec/core/auto-publish";
+import { apiGet, apiPatch } from "@/lib/api-client";
+import { useToast } from "@/components/Toast";
+import { Card } from "@/components/ui/Card";
+import { Checkbox } from "@/components/ui/Checkbox";
+import { Switch } from "@/components/ui/Switch";
+
+interface AutoPublishState {
+  policy: AutoPublishPolicy;
+  publishedToday: number;
+  recentHolds: Array<{ productId: string; after: { reasons?: string[]; matchedKeywords?: string[] } | null; createdAt: string }>;
+}
+
+const EXTRA_LABELS: Record<string, string> = { daily_cap_reached: "1日の自動出品数の上限に達しました" };
+
+function reasonLabel(r: string): string {
+  return AUTO_PUBLISH_HOLD_LABELS[r as AutoPublishHoldReason] ?? EXTRA_LABELS[r] ?? r;
+}
+
+function toNumberOrNull(v: string): number | null {
+  if (v.trim() === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+
+/**
+ * The merchant's prior approval for automatic eBay publishing (V14 §3). Off by default;
+ * turning it on requires acknowledging eBay listing fees. Shows why recent items were held
+ * so the merchant can fix the source data in BASE rather than guess.
+ */
+export default function AutoPublishTab() {
+  const { notify } = useToast();
+  const [state, setState] = useState<AutoPublishState | null>(null);
+  const [form, setForm] = useState<{ min: string; max: string; perDay: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    apiGet<AutoPublishState>("/admin/tenant/auto-publish")
+      .then((s) => {
+        setState(s);
+        setForm({ min: s.policy.minPriceJpy?.toString() ?? "", max: s.policy.maxPriceJpy?.toString() ?? "", perDay: String(s.policy.maxPerDay) });
+      })
+      .catch((err) => notify(`自動出品の設定を取得できませんでした: ${(err as Error).message}`));
+  }, []);
+
+  async function save(patch: Partial<AutoPublishPolicy>) {
+    if (!state) return;
+    setSaving(true);
+    try {
+      const { policy } = await apiPatch<{ policy: AutoPublishPolicy }>("/admin/tenant/auto-publish", patch);
+      setState({ ...state, policy });
+      notify("自動出品の設定を保存しました。", "success");
+    } catch (err) {
+      notify(`保存できませんでした: ${(err as Error).message}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!state || !form) return <div className="card card-pad">読み込み中...</div>;
+  const { policy } = state;
+
+  return (
+    <div className="settings-grid">
+      <Card>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "1rem" }}>
+          <div>
+            <h2 style={{ fontSize: "0.95rem", margin: 0 }}>eBayへの自動出品</h2>
+            <p style={{ fontSize: "0.8rem", color: "var(--fg-subtle)", margin: "0.3rem 0 0" }}>
+              BASEに登録した商品のうち、下の条件を満たし、AIが推測した情報を含まないものだけを自動でeBayに出品します。
+              それ以外は「確認待ち」に残り、理由を下に表示します。
+            </p>
+          </div>
+          <Switch
+            label="自動出品"
+            checked={policy.enabled}
+            disabled={saving || !policy.acknowledgedListingFees}
+            onChange={(next) => save({ enabled: next })}
+          />
+        </div>
+        <div style={{ marginTop: "0.9rem" }}>
+          <Checkbox
+            label="eBayの出品手数料・落札手数料が発生する場合があることを理解しました(オンにするには必須)"
+            checked={policy.acknowledgedListingFees}
+            onChange={(next) => save(next ? { acknowledgedListingFees: true } : { acknowledgedListingFees: false, enabled: false })}
+          />
+        </div>
+        <div style={{ marginTop: "0.6rem" }}>
+          <Checkbox
+            label="BASEにブランド名を入力した商品も自動出品する(真贋は出品者の責任で確認済み)"
+            checked={policy.allowSellerStatedBrands}
+            onChange={(next) => save({ allowSellerStatedBrands: next })}
+          />
+        </div>
+        <label className="settings-field">
+          価格の下限(円・空欄で制限なし)
+          <input type="number" min={0} value={form.min} onChange={(e) => setForm({ ...form, min: e.target.value })} />
+        </label>
+        <label className="settings-field">
+          価格の上限(円・空欄で制限なし)
+          <input type="number" min={1} value={form.max} onChange={(e) => setForm({ ...form, max: e.target.value })} />
+        </label>
+        <label className="settings-field">
+          1日の自動出品数の上限
+          <input type="number" min={1} max={10000} value={form.perDay} onChange={(e) => setForm({ ...form, perDay: e.target.value })} />
+        </label>
+        <div className="settings-form-actions">
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => save({ minPriceJpy: toNumberOrNull(form.min), maxPriceJpy: toNumberOrNull(form.max), maxPerDay: toNumberOrNull(form.perDay) ?? policy.maxPerDay })}
+          >
+            {saving ? "保存中..." : "条件を保存"}
+          </button>
+        </div>
+        <p style={{ fontSize: "0.8rem", color: "var(--fg-muted)", margin: "0.8rem 0 0" }}>今日の自動出品: {state.publishedToday}件</p>
+      </Card>
+
+      <Card>
+        <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.6rem" }}>最近、確認待ちになった商品</h2>
+        {state.recentHolds.length === 0 ? (
+          <p style={{ fontSize: "0.85rem", color: "var(--fg-subtle)", margin: 0 }}>ありません。</p>
+        ) : (
+          <ul style={{ margin: 0, paddingLeft: "1.1rem", fontSize: "0.85rem" }}>
+            {state.recentHolds.map((h) => (
+              <li key={`${h.productId}-${h.createdAt}`} style={{ marginBottom: "0.35rem" }}>
+                <Link href={`/products/detail?id=${encodeURIComponent(h.productId)}`}>商品を開く</Link>:{" "}
+                {(h.after?.reasons ?? []).map(reasonLabel).join("、")}
+                {h.after?.matchedKeywords?.length ? `(${h.after.matchedKeywords.join("、")})` : ""}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </div>
+  );
+}

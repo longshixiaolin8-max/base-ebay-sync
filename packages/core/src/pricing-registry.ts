@@ -46,8 +46,12 @@ export interface PlanDefinition {
   maxEbaySyncsPerMonth: number;
   /** Relative scheduling weight; Standard is never starved (see Decisions in docs). */
   schedulingWeight: number;
-  /** Stores (BASE shops) one contract can connect; usage limits are shared across them. */
+  /** BASE shops one contract can connect; usage limits are shared across them. */
   maxStores: number;
+  /** eBay seller accounts one contract can connect. */
+  maxEbayAccounts: number;
+  /** Login accounts (owner + staff) on one contract. */
+  maxUsers: number;
   features: string[];
 }
 
@@ -68,6 +72,8 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     maxEbaySyncsPerMonth: 300,
     schedulingWeight: 1,
     maxStores: 1,
+    maxEbayAccounts: 1,
+    maxUsers: 1,
     features: ["BASE・eBay連携", "商品登録", "在庫同期", "無料AI枠のみ"],
   },
   standard: {
@@ -77,14 +83,16 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     taxBehavior: "inclusive",
     stripe: { productId: "prod_VlpTUD4UgGEP8B", priceId: "price_1UkHp5B2xz6AKQNbFRDo4vGY" },
     acceptsNewSignups: true,
-    maxManagedProducts: 500,
+    maxManagedProducts: 1500,
     maxAiGenerationsPerMonth: 2000,
     maxAiGenerationsPerDay: 100,
     aiCostBudgetJpyPerMonth: 700,
-    // 100 AI-processed listings/day + 20 revisions/day over a 31-day month = 3,720.
-    maxEbaySyncsPerMonth: 4000,
+    // eBay publish+revise calls: ~3-4 per managed product per month (provisional; V14 §2).
+    maxEbaySyncsPerMonth: 6000,
     schedulingWeight: 1,
     maxStores: 1,
+    maxEbayAccounts: 1,
+    maxUsers: 1,
     features: ["BASE・eBay連携", "商品登録", "在庫同期", "注文管理", "基本分析"],
   },
   pro: {
@@ -94,13 +102,15 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     taxBehavior: "inclusive",
     stripe: { productId: "prod_VlpTUD4UgGEP8B", priceId: "price_1UkHp7B2xz6AKQNbhHaWHt2o" },
     acceptsNewSignups: true,
-    maxManagedProducts: 1000,
-    maxAiGenerationsPerMonth: 5000,
-    maxAiGenerationsPerDay: 250,
-    aiCostBudgetJpyPerMonth: 1800,
-    maxEbaySyncsPerMonth: 10000,
+    maxManagedProducts: 10000,
+    maxAiGenerationsPerMonth: 6000,
+    maxAiGenerationsPerDay: 300,
+    aiCostBudgetJpyPerMonth: 2200,
+    maxEbaySyncsPerMonth: 30000,
     schedulingWeight: 2,
-    maxStores: 1,
+    maxStores: 2,
+    maxEbayAccounts: 2,
+    maxUsers: 3,
     features: ["スタンダードの全機能", "高度な自動化", "優先処理", "高度な利益分析", "為替・価格最適化支援"],
   },
   business: {
@@ -112,15 +122,16 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     // the operator's approval first. Not sellable until then.
     stripe: null,
     acceptsNewSignups: false,
-    maxManagedProducts: 10000,
+    maxManagedProducts: 50000,
     maxAiGenerationsPerMonth: 30000,
     maxAiGenerationsPerDay: 1500,
     aiCostBudgetJpyPerMonth: 11000,
-    maxEbaySyncsPerMonth: 60000,
+    maxEbaySyncsPerMonth: 150000,
     schedulingWeight: 4,
-    // Shared across all of the contract's stores; the store and staff counts are to be
-    // fixed from measured load and cost (V11 brief §2) -- provisional until then.
+    // Shared across all of the contract's stores (V14 §2).
     maxStores: 5,
+    maxEbayAccounts: 5,
+    maxUsers: 10,
     features: [
       "プロの全機能",
       "複数店舗管理(利用枠は契約全体で共有)",

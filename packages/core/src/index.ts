@@ -25,3 +25,4 @@ export * from "./http.js";
 export * from "./provider-pricing.js";
 export * from "./unit-economics.js";
 export * from "./treasury.js";
+export * from "./auto-publish.js";

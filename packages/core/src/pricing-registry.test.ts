@@ -7,13 +7,11 @@ describe("pricing registry", () => {
     expect(PLAN_CATALOG.standard).toMatchObject({
       monthlyPriceJpy: 2980,
       taxBehavior: "inclusive",
-      maxManagedProducts: 500,
       stripe: { productId: "prod_VlpTUD4UgGEP8B", priceId: "price_1UkHp5B2xz6AKQNbFRDo4vGY" },
     });
     expect(PLAN_CATALOG.pro).toMatchObject({
       monthlyPriceJpy: 7980,
       taxBehavior: "inclusive",
-      maxManagedProducts: 1000,
       stripe: { productId: "prod_VlpTUD4UgGEP8B", priceId: "price_1UkHp7B2xz6AKQNbhHaWHt2o" },
     });
   });
@@ -26,15 +24,15 @@ describe("pricing registry", () => {
     expect(legacyEntitlementPlan("price_1UkHp5B2xz6AKQNbFRDo4vGY")).toBeUndefined();
   });
 
-  it("defines the four V12 plans with their exact limits", () => {
+  it("defines the four V14 plans with their exact limits", () => {
     const pick = (id: keyof typeof PLAN_CATALOG) => {
       const p = PLAN_CATALOG[id];
-      return [p.monthlyPriceJpy, p.maxManagedProducts, p.maxAiGenerationsPerMonth, p.maxAiGenerationsPerDay, p.aiCostBudgetJpyPerMonth];
+      return [p.monthlyPriceJpy, p.maxManagedProducts, p.maxAiGenerationsPerMonth, p.maxAiGenerationsPerDay, p.aiCostBudgetJpyPerMonth, p.maxStores, p.maxEbayAccounts, p.maxUsers];
     };
-    expect(pick("free")).toEqual([0, 20, 20, 5, 0]);
-    expect(pick("standard")).toEqual([2980, 500, 2000, 100, 700]);
-    expect(pick("pro")).toEqual([7980, 1000, 5000, 250, 1800]);
-    expect(pick("business")).toEqual([34800, 10000, 30000, 1500, 11000]);
+    expect(pick("free")).toEqual([0, 20, 20, 5, 0, 1, 1, 1]);
+    expect(pick("standard")).toEqual([2980, 1500, 2000, 100, 700, 1, 1, 1]);
+    expect(pick("pro")).toEqual([7980, 10000, 6000, 300, 2200, 2, 2, 3]);
+    expect(pick("business")).toEqual([34800, 50000, 30000, 1500, 11000, 5, 5, 10]);
   });
 
   it("never lets a daily AI limit exceed the monthly one, or a month of days fall short of it", () => {
@@ -58,8 +56,8 @@ describe("pricing registry", () => {
 
   it("derives PLAN_LIMITS from the registry instead of restating numbers", () => {
     for (const id of PLAN_IDS) expect(PLAN_LIMITS[id].maxProducts).toBe(PLAN_CATALOG[id].maxManagedProducts);
-    expect(getPlanLimits("pro").maxProducts).toBe(1000);
-    expect(getPlanLimits("starter").maxProducts).toBe(500); // retired/unknown tier -> Standard
+    expect(getPlanLimits("pro").maxProducts).toBe(10_000);
+    expect(getPlanLimits("starter").maxProducts).toBe(1_500); // retired/unknown tier -> Standard
   });
 
   it("knows exactly the four plans", () => {
