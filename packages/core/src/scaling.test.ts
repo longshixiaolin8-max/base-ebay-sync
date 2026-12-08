@@ -147,6 +147,16 @@ describe("scalingDecision", () => {
     expect(d.action.kind).toBe("none");
     expect(d.alerts.map((a) => a.kind)).toContain("ai_budget");
   });
+
+  it("treats an unused zero limit (no AI budget before the first paying tenant) as fine", () => {
+    const readings = [...inputs(0.1).readings, { resource: "aiCost" as const, used: 0, limit: 0, unit: "yen" }];
+    const d = scalingDecision({ ...inputs(0.1), readings, history: { aiCost: [{ day: "2026-12-08", used: 0 }] } });
+    expect(d.resources.find((r) => r.resource === "aiCost")).toMatchObject({ status: "ok", daysToWatch: null, daysToLimit: null });
+    expect(d.alerts.map((a) => a.kind)).not.toContain("ai_budget");
+
+    const used = scalingDecision({ ...inputs(0.1), readings: [...inputs(0.1).readings, { resource: "aiCost", used: 5, limit: 0, unit: "yen" }] });
+    expect(used.resources.find((r) => r.resource === "aiCost")?.status).toBe("upgrade");
+  });
 });
 
 describe("simulateRevenueLinkedScaling (mock, from ¥0 and no customers)", () => {

@@ -188,8 +188,10 @@ export function scalingDecision(input: ScalingInputs): ScalingDecision {
   const resources: ResourceAssessment[] = input.readings.map((r) => {
     const fraction = r.limit > 0 ? r.used / r.limit : r.used > 0 ? Infinity : 0;
     const hist = input.history[r.resource] ?? [];
-    const daysToWatch = forecastDaysTo(hist, r.limit * WATCH_FRACTION);
-    const daysToLimit = forecastDaysTo(hist, r.limit);
+    // A zero limit (e.g. no AI budget yet because there are no paying tenants) has nothing
+    // to forecast towards: unused it is fine, any use at all is over it.
+    const daysToWatch = r.limit > 0 ? forecastDaysTo(hist, r.limit * WATCH_FRACTION) : null;
+    const daysToLimit = r.limit > 0 ? forecastDaysTo(hist, r.limit) : null;
     const status: ResourceStatus =
       fraction >= UPGRADE_FRACTION || (daysToLimit !== null && daysToLimit <= UPGRADE_LEAD_DAYS)
         ? "upgrade"
