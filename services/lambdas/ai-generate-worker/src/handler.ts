@@ -1,14 +1,20 @@
-import { createAIModelClient, generateEbayListing } from "@ai-ec/ai";
-import { buildIdempotencyKey, type ChannelType, getPlanLimits, otherChannels, withIdempotency } from "@ai-ec/core";
+import { createAIModelClient, generateEbayListing, meterModelClient } from "@ai-ec/ai";
+import { buildIdempotencyKey, type ChannelType, otherChannels, withIdempotency } from "@ai-ec/core";
+import { type AiAdmissionRefusal, aiListingDraft, channelListings, getTenantBillingStatus, nextAiAdmissionTime, productMaster } from "@ai-ec/db";
 import {
-  aiListingDraft,
-  channelListings,
-  getTenantBillingStatus,
-  productMaster,
-  releaseMonthlyAiGenerationReservation,
-  tryReserveMonthlyAiGeneration,
-} from "@ai-ec/db";
-import { claimJobs, completeJob, failJob, getDb, getIdempotencyStore, recordAuditLog, recordSyncError } from "@ai-ec/lambda-shared";
+  admitAiProcessing,
+  aiRefusalMessage,
+  claimJobs,
+  completeJob,
+  deferJob,
+  failJob,
+  getDb,
+  getIdempotencyStore,
+  recordAuditLog,
+  recordSyncError,
+  releaseAiProcessing,
+  settleAiCalls,
+} from "@ai-ec/lambda-shared";
 import { and, eq } from "drizzle-orm";
 
 interface AiGenerateMessage {
@@ -20,12 +26,12 @@ interface AiGenerateMessage {
 // Mirrors the old SQS event source's batchSize (5) -- see infra/lib/lambda-stack.ts.
 const BATCH_SIZE = 5;
 
-/** Thrown inside the idempotency-guarded callback when tryReserveMonthlyAiGeneration
- *  refuses the reservation -- distinguishes "quota exhausted, not retryable until next
- *  month" from a genuine failure that should be retried. */
+/** Thrown inside the idempotency-guarded callback when the AI admission (monthly count,
+ *  JST-day count or monthly cost budget) refuses the reservation -- distinguishes "wait
+ *  until the limit resets" from a genuine failure that should be retried. */
 class AiQuotaExceededError extends Error {
-  constructor(readonly limit: number) {
-    super(`Tenant has reached its plan's monthly AI generation limit (${limit})`);
+  constructor(readonly reason: AiAdmissionRefusal) {
+    super(aiRefusalMessage(reason));
     this.name = "AiQuotaExceededError";
   }
 }
@@ -69,18 +75,22 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       // tryReserveMonthlyAiGeneration closes that race in one atomic statement; if the
       // generation attempt then fails, the reservation is released so a failed attempt
       // never permanently consumes quota.
+      // V12: the reservation now covers the monthly count, the JST-day count and the
+      // worst-case cost of the configured model against the plan's AI budget, all or
+      // nothing (tryReserveAiProcessing); it is settled to the measured token cost after.
       const billing = await getTenantBillingStatus(db, message.tenantId);
-      const limit = getPlanLimits(billing?.plan ?? "standard").maxAiGenerationsPerMonth;
+      const plan = billing?.plan ?? "standard";
       const key = buildIdempotencyKey(message.tenantId, ["ai_generate", product.id, product.contentHash]);
 
       await withIdempotency(idempotencyStore, key, async () => {
-        const reserved = await tryReserveMonthlyAiGeneration(db, message.tenantId, limit);
-        if (!reserved) {
-          throw new AiQuotaExceededError(limit);
+        const admission = await admitAiProcessing(db, message.tenantId, plan, process.env);
+        if (!admission.ok) {
+          throw new AiQuotaExceededError(admission.reason);
         }
 
+        const metered = meterModelClient(modelClient);
         try {
-          const listing = await generateEbayListing(modelClient, {
+          const listing = await generateEbayListing(metered.client, {
             titleJa: product.title,
             descriptionJa: product.descriptionJa,
             brand: product.brand,
@@ -130,12 +140,13 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
             after: { needsHumanReview: listing.needsHumanReview, titleEn: listing.titleEn },
           });
 
+          await settleAiCalls(db, admission.reservation, metered.calls, process.env);
           return listing;
         } catch (err) {
-          // The reservation above already consumed one unit of quota; refund it here so a
-          // failed attempt (LLM error, guardrail rejection, DB write failure) isn't
-          // charged against the tenant's monthly limit.
-          await releaseMonthlyAiGenerationReservation(db, message.tenantId);
+          // Refund the whole reservation so a failed attempt (LLM error, guardrail
+          // rejection, DB write failure) isn't charged against the tenant's limits. Tokens a
+          // failed call did burn are a platform cost, tracked in the provider's own billing.
+          await releaseAiProcessing(db, admission.reservation);
           throw err;
         }
       });
@@ -144,18 +155,19 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
     } catch (err) {
       const error = err as Error;
       if (error instanceof AiQuotaExceededError) {
-        // Not retryable until next month -- acknowledged (completeJob), not retried, matching
-        // how this was handled before (a quota-exceeded attempt was never counted as a batch
-        // failure for SQS to redeliver).
+        // V12 §8: wait, don't drop. The job goes back to the queue, due when the limit that
+        // refused it resets (next JST day, or next month), without spending a retry attempt.
+        // Inventory and order sync are separate job types and keep running meanwhile.
+        const resumeAt = nextAiAdmissionTime(error.reason, new Date());
         await recordSyncError(db, {
           tenantId: message.tenantId,
           channel: "ebay",
           productId: message.productId,
           errorCode: "ai_quota_exceeded",
           errorMessage: error.message,
-          payload: { jobId: job.id, limit: error.limit },
+          payload: { jobId: job.id, reason: error.reason, resumeAt: resumeAt.toISOString() },
         });
-        await completeJob(db, job.id);
+        await deferJob(db, job.id, resumeAt, `ai ${error.reason}`);
         continue;
       }
       if (error.name !== "IdempotencyInProgressError") {

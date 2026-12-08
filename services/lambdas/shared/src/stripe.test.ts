@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolvePlanFromPriceId, resolvePlanPriceIds, type StripeAppCredentials } from "./stripe.js";
+import { pricingConfigMismatches, resolvePlanFromPriceId, resolvePlanPriceIds, type StripeAppCredentials } from "./stripe.js";
 
 const baseCreds: StripeAppCredentials = {
   secretKey: "sk_test_123",
@@ -45,5 +45,36 @@ describe("resolvePlanFromPriceId", () => {
     // Never silently grants an unintended tier for an unrecognized price -- same safe
     // fallback getPlanLimits() itself uses for an unrecognized plan name.
     expect(resolvePlanFromPriceId(baseCreds, "price_unknown")).toBe("standard");
+  });
+
+  it("honours a legacy ¥7,000 subscription with Pro entitlements (V12 §5)", () => {
+    expect(resolvePlanFromPriceId(baseCreds, "price_1UOYeaB2xz6AKQNb4VqK6KnD")).toBe("pro");
+  });
+});
+
+describe("pricingConfigMismatches", () => {
+  const live = (over: Partial<StripeAppCredentials>): StripeAppCredentials => ({ ...baseCreds, secretKey: "sk_live_x", ...over });
+
+  it("is empty when the live config uses exactly the registry's price ids", () => {
+    expect(pricingConfigMismatches(live({ priceId: "price_1UkHp5B2xz6AKQNbFRDo4vGY", priceIds: { pro: "price_1UkHp7B2xz6AKQNbhHaWHt2o" } }))).toEqual([]);
+  });
+
+  it("reports a wrong or missing price and a plan the registry doesn't sell", () => {
+    const problems = pricingConfigMismatches(live({ priceId: "price_1UOYeaB2xz6AKQNb4VqK6KnD", priceIds: { starter: "price_x" } }));
+    expect(problems).toHaveLength(3);
+    expect(problems.join("\n")).toMatch(/standard: configured price_1UOYea/);
+    expect(problems.join("\n")).toMatch(/pro: configured \(none\)/);
+    expect(problems.join("\n")).toMatch(/starter: configured but not a plan/);
+  });
+
+  it("flags a price configured for a plan that has no approved Stripe price (Business, Free)", () => {
+    const problems = pricingConfigMismatches(
+      live({ priceId: "price_1UkHp5B2xz6AKQNbFRDo4vGY", priceIds: { pro: "price_1UkHp7B2xz6AKQNbhHaWHt2o", business: "price_biz" } }),
+    );
+    expect(problems).toEqual(["business: configured price_biz but the registry has no Stripe price for it"]);
+  });
+
+  it("skips test-mode configs, whose price ids differ by design", () => {
+    expect(pricingConfigMismatches(baseCreds)).toEqual([]);
   });
 });

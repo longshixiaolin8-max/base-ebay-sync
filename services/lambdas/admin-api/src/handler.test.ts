@@ -79,6 +79,9 @@ const computeChannelSyncStateMock = vi.fn();
 const getLatestSyncedAtMock = vi.fn().mockResolvedValue(null);
 const getTenantBillingStatusMock = vi.fn().mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
 const countProductsMock = vi.fn().mockResolvedValue(0);
+const countManagedProductsMock = vi.fn().mockResolvedValue(0);
+const archiveProductMock = vi.fn();
+const unarchiveProductMock = vi.fn();
 const countProductsByStatusMock = vi.fn().mockResolvedValue(0);
 const countChannelListingsByStatusMock = vi.fn().mockResolvedValue(0);
 const getMonthlyAiGenerationCountMock = vi.fn().mockResolvedValue(0);
@@ -90,8 +93,11 @@ const markEbayTrackingSyncedMock = vi.fn().mockResolvedValue(undefined);
 const insertSyncJobMock = vi.fn().mockResolvedValue({ id: "job-1", attempts: 0 });
 const markSyncJobCompletedMock = vi.fn().mockResolvedValue(undefined);
 const markSyncJobFailedMock = vi.fn().mockResolvedValue(undefined);
-const tryReserveMonthlyAiGenerationMock = vi.fn().mockResolvedValue(true);
-const releaseMonthlyAiGenerationReservationMock = vi.fn().mockResolvedValue(undefined);
+const AI_RESERVATION = { tenantId: "tenant-a", reservedAt: new Date(0), reservedMilliJpy: 3600 };
+const admitAiProcessingMock = vi.fn().mockResolvedValue({ ok: true, reservation: AI_RESERVATION });
+const releaseAiProcessingMock = vi.fn().mockResolvedValue(undefined);
+const settleAiCallsMock = vi.fn().mockResolvedValue(600);
+const getAiUsageMock = vi.fn().mockResolvedValue({ monthCount: 0, dayCount: 0, monthCostMilliJpy: 0 });
 
 class InvalidOrderTransitionErrorFake extends Error {}
 class DdpConfirmationRequiredErrorFake extends Error {
@@ -145,9 +151,14 @@ vi.mock("@ai-ec/db", () => ({
   effectiveBillingStatus: (row: { status: string; trialEndsAt?: Date | null }) =>
     row.status === "trialing" && (!row.trialEndsAt || row.trialEndsAt.getTime() <= Date.now()) ? "trial_expired" : row.status,
   countProducts: (...args: unknown[]) => countProductsMock(...args),
+  countManagedProducts: (...args: unknown[]) => countManagedProductsMock(...args),
+  archiveProduct: (...args: unknown[]) => archiveProductMock(...args),
+  unarchiveProduct: (...args: unknown[]) => unarchiveProductMock(...args),
   countProductsByStatus: (...args: unknown[]) => countProductsByStatusMock(...args),
   countChannelListingsByStatus: (...args: unknown[]) => countChannelListingsByStatusMock(...args),
   getMonthlyAiGenerationCount: (...args: unknown[]) => getMonthlyAiGenerationCountMock(...args),
+  getAiUsage: (...args: unknown[]) => getAiUsageMock(...args),
+  startOfJstDay: (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - 9 * 3600_000),
   getMonthlyEbaySyncCount: (...args: unknown[]) => getMonthlyEbaySyncCountMock(...args),
   listTenantsOpsSummary: (...args: unknown[]) => listTenantsOpsSummaryMock(...args),
   deletePendingTenant: (...args: unknown[]) => deletePendingTenantMock(...args),
@@ -156,8 +167,6 @@ vi.mock("@ai-ec/db", () => ({
   insertSyncJob: (...args: unknown[]) => insertSyncJobMock(...args),
   markSyncJobCompleted: (...args: unknown[]) => markSyncJobCompletedMock(...args),
   markSyncJobFailed: (...args: unknown[]) => markSyncJobFailedMock(...args),
-  tryReserveMonthlyAiGeneration: (...args: unknown[]) => tryReserveMonthlyAiGenerationMock(...args),
-  releaseMonthlyAiGenerationReservation: (...args: unknown[]) => releaseMonthlyAiGenerationReservationMock(...args),
   DEFAULT_NOTIFICATION_PREFERENCES: {
     inventoryDiffAlert: true,
     aiDraftCompleted: true,
@@ -182,6 +191,7 @@ vi.mock("@ai-ec/ai", () => ({
   createAIModelClient: (...args: unknown[]) => createAIModelClientMock(...args),
   generateSnsScript: (...args: unknown[]) => generateSnsScriptMock(...args),
   suggestStaleProductImprovement: (...args: unknown[]) => suggestStaleProductImprovementMock(...args),
+  meterModelClient: (client: unknown) => ({ client, calls: [] }),
 }));
 
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
@@ -273,6 +283,10 @@ const deleteOAuthConnectionsForTenantMock = vi.fn().mockResolvedValue([]);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const sendEmailMock = vi.fn().mockResolvedValue(undefined);
 vi.mock("@ai-ec/lambda-shared", () => ({
+  admitAiProcessing: (...args: unknown[]) => admitAiProcessingMock(...args),
+  releaseAiProcessing: (...args: unknown[]) => releaseAiProcessingMock(...args),
+  settleAiCalls: (...args: unknown[]) => settleAiCallsMock(...args),
+  aiRefusalMessage: (reason: string) => `refused: ${reason}`,
   getDb: () => getDbMock(),
   getQueueUrls: () => getQueueUrlsMock(),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
@@ -403,8 +417,10 @@ describe("admin-api handler", () => {
     createShippingFulfillmentMock.mockClear().mockResolvedValue(undefined);
     sendEmailMock.mockClear().mockResolvedValue(undefined);
     delete process.env.OPERATOR_EMAIL;
-    tryReserveMonthlyAiGenerationMock.mockClear().mockResolvedValue(true);
-    releaseMonthlyAiGenerationReservationMock.mockClear();
+    admitAiProcessingMock.mockClear().mockResolvedValue({ ok: true, reservation: AI_RESERVATION });
+    releaseAiProcessingMock.mockClear();
+    settleAiCallsMock.mockClear();
+    getAiUsageMock.mockClear().mockResolvedValue({ monthCount: 0, dayCount: 0, monthCostMilliJpy: 0 });
     requireCloudFrontOriginMock.mockReturnValue(null);
   });
 
@@ -2370,18 +2386,19 @@ describe("admin-api handler", () => {
       const res = await callHandler(makeEvent("POST", "/admin/products/p1/stale-suggestion"));
       expect(res.statusCode).toBe(200);
       expect(JSON.parse(res.body!)).toMatchObject({ productId: "p1", suggestion: "Cut the price." });
-      expect(tryReserveMonthlyAiGenerationMock).toHaveBeenCalledWith(fakeDb, TENANT_A, 100);
-      expect(releaseMonthlyAiGenerationReservationMock).not.toHaveBeenCalled();
+      expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "standard", process.env);
+      expect(settleAiCallsMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION, [], process.env);
+      expect(releaseAiProcessingMock).not.toHaveBeenCalled();
     });
 
     it("POST /admin/products/{id}/stale-suggestion returns 429 once the tenant is at its plan's monthly AI limit", async () => {
       fakeDb = createFakeDb([
         [{ id: "p1", title: "T", descriptionJa: "d", brand: null, material: null, sizeLabel: null, priceJpy: 3000, images: [], createdAt: new Date() }],
       ]);
-      tryReserveMonthlyAiGenerationMock.mockResolvedValueOnce(false);
+      admitAiProcessingMock.mockResolvedValueOnce({ ok: false, reason: "daily_limit" });
       const res = await callHandler(makeEvent("POST", "/admin/products/p1/stale-suggestion"));
       expect(res.statusCode).toBe(429);
-      expect(JSON.parse(res.body!)).toEqual({ error: "ai_quota_exceeded", limit: 100 });
+      expect(JSON.parse(res.body!)).toEqual({ error: "ai_quota_exceeded", reason: "daily_limit", message: "refused: daily_limit" });
       expect(suggestStaleProductImprovementMock).not.toHaveBeenCalled();
     });
 
@@ -2392,7 +2409,7 @@ describe("admin-api handler", () => {
       suggestStaleProductImprovementMock.mockRejectedValueOnce(new Error("model provider timed out"));
       const res = await callHandler(makeEvent("POST", "/admin/products/p1/stale-suggestion"));
       expect(res.statusCode).toBe(500);
-      expect(releaseMonthlyAiGenerationReservationMock).toHaveBeenCalledWith(fakeDb, TENANT_A);
+      expect(releaseAiProcessingMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION);
     });
 
     it("GET /admin/products/{id}/sns returns the sns content row (or null)", async () => {
@@ -2414,18 +2431,19 @@ describe("admin-api handler", () => {
         expect.anything(),
         expect.objectContaining({ action: "sns_script_generated", entityId: "p1" }),
       );
-      expect(tryReserveMonthlyAiGenerationMock).toHaveBeenCalledWith(fakeDb, TENANT_A, 100);
-      expect(releaseMonthlyAiGenerationReservationMock).not.toHaveBeenCalled();
+      expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "standard", process.env);
+      expect(settleAiCallsMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION, [], process.env);
+      expect(releaseAiProcessingMock).not.toHaveBeenCalled();
     });
 
     it("POST /admin/products/{id}/sns/script returns 429 once the tenant is at its plan's monthly AI limit", async () => {
       fakeDb = createFakeDb([
         [{ id: "p1", title: "T", descriptionJa: "d", brand: null, material: null, sizeLabel: null, priceJpy: 3000, images: [] }],
       ]);
-      tryReserveMonthlyAiGenerationMock.mockResolvedValueOnce(false);
+      admitAiProcessingMock.mockResolvedValueOnce({ ok: false, reason: "daily_limit" });
       const res = await callHandler(makeEvent("POST", "/admin/products/p1/sns/script"));
       expect(res.statusCode).toBe(429);
-      expect(JSON.parse(res.body!)).toEqual({ error: "ai_quota_exceeded", limit: 100 });
+      expect(JSON.parse(res.body!)).toEqual({ error: "ai_quota_exceeded", reason: "daily_limit", message: "refused: daily_limit" });
       expect(generateSnsScriptMock).not.toHaveBeenCalled();
     });
 
@@ -2436,7 +2454,7 @@ describe("admin-api handler", () => {
       generateSnsScriptMock.mockRejectedValueOnce(new Error("model provider timed out"));
       const res = await callHandler(makeEvent("POST", "/admin/products/p1/sns/script"));
       expect(res.statusCode).toBe(500);
-      expect(releaseMonthlyAiGenerationReservationMock).toHaveBeenCalledWith(fakeDb, TENANT_A);
+      expect(releaseAiProcessingMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION);
     });
 
     it("POST /admin/products/{id}/sns/status marks posting flags", async () => {
@@ -3379,19 +3397,56 @@ describe("admin-api handler", () => {
     });
 
     it("GET /admin/usage returns product, AI-generation, and eBay-sync usage against the plan's limits", async () => {
-      countProductsMock.mockResolvedValueOnce(12);
-      getMonthlyAiGenerationCountMock.mockResolvedValueOnce(3);
+      countManagedProductsMock.mockResolvedValueOnce(12);
+      getAiUsageMock.mockResolvedValueOnce({ monthCount: 3, dayCount: 2, monthCostMilliJpy: 1500 });
       getMonthlyEbaySyncCountMock.mockResolvedValueOnce(7);
 
       const res = await callHandler(makeEvent("GET", "/admin/usage"));
 
       expect(res.statusCode).toBe(200);
       const body = JSON.parse(res.body!);
-      expect(body.products).toEqual({ used: 12, limit: 300 });
-      expect(body.aiGenerations).toMatchObject({ used: 3, limit: 100 });
+      // Standard: 500 managed products (Pricing Registry), counted by countManagedProducts.
+      expect(body.products).toEqual({ used: 12, limit: 500 });
+      expect(body.aiGenerations).toMatchObject({ used: 3, limit: 2000 });
       expect(typeof body.aiGenerations.periodStart).toBe("string");
-      expect(body.ebaySyncs).toMatchObject({ used: 7, limit: 300 });
+      expect(body.aiGenerationsToday).toMatchObject({ used: 2, limit: 100 });
+      expect(body.aiCost).toMatchObject({ usedJpy: 2, budgetJpy: 700 });
+      expect(body.ebaySyncs).toMatchObject({ used: 7, limit: 4000 });
       expect(typeof body.ebaySyncs.periodStart).toBe("string");
+    });
+
+    it("archives a sold product and records it in the audit log", async () => {
+      archiveProductMock.mockResolvedValueOnce({ ok: true, alreadyArchived: false });
+      recordAuditLogMock.mockClear();
+      const res = await callHandler(makeEvent("POST", "/admin/products/p-1/archive"));
+      expect(res.statusCode).toBe(200);
+      expect(archiveProductMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, "p-1");
+      expect(recordAuditLogMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "product_archived", entityId: "p-1" }));
+    });
+
+    it("refuses (409) to archive a product that is still for sale", async () => {
+      archiveProductMock.mockResolvedValueOnce({ ok: false, error: "product_still_for_sale", quantity: 2 });
+      const res = await callHandler(makeEvent("POST", "/admin/products/p-1/archive"));
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body!)).toMatchObject({ error: "product_still_for_sale", quantity: 2 });
+    });
+
+    it("unarchives only within the plan's managed-product limit", async () => {
+      unarchiveProductMock.mockResolvedValueOnce({ ok: false, error: "product_quota_exceeded", used: 500, limit: 500 });
+      const res = await callHandler(makeEvent("POST", "/admin/products/p-1/unarchive"));
+      expect(res.statusCode).toBe(409);
+      expect(unarchiveProductMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, "p-1", 500);
+
+      unarchiveProductMock.mockResolvedValueOnce({ ok: true, restoredStatus: "sold_out", countsTowardLimit: true });
+      const ok = await callHandler(makeEvent("POST", "/admin/products/p-1/unarchive"));
+      expect(ok.statusCode).toBe(200);
+      expect(JSON.parse(ok.body!)).toEqual({ status: "sold_out" });
+    });
+
+    it("404s archiving a product of another tenant", async () => {
+      archiveProductMock.mockResolvedValueOnce({ ok: false, error: "not_found" });
+      const res = await callHandler(makeEvent("POST", "/admin/products/other/archive"));
+      expect(res.statusCode).toBe(404);
     });
 
     it("GET /admin/usage is blocked (402) when the tenant isn't active, like every other non-billing route", async () => {

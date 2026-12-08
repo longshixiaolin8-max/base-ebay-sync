@@ -4,7 +4,7 @@ import {
   type ApplyBaseStockReportResult,
   applyBaseStockReport,
   channelListings,
-  countProducts,
+  countManagedProducts,
   getTenantBillingStatus,
   inventoryMaster,
   isChannelIsolated,
@@ -371,7 +371,7 @@ export async function upsertProduct(
   // sync of) every product it already has via the `existing` branch above.
   //
   // The quota check and the insert used to be two separate round-trips
-  // (countProducts() then a plain insert), which is a real TOCTOU race: two
+  // (count then a plain insert), which is a real TOCTOU race: two
   // overlapping invocations for the same tenant (e.g. a slow poll still running when
   // the next scheduled tick fires) could both read the same pre-insert count, both
   // pass the "under limit" check, and both insert -- breaching the quota. Wrapping the
@@ -384,7 +384,7 @@ export async function upsertProduct(
   const result = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${tenantId} || ':product_quota')::bigint)`);
 
-    const currentCount = await countProducts(tx, tenantId);
+    const currentCount = await countManagedProducts(tx, tenantId);
     if (currentCount >= limit) {
       return { ok: false as const, currentCount };
     }

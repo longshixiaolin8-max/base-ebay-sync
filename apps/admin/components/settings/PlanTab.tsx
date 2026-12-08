@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { billingErrorMessage } from "@/lib/billing-error-copy";
+// Browser-safe subpath: the package root also exports node:crypto-based helpers.
+import { PLAN_CATALOG, productLimitNoticeLevel, sellablePlanIds } from "@ai-ec/core/pricing";
 import { formatStripeAmount, planLabel } from "@/lib/format";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
@@ -19,11 +21,10 @@ const STATUS_LABEL: Record<BillingStatus["status"], string> = {
   canceled: "解約済み",
 };
 
-/** Every plan tier this platform currently sells, in display order -- see
- *  packages/core/src/plan-limits.ts's own PLAN_LIMITS keys, the source of truth for which
- *  plans actually exist and what each one's limits are (deliberately not duplicated here;
- *  this UI only needs the names to offer a switch, not the numbers). */
-const AVAILABLE_PLANS = ["starter", "standard", "pro"] as const;
+/** Every plan tier this platform currently sells, in display order -- straight from the
+ *  Pricing Registry (packages/core/src/pricing-registry.ts), the single source of truth for
+ *  which plans exist, their prices and their limits. */
+const AVAILABLE_PLANS = sellablePlanIds();
 
 const STATUS_MESSAGE: Record<BillingStatus["status"], string | null> = {
   // Both trial messages need the actual end date and are built in the component below.
@@ -48,7 +49,28 @@ function formatPrice(amount: number, currency: string, interval: string | null):
   return interval ? `${formatted} / ${interval === "month" ? "月" : interval === "year" ? "年" : interval}` : formatted;
 }
 
-function UsageRow({ label, used, limit }: { label: string; used: number; limit: number }) {
+/** What happens at 80% / 90% / 100% of the managed-product limit, and what to do about it. */
+function ProductLimitNotice({ used, limit, plan }: { used: number; limit: number; plan: string }) {
+  const level = productLimitNoticeLevel(used, limit);
+  if (level === null) return null;
+  const remaining = Math.max(0, limit - used);
+  // The smallest plan you can actually buy that holds more products than the current limit.
+  const next = AVAILABLE_PLANS.map((id) => PLAN_CATALOG[id])
+    .filter((p) => p.id !== plan && p.maxManagedProducts > limit)
+    .sort((a, b) => a.maxManagedProducts - b.maxManagedProducts)[0];
+  const upgrade = next ? `${next.label}(${next.maxManagedProducts.toLocaleString("ja-JP")}件まで)へ変更するか、` : "";
+  const message =
+    level === 1
+      ? `同時管理商品数が上限(${limit.toLocaleString("ja-JP")}件)に達したため、新しい商品は取り込まれません。${upgrade}売り切れた商品をアーカイブして枠を空けてください。販売中の商品はアーカイブできません。`
+      : `同時管理商品数が上限の${Math.round(level * 100)}%に達しました(残り${remaining.toLocaleString("ja-JP")}件)。上限に達すると新しい商品は取り込まれません。`;
+  return (
+    <div className={`auth-callout${level >= 0.9 ? " warn" : ""}`} style={{ marginTop: "0.6rem" }} role={level === 1 ? "alert" : undefined}>
+      <span>{message}</span>
+    </div>
+  );
+}
+
+function UsageRow({ label, used, limit, unit = "" }: { label: string; used: number; limit: number; unit?: string }) {
   const ratio = limit > 0 ? Math.min(1, used / limit) : 0;
   const nearLimit = ratio >= 0.9;
   return (
@@ -56,7 +78,9 @@ function UsageRow({ label, used, limit }: { label: string; used: number; limit: 
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.85rem" }}>
         <span style={{ color: "var(--fg-muted)" }}>{label}</span>
         <span className={nearLimit ? "badge warn" : undefined}>
-          {used} / {limit}
+          {used}
+          {unit} / {limit}
+          {unit}
         </span>
       </div>
       <div style={{ marginTop: "0.35rem", height: 6, borderRadius: 3, background: "var(--neutral-soft)", overflow: "hidden" }}>
@@ -369,8 +393,22 @@ export default function PlanTab() {
       {usage && (
         <Card>
           <h2 style={{ fontSize: "0.95rem", margin: 0 }}>利用状況</h2>
-          <UsageRow label="商品登録数" used={usage.products.used} limit={usage.products.limit} />
-          <UsageRow label="AI生成(今月)" used={usage.aiGenerations.used} limit={usage.aiGenerations.limit} />
+          <UsageRow label="同時管理商品数" used={usage.products.used} limit={usage.products.limit} />
+          <ProductLimitNotice used={usage.products.used} limit={usage.products.limit} plan={billing?.plan ?? "standard"} />
+          <UsageRow label="AI商品処理(今月)" used={usage.aiGenerations.used} limit={usage.aiGenerations.limit} />
+          {usage.aiGenerationsToday && (
+            <UsageRow label="AI商品処理(今日)" used={usage.aiGenerationsToday.used} limit={usage.aiGenerationsToday.limit} />
+          )}
+          {usage.aiCost && usage.aiCost.budgetJpy > 0 && (
+            // Shown as a share of the plan's AI allowance, not as yen: the budget is the
+            // platform's cost ceiling, not a price the customer pays.
+            <UsageRow
+              label="AI利用枠(今月)"
+              used={Math.min(100, Math.round((usage.aiCost.usedJpy / usage.aiCost.budgetJpy) * 100))}
+              limit={100}
+              unit="%"
+            />
+          )}
           <UsageRow label="eBay同期(今月)" used={usage.ebaySyncs.used} limit={usage.ebaySyncs.limit} />
           <UsageRow label="監視対象SKU数" used={usage.monitoredSkus.used} limit={usage.monitoredSkus.limit} />
         </Card>

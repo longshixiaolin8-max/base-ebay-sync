@@ -48,6 +48,7 @@ const resolvePlanPriceIdsMock = vi.fn((creds: { priceId: string }): Record<strin
 vi.mock("@ai-ec/lambda-shared", () => ({
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
   requireCredentialFields: () => undefined,
+  pricingConfigMismatches: () => [],
   getDb: () => getDbMock(),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   requireCloudFrontOrigin: () => null,

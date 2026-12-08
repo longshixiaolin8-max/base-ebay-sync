@@ -1,8 +1,53 @@
 /** Minimal provider abstraction so the generation pipeline doesn't care whether the
  *  configured backend is OpenAI or Google Gemini. */
+import type { TokenUsage } from "@ai-ec/core";
+
 export interface AIModelClient {
   /** Sends system+user prompts, returns the raw parsed JSON the model produced. */
   generateJson(prompt: { system: string; user: string }): Promise<unknown>;
+  /** Same call, also reporting which model answered and the tokens it billed (null when the
+   *  provider's response omitted usage). Implemented by the built-in clients; optional so a
+   *  test double only needs generateJson. */
+  generateJsonMetered?(prompt: { system: string; user: string }): Promise<MeteredResult>;
+}
+
+export interface MeteredResult {
+  data: unknown;
+  model: string;
+  usage: TokenUsage | null;
+}
+
+/**
+ * Hard cap on output tokens per call (Gemini 2.5 counts thinking tokens inside it, hence the
+ * headroom over the ~1,200 a listing actually needs), sent to the provider. It is what makes the cost
+ * reservation (AI_PROCESSING_CEILING in @ai-ec/core) a real ceiling rather than a guess.
+ */
+export const MAX_OUTPUT_TOKENS = 8192;
+
+export interface MeteredCall {
+  model: string;
+  usage: TokenUsage | null;
+}
+
+/**
+ * Wraps a client so every call made through it is recorded. Create one per AI product
+ * processing (never share across jobs) and read `calls` afterwards to settle the cost.
+ */
+export function meterModelClient(inner: AIModelClient): { client: AIModelClient; calls: MeteredCall[] } {
+  const calls: MeteredCall[] = [];
+  const client: AIModelClient = {
+    async generateJson(prompt) {
+      if (!inner.generateJsonMetered) {
+        const data = await inner.generateJson(prompt);
+        calls.push({ model: "unknown", usage: null });
+        return data;
+      }
+      const r = await inner.generateJsonMetered(prompt);
+      calls.push({ model: r.model, usage: r.usage });
+      return r.data;
+    },
+  };
+  return { client, calls };
 }
 
 class ModelResponseParseError extends Error {
@@ -34,7 +79,15 @@ export interface OpenAIModelClientConfig {
 export class OpenAIModelClient implements AIModelClient {
   constructor(private readonly config: OpenAIModelClientConfig) {}
 
+  get model(): string {
+    return this.config.model ?? "gpt-4o-mini";
+  }
+
   async generateJson(prompt: { system: string; user: string }): Promise<unknown> {
+    return (await this.generateJsonMetered(prompt)).data;
+  }
+
+  async generateJsonMetered(prompt: { system: string; user: string }): Promise<MeteredResult> {
     const res = await fetch(`${this.config.baseUrl ?? "https://api.openai.com"}/v1/chat/completions`, {
       method: "POST",
       headers: {
@@ -42,9 +95,10 @@ export class OpenAIModelClient implements AIModelClient {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        model: this.config.model ?? "gpt-4o-mini",
+        model: this.model,
         response_format: { type: "json_object" },
         temperature: 0.2,
+        max_tokens: MAX_OUTPUT_TOKENS,
         messages: [
           { role: "system", content: prompt.system },
           { role: "user", content: prompt.user },
@@ -56,10 +110,17 @@ export class OpenAIModelClient implements AIModelClient {
       // Preserve only the HTTP status needed for controlled retry policy.
       throw new Error(`OpenAI API error ${res.status}`);
     }
-    const json = (await res.json()) as { choices: Array<{ message: { content: string } }> };
+    const json = (await res.json()) as {
+      choices: Array<{ message: { content: string } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
     const content = json.choices[0]?.message.content;
     if (!content) throw new Error("OpenAI response contained no message content");
-    return parseModelJson(content);
+    const usage =
+      json.usage?.prompt_tokens !== undefined && json.usage.completion_tokens !== undefined
+        ? { inputTokens: json.usage.prompt_tokens, outputTokens: json.usage.completion_tokens }
+        : null;
+    return { data: parseModelJson(content), model: this.model, usage };
   }
 }
 
@@ -75,8 +136,16 @@ export interface GeminiModelClientConfig {
 export class GeminiModelClient implements AIModelClient {
   constructor(private readonly config: GeminiModelClientConfig) {}
 
+  get model(): string {
+    return this.config.model ?? "gemini-2.5-flash";
+  }
+
   async generateJson(prompt: { system: string; user: string }): Promise<unknown> {
-    const model = this.config.model ?? "gemini-2.5-flash";
+    return (await this.generateJsonMetered(prompt)).data;
+  }
+
+  async generateJsonMetered(prompt: { system: string; user: string }): Promise<MeteredResult> {
+    const model = this.model;
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${this.config.apiKey}`,
       {
@@ -85,7 +154,7 @@ export class GeminiModelClient implements AIModelClient {
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: prompt.system }] },
           contents: [{ role: "user", parts: [{ text: prompt.user }] }],
-          generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
+          generationConfig: { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: MAX_OUTPUT_TOKENS },
         }),
       },
     );
@@ -94,10 +163,19 @@ export class GeminiModelClient implements AIModelClient {
       // Preserve only the HTTP status needed for controlled retry policy.
       throw new Error(`Gemini API error ${res.status}`);
     }
-    const json = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
+    };
     const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!text) throw new Error("Gemini response contained no text content");
-    return parseModelJson(text);
+    const u = json.usageMetadata;
+    // Thinking tokens are billed as output on 2.5 models, so they count toward the cost.
+    const usage =
+      u?.promptTokenCount !== undefined && u.candidatesTokenCount !== undefined
+        ? { inputTokens: u.promptTokenCount, outputTokens: u.candidatesTokenCount + (u.thoughtsTokenCount ?? 0) }
+        : null;
+    return { data: parseModelJson(text), model, usage };
   }
 }
 

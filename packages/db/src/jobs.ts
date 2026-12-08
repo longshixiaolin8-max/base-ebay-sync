@@ -57,6 +57,18 @@ export async function failJob(db: Database, jobId: string, errorMessage: string,
   `);
 }
 
+/**
+ * Puts a claimed job back to wait until `until` without counting an attempt -- for work
+ * that is fine but not allowed to run yet (a tenant's AI limit or budget is used up until
+ * the next day or month, V12 §8 "待機させる"). It is never moved to 'dead' for this.
+ */
+export async function deferJob(db: Database, jobId: string, until: Date, reason: string): Promise<void> {
+  await db.execute(sql`
+    UPDATE jobs SET status = 'pending', available_at = ${until.toISOString()}::timestamptz, last_error = ${reason}, updated_at = now()
+    WHERE id = ${jobId}
+  `);
+}
+
 export async function countJobs(db: Database, type: string, status: "pending" | "processing" | "completed" | "dead"): Promise<number> {
   const [row] = await db.execute<{ count: number }>(sql`
     SELECT count(*)::int AS count FROM jobs WHERE type = ${type} AND status = ${status}

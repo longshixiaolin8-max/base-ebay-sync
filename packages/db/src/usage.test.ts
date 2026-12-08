@@ -1,7 +1,10 @@
+import { drizzle } from "drizzle-orm/postgres-js";
 import { describe, expect, it } from "vitest";
 import type { Database } from "./client.js";
 import {
+  countManagedProducts,
   countProducts,
+  managedProductsCountQuery,
   countProductsByStatus,
   getMonthlyAiGenerationCount,
   getMonthlyEbaySyncCount,
@@ -34,6 +37,22 @@ describe("countProducts", () => {
     } as unknown as Database;
 
     expect(await countProducts(db, "tenant-a")).toBe(0);
+  });
+});
+
+describe("countManagedProducts", () => {
+  it("counts every non-archived product plus archived products that still have stock", () => {
+    const query = managedProductsCountQuery(drizzle.mock(), "tenant-a").toSQL();
+    expect(query.sql).toContain('left join "inventory_master" on "inventory_master"."product_id" = "product_master"."id"');
+    expect(query.sql).toContain('("product_master"."status" <> $2 or "inventory_master"."quantity" > $3)');
+    expect(query.params).toEqual(["tenant-a", "archived", 0]);
+  });
+
+  it("returns the count from the query, or 0 when there is no row", async () => {
+    const fake = (rows: unknown[]) =>
+      ({ select: () => ({ from: () => ({ leftJoin: () => ({ where: async () => rows }) }) }) }) as unknown as Database;
+    expect(await countManagedProducts(fake([{ count: 499 }]), "tenant-a")).toBe(499);
+    expect(await countManagedProducts(fake([]), "tenant-a")).toBe(0);
   });
 });
 

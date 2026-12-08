@@ -1,22 +1,35 @@
+import { PLAN_CATALOG, type PlanId } from "./pricing-registry.js";
+
 /**
- * Phase 3 of the SaaS conversion ("plan quota enforcement"). This map is the one place
- * every plan's limits live -- a call site never hardcodes a number, so adding/resizing a
- * tier only ever means editing this file. maxEbaySyncsPerMonth (added for real multi-tier
- * commercial launch) caps publish+update calls to eBay per month, the other metered,
- * real-cost action besides AI generation -- see ebay-sync-worker's publish()/update().
+ * Per-plan quotas, derived from the Pricing Registry (pricing-registry.ts) -- that file is
+ * the only place a limit is written down. A call site never hardcodes a number.
+ * maxEbaySyncsPerMonth caps publish+update calls to eBay per month, the other metered
+ * action besides AI generation -- see ebay-sync-worker's publish()/update().
  */
 export interface PlanLimits {
+  /** Products managed at the same time (see PlanDefinition.maxManagedProducts). */
   maxProducts: number;
   maxAiGenerationsPerMonth: number;
+  maxAiGenerationsPerDay: number;
+  /** Monthly AI spend ceiling in milli-yen (integer, so it fits usage_counters.count). */
+  aiCostBudgetMilliJpyPerMonth: number;
   maxEbaySyncsPerMonth: number;
 }
 
-export const PLAN_LIMITS: Record<string, PlanLimits> = {
-  starter: { maxProducts: 50, maxAiGenerationsPerMonth: 20, maxEbaySyncsPerMonth: 50 },
-  standard: { maxProducts: 300, maxAiGenerationsPerMonth: 100, maxEbaySyncsPerMonth: 300 },
-  pro: { maxProducts: 2000, maxAiGenerationsPerMonth: 1000, maxEbaySyncsPerMonth: 3000 },
-};
+export const PLAN_LIMITS: Record<PlanId, PlanLimits> = Object.fromEntries(
+  Object.values(PLAN_CATALOG).map((plan) => [
+    plan.id,
+    {
+      maxProducts: plan.maxManagedProducts,
+      maxAiGenerationsPerMonth: plan.maxAiGenerationsPerMonth,
+      maxAiGenerationsPerDay: plan.maxAiGenerationsPerDay,
+      aiCostBudgetMilliJpyPerMonth: plan.aiCostBudgetJpyPerMonth * 1000,
+      maxEbaySyncsPerMonth: plan.maxEbaySyncsPerMonth,
+    },
+  ]),
+) as Record<PlanId, PlanLimits>;
 
+/** Unknown plan ids (e.g. a tenant row from before a tier was retired) get Standard's limits. */
 export function getPlanLimits(plan: string): PlanLimits {
-  return PLAN_LIMITS[plan] ?? PLAN_LIMITS.standard!;
+  return (PLAN_LIMITS as Record<string, PlanLimits>)[plan] ?? PLAN_LIMITS.standard;
 }

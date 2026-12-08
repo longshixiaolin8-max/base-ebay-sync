@@ -11,6 +11,9 @@ export interface BillingStatus {
 export interface UsageStatus {
   products: { used: number; limit: number };
   aiGenerations: { used: number; limit: number; periodStart: string };
+  /** Optional: older API deployments don't return these. */
+  aiGenerationsToday?: { used: number; limit: number; periodStart: string };
+  aiCost?: { usedJpy: number; budgetJpy: number; periodStart: string };
   monitoredSkus: { used: number; limit: number };
   ebaySyncs: { used: number; limit: number; periodStart: string };
 }
