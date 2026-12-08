@@ -37,6 +37,7 @@ import {
   claimJobs,
   completeJob,
   createEbayAdapter,
+  deferJob,
   enqueue,
   failJob,
   fetchFxRate,
@@ -237,12 +238,27 @@ async function enforceContentConsistency(
     after: { currentContentHash: product.contentHash },
   });
 
-  throw new Error(
-    `AI draft for product ${product.id} no longer matches the product's current content ` +
-      `(BASE title/description/price/images changed since the draft was generated). ` +
-      `Blocking this eBay sync and enqueuing regeneration; retry once the new draft is approved.`,
-  );
+  throw new StaleDraftError(product.id);
 }
+
+/**
+ * The AI draft predates the product's current BASE content and a regeneration was just
+ * queued. Not a failure: the handler waits for the new draft instead of marking the listing
+ * "error" or spending retry attempts (see its catch block).
+ */
+export class StaleDraftError extends Error {
+  constructor(productId: string) {
+    super(
+      `AI draft for product ${productId} no longer matches the product's current content ` +
+        `(BASE title/description/price/images changed since the draft was generated). ` +
+        `Blocking this eBay sync and enqueuing regeneration; retry once the new draft is approved.`,
+    );
+    this.name = "StaleDraftError";
+  }
+}
+
+/** How long a publish waits before checking again for the regenerated draft. */
+const STALE_DRAFT_RECHECK_MS = 5 * 60_000;
 
 /**
  * Item #1 of the second hardening round ("異常検知 -- 通常と違う在庫変動・価格変動・
@@ -402,7 +418,13 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         .limit(1);
       if (!listing) throw new Error(`No eBay channel_listings row for product ${product.id}`);
 
-      if (message.type === "ebay_publish") {
+      // Already on eBay (externalId is set only by a successful publish and never cleared; a
+      // failed update leaves it "error" but still live): a publish request -- a manual
+      // re-approval, or one queued before the listing went live -- must not create it a second
+      // time. Send the current content as an update instead. Offboarding's "delisted" is the
+      // one state where a publish really does mean listing it again.
+      const alreadyLive = Boolean(listing.externalId) && listing.status !== "delisted";
+      if (message.type === "ebay_publish" && !alreadyLive) {
         const key = buildIdempotencyKey(message.tenantId, ["ebay_publish", product.id, product.contentHash]);
         await withIdempotency(idempotencyStore, key, () => publish(db, message.tenantId, adapter, accessToken, product.id));
       } else {
@@ -416,6 +438,19 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       processed++;
     } catch (err) {
       const error = err as Error;
+      if (error instanceof StaleDraftError) {
+        // Waiting for the regenerated draft, which is not a sync failure: the listing keeps its
+        // status (a live one stays "published"), and no attempt is spent. An update is done
+        // here -- ai-generate-worker queues a fresh ebay_update for a live listing once the new
+        // draft exists. A publish checks back for the new draft.
+        if (message.type === "ebay_update") {
+          await completeJob(db, job.id);
+          processed++;
+        } else {
+          await deferJob(db, job.id, new Date(Date.now() + STALE_DRAFT_RECHECK_MS), "waiting for regenerated AI draft");
+        }
+        continue;
+      }
       if (error instanceof EbaySyncQuotaExceededError) {
         // Not retryable until next month -- acknowledged (completeJob), not retried, matching
         // how ai-generate-worker's own AiQuotaExceededError is handled.

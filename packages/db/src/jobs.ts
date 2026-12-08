@@ -69,6 +69,24 @@ export async function deferJob(db: Database, jobId: string, until: Date, reason:
   `);
 }
 
+/**
+ * Defers every other waiting job of this type for one tenant to `until` in one statement --
+ * for a refusal that is about the tenant, not the job (its AI limit is used up until the next
+ * JST day or month). Without this, each worker invocation would claim, refuse and defer the
+ * next few of a large backlog: thousands of wasted claims and one sync_errors row each, every
+ * day the backlog waits. Jobs already due later than `until` are left alone. Returns how many
+ * jobs moved.
+ */
+export async function deferTenantJobs(db: Database, type: string, tenantId: string, until: Date, reason: string): Promise<number> {
+  const rows = await db.execute<{ id: string }>(sql`
+    UPDATE jobs SET available_at = ${until.toISOString()}::timestamptz, last_error = ${reason}, updated_at = now()
+    WHERE type = ${type} AND status = 'pending' AND payload->>'tenantId' = ${tenantId}
+      AND available_at < ${until.toISOString()}::timestamptz
+    RETURNING id
+  `);
+  return rows.length;
+}
+
 export async function countJobs(db: Database, type: string, status: "pending" | "processing" | "completed" | "dead"): Promise<number> {
   const [row] = await db.execute<{ count: number }>(sql`
     SELECT count(*)::int AS count FROM jobs WHERE type = ${type} AND status = ${status}

@@ -761,6 +761,46 @@ importers:
         specifier: ^3.2.6
         version: 3.2.7(@types/node@20.19.43)
 
+  tests/pipeline-e2e:
+    dependencies:
+      '@ai-ec/adapter-base':
+        specifier: workspace:*
+        version: link:../../packages/adapters/base
+      '@ai-ec/adapter-ebay':
+        specifier: workspace:*
+        version: link:../../packages/adapters/ebay
+      '@ai-ec/ai':
+        specifier: workspace:*
+        version: link:../../packages/ai
+      '@ai-ec/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@ai-ec/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@ai-ec/lambda-ai-generate-worker':
+        specifier: workspace:*
+        version: link:../../services/lambdas/ai-generate-worker
+      '@ai-ec/lambda-ebay-sync-worker':
+        specifier: workspace:*
+        version: link:../../services/lambdas/ebay-sync-worker
+      '@ai-ec/lambda-product-fetch':
+        specifier: workspace:*
+        version: link:../../services/lambdas/product-fetch
+      '@ai-ec/lambda-shared':
+        specifier: workspace:*
+        version: link:../../services/lambdas/shared
+      drizzle-orm:
+        specifier: 0.45.2
+        version: 0.45.2(@aws-sdk/client-rds-data@3.1120.0)(postgres@4.2.0)
+    devDependencies:
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.6
+        version: 3.2.7(@types/node@20.19.43)
+
 packages:
 
   '@aws-sdk/client-rds-data@3.1120.0':

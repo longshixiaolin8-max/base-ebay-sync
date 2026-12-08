@@ -1,0 +1,336 @@
+/**
+ * BASE -> AI -> auto-publish -> eBay, end to end, on a real Postgres.
+ *
+ * Every database statement is the production code path: product-fetch's upsertProduct and
+ * outbox dispatcher, the jobs-table queue, ai-generate-worker's admission/settle and
+ * auto-publish gate, ebay-sync-worker's publish gates (isolation, confidence, content
+ * consistency, anomaly, required aspects, final safety check, monthly quota). Only the
+ * three external services are replaced: the AI model (a deterministic fake that obeys the
+ * prompt's honesty rules), the eBay API (records calls), and credential lookup.
+ *
+ * PIPELINE_N (default 60) sets the catalog size; PIPELINE_CONCURRENCY (default 4) how many
+ * worker invocations run side by side, like overlapping cron ticks. `pnpm bench` runs a
+ * bigger N and prints per-stage throughput. Skipped without DATABASE_URL.
+ */
+import { aiSettledMilliJpy, type ExternalProduct, getPlanLimits } from "@ai-ec/core";
+import { sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const N = Number(process.env.PIPELINE_N ?? 60);
+const CONCURRENCY = Number(process.env.PIPELINE_CONCURRENCY ?? 4);
+const MODEL = "gemini-2.5-flash";
+
+// ---- fake AI: honest about what the source says ------------------------------------
+let aiCalls = 0;
+function fakeListing(rawPrompt: unknown) {
+  aiCalls++;
+  // Read only the source facts, never the instructions around them.
+  const user = (rawPrompt as { user: string }).user;
+  const title = /- Title: (.*)/.exec(user)?.[1] ?? "";
+  const description = /- Description: (.*)/.exec(user)?.[1] ?? "";
+  const conditionStated = /新品|中古/.test(description);
+  const restricted = title.includes("象牙");
+  return {
+    titleEn: restricted ? "Ivory carving ornament" : "Handmade ceramic cup",
+    descriptionHtmlEn: "<p>Handmade ceramic cup from Japan.</p>",
+    categoryCandidates: [{ ebayCategoryId: "262997", label: "Pottery & Glass > Cups" }],
+    itemSpecifics: { Brand: null, Material: null, Size: null },
+    seoKeywords: ["ceramic", "japan"],
+    suggestedPriceUsd: 24.5,
+    condition: conditionStated ? "NEW" : "USED_EXCELLENT",
+    confidenceFlags: {
+      brand: "unknown",
+      material: "unknown",
+      size: "unknown",
+      condition: conditionStated ? "confirmed" : "unknown",
+      authenticity: "uncertain",
+    },
+    needsHumanReview: true,
+    reviewNotes: [],
+  };
+}
+vi.mock("@ai-ec/ai", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@ai-ec/ai")>();
+  return {
+    ...actual,
+    createAIModelClient: () => ({
+      generateJson: async (prompt: unknown) => fakeListing(prompt),
+      generateJsonMetered: async (prompt: unknown) => ({
+        data: fakeListing(prompt),
+        model: MODEL,
+        usage: { inputTokens: 2500, outputTokens: 1200 },
+      }),
+    }),
+  };
+});
+
+// ---- fake eBay ----------------------------------------------------------------------
+const created: string[] = [];
+const updated: string[] = [];
+const fakeEbay = {
+  getApplicationAccessToken: async () => "app-token",
+  getRequiredItemAspects: async () => ["Brand"],
+  createListing: async (_token: string, input: { sku: string }) => {
+    created.push(input.sku);
+    return { externalId: input.sku };
+  },
+  updateListing: async (_token: string, externalId: string) => {
+    updated.push(externalId);
+  },
+  createShippingFulfillment: async () => ({ fulfillmentId: "f-1" }),
+};
+vi.mock("@ai-ec/lambda-shared", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@ai-ec/lambda-shared")>();
+  return {
+    ...actual,
+    getAppCredentials: async () => ({}),
+    createEbayAdapter: () => fakeEbay,
+    listConnectedAccountIds: async () => ["ebay-account-1"],
+    getValidAccessToken: async () => "user-token",
+  };
+});
+
+const { getDb, getQueueUrls } = await import("@ai-ec/lambda-shared");
+const { setAutoPublishPolicy } = await import("@ai-ec/db");
+const { upsertProduct, dispatchPendingOutboxJobs } = await import("@ai-ec/lambda-product-fetch");
+const aiWorker = await import("@ai-ec/lambda-ai-generate-worker");
+const ebayWorker = await import("@ai-ec/lambda-ebay-sync-worker");
+
+type Db = ReturnType<typeof getDb>;
+
+/** Kind of each synthetic product: what the auto-publish gate must decide for it. */
+function kindOf(i: number): "publish" | "restricted" | "no_condition" {
+  if (i % 10 === 3) return "restricted";
+  if (i % 10 === 7) return "no_condition";
+  return "publish";
+}
+
+function baseItem(i: number, title?: string): ExternalProduct {
+  const kind = kindOf(i);
+  return {
+    externalId: `e2e-${i}`,
+    title: title ?? (kind === "restricted" ? `象牙の置物 ${i}` : `手作りの陶器カップ ${i}`),
+    descriptionHtml: kind === "no_condition" ? "<p>手作りのカップです。</p>" : "<p>新品・未使用の手作りカップです。</p>",
+    priceJpy: 3000 + (i % 50) * 100,
+    quantity: 5,
+    images: [`https://img.example/${i}.jpg`],
+    updatedAt: new Date(Date.UTC(2026, 11, 1, 0, 0, i % 60)),
+  };
+}
+
+/** Run worker invocations side by side until none of them finds a claimable job. */
+async function drain(run: () => Promise<{ processed: number; failed: number }>) {
+  let processed = 0;
+  let failed = 0;
+  for (;;) {
+    const results = await Promise.all(Array.from({ length: CONCURRENCY }, run));
+    const p = results.reduce((s, r) => s + r.processed, 0);
+    const f = results.reduce((s, r) => s + r.failed, 0);
+    processed += p;
+    failed += f;
+    if (p + f === 0) return { processed, failed };
+  }
+}
+
+/** The first few recorded errors, so a failing run says why instead of just a count. */
+async function recentErrors(db: Db, tenantId: string): Promise<string[]> {
+  const rows = await db.execute<{ e: string }>(sql`
+    SELECT error_code || ': ' || left(error_message, 300) AS e FROM sync_errors
+    WHERE tenant_id = ${tenantId} ORDER BY created_at DESC LIMIT 3`);
+  return rows.map((r) => r.e);
+}
+
+async function timed<T>(fn: () => Promise<T>): Promise<{ ms: number; result: T }> {
+  const t0 = performance.now();
+  const result = await fn();
+  return { ms: performance.now() - t0, result };
+}
+
+async function count(db: Db, query: ReturnType<typeof sql>): Promise<number> {
+  const [row] = await db.execute<{ n: string }>(query);
+  return Number(row!.n);
+}
+
+/** Delete every row of the test tenant, children first, without hard-coding the FK order. */
+async function deleteTenant(db: Db, tenantId: string) {
+  await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' = ${tenantId}`);
+  const tables = await db.execute<{ table_name: string }>(sql`
+    SELECT table_name FROM information_schema.columns
+    WHERE table_schema = 'public' AND column_name = 'tenant_id' AND table_name <> 'tenants'`);
+  let remaining = tables.map((t) => t.table_name);
+  for (let pass = 0; pass < 10 && remaining.length > 0; pass++) {
+    const failed: string[] = [];
+    for (const table of remaining) {
+      try {
+        await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id = ${tenantId}`);
+      } catch {
+        failed.push(table);
+      }
+    }
+    remaining = failed;
+  }
+  await db.execute(sql`DELETE FROM tenants WHERE id = ${tenantId}`);
+}
+
+describe.skipIf(!DATABASE_URL)(`BASE -> AI -> eBay pipeline, ${N} products (real Postgres, fake AI and eBay)`, () => {
+  let db: Db;
+  let tenantId: string;
+  const timings: Record<string, number> = {};
+  let publishedCount = 0;
+
+  beforeAll(async () => {
+    process.env.AI_PROVIDER = "gemini";
+    process.env.GEMINI_MODEL = MODEL;
+    db = getDb();
+    const [row] = await db.execute<{ id: string }>(
+      sql`INSERT INTO tenants (name, plan, status) VALUES ('pipeline-e2e', 'business', 'active') RETURNING id`,
+    );
+    tenantId = row!.id;
+    await setAutoPublishPolicy(db, tenantId, {
+      enabled: true,
+      acknowledgedListingFees: true,
+      minPriceJpy: null,
+      maxPriceJpy: null,
+      maxPerDay: 10_000,
+      allowSellerStatedBrands: false,
+    });
+  }, 60_000);
+
+  /** Items each stage actually handled, for the per-second figure. */
+  const itemsFor = (stage: string) =>
+    stage === "ai" ? Math.min(N, getPlanLimits("business").maxAiGenerationsPerDay) : stage === "ebay" ? publishedCount : N;
+
+  afterAll(async () => {
+    if (tenantId) await deleteTenant(db, tenantId);
+    console.log(
+      `[pipeline-e2e] N=${N} concurrency=${CONCURRENCY} ` +
+        Object.entries(timings)
+          .map(([k, ms]) => `${k}=${ms.toFixed(0)}ms (${((itemsFor(k) / ms) * 1000).toFixed(1)}/s)`)
+          .join(" "),
+    );
+  }, 120_000);
+
+  it("imports, generates, gates and publishes every eligible product exactly once, within the plan's AI limits", async () => {
+    const queues = getQueueUrls();
+    const limits = getPlanLimits("business");
+    const admitted = Math.min(N, limits.maxAiGenerationsPerDay);
+
+    const imported = await timed(async () => {
+      for (let i = 0; i < N; i++) await upsertProduct(db, tenantId, baseItem(i), true);
+    });
+    timings.import = imported.ms;
+
+    const dispatched = await timed(() => dispatchPendingOutboxJobs(db, queues, tenantId));
+    timings.dispatch = dispatched.ms;
+
+    const ai = await timed(() => drain(aiWorker.handler));
+    timings.ai = ai.ms;
+    expect({ ...ai.result, errors: ai.result.failed ? await recentErrors(db, tenantId) : [] }).toEqual({
+      processed: admitted,
+      failed: 0,
+      errors: [],
+    });
+    expect(aiCalls).toBe(admitted);
+
+    // Over the plan's JST-day AI limit: deferred to the next day, never dropped or failed.
+    const deferred = N - admitted;
+    expect(
+      await count(db, sql`SELECT count(*) AS n FROM jobs WHERE payload->>'tenantId' = ${tenantId} AND type = 'ai_generate' AND status = 'pending' AND available_at > now()`),
+    ).toBe(deferred);
+
+    // Which products got a draft decides what the gate should have done with each.
+    const drafted = await db.execute<{ sku: string }>(sql`
+      SELECT pm.sku FROM ai_listing_draft d JOIN product_master pm ON pm.id = d.product_id WHERE d.tenant_id = ${tenantId}`);
+    const draftedIdx = drafted.map((r) => Number(r.sku.replace("base-e2e-", "")));
+    expect(new Set(draftedIdx).size).toBe(admitted);
+    const ofKind = (k: ReturnType<typeof kindOf>) => draftedIdx.filter((i) => kindOf(i) === k).length;
+    const expectedPublished = ofKind("publish");
+    publishedCount = expectedPublished;
+
+    const ebay = await timed(() => drain(ebayWorker.handler));
+    timings.ebay = ebay.ms;
+    expect({ ...ebay.result, errors: ebay.result.failed ? await recentErrors(db, tenantId) : [] }).toEqual({
+      processed: expectedPublished,
+      failed: 0,
+      errors: [],
+    });
+
+    // Exactly the eligible products went to eBay, once each.
+    expect(created).toHaveLength(expectedPublished);
+    expect(new Set(created).size).toBe(expectedPublished);
+    expect(
+      await count(db, sql`SELECT count(*) AS n FROM channel_listings WHERE tenant_id = ${tenantId} AND channel = 'ebay' AND status = 'published'`),
+    ).toBe(expectedPublished);
+    expect(
+      await count(db, sql`SELECT count(*) AS n FROM channel_listings WHERE tenant_id = ${tenantId} AND channel = 'ebay' AND status = 'pending_approval'`),
+    ).toBe(admitted - expectedPublished);
+
+    // Every held product says why.
+    const holds = await db.execute<{ reasons: string[] }>(sql`
+      SELECT "after"->'reasons' AS reasons FROM audit_log
+      WHERE tenant_id = ${tenantId} AND action = 'ebay_auto_publish_held'`);
+    expect(holds).toHaveLength(admitted - expectedPublished);
+    const reasonCounts = holds.flatMap((h) => h.reasons).reduce<Record<string, number>>((acc, r) => ({ ...acc, [r]: (acc[r] ?? 0) + 1 }), {});
+    expect(reasonCounts.restricted_keyword ?? 0).toBe(ofKind("restricted"));
+    expect(reasonCounts.condition_not_stated ?? 0).toBe(ofKind("no_condition"));
+
+    // Metering: one processing per draft, cost settled to the measured tokens (no reservation left over).
+    const usage = await db.execute<{ metric: string; n: string }>(sql`
+      SELECT metric, sum("count")::text AS n FROM usage_counters WHERE tenant_id = ${tenantId} GROUP BY metric`);
+    const byMetric = Object.fromEntries(usage.map((u) => [u.metric, Number(u.n)]));
+    expect(byMetric.ai_generation_daily).toBe(admitted);
+    expect(byMetric.ai_cost_mjpy).toBe(admitted * aiSettledMilliJpy(MODEL, "paid", { inputTokens: 2500, outputTokens: 1200 }));
+    expect(byMetric.auto_publish_daily).toBe(expectedPublished);
+    expect(
+      await count(db, sql`SELECT count(*) AS n FROM jobs WHERE payload->>'tenantId' = ${tenantId} AND status NOT IN ('completed', 'pending')`),
+    ).toBe(0);
+  }, 30 * 60_000);
+
+  it("is a no-op when the same catalog is polled and the workers run again", async () => {
+    const before = { ai: aiCalls, created: created.length };
+    for (let i = 0; i < Math.min(N, 50); i++) await upsertProduct(db, tenantId, baseItem(i), true);
+    await dispatchPendingOutboxJobs(db, getQueueUrls(), tenantId);
+    expect(await drain(aiWorker.handler)).toEqual({ processed: 0, failed: 0 });
+    expect(await drain(ebayWorker.handler)).toEqual({ processed: 0, failed: 0 });
+    expect({ ai: aiCalls, created: created.length }).toEqual(before);
+  }, 5 * 60_000);
+
+  it("an edit on BASE to an already-published product reaches eBay as an update, never a second listing", async () => {
+    // A product that is live on eBay (over the daily AI limit, not every index got that far).
+    const [live] = await db.execute<{ sku: string }>(sql`
+      SELECT pm.sku FROM channel_listings cl JOIN product_master pm ON pm.id = cl.product_id
+      WHERE cl.tenant_id = ${tenantId} AND cl.channel = 'ebay' AND cl.status = 'published' ORDER BY pm.sku LIMIT 1`);
+    const i = Number(live!.sku.replace("base-e2e-", ""));
+    const createdBefore = created.length;
+    await upsertProduct(db, tenantId, { ...baseItem(i, "手作りの陶器カップ 改訂版"), updatedAt: new Date(Date.UTC(2026, 11, 2)) }, true);
+    await dispatchPendingOutboxJobs(db, getQueueUrls(), tenantId);
+
+    // Bounded: the update may wait for a regenerated draft, but must converge.
+    for (let round = 0; round < 5; round++) {
+      // Skip the retry backoff for this product only (others may be waiting for tomorrow's AI quota).
+      await db.execute(sql`
+        UPDATE jobs SET available_at = now() WHERE status = 'pending' AND payload->>'productId' =
+          (SELECT id::text FROM product_master WHERE tenant_id = ${tenantId} AND sku = ${`base-e2e-${i}`})`);
+      const a = await drain(aiWorker.handler);
+      const e = await drain(ebayWorker.handler);
+      if (a.processed + a.failed + e.processed + e.failed === 0) break;
+    }
+
+    expect(created.length).toBe(createdBefore);
+    if (N > getPlanLimits("business").maxAiGenerationsPerDay) {
+      // Today's AI limit is used up: the regenerated draft (and so the update) waits for the
+      // reset. The listing must stay live and untouched meanwhile.
+      expect(updated).not.toContain(`base-e2e-${i}`);
+    } else {
+      expect(updated).toContain(`base-e2e-${i}`);
+    }
+    const [listing] = await db.execute<{ status: string }>(sql`
+      SELECT cl.status FROM channel_listings cl JOIN product_master pm ON pm.id = cl.product_id
+      WHERE pm.tenant_id = ${tenantId} AND pm.sku = ${`base-e2e-${i}`} AND cl.channel = 'ebay'`);
+    expect(listing!.status).toBe("published");
+    const [product] = await db.execute<{ status: string }>(sql`
+      SELECT status FROM product_master WHERE tenant_id = ${tenantId} AND sku = ${`base-e2e-${i}`}`);
+    expect(product!.status).toBe("active");
+  }, 5 * 60_000);
+});

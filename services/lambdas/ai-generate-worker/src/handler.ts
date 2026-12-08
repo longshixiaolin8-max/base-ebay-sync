@@ -16,6 +16,7 @@ import {
   claimJobs,
   completeJob,
   deferJob,
+  deferTenantJobs,
   enqueue,
   failJob,
   getDb,
@@ -111,6 +112,17 @@ async function autoPublishIfApproved(
   }
 }
 
+async function isLiveOnEbay(db: Db, productId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ status: channelListings.status, externalId: channelListings.externalId })
+    .from(channelListings)
+    .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
+    .limit(1);
+  // externalId is only ever set by a successful publish and never cleared; a failed update
+  // marks the row "error" but the listing is still on eBay. Only offboarding ends it.
+  return Boolean(row?.externalId) && row?.status !== "delisted";
+}
+
 /**
  * Claims and processes a batch of pending ai_generate jobs -- what used to arrive as an
  * SQSEvent's Records for a batch-sized Lambda invocation. Whatever triggers this (a Vercel
@@ -204,7 +216,12 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
               .onConflictDoNothing({ target: [channelListings.productId, channelListings.channel] });
           }
 
-          await db.update(productMaster).set({ status: "ai_generated", updatedAt: new Date() }).where(eq(productMaster.id, product.id));
+          // Only a first draft moves the product forward. A regeneration (the BASE content
+          // changed) must not pull an already-listed "active" product back to "ai_generated".
+          await db
+            .update(productMaster)
+            .set({ status: "ai_generated", updatedAt: new Date() })
+            .where(and(eq(productMaster.id, product.id), eq(productMaster.status, "draft")));
 
           await recordAuditLog(db, {
             tenantId: message.tenantId,
@@ -217,7 +234,17 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
 
           await settleAiCalls(db, admission.reservation, metered.calls, process.env);
           if (otherChannels(product.sourceChannel as ChannelType).includes("ebay")) {
-            await autoPublishIfApproved(db, message.tenantId, product, listing);
+            if (await isLiveOnEbay(db, product.id)) {
+              // A regeneration for a listing that is already on eBay: the fresh draft goes out
+              // as an update, never as a second publish (which would create the listing again).
+              await enqueue(
+                getQueueUrls().ebaySync,
+                { type: "ebay_update", tenantId: message.tenantId, productId: product.id },
+                `${message.tenantId}:ebay-update:${product.id}:${product.contentHash}`,
+              );
+            } else {
+              await autoPublishIfApproved(db, message.tenantId, product, listing);
+            }
           }
           return listing;
         } catch (err) {
@@ -236,16 +263,20 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         // V12 §8: wait, don't drop. The job goes back to the queue, due when the limit that
         // refused it resets (next JST day, or next month), without spending a retry attempt.
         // Inventory and order sync are separate job types and keep running meanwhile.
+        // The refusal is about the tenant, not this product, so the tenant's whole waiting
+        // backlog moves with it in one statement: no claim-refuse-defer churn (and no error
+        // row per product) for every invocation until the reset.
         const resumeAt = nextAiAdmissionTime(error.reason, new Date());
+        await deferJob(db, job.id, resumeAt, `ai ${error.reason}`);
+        const alsoDeferred = await deferTenantJobs(db, "ai_generate", message.tenantId, resumeAt, `ai ${error.reason}`);
         await recordSyncError(db, {
           tenantId: message.tenantId,
           channel: "ebay",
           productId: message.productId,
           errorCode: "ai_quota_exceeded",
           errorMessage: error.message,
-          payload: { jobId: job.id, reason: error.reason, resumeAt: resumeAt.toISOString() },
+          payload: { jobId: job.id, reason: error.reason, resumeAt: resumeAt.toISOString(), alsoDeferred },
         });
-        await deferJob(db, job.id, resumeAt, `ai ${error.reason}`);
         continue;
       }
       if (error.name !== "IdempotencyInProgressError") {
