@@ -1,0 +1,77 @@
+name: Deploy to Cloudflare
+
+# Deploys the admin app (OpenNext Worker) after a change lands on main, or by hand from
+# the Actions tab. The deploy runs here, not from a Claude session: the session's network
+# proxy replaces every Authorization header to api.cloudflare.com with the stored API
+# token, which breaks the static-asset upload (it authenticates with a short-lived JWT).
+#
+# Needs one repository secret (Settings -> Secrets and variables -> Actions):
+#   CLOUDFLARE_API_TOKEN   (an "Edit Cloudflare Workers" API token)
+# The other values below are public by design (the account ID is not a credential; the
+# NEXT_PUBLIC_* values are embedded in the browser bundle and the e-mail is shown on
+# /legal). A repository variable of the same name overrides each default.
+# Runtime secrets (DATABASE_URL etc.) live on the Worker itself (`wrangler secret`) and are
+# left untouched by a deploy.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "apps/admin/**"
+      - "packages/**"
+      - "services/**"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/deploy-cloudflare.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Never run two deploys at once; a newer push waits for the running one instead of
+# cancelling it halfway through an upload.
+concurrency:
+  group: deploy-cloudflare
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || '4e3e9479c4482762d5d086cc8cc6c28f' }}
+      NEXT_PUBLIC_SUPABASE_URL: ${{ vars.NEXT_PUBLIC_SUPABASE_URL || 'https://gamtwxifyjaxtpjmqpyn.supabase.co' }}
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: ${{ vars.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'sb_publishable_6SnMNx7RLvvzaQh9Xr_-8g_BsDR6XAk' }}
+      NEXT_PUBLIC_LEGAL_EMAIL: ${{ vars.NEXT_PUBLIC_LEGAL_EMAIL || 'longshixiaolin8@gmail.com' }}
+      NEXT_PUBLIC_OPERATOR_EMAIL: ${{ vars.NEXT_PUBLIC_OPERATOR_EMAIL || 'longshixiaolin8@gmail.com' }}
+    steps:
+      - name: Check configuration
+        run: |
+          missing=""
+          for v in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID NEXT_PUBLIC_SUPABASE_URL NEXT_PUBLIC_SUPABASE_ANON_KEY; do
+            [ -n "${!v}" ] || missing="$missing $v"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Not configured:$missing (add the CLOUDFLARE_API_TOKEN repository secret; see the top of this workflow)"
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build workspace packages
+        run: pnpm -r --if-present --filter "!@ai-ec/admin" run build
+
+      - name: Build, size check and deploy
+        working-directory: apps/admin
+        run: pnpm run cf:deploy
