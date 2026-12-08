@@ -9,6 +9,7 @@ import PlanTab from "@/components/settings/PlanTab";
 import ConnectionsTab from "@/components/settings/ConnectionsTab";
 import NotificationsTab from "@/components/settings/NotificationsTab";
 import PricingTab from "@/components/settings/PricingTab";
+import AutoPublishTab from "@/components/settings/AutoPublishTab";
 import SecurityTab from "@/components/settings/SecurityTab";
 
 const TAB_ITEMS = [
@@ -16,6 +17,7 @@ const TAB_ITEMS = [
   { id: "connections", label: "接続設定" },
   { id: "notifications", label: "通知設定" },
   { id: "pricing", label: "価格設定" },
+  { id: "auto-publish", label: "自動出品" },
   { id: "security", label: "セキュリティ" },
 ];
 
@@ -46,7 +48,7 @@ function BillingSettingsPage() {
         <div className="page-header">
           <div>
             <h1>請求・設定</h1>
-            <p className="page-lead">プランと支払い状況、外部接続、通知、価格設定、セキュリティをまとめて管理できます。</p>
+            <p className="page-lead">プランと支払い状況、外部接続、通知、価格設定、自動出品、セキュリティをまとめて管理できます。</p>
           </div>
         </div>
 
@@ -63,6 +65,8 @@ function BillingSettingsPage() {
             <NotificationsTab />
           ) : activeTab === "pricing" ? (
             <PricingTab />
+          ) : activeTab === "auto-publish" ? (
+            <AutoPublishTab />
           ) : (
             <SecurityTab />
           )}

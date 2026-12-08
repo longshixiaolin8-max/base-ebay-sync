@@ -487,7 +487,7 @@ describe("upsertProduct", () => {
   });
 
   it("skips creating a new product and records a sync error once the tenant is at its plan's product limit", async () => {
-    countManagedProductsMock.mockResolvedValue(500); // Standard's limit
+    countManagedProductsMock.mockResolvedValue(1500); // Standard's limit
     const jobsStore: FakeJobRow[] = [];
     const db = createFakeDb({ existingProduct: null, jobsStore });
 
@@ -501,7 +501,7 @@ describe("upsertProduct", () => {
   });
 
   it("still allows creating a new product just under the plan's product limit", async () => {
-    countManagedProductsMock.mockResolvedValue(499);
+    countManagedProductsMock.mockResolvedValue(1499);
     const jobsStore: FakeJobRow[] = [];
     const db = createFakeDb({ existingProduct: null, jobsStore });
 
@@ -512,7 +512,7 @@ describe("upsertProduct", () => {
   });
 
   it("runs the quota check and the insert inside one transaction, not two separate round-trips", async () => {
-    countManagedProductsMock.mockResolvedValue(499);
+    countManagedProductsMock.mockResolvedValue(1499);
     const db = createFakeDb({ existingProduct: null });
     const transactionSpy = vi.spyOn(db as unknown as { transaction: (...a: unknown[]) => unknown }, "transaction");
 

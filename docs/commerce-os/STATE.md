@@ -1,6 +1,6 @@
 # Self-Financing Enterprise AI Commerce OS: プロジェクト状態
 
-最終更新: 2026-12-08。このファイルが V12.0 指令(V5〜V11 を統合)の進捗の正本です。
+最終更新: 2026-12-08。このファイルが V14.0 指令(V12・V13 を継承)の進捗の正本です。
 各作業の完了時に更新します。
 
 ## Goal
@@ -16,7 +16,8 @@ BASE に商品を登録するだけで、AI が翻訳・タイトル・カテゴ
 | 本番 | Vercel(Hobby、`base-ebay-sync-kjo2`)+ Supabase Free(Postgres・Auth・pg_cron)+ Resend + Gemini + Stripe(live) |
 | AWS | ソースコードから AWS SDK と CDK への依存はなくなった。CloudFront 用ヘッダ検査は `CLOUDFRONT_SHARED_SECRET` 未設定なら素通しで、本番は未設定 |
 | 料金 | Pricing Registry(`packages/core/src/pricing-registry.ts`)が正本。Free ¥0・Standard ¥2,980・Pro ¥7,980・Business ¥34,800(税込)。販売中は Standard と Pro のみ |
-| 商品上限 | Free 20・Standard 500・Pro 1,000・Business 10,000 件(同時管理数)。売り切れ商品のアーカイブで枠を再利用できる |
+| 商品上限 | Free 20・Standard 1,500・Pro 10,000・Business 50,000 件(同時管理数、V14)。売り切れ商品のアーカイブで枠を再利用できる |
+| 自動出品 | 事前承認(既定はオフ・手数料への同意が必須)の条件を満たす下書きを、人のクリックなしで eBay に出品する(V14)。PR #67 までは自動化率が構造的に 0% だった |
 | AI上限 | 月間件数・日間件数(日本時間)・月間AI原価予算の3つを、1トランザクションでまとめて予約する。上限に達した処理は捨てずに、翌日または翌月まで待機させる |
 | 外部料金 | `packages/core/src/provider-pricing.ts` に集約。全値が**未確認**(公式サイトへこの環境から接続できない) |
 | 無料体験 | カード不要の30日。終了後は請求画面以外を停止する(PR #66) |
@@ -64,17 +65,34 @@ BASE に商品を登録するだけで、AI が翻訳・タイトル・カテゴ
     - `pricing-registry.ts`: 自社の料金・上限・原価予算。
     - `provider-pricing.ts`: 外部の料金・無料枠・商用利用条件と、その確認日。
 
+12. **自動出品は「事実を何も推測していない下書き」だけ(V14 §3)。**
+    - 問題: ガードレールは真贋を「確認済み」にしないため、`needsHumanReview` が常に true になる。そのため全件が人の承認待ちで、自動化率は 0% だった。
+    - 対応: `needsHumanReview` はそのまま残し、自動出品の判定を別に設けた(`evaluateAutoPublish`)。
+    - 出品する条件:
+      - 商品の状態が、出品者の記載に基づく。
+      - ブランド・素材・サイズについて、AI が推測した値を送らない。
+      - ノーブランド品である(またはブランド品の許可が設定され、ブランドを出品者自身が記載している)。
+      - 真贋を保証する英文を含まない。
+      - 制限語句に該当しない。
+      - 価格が範囲内で、1日の上限に空きがある。
+    - 出品ワーカー側の既存の検査は外さない。内容の整合、価格の異常、eBay の必須項目、同期の信頼度の4つ。
+    - 確認待ちにした理由は監査ログ(`ebay_auto_publish_held`)に残し、設定 › 自動出品 に表示する。
+
 ## Pricing Registry
 
 `packages/core/src/pricing-registry.ts`(Stripe live 値は 2026-12-08 に読み取りで確認)
 
-| プラン | 月額(税込) | Stripe Price | 同時管理商品 | AI 月/日 | AI原価予算/月 | 新規受付 |
-|---|---|---|---|---|---|---|
-| Free | ¥0 | なし | 20 | 20 / 5 | ¥0(無料AIのみ) | ×(導線が未決) |
-| Standard | ¥2,980 | price_1UkHp5B2xz6AKQNbFRDo4vGY | 500 | 2,000 / 100 | ¥700 | ○ |
-| Pro | ¥7,980 | price_1UkHp7B2xz6AKQNbhHaWHt2o | 1,000 | 5,000 / 250 | ¥1,800 | ○ |
-| Business | ¥34,800 | なし(承認待ち) | 10,000 | 30,000 / 1,500 | ¥11,000 | × |
-| 旧プラン | ¥7,000(税設定なし) | price_1UOYeaB2xz6AKQNb4VqK6KnD | Pro 相当 | Pro 相当 | Pro 相当 | × |
+| プラン | 月額(税込) | Stripe Price | 管理商品 | AI 月/日 | AI原価予算/月 | BASE店舗 / eBay / 利用者 | 新規受付 |
+|---|---|---|---|---|---|---|---|
+| Free | ¥0 | なし | 20 | 20 / 5 | ¥0(無料AIのみ) | 1 / 1 / 1 | ×(導線が未決) |
+| Standard | ¥2,980 | price_1UkHp5B2xz6AKQNbFRDo4vGY | 1,500 | 2,000 / 100 | ¥700 | 1 / 1 / 1 | ○ |
+| Pro | ¥7,980 | price_1UkHp7B2xz6AKQNbhHaWHt2o | 10,000 | 6,000 / 300 | ¥2,200 | 2 / 2 / 3 | ○ |
+| Business | ¥34,800 | なし(承認待ち) | 50,000 | 30,000 / 1,500 | ¥11,000 | 5 / 5 / 10 | × |
+| 旧プラン | ¥7,000(税設定なし) | price_1UOYeaB2xz6AKQNb4VqK6KnD | Pro 相当 | Pro 相当 | Pro 相当 | Pro 相当 | × |
+
+V14 §2 の暫定値。公開前の性能・採算検証で確定する。
+- 在庫・注文の同期は、AI の利用枠を消費しない。
+- 店舗数・eBay アカウント数・利用者数は registry に定義済みだが、複数店舗と従業員アカウントはまだ実装していない。
 
 Standard と Pro の Product はどちらも `prod_VlpTUD4UgGEP8B`。旧プランの Product は `prod_VPNPZ8JUzdYfkC`。
 
@@ -102,9 +120,9 @@ Standard と Pro の Product はどちらも `prod_VlpTUD4UgGEP8B`。旧プラ�
 | 固定インフラ費 | 0円(Stage 0〜2) |
 | 有料化後の基本料金 | Workers Paid $5 + Supabase Pro $25 = 約¥4,800/月(¥160/USD、未確認) |
 | AI原価/処理 | ¥0.343(推定。V12 §14 のトークン数とモデル配分、価格は未確認) |
-| 最大利用時の貢献利益/契約 | Standard ¥1,915、Pro ¥5,251、Business ¥20,086(税・Stripe手数料・AI原価を差し引いた後。インフラ・サポート・法人税は差し引く前) |
+| 最大利用時の貢献利益/契約 | Standard ¥1,915、Pro ¥4,908、Business ¥20,086(税・Stripe手数料・AI原価を差し引いた後。インフラ・サポート・法人税は差し引く前) |
 | 有料化の損益分岐 | Standard 3契約、または Pro 1契約 |
-| 無料のまま受け付けられる上限 | 約22契約(Standard 70%・Pro 30%)、Business のみなら4契約。最初に Supabase の DB 容量 500MB が足りなくなる |
+| 無料のまま受け付けられる上限(V14 上限、全契約が商品上限まで使う場合) | Standard のみ 16、Standard 70%・Pro 30% で 9、Pro のみ 4、Business のみ 1。どれも最初に Supabase の DB 容量 500MB が足りなくなる |
 | 実測した1商品あたりのDB容量 | 2,771〜6,258 バイト(商品・在庫・出品2件・AI下書き。`scripts/measure/row-bytes.sql`) |
 
 ## Treasury Policy
@@ -153,6 +171,11 @@ Standard と Pro の Product はどちらも `prod_VlpTUD4UgGEP8B`。旧プラ�
 
 ## Open Questions(運営者の判断が必要)
 
+0. **管理商品数を増やした V14 では、DB 容量が先に足りなくなる。**
+   - Pro 4契約か Business 1契約で、Supabase Free の安全上限(500MB の 70%)に達する。
+   - 1商品あたりの容量を実測した上限値(6.3KB)で計算。
+   - 選択肢: 上限まで使う契約が出る前に Supabase Pro(月$25、未確認)へ移る / 1商品あたりの容量を減らす(AI 下書きの履歴を最新1件だけ残す、など)。
+
 1. **無料体験の終了後:** Free プランに移すか、従来どおり請求画面以外を止めるか。
    - PR #66 の指示: 「一か月たったら機能ストップ」。
    - V12 では Free プランが定義された。
@@ -171,6 +194,11 @@ Standard と Pro の Product はどちらも `prod_VlpTUD4UgGEP8B`。旧プラ�
 6. 画像: BASE・eBay への公式 API による直接アップロードで、自前ストレージを0にできるか(API 仕様の確認が必要)。
 
 ## Next Actions
+
+0. **自動出品の実 API 検証(V14 優先1):**
+   - eBay Sandbox のキーを入れたうえで、BASE 登録 → AI → 自動出品 → eBay Sandbox を一通り流す。
+   - 成功率と処理時間を実測する。
+   - キーが未設定のため、この環境では未実施。
 
 1. **Cloudflare 互換性の検証(Phase 1):**
    - OpenNext で `apps/admin` を Workers 向けにビルドする。

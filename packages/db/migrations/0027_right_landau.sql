@@ -1,0 +1,1 @@
+ALTER TABLE "tenants" ADD COLUMN "auto_publish_policy" jsonb;

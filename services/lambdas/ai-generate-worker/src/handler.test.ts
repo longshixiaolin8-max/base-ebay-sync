@@ -14,7 +14,14 @@ const admitAiProcessingMock = vi.fn().mockResolvedValue({ ok: true, reservation:
 const releaseAiProcessingMock = vi.fn().mockResolvedValue(undefined);
 const settleAiCallsMock = vi.fn().mockResolvedValue(600);
 const deferJobMock = vi.fn().mockResolvedValue(undefined);
+const OFF_POLICY = { enabled: false, acknowledgedListingFees: false, minPriceJpy: null, maxPriceJpy: null, maxPerDay: 50, allowSellerStatedBrands: false };
+const ON_POLICY = { ...OFF_POLICY, enabled: true, acknowledgedListingFees: true };
+const getAutoPublishPolicyMock = vi.fn().mockResolvedValue(OFF_POLICY);
+const tryReserveAutoPublishSlotMock = vi.fn().mockResolvedValue(true);
+const enqueueMock = vi.fn().mockResolvedValue(undefined);
 vi.mock("@ai-ec/db", () => ({
+  getAutoPublishPolicy: (...args: unknown[]) => getAutoPublishPolicyMock(...args),
+  tryReserveAutoPublishSlot: (...args: unknown[]) => tryReserveAutoPublishSlotMock(...args),
   nextAiAdmissionTime: (reason: string) => new Date(reason === "daily_limit" ? "2026-12-08T15:00:00Z" : "2027-01-01T00:00:00Z"),
   aiListingDraft: {},
   channelListings: { productId: "productId", channel: "channel" },
@@ -45,6 +52,8 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   completeJob: (...args: unknown[]) => completeJobMock(...args),
   failJob: (...args: unknown[]) => failJobMock(...args),
   deferJob: (...args: unknown[]) => deferJobMock(...args),
+  enqueue: (...args: unknown[]) => enqueueMock(...args),
+  getQueueUrls: () => ({ ebaySync: "ebay_sync" }),
   admitAiProcessing: (...args: unknown[]) => admitAiProcessingMock(...args),
   releaseAiProcessing: (...args: unknown[]) => releaseAiProcessingMock(...args),
   settleAiCalls: (...args: unknown[]) => settleAiCallsMock(...args),
@@ -115,6 +124,9 @@ describe("ai-generate-worker handler", () => {
     releaseAiProcessingMock.mockClear();
     settleAiCallsMock.mockClear();
     deferJobMock.mockClear();
+    getAutoPublishPolicyMock.mockClear().mockResolvedValue(OFF_POLICY);
+    tryReserveAutoPublishSlotMock.mockClear().mockResolvedValue(true);
+    enqueueMock.mockClear();
     recordAuditLogMock.mockClear();
     recordSyncErrorMock.mockClear();
     claimJobsMock.mockReset().mockResolvedValue([job("tenant-a", "product-1")]);
@@ -202,5 +214,70 @@ describe("ai-generate-worker handler", () => {
     expect(failJobMock).toHaveBeenCalledWith(fakeDb, "job-1", "model provider timed out");
     expect(completeJobMock).not.toHaveBeenCalled();
     expect(result).toEqual({ processed: 0, failed: 1 });
+  });
+
+  describe("auto-publish (V14)", () => {
+    // What the guardrail really returns for an unbranded product whose condition the
+    // merchant stated: authenticity can never be confirmed, so needsHumanReview is true.
+    const cleanDraft = {
+      titleEn: "Cotton T-Shirt",
+      descriptionHtmlEn: "<p>Used cotton t-shirt.</p>",
+      categoryCandidates: [{ ebayCategoryId: "15687", label: "T-Shirts" }],
+      itemSpecifics: { Brand: null },
+      condition: "USED_GOOD",
+      seoKeywords: [],
+      suggestedPriceUsd: 20,
+      confidenceFlags: { brand: "unknown", material: "unknown", size: "unknown", authenticity: "uncertain", condition: "confirmed" },
+      needsHumanReview: true,
+      reviewNotes: [],
+    };
+
+    it("does nothing (no publish, no audit noise) while the merchant hasn't opted in", async () => {
+      generateEbayListingMock.mockResolvedValue(cleanDraft);
+      await handler();
+      expect(enqueueMock).not.toHaveBeenCalled();
+      expect(recordAuditLogMock).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ actor: "system:auto-publish" }));
+    });
+
+    it("enqueues the eBay publish for a draft inside the pre-approved conditions", async () => {
+      getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+      generateEbayListingMock.mockResolvedValue(cleanDraft);
+      await handler();
+      expect(tryReserveAutoPublishSlotMock).toHaveBeenCalledWith(fakeDb, "tenant-a", 50);
+      expect(enqueueMock).toHaveBeenCalledWith("ebay_sync", { type: "ebay_publish", tenantId: "tenant-a", productId: "product-1" }, "tenant-a:ebay-publish:product-1");
+      expect(recordAuditLogMock).toHaveBeenCalledWith(
+        fakeDb,
+        expect.objectContaining({ actor: "system:auto-publish", action: "ebay_listing_publish_approved", after: expect.objectContaining({ auto: true }) }),
+      );
+    });
+
+    it("holds and records the reasons when the AI inferred a fact", async () => {
+      getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+      generateEbayListingMock.mockResolvedValue({ ...cleanDraft, itemSpecifics: { Brand: null, Size: "L" }, confidenceFlags: { ...cleanDraft.confidenceFlags, size: "uncertain" } });
+      await handler();
+      expect(enqueueMock).not.toHaveBeenCalled();
+      expect(recordAuditLogMock).toHaveBeenCalledWith(
+        fakeDb,
+        expect.objectContaining({ action: "ebay_auto_publish_held", after: expect.objectContaining({ reasons: ["unverified_size"] }) }),
+      );
+    });
+
+    it("holds once the day's cap is used up", async () => {
+      getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+      tryReserveAutoPublishSlotMock.mockResolvedValue(false);
+      generateEbayListingMock.mockResolvedValue(cleanDraft);
+      await handler();
+      expect(enqueueMock).not.toHaveBeenCalled();
+      expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ after: expect.objectContaining({ reasons: ["daily_cap_reached"] }) }));
+    });
+
+    it("never fails or regenerates the draft when the auto-publish step itself errors", async () => {
+      getAutoPublishPolicyMock.mockRejectedValue(new Error("db blip"));
+      generateEbayListingMock.mockResolvedValue(cleanDraft);
+      const result = await handler();
+      expect(result).toEqual({ processed: 1, failed: 0 });
+      expect(releaseAiProcessingMock).not.toHaveBeenCalled();
+      expect(recordSyncErrorMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ errorCode: "auto_publish_failed" }));
+    });
   });
 });

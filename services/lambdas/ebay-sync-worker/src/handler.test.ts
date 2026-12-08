@@ -275,7 +275,7 @@ describe("publish", () => {
 
     await publish(createFakeDb([[product], [draft], [listing], [inventory]]), TENANT_ID, adapter, "token", "p1");
 
-    expect(tryReserveMonthlyEbaySyncMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, 10000); // Pro, from the Pricing Registry
+    expect(tryReserveMonthlyEbaySyncMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, 30000); // Pro, from the Pricing Registry
     expect(releaseMonthlyEbaySyncReservationMock).not.toHaveBeenCalled();
   });
 

@@ -1,14 +1,25 @@
 import { createAIModelClient, generateEbayListing, meterModelClient } from "@ai-ec/ai";
-import { buildIdempotencyKey, type ChannelType, otherChannels, withIdempotency } from "@ai-ec/core";
-import { type AiAdmissionRefusal, aiListingDraft, channelListings, getTenantBillingStatus, nextAiAdmissionTime, productMaster } from "@ai-ec/db";
+import { type AIGeneratedListing, buildIdempotencyKey, type ChannelType, evaluateAutoPublish, otherChannels, withIdempotency } from "@ai-ec/core";
+import {
+  type AiAdmissionRefusal,
+  aiListingDraft,
+  channelListings,
+  getAutoPublishPolicy,
+  getTenantBillingStatus,
+  nextAiAdmissionTime,
+  productMaster,
+  tryReserveAutoPublishSlot,
+} from "@ai-ec/db";
 import {
   admitAiProcessing,
   aiRefusalMessage,
   claimJobs,
   completeJob,
   deferJob,
+  enqueue,
   failJob,
   getDb,
+  getQueueUrls,
   getIdempotencyStore,
   recordAuditLog,
   recordSyncError,
@@ -33,6 +44,70 @@ class AiQuotaExceededError extends Error {
   constructor(readonly reason: AiAdmissionRefusal) {
     super(aiRefusalMessage(reason));
     this.name = "AiQuotaExceededError";
+  }
+}
+
+type Db = ReturnType<typeof getDb>;
+
+/**
+ * V14 §3: publish to eBay without a click when the draft passes the merchant's
+ * pre-approved conditions (evaluateAutoPublish). Otherwise the listing stays
+ * pending_approval and the hold reasons are audit-logged so the merchant sees why.
+ *
+ * Runs inside the idempotency-guarded callback, so a redelivered job never enqueues a
+ * second publish. Never throws: the draft is already saved and paid for, so a failure here
+ * leaves the item waiting for manual approval instead of regenerating it.
+ */
+async function autoPublishIfApproved(
+  db: Db,
+  tenantId: string,
+  product: { id: string; priceJpy: number; title: string; descriptionJa: string; brand: string | null },
+  listing: AIGeneratedListing,
+): Promise<void> {
+  try {
+    const policy = await getAutoPublishPolicy(db, tenantId);
+    if (!policy.enabled) return; // the default: no audit noise for merchants who never opted in
+    const decision = evaluateAutoPublish(policy, { product, draft: listing });
+    if (!decision.publish) {
+      await recordAuditLog(db, {
+        tenantId,
+        actor: "system:auto-publish",
+        action: "ebay_auto_publish_held",
+        entityType: "product",
+        entityId: product.id,
+        after: { reasons: decision.reasons, matchedKeywords: decision.matchedKeywords },
+      });
+      return;
+    }
+    if (!(await tryReserveAutoPublishSlot(db, tenantId, policy.maxPerDay))) {
+      await recordAuditLog(db, {
+        tenantId,
+        actor: "system:auto-publish",
+        action: "ebay_auto_publish_held",
+        entityType: "product",
+        entityId: product.id,
+        after: { reasons: ["daily_cap_reached"], maxPerDay: policy.maxPerDay },
+      });
+      return;
+    }
+    await enqueue(getQueueUrls().ebaySync, { type: "ebay_publish", tenantId, productId: product.id }, `${tenantId}:ebay-publish:${product.id}`);
+    await recordAuditLog(db, {
+      tenantId,
+      actor: "system:auto-publish",
+      action: "ebay_listing_publish_approved",
+      entityType: "product",
+      entityId: product.id,
+      after: { auto: true, policy },
+    });
+  } catch (err) {
+    await recordSyncError(db, {
+      tenantId,
+      channel: "ebay",
+      productId: product.id,
+      errorCode: "auto_publish_failed",
+      errorMessage: (err as Error).message,
+      payload: {},
+    });
   }
 }
 
@@ -141,6 +216,9 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
           });
 
           await settleAiCalls(db, admission.reservation, metered.calls, process.env);
+          if (otherChannels(product.sourceChannel as ChannelType).includes("ebay")) {
+            await autoPublishIfApproved(db, message.tenantId, product, listing);
+          }
           return listing;
         } catch (err) {
           // Refund the whole reservation so a failed attempt (LLM error, guardrail

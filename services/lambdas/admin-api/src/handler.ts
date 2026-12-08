@@ -4,6 +4,7 @@ import { createAIModelClient, generateSnsScript, meterModelClient, suggestStaleP
 import { boundedDashboardLimit } from "./query-limits.js";
 import {
   applyStandardAspectFallbacks,
+  AutoPublishPolicy,
   ChannelType,
   IMPLEMENTED_CHANNELS,
   assessCustomsRisk,
@@ -29,6 +30,9 @@ import {
   aiListingDraft,
   applyReconstructedInventory,
   auditLog,
+  getAutoPublishPolicy,
+  getAutoPublishedToday,
+  setAutoPublishPolicy,
   channelListings,
   computeChannelSyncState,
   computeDynamicSafetyStock,
@@ -645,6 +649,40 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const merged = { ...resolveNotificationPreferences(existing.notificationPreferences), ...patch };
       await db.update(tenants).set({ notificationPreferences: merged }).where(eq(tenants.id, tenantId));
       return json(200, merged);
+    }
+
+    // 自動出品(V14 §3)。事前承認の条件を保存する。オンにするには eBay 出品手数料への同意が
+    // 必須(AutoPublishPolicy の検証)。変更は前後の値を監査ログに残す。
+    if (method === "GET" && path === "/admin/tenant/auto-publish") {
+      const [policy, publishedToday, held] = await Promise.all([
+        getAutoPublishPolicy(db, tenantId),
+        getAutoPublishedToday(db, tenantId),
+        db
+          .select({ productId: auditLog.entityId, after: auditLog.after, createdAt: auditLog.createdAt })
+          .from(auditLog)
+          .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.action, "ebay_auto_publish_held")))
+          .orderBy(desc(auditLog.createdAt))
+          .limit(20),
+      ]);
+      return json(200, { policy, publishedToday, recentHolds: held });
+    }
+
+    if (method === "PATCH" && path === "/admin/tenant/auto-publish") {
+      const body = JSON.parse(event.body ?? "{}") as Record<string, unknown>;
+      const before = await getAutoPublishPolicy(db, tenantId);
+      const parsed = AutoPublishPolicy.safeParse({ ...before, ...body });
+      if (!parsed.success) return json(400, { error: "invalid_auto_publish_policy", issues: parsed.error.issues.map((i) => i.message) });
+      await setAutoPublishPolicy(db, tenantId, parsed.data);
+      await recordAuditLog(db, {
+        tenantId,
+        actor: actorFromEvent(event),
+        action: "auto_publish_policy_updated",
+        entityType: "tenant",
+        entityId: tenantId,
+        before,
+        after: parsed.data,
+      });
+      return json(200, { policy: parsed.data });
     }
 
     // 価格設定タブ: テナント全体のデフォルト値。null = このプラットフォーム自体のハード
