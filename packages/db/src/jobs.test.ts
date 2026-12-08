@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
-import { claimPendingJobs, completeJob, countJobs, deferJob, enqueueJob, failJob, redriveDeadJobs } from "./jobs.js";
+import { claimPendingJobs, completeJob, countJobs, deferJob, deferTenantJobs, enqueueJob, failJob, redriveDeadJobs } from "./jobs.js";
 import { sql } from "drizzle-orm";
 
 /**
@@ -135,5 +135,19 @@ describe.skipIf(!DATABASE_URL)("jobs (real Postgres)", () => {
     expect(row!.status).toBe("pending");
     expect(row!.attempts).toBe(0);
     expect(new Date(row!.available_at).getTime()).toBe(until.getTime());
+  });
+
+  it("defers one tenant's whole waiting backlog of a job type, and nobody else's", async () => {
+    for (let i = 0; i < 5; i++) await enqueueJob(db, "ai_generate", { tenantId: "t1", productId: `p${i}` });
+    await enqueueJob(db, "ai_generate", { tenantId: "t2", productId: "other" });
+    await enqueueJob(db, "ebay_sync", { tenantId: "t1", productId: "p0" });
+    const until = new Date(Date.now() + 3_600_000);
+
+    expect(await deferTenantJobs(db, "ai_generate", "t1", until, "ai daily_limit")).toBe(5);
+    expect(await deferTenantJobs(db, "ai_generate", "t1", until, "ai daily_limit")).toBe(0); // already deferred
+
+    const claimable = await claimPendingJobs<{ tenantId: string }>(db, "ai_generate", 10);
+    expect(claimable.map((j) => j.payload.tenantId)).toEqual(["t2"]);
+    expect(await claimPendingJobs(db, "ebay_sync", 10)).toHaveLength(1);
   });
 });

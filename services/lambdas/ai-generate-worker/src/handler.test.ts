@@ -14,6 +14,7 @@ const admitAiProcessingMock = vi.fn().mockResolvedValue({ ok: true, reservation:
 const releaseAiProcessingMock = vi.fn().mockResolvedValue(undefined);
 const settleAiCallsMock = vi.fn().mockResolvedValue(600);
 const deferJobMock = vi.fn().mockResolvedValue(undefined);
+const deferTenantJobsMock = vi.fn().mockResolvedValue(42);
 const OFF_POLICY = { enabled: false, acknowledgedListingFees: false, minPriceJpy: null, maxPriceJpy: null, maxPerDay: 50, allowSellerStatedBrands: false };
 const ON_POLICY = { ...OFF_POLICY, enabled: true, acknowledgedListingFees: true };
 const getAutoPublishPolicyMock = vi.fn().mockResolvedValue(OFF_POLICY);
@@ -52,6 +53,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   completeJob: (...args: unknown[]) => completeJobMock(...args),
   failJob: (...args: unknown[]) => failJobMock(...args),
   deferJob: (...args: unknown[]) => deferJobMock(...args),
+  deferTenantJobs: (...args: unknown[]) => deferTenantJobsMock(...args),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
   getQueueUrls: () => ({ ebaySync: "ebay_sync" }),
   admitAiProcessing: (...args: unknown[]) => admitAiProcessingMock(...args),
@@ -124,6 +126,7 @@ describe("ai-generate-worker handler", () => {
     releaseAiProcessingMock.mockClear();
     settleAiCallsMock.mockClear();
     deferJobMock.mockClear();
+    deferTenantJobsMock.mockClear();
     getAutoPublishPolicyMock.mockClear().mockResolvedValue(OFF_POLICY);
     tryReserveAutoPublishSlotMock.mockClear().mockResolvedValue(true);
     enqueueMock.mockClear();
@@ -163,9 +166,15 @@ describe("ai-generate-worker handler", () => {
     expect(generateEbayListingMock).not.toHaveBeenCalled();
     expect(recordSyncErrorMock).toHaveBeenCalledWith(
       fakeDb,
-      expect.objectContaining({ tenantId: "tenant-a", errorCode: "ai_quota_exceeded", payload: expect.objectContaining({ reason, resumeAt }) }),
+      expect.objectContaining({
+        tenantId: "tenant-a",
+        errorCode: "ai_quota_exceeded",
+        payload: expect.objectContaining({ reason, resumeAt, alsoDeferred: 42 }),
+      }),
     );
     expect(deferJobMock).toHaveBeenCalledWith(fakeDb, "job-1", new Date(resumeAt), `ai ${reason}`);
+    // The tenant's whole waiting backlog moves with it, in one statement.
+    expect(deferTenantJobsMock).toHaveBeenCalledWith(fakeDb, "ai_generate", "tenant-a", new Date(resumeAt), `ai ${reason}`);
     expect(completeJobMock).not.toHaveBeenCalled();
     expect(failJobMock).not.toHaveBeenCalled();
     expect(result).toEqual({ processed: 0, failed: 0 });
