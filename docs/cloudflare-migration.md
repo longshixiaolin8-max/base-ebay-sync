@@ -44,10 +44,15 @@
 2. **API トークンを発行する。** 権限は「Workers Scripts: 編集」と「Account Settings: 読み取り」。
    - Claude に作業させる場合:セッションの安全な入力フォームから `api.cloudflare.com` の認証情報として登録する。チャットには貼らない。
    - 自分で作業する場合:`npx wrangler login`。
-3. **秘密情報を Worker に登録する。** Vercel にある同じ値を、`apps/admin` で `npx wrangler secret put <名前>` で1つずつ入れる。
-   - サーバー側:`DATABASE_URL`、`ENCRYPTION_MASTER_KEY`、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`、`CRON_SECRET`、`OPERATOR_EMAIL`、`PLATFORM_ENV`(`prod`)、`EMAIL_FROM_ADDRESS`、`RESEND_API_KEY`、`GEMINI_API_KEY`、`STRIPE_APP_CREDENTIALS`、`SIGNUP_OTP_APP_CREDENTIALS`、`ADMIN_APP_URL`。設定済みなら `AI_PROVIDER`、`GEMINI_MODEL`、各チャネルの `*_APP_CREDENTIALS` と URL も。
-   - **`NEXT_PUBLIC_*` は Worker の秘密情報ではない。** ビルド時に画面へ埋め込まれるので、`pnpm run cf:deploy` を実行する環境の環境変数に入れておく(`NEXT_PUBLIC_SUPABASE_URL`、`NEXT_PUBLIC_SUPABASE_ANON_KEY`、`NEXT_PUBLIC_LEGAL_EMAIL`、`NEXT_PUBLIC_OPERATOR_EMAIL`)。
-4. **デプロイする。** `apps/admin` で `pnpm run cf:deploy`。URL は `https://base-ebay-sync.<アカウントのサブドメイン>.workers.dev`。
+3. **秘密情報を Worker に登録する。**(2026-12-08 実施済み。Claude が Vercel の値を `wrangler secret bulk` で登録)
+   - 登録済み(13件):`DATABASE_URL`、`ENCRYPTION_MASTER_KEY`、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`、`CRON_SECRET`、`OPERATOR_EMAIL`、`PLATFORM_ENV`、`EMAIL_FROM_ADDRESS`、`RESEND_API_KEY`、`AI_PROVIDER`、`STRIPE_APP_CREDENTIALS`、`SIGNUP_OTP_APP_CREDENTIALS`、`ADMIN_APP_URL`(`https://base-ebay-sync.<サブドメイン>.workers.dev`)。
+   - `SIGNUP_OTP_APP_CREDENTIALS` は Vercel で「Sensitive」(読み出し不可)だったため、新しい `otpPepper` を生成した。切り替えの瞬間に送信済みだった確認コードだけが無効になる。
+   - **`GEMINI_API_KEY` は未登録。** Vercel の API が値を伏せ字で返したため。運営者が Cloudflare のダッシュボード(Worker → Settings → Variables and Secrets → Add → 種類 Secret)で入れる。入れるまで AI 下書きは失敗する。
+   - `NEXT_PUBLIC_API_BASE_URL` は設定しない(空なら同じオリジンを使う)。
+4. **デプロイする。** GitHub Actions の `Deploy to Cloudflare`(`.github/workflows/deploy-cloudflare.yml`)が、main への反映ごとに `pnpm run cf:deploy` を実行する。Actions タブから手動でも実行できる。
+   - 必要なのはリポジトリのシークレット `CLOUDFLARE_API_TOKEN` だけ(Settings → Secrets and variables → Actions)。`NEXT_PUBLIC_*` とアカウント ID は公開値なので、ワークフローに既定値として書いてある。
+   - **Claude のセッションからは静的ファイルを送れない。** セッションのプロキシが `api.cloudflare.com` への Authorization ヘッダーを保存済みトークンで上書きするため、静的ファイルのアップロード(短期の JWT で認証する)が 401 になる(2026-12-08 に確認)。秘密情報の登録など、API トークンだけで済む操作はセッションからできる。
+   - URL は `https://base-ebay-sync.<アカウントのサブドメイン>.workers.dev`。
 5. **確認する。** ログイン → ダッシュボード表示 → `/ops`。Cloudflare のダッシュボードで、Cron の実行と CPU 時間を見る。
 6. **外部サービスに登録した URL を新しい URL に変える。**
    - Stripe の webhook エンドポイント(`/webhooks/stripe`)。新しい署名シークレットが発行されるので、`STRIPE_APP_CREDENTIALS` の `webhookSigningSecret` も更新する。
