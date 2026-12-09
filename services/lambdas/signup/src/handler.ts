@@ -6,6 +6,7 @@ import {
   deleteExpiredSignupVerifications,
   deletePendingTenant,
   deleteSignupVerification,
+  findAuthUserIdByEmail,
   getServiceState,
   getSignupVerification,
   incrementSignupVerificationAttempt,
@@ -23,6 +24,7 @@ import {
   requireCloudFrontOrigin,
   resolvePlanPriceIds,
   sendEmail,
+  setUserPassword,
   UserAlreadyExistsError,
   type StripeAppCredentials,
 } from "@ai-ec/lambda-shared";
@@ -33,7 +35,7 @@ interface SignupCredentials {
 }
 
 interface SignupRequestBody {
-  action?: "start" | "confirm" | "resend";
+  action?: "start" | "confirm" | "resend" | "reset_start" | "reset_confirm";
   companyName?: string;
   name?: string;
   email?: string;
@@ -364,6 +366,126 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
   return json(200, { trialEndsAt: trialEndsAt.toISOString() });
 }
 
+/**
+ * Password reset, app-owned rather than Supabase's recovery email: that email can't be
+ * edited without custom SMTP (it sends a link, while the reset page takes a code), and the
+ * built-in sender only delivers to the project's team members, so customers would never get
+ * it. The code lives in signup_verifications under a key no real address can take (it has
+ * a space, which validEmail rejects), and its HMAC is bound to the purpose too, so a signup
+ * code can never be spent as a reset code or the other way round.
+ */
+function resetKey(email: string): string {
+  return `password-reset ${email}`;
+}
+
+function hashResetCode(email: string, code: string, pepper: string): string {
+  return hashOtp(resetKey(email), code, pepper);
+}
+
+async function startPasswordReset(body: SignupRequestBody): Promise<JsonResult> {
+  if (!validEmail(body.email)) return json(400, { error: "email_required" });
+  const email = normalizeEmail(body.email);
+  const key = resetKey(email);
+  const db = getDb();
+  const now = new Date();
+  await deleteExpiredSignupVerifications(db, now);
+  const existing = await getSignupVerification(db, key);
+  if (existing && existing.resendAvailableAt.getTime() > now.getTime()) {
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.ceil((existing.resendAvailableAt.getTime() - now.getTime()) / 1000),
+    );
+    return json(
+      429,
+      { error: "verification_rate_limited", retryAfterSeconds },
+      { "Retry-After": String(retryAfterSeconds) },
+    );
+  }
+
+  // The same answer, and the same rate-limit row, whether or not an account exists:
+  // otherwise this endpoint would tell anyone which addresses are registered. Only an
+  // existing account is actually sent a code.
+  const userId = await findAuthUserIdByEmail(db, email);
+  const code = String(randomInt(100000, 1_000_000));
+  const pepper = await otpPepper();
+  await upsertSignupVerification(db, {
+    email: key,
+    codeHash: userId ? hashResetCode(email, code, pepper) : hashResetCode(email, randomUUID(), pepper),
+    expiresAt: new Date(now.getTime() + OTP_TTL_MS),
+    resendAvailableAt: new Date(now.getTime() + OTP_RESEND_COOLDOWN_MS),
+  });
+  if (!userId) return json(200, { sent: true });
+
+  try {
+    await sendEmail({
+      to: email,
+      subject: "BASE eBay Sync パスワード再設定の確認コード",
+      bodyText: [
+        "BASE eBay Sync のパスワード再設定の確認コードです。",
+        "",
+        `確認コード: ${code}`,
+        "",
+        "このコードは10分間有効です。",
+        "心当たりがない場合は、このメールを無視してください。パスワードは変わりません。",
+      ].join("\n"),
+    });
+  } catch (err) {
+    await deleteSignupVerification(db, key).catch(() => {});
+    console.error("signup: password reset email failed", (err as Error).message);
+    return json(503, { error: "verification_email_unavailable" });
+  }
+  return json(200, { sent: true });
+}
+
+async function confirmPasswordReset(body: SignupRequestBody): Promise<JsonResult> {
+  if (!validEmail(body.email) ||
+      typeof body.confirmationCode !== "string" ||
+      !/^\d{6}$/.test(body.confirmationCode.trim())) {
+    return json(400, { error: "confirmation_required" });
+  }
+  if (!validSignupPassword(body.password)) return json(400, { error: "weak_password" });
+  const email = normalizeEmail(body.email);
+  const code = body.confirmationCode.trim();
+  const key = resetKey(email);
+  const db = getDb();
+  const now = new Date();
+
+  const verification = await getSignupVerification(db, key);
+  if (!verification) return json(400, { error: "confirmation_invalid_or_expired" });
+  if (verification.expiresAt.getTime() <= now.getTime()) {
+    await deleteSignupVerification(db, key);
+    return json(400, { error: "confirmation_invalid_or_expired" });
+  }
+  if (verification.attempts >= OTP_MAX_ATTEMPTS) {
+    return json(429, { error: "confirmation_locked" });
+  }
+  const expectedHash = hashResetCode(email, code, await otpPepper());
+  if (!hashesEqual(expectedHash, verification.codeHash)) {
+    await incrementSignupVerificationAttempt(db, key);
+    const remainingAttempts = Math.max(0, OTP_MAX_ATTEMPTS - verification.attempts - 1);
+    return json(400, { error: "confirmation_invalid_or_expired", remainingAttempts });
+  }
+  const claimed = await claimSignupVerification(db, {
+    email: key,
+    codeHash: expectedHash,
+    now,
+    maxAttempts: OTP_MAX_ATTEMPTS,
+  });
+  if (!claimed) return json(409, { error: "confirmation_already_used" });
+
+  const userId = await findAuthUserIdByEmail(db, email);
+  if (!userId) return json(400, { error: "confirmation_invalid_or_expired" });
+  await setUserPassword(userId, body.password);
+  await recordAuditLog(db, {
+    tenantId: null,
+    actor: `password-reset:${email}`,
+    action: "password_reset",
+    entityType: "auth_user",
+    entityId: userId,
+  }).catch((err: unknown) => console.error("signup: password reset audit log failed", (err as Error).message));
+  return json(200, { passwordReset: true });
+}
+
 async function publicPricing(): Promise<JsonResult> {
   const stripeCreds = await getAppCredentials<StripeAppCredentials>("stripe");
   requireCredentialFields("STRIPE_APP_CREDENTIALS", stripeCreds, ["secretKey", "priceId"]);
@@ -481,6 +603,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         return await confirmSignup(body);
       case "resend":
         return await resendConfirmation(body);
+      case "reset_start":
+        return await startPasswordReset(body);
+      case "reset_confirm":
+        return await confirmPasswordReset(body);
       default:
         return json(400, { error: "invalid_action" });
     }

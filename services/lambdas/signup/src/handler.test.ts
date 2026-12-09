@@ -16,7 +16,10 @@ const getServiceStateMock = vi.fn();
 const incrementSignupVerificationAttemptMock = vi.fn();
 const setPendingTenantStripeCustomerIdMock = vi.fn();
 const upsertSignupVerificationMock = vi.fn();
+const findAuthUserIdByEmailMock = vi.fn();
+const setUserPasswordMock = vi.fn();
 vi.mock("@ai-ec/db", () => ({
+  findAuthUserIdByEmail: (...args: unknown[]) => findAuthUserIdByEmailMock(...args),
   claimSignupVerification: (...args: unknown[]) => claimSignupVerificationMock(...args),
   createTrialTenant: (...args: unknown[]) => createTrialTenantMock(...args),
   deleteExpiredSignupVerifications: (...args: unknown[]) => deleteExpiredSignupVerificationsMock(...args),
@@ -60,6 +63,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   resolvePlanPriceIds: (...args: unknown[]) => resolvePlanPriceIdsMock(...(args as [{ priceId: string }])),
   createTenantUser: (...args: unknown[]) => createTenantUserMock(...args),
   deleteTenantUser: (...args: unknown[]) => deleteTenantUserMock(...args),
+  setUserPassword: (...args: unknown[]) => setUserPasswordMock(...args),
   UserAlreadyExistsError: UserAlreadyExistsErrorFake,
 }));
 
@@ -122,6 +126,8 @@ describe("public signup", () => {
     setPendingTenantStripeCustomerIdMock.mockResolvedValue(undefined);
     upsertSignupVerificationMock.mockReset();
     upsertSignupVerificationMock.mockResolvedValue(undefined);
+    findAuthUserIdByEmailMock.mockReset().mockResolvedValue(undefined);
+    setUserPasswordMock.mockReset().mockResolvedValue(undefined);
 
     recordAuditLogMock.mockReset();
     recordAuditLogMock.mockResolvedValue(undefined);
@@ -458,5 +464,139 @@ describe("public signup", () => {
     const res = await callHandler(undefined, "GET", "/public/pricing");
     expect(res.statusCode).toBe(503);
     expect(JSON.parse(res.body!)).toEqual({ error: "billing_not_live" });
+  });
+
+  describe("password reset", () => {
+    const resetHash = (email: string, code: string) => otpHash(`password-reset ${email}`, code);
+    const resetChallenge = (email = "a@example.com", code = "123456") => ({
+      email: `password-reset ${email}`,
+      codeHash: resetHash(email, code),
+      expiresAt: new Date(Date.now() + 5 * 60 * 1000),
+      attempts: 0,
+      resendAvailableAt: new Date(Date.now() - 1000),
+    });
+
+    it("emails a code to an existing account, storing only its HMAC under a reset-only key", async () => {
+      findAuthUserIdByEmailMock.mockResolvedValue("user-1");
+      const res = await callHandler({ action: "reset_start", email: " A@Example.com" });
+      expect(res.statusCode).toBe(200);
+      const stored = upsertSignupVerificationMock.mock.calls[0]![1] as { email: string; codeHash: string };
+      expect(stored.email).toBe("password-reset a@example.com");
+      const mail = sendEmailMock.mock.calls[0]![0] as { to: string; subject: string; bodyText: string };
+      expect(mail.to).toBe("a@example.com");
+      expect(mail.subject).toContain("パスワード再設定");
+      const code = /確認コード: (\d{6})/.exec(mail.bodyText)![1]!;
+      expect(stored.codeHash).toBe(resetHash("a@example.com", code));
+      // A signup code for the same address would hash differently.
+      expect(stored.codeHash).not.toBe(otpHash("a@example.com", code));
+      expect(mail.bodyText).not.toMatch(/https?:\/\//);
+    });
+
+    it("answers the same for an unknown address but sends nothing", async () => {
+      const res = await callHandler({ action: "reset_start", email: "nobody@example.com" });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body!)).toEqual({ sent: true });
+      expect(upsertSignupVerificationMock).toHaveBeenCalledTimes(1);
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    it("rate limits a second request within the cooldown, account or not", async () => {
+      getSignupVerificationMock.mockResolvedValue({
+        ...resetChallenge(),
+        resendAvailableAt: new Date(Date.now() + 30_000),
+      });
+      const res = await callHandler({ action: "reset_start", email: "a@example.com" });
+      expect(res.statusCode).toBe(429);
+      expect(findAuthUserIdByEmailMock).not.toHaveBeenCalled();
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    it("drops the challenge when the email cannot be sent", async () => {
+      findAuthUserIdByEmailMock.mockResolvedValue("user-1");
+      sendEmailMock.mockRejectedValue(new Error("resend down"));
+      const res = await callHandler({ action: "reset_start", email: "a@example.com" });
+      expect(res.statusCode).toBe(503);
+      expect(deleteSignupVerificationMock).toHaveBeenCalledWith(expect.anything(), "password-reset a@example.com");
+    });
+
+    it("sets the new password once a valid code is claimed", async () => {
+      getSignupVerificationMock.mockResolvedValue(resetChallenge());
+      findAuthUserIdByEmailMock.mockResolvedValue("user-1");
+      const res = await callHandler({
+        action: "reset_confirm",
+        email: "a@example.com",
+        confirmationCode: "123456",
+        password: "NewPassword!234",
+      });
+      expect(res.statusCode).toBe(200);
+      expect(getSignupVerificationMock).toHaveBeenCalledWith(expect.anything(), "password-reset a@example.com");
+      expect(claimSignupVerificationMock).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ email: "password-reset a@example.com", codeHash: resetHash("a@example.com", "123456") }),
+      );
+      expect(setUserPasswordMock).toHaveBeenCalledWith("user-1", "NewPassword!234");
+      expect(recordAuditLogMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "password_reset" }));
+    });
+
+    it("rejects a wrong code, counts the attempt and changes nothing", async () => {
+      getSignupVerificationMock.mockResolvedValue(resetChallenge());
+      const res = await callHandler({
+        action: "reset_confirm",
+        email: "a@example.com",
+        confirmationCode: "654321",
+        password: "NewPassword!234",
+      });
+      expect(res.statusCode).toBe(400);
+      expect(incrementSignupVerificationAttemptMock).toHaveBeenCalledWith(expect.anything(), "password-reset a@example.com");
+      expect(claimSignupVerificationMock).not.toHaveBeenCalled();
+      expect(setUserPasswordMock).not.toHaveBeenCalled();
+    });
+
+    it("never accepts a signup code as a reset code", async () => {
+      // A signup challenge's hash, even if it were somehow stored under the reset key.
+      getSignupVerificationMock.mockResolvedValue({ ...resetChallenge(), codeHash: otpHash("a@example.com", "123456") });
+      const res = await callHandler({
+        action: "reset_confirm",
+        email: "a@example.com",
+        confirmationCode: "123456",
+        password: "NewPassword!234",
+      });
+      expect(res.statusCode).toBe(400);
+      expect(setUserPasswordMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects a weak password before looking at the code", async () => {
+      const res = await callHandler({
+        action: "reset_confirm",
+        email: "a@example.com",
+        confirmationCode: "123456",
+        password: "short",
+      });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body!)).toEqual({ error: "weak_password" });
+      expect(getSignupVerificationMock).not.toHaveBeenCalled();
+    });
+
+    it("locks after too many attempts and refuses an expired code", async () => {
+      getSignupVerificationMock.mockResolvedValue({ ...resetChallenge(), attempts: 5 });
+      const locked = await callHandler({
+        action: "reset_confirm", email: "a@example.com", confirmationCode: "123456", password: "NewPassword!234",
+      });
+      expect(locked.statusCode).toBe(429);
+      getSignupVerificationMock.mockResolvedValue({ ...resetChallenge(), expiresAt: new Date(Date.now() - 1) });
+      const expired = await callHandler({
+        action: "reset_confirm", email: "a@example.com", confirmationCode: "123456", password: "NewPassword!234",
+      });
+      expect(expired.statusCode).toBe(400);
+      expect(setUserPasswordMock).not.toHaveBeenCalled();
+    });
+
+    it("is not closed by the signup pause", async () => {
+      getServiceStateMock.mockResolvedValue({ serviceMode: "degraded", signupsOpen: false, reason: "x" });
+      findAuthUserIdByEmailMock.mockResolvedValue("user-1");
+      const res = await callHandler({ action: "reset_start", email: "a@example.com" });
+      expect(res.statusCode).toBe(200);
+      expect(sendEmailMock).toHaveBeenCalled();
+    });
   });
 });

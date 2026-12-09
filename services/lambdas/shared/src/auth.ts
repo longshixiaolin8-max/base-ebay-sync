@@ -90,3 +90,17 @@ export async function deleteTenantUser(userId: string): Promise<void> {
     throw new Error(`Failed to delete Supabase user: ${error.message}`);
   }
 }
+
+/**
+ * Sets a user's password through the service-role admin API -- the last step of the
+ * app-owned password reset (services/lambdas/signup), after the emailed code proved the
+ * caller owns the address. Supabase's own recovery email can't be used for that: its
+ * template can't be edited without custom SMTP, and its built-in sender only delivers to
+ * the project's team members, never to customers.
+ */
+export async function setUserPassword(userId: string, password: string): Promise<void> {
+  const { error } = await supabaseAdmin().auth.admin.updateUserById(userId, { password });
+  if (error) {
+    throw new Error(`Failed to set Supabase user password: ${error.message}`);
+  }
+}

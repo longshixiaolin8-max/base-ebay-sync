@@ -91,3 +91,21 @@ export async function deleteExpiredSignupVerifications(
 export async function deleteSignupVerification(db: Database, email: string): Promise<void> {
   await db.delete(signupVerifications).where(eq(signupVerifications.email, email));
 }
+
+/**
+ * Looks up a Supabase Auth account by email, straight from `auth.users` (supabase-js has
+ * no admin "get user by email", and paging listUsers grows with the user count). Used by
+ * the app-owned password reset, which has to know whether to send a code and whose
+ * password to set. Returns undefined for no account, a deleted one or an SSO-only one.
+ */
+export async function findAuthUserIdByEmail(db: Database, email: string): Promise<string | undefined> {
+  const [row] = await db.execute<{ id: string }>(sql`
+    select id::text as id
+    from auth.users
+    where lower(email) = lower(${email})
+      and deleted_at is null
+      and coalesce(is_sso_user, false) = false
+    limit 1
+  `);
+  return row?.id;
+}
