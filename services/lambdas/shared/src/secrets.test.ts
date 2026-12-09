@@ -65,8 +65,11 @@ function fakeDb(initialRows: Row[] = []) {
   } as never;
 }
 
+// Hyphens can never occur in the base64 ciphertext, so the "ciphertext doesn't contain
+// the plaintext" check below can't fail by chance (it did with the old 2-letter "at").
+const ACCESS_TOKEN = "plain-access-token";
 const tokens = {
-  accessToken: "at",
+  accessToken: ACCESS_TOKEN,
   refreshToken: "rt",
   expiresAt: new Date("2099-01-01T00:00:00Z"),
   scope: "read_items",
@@ -80,11 +83,11 @@ describe("saveOAuthToken / getValidAccessToken round-trip", () => {
     await saveOAuthToken(db, "tenant-a", "ebay", "12345", tokens);
 
     const row = (db as unknown as { rows: Row[] }).rows[0]!;
-    expect(row.encryptedToken).not.toContain("at"); // ciphertext never contains the plaintext token
+    expect(row.encryptedToken).not.toContain(ACCESS_TOKEN); // ciphertext never contains the plaintext token
     expect(row.encryptedToken.split(".")).toHaveLength(3); // iv.authTag.ciphertext
 
     const accessToken = await getValidAccessToken(db, "tenant-a", fakeAdapter, "12345");
-    expect(accessToken).toBe("at");
+    expect(accessToken).toBe(ACCESS_TOKEN);
   });
 
   it("two different tenants with the same channel+externalAccountId get independent rows", async () => {

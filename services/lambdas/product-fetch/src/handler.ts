@@ -241,11 +241,17 @@ async function pollTenant(
   }
 
   try {
-    const creds = await getAppCredentials<BaseAppCredentials>("base");
-    const adapter = new BaseAdapter(creds);
-
+    // Accounts first: a tenant with no BASE shop connected has nothing to fetch, and must
+    // not need BASE's app credentials at all -- otherwise, before the operator has entered
+    // them, every tenant wrote a product_fetch_failed row every cycle (seen in production
+    // on 2026-12-09, 4 rows/hour for one tenant), and those rows also count towards
+    // isChannelIsolated and the sync-confidence score. The outbox pass below still runs.
     const accountIds = await listConnectedAccountIds(db, tenantId, "base");
+    const adapter = accountIds.length > 0
+      ? new BaseAdapter(await getAppCredentials<BaseAppCredentials>("base"))
+      : undefined;
     for (const accountId of accountIds) {
+      if (!adapter) break;
       const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
 
       let cursor: string | undefined;
