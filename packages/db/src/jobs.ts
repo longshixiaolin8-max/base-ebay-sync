@@ -1,3 +1,4 @@
+import { isPlanId, PLAN_CATALOG } from "@ai-ec/core";
 import { and, eq, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { jobs } from "./schema.js";
@@ -14,26 +15,209 @@ export async function enqueueJob(db: Database, type: string, payload: unknown): 
   await db.insert(jobs).values({ type, payload: payload as object });
 }
 
+/** A claimed job left 'processing' this long is assumed abandoned (the worker was stopped
+ *  mid-batch: a deploy, a crash, a Workers CPU or wall-time limit) and is handed back. Far
+ *  above any real batch's run time; a job that really was still running is protected from
+ *  double work by its worker's own idempotency keys, as with any retry. */
+export const STALE_PROCESSING_MINUTES = 30;
+
+/** Scheduling weight of a tenant's plan (Pricing Registry); unknown plans and jobs without
+ *  a tenant count as 1, the weight that is never starved. */
+function weightOfPlan(plan: string | undefined): number {
+  const weight = plan !== undefined && isPlanId(plan) ? PLAN_CATALOG[plan].schedulingWeight : 1;
+  return weight > 0 ? weight : 1;
+}
+
+export interface FairClaimCandidate {
+  id: string;
+  /** payload.tenantId, or '' for a job without one. */
+  tenantKey: string;
+  availableAt: Date;
+}
+
+export interface FairClaimPlan {
+  ids: string[];
+  /** New pass per tenant that got jobs this time. */
+  passes: Map<string, number>;
+  /** New clock of the job type (never moves backwards). */
+  clock: number;
+}
+
 /**
- * Atomically claims up to `limit` pending (or due-for-retry) jobs of this type, moving them
- * to 'processing' so a concurrent invocation can never claim the same row -- `FOR UPDATE
- * SKIP LOCKED` is what makes this safe without any extra application-level locking, the
- * standard Postgres pattern for a table-backed work queue.
+ * Chooses which of the candidates to claim -- weighted fair queuing across tenants (stride
+ * scheduling). Each tenant's k-th oldest due job (k from 0) gets the virtual time
+ * start + k / weight, where start is the tenant's pass, or the clock if the tenant is new
+ * or has fallen behind it; the `limit` lowest virtual times win, the older job on a tie.
+ * So with a Business (weight 4) and a Standard (weight 1) tenant both backlogged, every
+ * five claimed jobs are four and one -- and a claim of one job at a time alternates by
+ * pass instead of always taking the oldest job in the table.
+ *
+ * Candidates must hold each tenant's jobs oldest first. Pure; the caller persists the
+ * result (claimPendingJobs).
+ */
+export function planFairClaim(
+  candidates: readonly FairClaimCandidate[],
+  limit: number,
+  state: { passes: ReadonlyMap<string, number>; clock: number },
+  weightOf: (tenantKey: string) => number,
+): FairClaimPlan {
+  const starts = new Map<string, number>();
+  const nth = new Map<string, number>();
+  const scored = candidates.map((c) => {
+    let start = starts.get(c.tenantKey);
+    if (start === undefined) {
+      start = Math.max(state.passes.get(c.tenantKey) ?? state.clock, state.clock);
+      starts.set(c.tenantKey, start);
+    }
+    const k = nth.get(c.tenantKey) ?? 0;
+    nth.set(c.tenantKey, k + 1);
+    return { c, vtime: start + k / weightOf(c.tenantKey) };
+  });
+  scored.sort(
+    (a, b) =>
+      a.vtime - b.vtime ||
+      a.c.availableAt.getTime() - b.c.availableAt.getTime() ||
+      (a.c.id < b.c.id ? -1 : a.c.id > b.c.id ? 1 : 0),
+  );
+  const chosen = scored.slice(0, Math.max(0, limit));
+
+  const claimedPerTenant = new Map<string, number>();
+  for (const { c } of chosen) claimedPerTenant.set(c.tenantKey, (claimedPerTenant.get(c.tenantKey) ?? 0) + 1);
+  const passes = new Map<string, number>();
+  for (const [tenantKey, n] of claimedPerTenant) passes.set(tenantKey, starts.get(tenantKey)! + n / weightOf(tenantKey));
+
+  // The clock follows the tenant furthest behind among those competing now, so a tenant
+  // that joins later starts level with it -- never below everyone (no catch-up burst) and
+  // never above (no penalty for having been quiet).
+  let clock = state.clock;
+  if (starts.size > 0) {
+    clock = Infinity;
+    for (const [tenantKey, start] of starts) clock = Math.min(clock, passes.get(tenantKey) ?? start);
+  }
+  return { ids: chosen.map(({ c }) => c.id), passes, clock };
+}
+
+/**
+ * Hands back jobs of this type that have sat in 'processing' longer than
+ * STALE_PROCESSING_MINUTES, counting the abandoned run as an attempt (so a job that kills
+ * its worker every time still ends up 'dead' instead of looping). Returns how many moved.
+ */
+export async function reclaimStaleJobs(db: Database, type: string, staleAfterMinutes = STALE_PROCESSING_MINUTES): Promise<number> {
+  const rows = await db.execute<{ id: string }>(sql`
+    UPDATE jobs SET
+      attempts = attempts + 1,
+      last_error = ${`abandoned: still processing after ${staleAfterMinutes} minutes (the worker stopped before settling it)`},
+      status = CASE WHEN attempts + 1 >= max_attempts THEN 'dead' ELSE 'pending' END,
+      available_at = now(),
+      updated_at = now()
+    WHERE type = ${type} AND status = 'processing'
+      AND updated_at < now() - make_interval(mins => ${staleAfterMinutes})
+    RETURNING id
+  `);
+  return rows.length;
+}
+
+/**
+ * Atomically claims up to `limit` due jobs of this type, moving them to 'processing', and
+ * shares the claim fairly between tenants (planFairClaim): one tenant's 10,000-product
+ * import no longer makes every other tenant's inventory and order sync wait behind it, and
+ * a higher plan gets a larger share in proportion to its schedulingWeight, never all of it.
+ *
+ * Each tenant's oldest due jobs are read with `FOR UPDATE SKIP LOCKED`, so a concurrent
+ * claim can never take the same row; candidates that lose the fair pick are released when
+ * the transaction ends. Abandoned 'processing' jobs are handed back first (reclaimStaleJobs).
  */
 export async function claimPendingJobs<T = unknown>(db: Database, type: string, limit: number): Promise<Job<T>[]> {
-  const rows = await db.execute<{ id: string; type: string; payload: T; attempts: number; maxAttempts: number }>(sql`
-    UPDATE jobs SET status = 'processing', updated_at = now()
-    WHERE id IN (
-      SELECT id FROM jobs
-      WHERE type = ${type} AND status = 'pending' AND available_at <= now()
-      ORDER BY available_at ASC
-      LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
-    )
-    RETURNING id, type, payload, attempts, max_attempts AS "maxAttempts"
-  `);
-  return Array.from(rows) as Job<T>[];
+  if (limit <= 0) return [];
+  await reclaimStaleJobs(db, type);
+
+  return db.transaction(async (tx) => {
+    // Distinct tenants with pending jobs of this type, by skip scan over
+    // jobs_type_status_tenant_available_at_idx (one index probe per tenant), then each
+    // tenant's oldest due jobs. A tenant can never need more than `limit` candidates.
+    const candidateRows = await tx.execute<{ id: string; tenantKey: string; availableAt: Date | string }>(sql`
+      WITH RECURSIVE tenant_keys(tenant_key) AS (
+        (SELECT coalesce(payload ->> 'tenantId', '') FROM jobs
+          WHERE type = ${type} AND status = 'pending'
+          ORDER BY coalesce(payload ->> 'tenantId', '') LIMIT 1)
+        UNION ALL
+        SELECT (SELECT coalesce(j.payload ->> 'tenantId', '') FROM jobs j
+                 WHERE j.type = ${type} AND j.status = 'pending'
+                   AND coalesce(j.payload ->> 'tenantId', '') > tk.tenant_key
+                 ORDER BY coalesce(j.payload ->> 'tenantId', '') LIMIT 1)
+          FROM tenant_keys tk WHERE tk.tenant_key IS NOT NULL
+      )
+      SELECT c.id, tk.tenant_key AS "tenantKey", c.available_at AS "availableAt"
+        FROM tenant_keys tk
+        CROSS JOIN LATERAL (
+          SELECT j.id, j.available_at FROM jobs j
+           WHERE j.type = ${type} AND j.status = 'pending'
+             AND coalesce(j.payload ->> 'tenantId', '') = tk.tenant_key
+             AND j.available_at <= now()
+           ORDER BY j.available_at, j.id
+           LIMIT ${limit}
+           FOR UPDATE SKIP LOCKED
+        ) c
+       WHERE tk.tenant_key IS NOT NULL
+       ORDER BY tk.tenant_key, c.available_at, c.id
+    `);
+    const candidates: FairClaimCandidate[] = Array.from(candidateRows).map((r) => ({
+      id: r.id,
+      tenantKey: r.tenantKey,
+      availableAt: r.availableAt instanceof Date ? r.availableAt : new Date(r.availableAt),
+    }));
+    if (candidates.length === 0) return [];
+
+    const tenantKeys = [...new Set(candidates.map((c) => c.tenantKey))];
+    const uuidKeys = tenantKeys.filter((k) => UUID_RE.test(k));
+    const plans = new Map<string, string>();
+    if (uuidKeys.length > 0) {
+      const planRows = await tx.execute<{ id: string; plan: string }>(sql`
+        SELECT id::text AS id, plan FROM tenants WHERE id IN (${sql.join(uuidKeys.map((k) => sql`${k}::uuid`), sql`, `)})
+      `);
+      for (const r of planRows) plans.set(r.id, r.plan);
+    }
+    const stateRows = await tx.execute<{ tenantKey: string; pass: number }>(sql`
+      SELECT tenant_key AS "tenantKey", pass FROM job_scheduler_state
+       WHERE job_type = ${type} AND tenant_key IN (${sql.join([CLOCK_KEY, ...tenantKeys].map((k) => sql`${k}`), sql`, `)})
+    `);
+    const passes = new Map<string, number>();
+    let clock = 0;
+    for (const r of stateRows) {
+      if (r.tenantKey === CLOCK_KEY) clock = Number(r.pass);
+      else passes.set(r.tenantKey, Number(r.pass));
+    }
+
+    const plan = planFairClaim(candidates, limit, { passes, clock }, (k) => weightOfPlan(plans.get(k)));
+    if (plan.ids.length === 0) return [];
+
+    const claimed = await tx.execute<{ id: string; type: string; payload: T; attempts: number; maxAttempts: number }>(sql`
+      UPDATE jobs SET status = 'processing', updated_at = now()
+       WHERE id IN (${sql.join(plan.ids.map((id) => sql`${id}::uuid`), sql`, `)})
+      RETURNING id, type, payload, attempts, max_attempts AS "maxAttempts"
+    `);
+
+    // greatest(): a concurrent claim that read an older pass must not move a tenant back.
+    const writes = [...plan.passes.entries(), [CLOCK_KEY, plan.clock] as const];
+    await tx.execute(sql`
+      INSERT INTO job_scheduler_state (job_type, tenant_key, pass, updated_at)
+      VALUES ${sql.join(writes.map(([k, p]) => sql`(${type}, ${k}, ${p}, now())`), sql`, `)}
+      ON CONFLICT (job_type, tenant_key)
+      DO UPDATE SET pass = greatest(job_scheduler_state.pass, excluded.pass), updated_at = now()
+    `);
+
+    // Hand jobs back in the order the fair pick chose them.
+    const byId = new Map(Array.from(claimed).map((r) => [r.id, r]));
+    return plan.ids
+      .map((id) => byId.get(id))
+      .filter((r): r is NonNullable<typeof r> => r !== undefined)
+      .map(({ id, type: jobType, payload, attempts, maxAttempts }) => ({ id, type: jobType, payload, attempts, maxAttempts }));
+  });
 }
+
+/** job_scheduler_state row holding a job type's clock (never a tenant id: those are uuids). */
+const CLOCK_KEY = "*";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function completeJob(db: Database, jobId: string): Promise<void> {
   await db.update(jobs).set({ status: "completed", updatedAt: new Date() }).where(eq(jobs.id, jobId));
@@ -80,7 +264,7 @@ export async function deferJob(db: Database, jobId: string, until: Date, reason:
 export async function deferTenantJobs(db: Database, type: string, tenantId: string, until: Date, reason: string): Promise<number> {
   const rows = await db.execute<{ id: string }>(sql`
     UPDATE jobs SET available_at = ${until.toISOString()}::timestamptz, last_error = ${reason}, updated_at = now()
-    WHERE type = ${type} AND status = 'pending' AND payload->>'tenantId' = ${tenantId}
+    WHERE type = ${type} AND status = 'pending' AND coalesce(payload ->> 'tenantId', '') = ${tenantId}
       AND available_at < ${until.toISOString()}::timestamptz
     RETURNING id
   `);

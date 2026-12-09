@@ -44,11 +44,12 @@ export async function getDeadJobCount(jobType: string): Promise<number> {
 
 /**
  * Claims up to `limit` pending jobs of this type for processing -- what used to arrive as
- * an SQSEvent's `Records` for a batch-sized Lambda invocation. Each claimed job must be
- * resolved with completeJob or failJob below; an unresolved claimed job simply never comes
- * back (it stays 'processing' forever), so every caller's processing loop must always
- * settle each job it claims, success or failure, the same discipline SQS's own
- * ack-or-batchItemFailures contract required.
+ * an SQSEvent's `Records` for a batch-sized Lambda invocation -- shared fairly between
+ * tenants by plan weight (packages/db claimPendingJobs). Each claimed job must be resolved
+ * with completeJob, failJob or deferJob below. A job left unresolved (the worker was
+ * stopped mid-batch) is handed back only after STALE_PROCESSING_MINUTES and loses an
+ * attempt, so every caller's processing loop must still settle each job it claims, the
+ * same discipline SQS's own ack-or-batchItemFailures contract required.
  */
 export async function claimJobs<T = unknown>(jobType: string, limit: number): Promise<Job<T>[]> {
   return claimPendingJobs<T>(getDb(), jobType, limit);

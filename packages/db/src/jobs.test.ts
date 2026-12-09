@@ -1,7 +1,17 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
-import { claimPendingJobs, completeJob, countJobs, deferJob, deferTenantJobs, enqueueJob, failJob, redriveDeadJobs } from "./jobs.js";
+import {
+  claimPendingJobs,
+  completeJob,
+  countJobs,
+  deferJob,
+  deferTenantJobs,
+  enqueueJob,
+  failJob,
+  reclaimStaleJobs,
+  redriveDeadJobs,
+} from "./jobs.js";
 import { sql } from "drizzle-orm";
 
 /**
@@ -19,11 +29,40 @@ describe.skipIf(!DATABASE_URL)("jobs (real Postgres)", () => {
   beforeEach(async () => {
     db = createDbClient({ connectionString: DATABASE_URL! });
     await db.execute(sql`DELETE FROM jobs`);
+    await db.execute(sql`DELETE FROM job_scheduler_state`);
   });
 
   afterAll(async () => {
-    if (db) await db.execute(sql`DELETE FROM jobs`);
+    if (db) {
+      await db.execute(sql`DELETE FROM jobs`);
+      await db.execute(sql`DELETE FROM job_scheduler_state`);
+      if (createdTenants.length > 0) {
+        await db.execute(sql`DELETE FROM tenants WHERE id IN (${sql.join(createdTenants.map((id) => sql`${id}::uuid`), sql`, `)})`);
+      }
+    }
   });
+
+  const createdTenants: string[] = [];
+  async function tenant(plan: string): Promise<string> {
+    const id = randomUUID();
+    await db.execute(sql`INSERT INTO tenants (id, name, plan) VALUES (${id}::uuid, ${`fair-${plan}`}, ${plan})`);
+    createdTenants.push(id);
+    return id;
+  }
+  /** Enqueues n jobs for a tenant, each 1s older than the next, starting `ageSeconds` ago. */
+  async function backlog(type: string, tenantId: string, n: number, ageSeconds: number): Promise<void> {
+    for (let i = 0; i < n; i++) {
+      await db.execute(sql`
+        INSERT INTO jobs (type, payload, available_at)
+        VALUES (${type}, ${JSON.stringify({ tenantId, i })}::jsonb, now() - make_interval(secs => ${ageSeconds - i}))
+      `);
+    }
+  }
+  async function claimTenants(type: string, limit: number): Promise<string[]> {
+    const claimed = await claimPendingJobs<{ tenantId: string }>(db, type, limit);
+    for (const job of claimed) await completeJob(db, job.id);
+    return claimed.map((j) => j.payload.tenantId);
+  }
 
   it("enqueues and claims a job, moving it to processing", async () => {
     await enqueueJob(db, "ai_generate", { tenantId: "t1", productId: "p1" });
@@ -149,5 +188,114 @@ describe.skipIf(!DATABASE_URL)("jobs (real Postgres)", () => {
     const claimable = await claimPendingJobs<{ tenantId: string }>(db, "ai_generate", 10);
     expect(claimable.map((j) => j.payload.tenantId)).toEqual(["t2"]);
     expect(await claimPendingJobs(db, "ebay_sync", 10)).toHaveLength(1);
+  });
+
+  describe("fair claim across tenants", () => {
+    it("does not make a tenant wait behind another tenant's older backlog", async () => {
+      const [big, small] = [await tenant("standard"), await tenant("standard")];
+      await backlog("ai_generate", big, 50, 3600); // queued an hour ago
+      await backlog("ai_generate", small, 3, 10); // queued just now
+
+      const firstBatch = await claimTenants("ai_generate", 4);
+      expect(firstBatch.filter((t) => t === small)).toHaveLength(2);
+      expect(firstBatch.filter((t) => t === big)).toHaveLength(2);
+    });
+
+    it("alternates between tenants even when claiming one job at a time", async () => {
+      const [a, b] = [await tenant("standard"), await tenant("standard")];
+      await backlog("inventory_sync", a, 10, 3600);
+      await backlog("inventory_sync", b, 10, 60);
+
+      const order: string[] = [];
+      for (let i = 0; i < 6; i++) order.push(...(await claimTenants("inventory_sync", 1)));
+      expect(order).toEqual([a, b, a, b, a, b]);
+    });
+
+    it("shares in proportion to plan schedulingWeight (Business 4 : Standard 1) without starving Standard", async () => {
+      const [business, standard] = [await tenant("business"), await tenant("standard")];
+      await backlog("ebay_sync", business, 40, 3600);
+      await backlog("ebay_sync", standard, 40, 3600);
+
+      const claimed: string[] = [];
+      for (let i = 0; i < 4; i++) claimed.push(...(await claimTenants("ebay_sync", 5)));
+      expect(claimed.filter((t) => t === business)).toHaveLength(16);
+      expect(claimed.filter((t) => t === standard)).toHaveLength(4);
+    });
+
+    it("lets a tenant that was quiet join at its fair share, not take over to catch up", async () => {
+      const [busy, quiet] = [await tenant("standard"), await tenant("standard")];
+      await backlog("ai_generate", busy, 60, 3600);
+      for (let i = 0; i < 8; i++) await claimTenants("ai_generate", 5); // busy alone: 40 jobs of service
+      await backlog("ai_generate", quiet, 20, 30);
+
+      const next = await claimTenants("ai_generate", 6);
+      expect(next.filter((t) => t === quiet)).toHaveLength(3);
+      expect(next.filter((t) => t === busy)).toHaveLength(3);
+    });
+
+    it("keeps concurrent claims disjoint across tenants", async () => {
+      const [a, b, c] = [await tenant("standard"), await tenant("pro"), await tenant("standard")];
+      await backlog("ebay_sync", a, 7, 100);
+      await backlog("ebay_sync", b, 7, 100);
+      await backlog("ebay_sync", c, 7, 100);
+
+      // Claims that overlap exactly may get fewer jobs than `limit` (candidates another
+      // claim holds are skipped, not waited for), but never the same job, and nothing is lost.
+      const ids: string[] = [];
+      for (let round = 0; round < 10 && ids.length < 21; round++) {
+        const batches = await Promise.all([1, 2, 3, 4].map(() => claimPendingJobs(db, "ebay_sync", 5)));
+        ids.push(...batches.flat().map((j) => j.id));
+      }
+      expect(new Set(ids).size).toBe(ids.length);
+      expect(ids).toHaveLength(21);
+    });
+
+    it("reads tenants and their due jobs from the tenant index", async () => {
+      const t = await tenant("standard");
+      await backlog("ai_generate", t, 3, 100);
+      const plan = await db.transaction(async (tx) => {
+        await tx.execute(sql`SET LOCAL enable_seqscan = off`);
+        const rows = await tx.execute<{ "QUERY PLAN": string }>(sql`
+          EXPLAIN SELECT j.id FROM jobs j
+           WHERE j.type = 'ai_generate' AND j.status = 'pending'
+             AND coalesce(j.payload ->> 'tenantId', '') = ${t} AND j.available_at <= now()
+           ORDER BY j.available_at, j.id LIMIT 5
+        `);
+        return Array.from(rows).map((r) => r["QUERY PLAN"]).join("\n");
+      });
+      expect(plan).toContain("jobs_type_status_tenant_available_at_idx");
+    });
+  });
+
+  describe("abandoned processing jobs", () => {
+    it("hands a job back after it sat in processing too long, counting the attempt", async () => {
+      await enqueueJob(db, "ai_generate", { tenantId: "t1" });
+      const [job] = await claimPendingJobs(db, "ai_generate", 1);
+      expect(await claimPendingJobs(db, "ai_generate", 1)).toHaveLength(0); // still processing
+
+      await db.execute(sql`UPDATE jobs SET updated_at = now() - interval '31 minutes' WHERE id = ${job!.id}`);
+      const [again] = await claimPendingJobs(db, "ai_generate", 1);
+      expect(again!.id).toBe(job!.id);
+      expect(again!.attempts).toBe(1);
+    });
+
+    it("moves a job that keeps being abandoned to dead, and leaves recent ones alone", async () => {
+      const stuck = randomUUID();
+      const running = randomUUID();
+      await db.execute(sql`
+        INSERT INTO jobs (id, type, payload, status, attempts, max_attempts, updated_at) VALUES
+          (${stuck}::uuid, 'ebay_sync', '{}', 'processing', 4, 5, now() - interval '2 hours'),
+          (${running}::uuid, 'ebay_sync', '{}', 'processing', 0, 5, now() - interval '5 minutes')
+      `);
+
+      expect(await reclaimStaleJobs(db, "ebay_sync")).toBe(1);
+      const rows = await db.execute<{ id: string; status: string; attempts: number }>(
+        sql`SELECT id, status, attempts FROM jobs ORDER BY attempts DESC`,
+      );
+      expect(Array.from(rows)).toEqual([
+        { id: stuck, status: "dead", attempts: 5 },
+        { id: running, status: "processing", attempts: 0 },
+      ]);
+    });
   });
 });
