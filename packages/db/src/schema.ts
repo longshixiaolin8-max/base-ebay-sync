@@ -1,4 +1,5 @@
-import { boolean, index, integer, jsonb, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import { boolean, doublePrecision, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 /**
  * One row per business using this platform. Every other table's tenant_id column FKs here.
@@ -715,6 +716,37 @@ export const jobs = pgTable(
   },
   (t) => ({
     typeStatusAvailableAtIdx: index("jobs_type_status_available_at_idx").on(t.type, t.status, t.availableAt),
+    /** The fair claim's per-tenant lookups (jobs.ts claimPendingJobs): it walks the
+     *  distinct tenants with pending jobs of a type by skip scan, then reads each tenant's
+     *  oldest due jobs -- both range scans on this index. Jobs without a tenantId share ''. */
+    typeStatusTenantAvailableAtIdx: index("jobs_type_status_tenant_available_at_idx").on(
+      t.type,
+      t.status,
+      sql`coalesce(${t.payload} ->> 'tenantId', '')`,
+      t.availableAt,
+    ),
+  }),
+);
+
+/**
+ * Memory of the fair job scheduler (jobs.ts claimPendingJobs): how much service each
+ * tenant has received from one job type, in virtual time. Claiming n jobs for a tenant
+ * advances its `pass` by n / its plan's schedulingWeight, and the tenant with the lowest
+ * pass goes first -- so a Business tenant (weight 4) gets four jobs for every one of a
+ * Standard tenant, and neither ever waits behind the other's whole backlog. The row with
+ * tenant_key '*' is the type's clock: a tenant that comes back after a quiet spell starts
+ * at the clock instead of its old, low pass, so it can't take over the queue to "catch up".
+ */
+export const jobSchedulerState = pgTable(
+  "job_scheduler_state",
+  {
+    jobType: text("job_type").notNull(),
+    tenantKey: text("tenant_key").notNull(),
+    pass: doublePrecision("pass").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.jobType, t.tenantKey] }),
   }),
 );
 
