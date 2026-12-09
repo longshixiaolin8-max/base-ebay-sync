@@ -56,8 +56,9 @@
 5. **確認する。** ログイン → ダッシュボード表示 → `/ops`。Cloudflare のダッシュボードで、Cron の実行と CPU 時間を見る。
 6. **外部サービスに登録した URL を新しい URL に変える。**
    - Stripe の webhook エンドポイント(`/webhooks/stripe`)。新しい署名シークレットが発行されるので、`STRIPE_APP_CREDENTIALS` の `webhookSigningSecret` も更新する。
-   - Supabase Auth の Site URL とリダイレクト URL。
+   - Supabase Auth の Site URL とリダイレクト URL。(今のアプリは Supabase が送るメールのリンクを使わないので、動作には影響しない。古い URL を残さないための作業。)
    - `ADMIN_APP_URL`、`EBAY_WEBHOOK_ENDPOINT_URL`、`EBAY_PLATFORM_NOTIFICATION_ENDPOINT_URL`、`BASE_OAUTH_REDIRECT_URI`、`SHOPIFY_OAUTH_REDIRECT_URI`。OAuth キーが未設定のチャネルは、キーを入れるときに新しい URL で登録する。
+   - パスワード再設定には Supabase 側の設定は要らない。確認コードは、新規登録のコードと同じくアプリが Resend で送る(2026-12-09 に変更)。Supabase の標準のメールは、独自の SMTP を設定しないと文面を変えられず(リンクしか送れない)、プロジェクトのメンバーにしか届かないため使わない。
 7. **Vercel を止める。** 新しい URL での動作を確認してから、Vercel のプロジェクトを一時停止する。確認が済むまでは Vercel を残し、問題があれば外部サービスの URL を戻すだけで元に戻せる。
 
 ### eBay Sandbox・BASE のキーを入れる(デモ・実 API 検証)
