@@ -60,6 +60,30 @@
    - `ADMIN_APP_URL`、`EBAY_WEBHOOK_ENDPOINT_URL`、`EBAY_PLATFORM_NOTIFICATION_ENDPOINT_URL`、`BASE_OAUTH_REDIRECT_URI`、`SHOPIFY_OAUTH_REDIRECT_URI`。OAuth キーが未設定のチャネルは、キーを入れるときに新しい URL で登録する。
 7. **Vercel を止める。** 新しい URL での動作を確認してから、Vercel のプロジェクトを一時停止する。確認が済むまでは Vercel を残し、問題があれば外部サービスの URL を戻すだけで元に戻せる。
 
+### eBay Sandbox・BASE のキーを入れる(デモ・実 API 検証)
+
+キーは1項目ずつ、Cloudflare の Worker の秘密情報として入れる。
+- 入れる場所: Workers & Pages → `base-ebay-sync` → Settings → Variables and Secrets → Add。種類は **Secret**。
+- 書き方: `{チャネル}_APP_{項目}` の名前に、値をそのまま入れる。JSON ではないので、スマホのキーボードが引用符を変えても壊れない。
+- 従来の `{チャネル}_APP_CREDENTIALS`(JSON)も使える。両方あれば、項目ごとの値が優先される。
+- `{チャネル}_APP_CLIENT_ID` が入るまで、管理画面はそのチャネルを「準備中」と表示する。
+
+| 名前 | 値 | 入れる人 |
+|---|---|---|
+| `EBAY_APP_CLIENT_ID` | eBay 開発者ポータルの Sandbox の App ID(Client ID) | 運営者 |
+| `EBAY_APP_CLIENT_SECRET` | 同じく Cert ID(Client Secret) | 運営者 |
+| `EBAY_APP_RU_NAME` | User Tokens で作る RuName(下記) | 運営者 |
+| `EBAY_APP_SANDBOX` | `true`(本番に切り替えるときは `false`) | 設定済み(2026-12-09) |
+| `EBAY_APP_WEBHOOK_VERIFICATION_TOKEN` | eBay 通知の検証用の乱数 | 設定済み(2026-12-09) |
+| `BASE_APP_CLIENT_ID` | BASE Developers のアプリの client_id | 運営者 |
+| `BASE_APP_CLIENT_SECRET` | 同じく client_secret | 運営者 |
+| `BASE_OAUTH_REDIRECT_URI`・`EBAY_WEBHOOK_ENDPOINT_URL`・`EBAY_PLATFORM_NOTIFICATION_ENDPOINT_URL` | Worker の URL から決まる値 | 設定済み(2026-12-09) |
+
+外部サービス側で登録する URL(Worker の URL `https://base-ebay-sync.<サブドメイン>.workers.dev`):
+- eBay 開発者ポータル → User Tokens → Get a Token from eBay via Your Application → RuName の「Your auth accepted URL」: `<Worker の URL>/oauth/ebay/callback`。OAuth を有効にする。この RuName の文字列を `EBAY_APP_RU_NAME` に入れる。
+- BASE Developers のアプリのコールバック URL: `<Worker の URL>/oauth/base/callback`(`BASE_OAUTH_REDIRECT_URI` と完全一致が必要)。
+- eBay Sandbox で出品を試すには、Sandbox のテストユーザー(売り手)を作り、管理画面の eBay 連携でそのユーザーでログインする。BASE には Sandbox がないため、実際の BASE ショップをつなぐ。
+
 独自ドメインを使う場合は、ドメインを Cloudflare に追加して Worker の Custom Domain に設定する(無料)。そのときは手順6の URL を独自ドメインで登録する。
 
 ## 5. 開発者向けコマンド(`apps/admin`)

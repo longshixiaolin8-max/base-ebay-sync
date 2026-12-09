@@ -1,25 +1,62 @@
 import { describe, expect, it, vi } from "vitest";
 
 const isChannelIsolatedMock = vi.fn();
+const listWorkerEligibleTenantsMock = vi.fn().mockResolvedValue([]);
 vi.mock("@ai-ec/db", () => ({
   isChannelIsolated: (...args: unknown[]) => isChannelIsolatedMock(...args),
+  listWorkerEligibleTenants: (...args: unknown[]) => listWorkerEligibleTenantsMock(...args),
 }));
 
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const emitChannelIsolatedMetricMock = vi.fn();
+const getAppCredentialsMock = vi.fn();
+const listConnectedAccountIdsMock = vi.fn();
+const pollChannelSalesMock = vi.fn().mockResolvedValue(undefined);
 vi.mock("@ai-ec/lambda-shared", () => ({
   createEbayAdapter: vi.fn(),
   emitChannelIsolatedMetric: (...args: unknown[]) => emitChannelIsolatedMetricMock(...args),
-  getAppCredentials: vi.fn(),
+  getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
   getDb: vi.fn(),
-  getQueueUrls: vi.fn(),
-  pollChannelSales: vi.fn(),
+  getQueueUrls: vi.fn().mockReturnValue({ inventorySync: "inventory_sync" }),
+  listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
+  pollChannelSales: (...args: unknown[]) => pollChannelSalesMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
 }));
 
-const { pollChannelIfHealthy } = await import("./handler.js");
+const { handler, pollChannelIfHealthy } = await import("./handler.js");
+
+describe("handler", () => {
+  it("skips a channel the tenant has not connected: no credentials read, no error recorded", async () => {
+    listWorkerEligibleTenantsMock.mockResolvedValueOnce([{ id: "tenant-a" }]);
+    listConnectedAccountIdsMock.mockResolvedValue([]);
+    getAppCredentialsMock.mockRejectedValue(new Error("Missing EBAY_APP_CREDENTIALS"));
+    recordSyncErrorMock.mockClear();
+
+    await handler();
+
+    expect(listConnectedAccountIdsMock).toHaveBeenCalledWith(undefined, "tenant-a", "base");
+    expect(listConnectedAccountIdsMock).toHaveBeenCalledWith(undefined, "tenant-a", "ebay");
+    expect(getAppCredentialsMock).not.toHaveBeenCalled();
+    expect(isChannelIsolatedMock).not.toHaveBeenCalled();
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("polls only the channels the tenant has connected", async () => {
+    listWorkerEligibleTenantsMock.mockResolvedValueOnce([{ id: "tenant-a" }]);
+    listConnectedAccountIdsMock.mockImplementation(async (_db: unknown, _t: string, channel: string) => (channel === "ebay" ? ["seller-1"] : []));
+    isChannelIsolatedMock.mockResolvedValue({ channel: "ebay", isolated: false, reasons: [], windowMinutes: 15 });
+    getAppCredentialsMock.mockReset().mockResolvedValue({ clientId: "cid", clientSecret: "sec", ruName: "r", merchantLocationKey: "" });
+    pollChannelSalesMock.mockClear();
+
+    await handler();
+
+    expect(getAppCredentialsMock).toHaveBeenCalledTimes(1);
+    expect(getAppCredentialsMock).toHaveBeenCalledWith("ebay");
+    expect(pollChannelSalesMock).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe("pollChannelIfHealthy", () => {
   it("polls the channel when it is not isolated", async () => {

@@ -4,6 +4,7 @@ import {
   createEbayAdapter,
   emitChannelIsolatedMetric,
   getAppCredentials,
+  listConnectedAccountIds,
   getDb,
   getQueueUrls,
   pollChannelSales,
@@ -48,16 +49,31 @@ export async function handler(): Promise<void> {
   const tenants = await listWorkerEligibleTenants(db);
 
   for (const tenant of tenants) {
-    await pollChannelIfHealthy(db, tenant.id, "base", async () => {
-      const baseCreds = await getAppCredentials<{ clientId: string; clientSecret: string }>("base");
-      await pollChannelSales(tenant.id, new BaseAdapter(baseCreds), since, db, queues.inventorySync);
-    });
+    if (await hasConnectedAccount(db, tenant.id, "base")) {
+      await pollChannelIfHealthy(db, tenant.id, "base", async () => {
+        const baseCreds = await getAppCredentials<{ clientId: string; clientSecret: string }>("base");
+        await pollChannelSales(tenant.id, new BaseAdapter(baseCreds), since, db, queues.inventorySync);
+      });
+    }
 
-    await pollChannelIfHealthy(db, tenant.id, "ebay", async () => {
-      const ebayCreds = await getAppCredentials<EbayAppCredentials>("ebay");
-      await pollChannelSales(tenant.id, createEbayAdapter(ebayCreds), since, db, queues.inventorySync);
-    });
+    if (await hasConnectedAccount(db, tenant.id, "ebay")) {
+      await pollChannelIfHealthy(db, tenant.id, "ebay", async () => {
+        const ebayCreds = await getAppCredentials<EbayAppCredentials>("ebay");
+        await pollChannelSales(tenant.id, createEbayAdapter(ebayCreds), since, db, queues.inventorySync);
+      });
+    }
   }
+}
+
+/**
+ * A tenant that has not connected a channel has no sales to poll there -- skip it before
+ * anything else. Without this, every run read that channel's app credentials, and while
+ * they were not configured yet (production on 2026-12-09) wrote one sync_errors row per
+ * tenant and channel every minute: about 2,900 rows a day of noise in a database whose
+ * size is the free tier's tightest limit, and false failures in the channel-isolation check.
+ */
+export async function hasConnectedAccount(db: ReturnType<typeof getDb>, tenantId: string, channel: "base" | "ebay"): Promise<boolean> {
+  return (await listConnectedAccountIds(db, tenantId, channel)).length > 0;
 }
 
 /**
