@@ -92,6 +92,7 @@ import {
   upsertSnsScript,
 } from "@ai-ec/db";
 import {
+  hasAppCredentials,
   admitAiProcessing,
   aiRefusalMessage,
   releaseAiProcessing,
@@ -284,10 +285,11 @@ const MIN_STRIPE_TRIAL_MS = 49 * 60 * 60 * 1000;
  */
 /** Environment variables an OAuth connect for `channel` needs that are not set. */
 export function missingChannelConfig(channel: string, env: Record<string, string | undefined> = process.env): string[] {
-  const required = [`${channel.toUpperCase()}_APP_CREDENTIALS`];
-  if (channel === "base") required.push("BASE_OAUTH_REDIRECT_URI");
-  if (channel === "shopify") required.push("SHOPIFY_OAUTH_REDIRECT_URI");
-  return required.filter((name) => !env[name]?.trim());
+  const missing = hasAppCredentials(channel, env, "clientId") ? [] : [`${channel.toUpperCase()}_APP_CREDENTIALS`];
+  const urls: string[] = [];
+  if (channel === "base") urls.push("BASE_OAUTH_REDIRECT_URI");
+  if (channel === "shopify") urls.push("SHOPIFY_OAUTH_REDIRECT_URI");
+  return [...missing, ...urls.filter((name) => !env[name]?.trim())];
 }
 
 export function checkoutTrialData(

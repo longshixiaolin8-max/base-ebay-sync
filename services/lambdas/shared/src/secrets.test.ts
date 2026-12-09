@@ -9,6 +9,8 @@ const {
   getAppCredentials,
   getValidAccessToken,
   parseAppCredentialsJson,
+  readAppCredentials,
+  hasAppCredentials,
   requireCredentialFields,
   saveOAuthToken,
 } = await import("./secrets.js");
@@ -194,5 +196,47 @@ describe("requireCredentialFields", () => {
       "X is missing required string field(s): secretKey, priceId (present keys: secret_key)",
     );
     expect(() => requireCredentialFields("X", { secretKey: "a", priceId: "b" }, ["secretKey", "priceId"])).not.toThrow();
+  });
+});
+
+describe("readAppCredentials", () => {
+  it("reads one plain value per field, in camelCase, with true/false as booleans", () => {
+    expect(
+      readAppCredentials("ebay", {
+        EBAY_APP_CLIENT_ID: " cid ",
+        EBAY_APP_CLIENT_SECRET: "sec",
+        EBAY_APP_RU_NAME: "ru-name",
+        EBAY_APP_WEBHOOK_VERIFICATION_TOKEN: "tok",
+        EBAY_APP_SANDBOX: "true",
+        EBAY_APP_EMPTY: "  ",
+        BASE_APP_CLIENT_ID: "other channel",
+      }),
+    ).toEqual({ clientId: "cid", clientSecret: "sec", ruName: "ru-name", webhookVerificationToken: "tok", sandbox: true });
+  });
+
+  it("lets a per-field value override the same field of the JSON form", () => {
+    expect(
+      readAppCredentials("ebay", {
+        EBAY_APP_CREDENTIALS: '{"clientId":"old","ruName":"r","sandbox":true}',
+        EBAY_APP_CLIENT_ID: "new",
+        EBAY_APP_SANDBOX: "false",
+      }),
+    ).toEqual({ clientId: "new", ruName: "r", sandbox: false });
+  });
+
+  it("maps a dashed channel name and returns null when nothing is set", () => {
+    expect(readAppCredentials("signup-otp", { SIGNUP_OTP_APP_OTP_PEPPER: "p" })).toEqual({ otpPepper: "p" });
+    expect(readAppCredentials("ebay", { EBAY_APP_CREDENTIALS: " " })).toBeNull();
+    expect(hasAppCredentials("ebay", {})).toBe(false);
+    expect(hasAppCredentials("ebay", { EBAY_APP_CREDENTIALS: "not json" })).toBe(true); // reported where read
+    expect(hasAppCredentials("ebay", { EBAY_APP_SANDBOX: "true" }, "clientId")).toBe(false);
+    expect(hasAppCredentials("ebay", { EBAY_APP_SANDBOX: "true", EBAY_APP_CLIENT_ID: "cid" }, "clientId")).toBe(true);
+    expect(hasAppCredentials("ebay", { EBAY_APP_CREDENTIALS: '{"clientId":"cid"}' }, "clientId")).toBe(true);
+  });
+
+  it("repairs JSON whose quotes a phone keyboard turned into curly ones", () => {
+    expect(parseAppCredentialsJson("X", "{\u201CclientId\u201D: \u201Ccid\u201D}")).toEqual({ clientId: "cid" });
+    // Mixed quotes: the curly ones may be part of a value, so the text is left as it is.
+    expect(parseAppCredentialsJson("X", '{"note":"\u201Cquoted\u201D"}')).toEqual({ note: "\u201Cquoted\u201D" });
   });
 });

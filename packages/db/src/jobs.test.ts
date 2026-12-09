@@ -253,6 +253,13 @@ describe.skipIf(!DATABASE_URL)("jobs (real Postgres)", () => {
     it("reads tenants and their due jobs from the tenant index", async () => {
       const t = await tenant("standard");
       await backlog("ai_generate", t, 3, 100);
+      // Another tenant's large backlog of the same type: the case the index exists for.
+      await db.execute(sql`
+        INSERT INTO jobs (type, payload, available_at)
+        SELECT 'ai_generate', jsonb_build_object('tenantId', 'other-tenant', 'i', i), now() - interval '2 hours'
+          FROM generate_series(1, 2000) i
+      `);
+      await db.execute(sql`ANALYZE jobs`);
       const plan = await db.transaction(async (tx) => {
         await tx.execute(sql`SET LOCAL enable_seqscan = off`);
         const rows = await tx.execute<{ "QUERY PLAN": string }>(sql`

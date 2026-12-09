@@ -311,6 +311,12 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
   sendEmail: (...args: unknown[]) => sendEmailMock(...args),
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
+  // Same rule as the real one (tested in lambda-shared): either credentials form counts.
+  hasAppCredentials: (channel: string, env: Record<string, string | undefined>, requiredField?: string) => {
+    const prefix = `${channel.toUpperCase()}_APP_`;
+    if (requiredField === "clientId" && !env[`${prefix}CREDENTIALS`]?.trim()) return !!env[`${prefix}CLIENT_ID`]?.trim();
+    return Object.entries(env).some(([name, value]) => name.startsWith(prefix) && !!value?.trim());
+  },
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),
   createEbayAdapter: (...args: unknown[]) => createEbayAdapterMock(...args),
@@ -3747,6 +3753,9 @@ describe("missingChannelConfig", () => {
     expect(missingChannelConfig("base", {})).toEqual(["BASE_APP_CREDENTIALS", "BASE_OAUTH_REDIRECT_URI"]);
     expect(missingChannelConfig("ebay", { EBAY_APP_CREDENTIALS: " " })).toEqual(["EBAY_APP_CREDENTIALS"]);
     expect(missingChannelConfig("shopify", { SHOPIFY_APP_CREDENTIALS: "{}", SHOPIFY_OAUTH_REDIRECT_URI: "https://x" })).toEqual([]);
+    expect(missingChannelConfig("ebay", { EBAY_APP_CLIENT_ID: "cid", EBAY_APP_CLIENT_SECRET: "sec" })).toEqual([]);
+    expect(missingChannelConfig("base", { BASE_APP_CLIENT_ID: "cid" })).toEqual(["BASE_OAUTH_REDIRECT_URI"]);
+    expect(missingChannelConfig("ebay", { EBAY_APP_SANDBOX: "true" })).toEqual(["EBAY_APP_CREDENTIALS"]);
   });
 });
 

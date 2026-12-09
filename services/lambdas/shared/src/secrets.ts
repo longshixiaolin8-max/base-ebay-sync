@@ -87,20 +87,84 @@ let appCredentialsCache: Record<string, unknown> = {};
 
 /**
  * Reads this platform's own OAuth app credentials (client id/secret issued by BASE, eBay,
- * etc.) from a `{CHANNEL}_APP_CREDENTIALS` environment variable (a JSON string) -- these
- * are few, static, and change rarely, so a Vercel project environment variable (set once
- * by a human after deploy, never committed) replaces what Secrets Manager held before.
+ * etc.) from the environment -- few, static values set once by a human in the hosting
+ * dashboard (Worker secrets on Cloudflare), never committed. Two forms, combined:
+ *   - `{CHANNEL}_APP_CREDENTIALS`: one JSON object with every field;
+ *   - `{CHANNEL}_APP_{FIELD}`: one plain value per field (EBAY_APP_CLIENT_ID -> clientId,
+ *     EBAY_APP_RU_NAME -> ruName, EBAY_APP_SANDBOX=true -> sandbox: true). Easier and
+ *     safer to type on a phone, where JSON quotes get "smartened" by the keyboard.
+ * A per-field value overrides the same field in the JSON.
  */
 export async function getAppCredentials<T>(channel: string): Promise<T> {
   if (appCredentialsCache[channel]) return appCredentialsCache[channel] as T;
-  const envVar = `${channel.toUpperCase().replace(/-/g, "_")}_APP_CREDENTIALS`;
-  const raw = process.env[envVar];
-  if (!raw) {
-    throw new Error(`Missing ${envVar} environment variable (app credentials for "${channel}")`);
+  const value = readAppCredentials(channel);
+  if (!value) {
+    const prefix = appCredentialsPrefix(channel);
+    throw new Error(
+      `Missing ${prefix}_APP_CREDENTIALS environment variable or ${prefix}_APP_<FIELD> variables (app credentials for "${channel}")`,
+    );
   }
-  const value = parseAppCredentialsJson(envVar, raw) as T;
   appCredentialsCache = { ...appCredentialsCache, [channel]: value };
-  return value;
+  return value as T;
+}
+
+function appCredentialsPrefix(channel: string): string {
+  return channel.toUpperCase().replace(/-/g, "_");
+}
+
+/** EBAY_APP_RU_NAME -> ruName (the part after `{CHANNEL}_APP_`, in camelCase). */
+function fieldNameOf(suffix: string): string {
+  return suffix.toLowerCase().replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
+}
+
+/**
+ * The channel's app credentials from both forms (see getAppCredentials), or null when
+ * neither is set. Pure apart from reading `env`; never logs a value.
+ */
+export function readAppCredentials(
+  channel: string,
+  env: Record<string, string | undefined> = process.env,
+): Record<string, unknown> | null {
+  const prefix = appCredentialsPrefix(channel);
+  const jsonVar = `${prefix}_APP_CREDENTIALS`;
+  const raw = env[jsonVar];
+  const fromJson = raw?.trim() ? parseAppCredentialsJson(jsonVar, raw) : null;
+
+  const fromFields: Record<string, unknown> = {};
+  const fieldPrefix = `${prefix}_APP_`;
+  for (const [name, value] of Object.entries(env)) {
+    if (!name.startsWith(fieldPrefix) || name === jsonVar) continue;
+    const text = value?.trim();
+    if (!text) continue;
+    const suffix = name.slice(fieldPrefix.length);
+    if (!/^[A-Z0-9]+(_[A-Z0-9]+)*$/.test(suffix)) continue;
+    fromFields[fieldNameOf(suffix)] = text === "true" ? true : text === "false" ? false : text;
+  }
+
+  if (!fromJson && Object.keys(fromFields).length === 0) return null;
+  return { ...(fromJson ?? {}), ...fromFields };
+}
+
+/**
+ * Whether app credentials are configured for the channel, in either form -- and, when
+ * `requiredField` is given, include that field (so settings entered ahead of the keys,
+ * such as EBAY_APP_SANDBOX, don't make a channel look ready).
+ */
+export function hasAppCredentials(
+  channel: string,
+  env: Record<string, string | undefined> = process.env,
+  requiredField?: string,
+): boolean {
+  let creds: Record<string, unknown> | null;
+  try {
+    creds = readAppCredentials(channel, env);
+  } catch {
+    return true; // set but malformed: report it where it is read, with the reason
+  }
+  if (!creds) return false;
+  if (!requiredField) return true;
+  const value = creds[requiredField];
+  return typeof value === "string" && value.trim() !== "";
 }
 
 /**
@@ -119,7 +183,7 @@ export function parseAppCredentialsJson(envVar: string, raw: string): Record<str
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(repairSmartQuotes(text));
   } catch (err) {
     const detail = (err as Error).message.replace(/"[^"]*"/g, '"…"');
     throw new Error(
@@ -131,6 +195,16 @@ export function parseAppCredentialsJson(envVar: string, raw: string): Record<str
     throw new Error(`${envVar} must be a JSON object ({...}), got ${Array.isArray(parsed) ? "array" : typeof parsed}`);
   }
   return parsed as Record<string, unknown>;
+}
+
+/**
+ * Phone keyboards and some editors turn the JSON's straight double quotes into “curly”
+ * ones, which makes the value unparseable. Straightens them only when the text has no
+ * straight double quote at all -- then every curly one must have been a JSON quote.
+ */
+function repairSmartQuotes(text: string): string {
+  if (text.includes('"')) return text;
+  return text.replace(/[\u201C\u201D\u201E\u201F\u2033\u2036\uFF02]/g, '"');
 }
 
 /** Throws a clear, value-free error when a credentials object lacks a required string field. */
