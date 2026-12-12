@@ -14,7 +14,7 @@
     "@ai-ec/core": "workspace:*",
     "@ai-ec/db": "workspace:*",
     "@ai-ec/lambda-shared": "workspace:*",
-    "stripe": "^22.6.1"
+    "stripe": "^23.3.0"
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.145",
