@@ -51,14 +51,14 @@
   },
   "devDependencies": {
     "@opennextjs/cloudflare": "^1.20.20",
-    "@types/aws-lambda": "^8.10.145",
+    "@types/aws-lambda": "^8.10.164",
     "@types/dompurify": "^3.0.5",
-    "@types/node": "^20.16.11",
+    "@types/node": "^26.6.11",
     "@types/qrcode": "^1.5.5",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
-    "typescript": "^5.6.3",
-    "vitest": "^3.2.6",
-    "wrangler": "^4.171.1"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.172.1"
   }
 }
