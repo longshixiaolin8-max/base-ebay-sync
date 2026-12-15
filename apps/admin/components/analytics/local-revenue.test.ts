@@ -37,6 +37,9 @@ describe("revenueTrendCsv", () => {
   });
   it("escapes quotes, neutralizes formulas and rejects nonfinite money", () => {
     expect(revenueTrendCsv([{...series([1])[0]!,period:'=HYPERLINK("x")'}])).toContain('"\'=HYPERLINK(""x"")"');
+    for (const prefix of [" ", "\u0000", "\t", "\r", "\n", "\u007f"]) {
+      expect(revenueTrendCsv([{ ...series([1])[0]!, period: prefix + "=1+1" }])).toContain("\"\u0027" + prefix + "=1+1\"");
+    }
     expect(() => revenueTrendCsv([{...series([1])[0]!,totalRevenueJpy:Infinity}])).toThrow();
   });
 });
