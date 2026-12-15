@@ -12,6 +12,9 @@ vi.mock("@ai-ec/ai", () => ({
 const getTenantBillingStatusMock = vi.fn().mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
 const RESERVATION = { tenantId: "tenant-a", reservedAt: new Date(), reservedMilliJpy: 3600 };
 const admitAiProcessingMock = vi.fn().mockResolvedValue({ ok: true, reservation: RESERVATION });
+const admitAiTranslationMock = vi.fn().mockResolvedValue({ ok: true, reservation: RESERVATION });
+const settleAiTranslationMock = vi.fn().mockResolvedValue(20);
+const translationCache = new Map<string, string>();
 const releaseAiProcessingMock = vi.fn().mockResolvedValue(undefined);
 const settleAiCallsMock = vi.fn().mockResolvedValue(600);
 const deferJobMock = vi.fn().mockResolvedValue(undefined);
@@ -47,6 +50,8 @@ const loadGuardProductMock = vi.fn();
 const getFxQuoteMock = vi.fn();
 
 vi.mock("@ai-ec/db", () => ({
+  readTaxonomyCache: async (_db: unknown, key: string) => translationCache.get(key),
+  writeTaxonomyCache: async (_db: unknown, key: string, value: string) => void translationCache.set(key, value),
   getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
   loadGuardProduct: (...args: unknown[]) => loadGuardProductMock(...args),
   getServiceState: (...args: unknown[]) => getServiceStateMock(...args),
@@ -87,6 +92,8 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   enqueue: (...args: unknown[]) => enqueueMock(...args),
   getQueueUrls: () => ({ ebaySync: "ebay_sync" }),
   admitAiProcessing: (...args: unknown[]) => admitAiProcessingMock(...args),
+  admitAiTranslation: (...args: unknown[]) => admitAiTranslationMock(...args),
+  settleAiTranslation: (...args: unknown[]) => settleAiTranslationMock(...args),
   releaseAiProcessing: (...args: unknown[]) => releaseAiProcessingMock(...args),
   settleAiCalls: (...args: unknown[]) => settleAiCallsMock(...args),
   aiRefusalMessage: (reason: string) => `refused: ${reason}`,
@@ -109,12 +116,12 @@ const PRODUCT = {
 
 let fakeDb: ReturnType<typeof createFakeDb>;
 
-function createFakeDb() {
+function createFakeDb(product: Record<string, unknown> = PRODUCT) {
   return {
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: async () => [PRODUCT],
+          limit: async () => [product],
         }),
       }),
     }),
@@ -185,6 +192,64 @@ describe("ai-generate-worker handler", () => {
     claimJobsMock.mockReset().mockResolvedValue([job("tenant-a", "product-1")]);
     completeJobMock.mockClear();
     failJobMock.mockClear();
+  });
+
+  describe("V16 translation-only path", () => {
+    const JA = { ...PRODUCT, title: "南部鉄器 急須" };
+    const model = (answer: unknown) => ({ generateJson: vi.fn().mockResolvedValue(answer) });
+    beforeEach(() => {
+      translationCache.clear();
+      admitAiTranslationMock.mockClear().mockResolvedValue({ ok: true, reservation: RESERVATION });
+      settleAiTranslationMock.mockClear();
+    });
+
+    it("translates only the missing words with a small reservation, then the rules finish the draft", async () => {
+      fakeDb = createFakeDb(JA);
+      const m = model({ translations: { 南部鉄器: "Nambu Cast Iron", 急須: "Teapot" } });
+      createAIModelClientMock.mockImplementation(() => m);
+      buildRuleDraftMock
+        .mockResolvedValueOnce({ ok: false, gaps: ["untranslated_title"], missingAspects: [] })
+        .mockResolvedValueOnce({ ok: true, listing: RULE_LISTING });
+
+      const result = await handler();
+
+      expect(result.outcomes).toMatchObject({ translation: 1, ai: 0 });
+      expect(admitAiTranslationMock).toHaveBeenCalledTimes(1);
+      expect(admitAiProcessingMock).not.toHaveBeenCalled();
+      expect(generateEbayListingMock).not.toHaveBeenCalled();
+      // 急須 is already in the built-in glossary: only the unknown word is sent.
+      expect(JSON.parse(m.generateJson.mock.calls[0]![0].user)).toEqual({ phrases: ["南部鉄器"] });
+      const glossary = buildRuleDraftMock.mock.calls[1]![4] as Record<string, string>;
+      expect(glossary["南部鉄器"]).toBe("Nambu Cast Iron");
+      expect(settleAiTranslationMock).toHaveBeenCalledTimes(1);
+      expect([...translationCache.keys()]).toEqual(["tr:v1:tenant-a:南部鉄器"]);
+    });
+
+    it("uses cached words without any AI call", async () => {
+      fakeDb = createFakeDb(JA);
+      translationCache.set("tr:v1:tenant-a:南部鉄器", "Nambu Cast Iron");
+      buildRuleDraftMock
+        .mockResolvedValueOnce({ ok: false, gaps: ["untranslated_title"], missingAspects: [] })
+        .mockResolvedValueOnce({ ok: true, listing: RULE_LISTING });
+
+      const result = await handler();
+
+      expect(result.outcomes.translation).toBe(1);
+      expect(admitAiTranslationMock).not.toHaveBeenCalled();
+    });
+
+    it("an unusable answer is not used (audited) and the product continues on the pre-V16 path", async () => {
+      fakeDb = createFakeDb(JA);
+      createAIModelClientMock.mockImplementation(() => model({ translations: { 南部鉄器: "Brand New Nambu", 急須: "Teapot" } }));
+      buildRuleDraftMock.mockResolvedValue({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
+
+      const result = await handler();
+
+      expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "ai_translation_rejected" }));
+      expect(translationCache.size).toBe(0);
+      expect(result.outcomes.translation).toBe(0);
+      expect(admitAiProcessingMock).toHaveBeenCalledTimes(1); // full AI listing, as before V16
+    });
   });
 
   it("reserves quota before generating, settles the measured cost and never releases it on success", async () => {

@@ -1,4 +1,6 @@
 import {
+  AI_TRANSLATION_CEILING,
+  aiCallCostMilliJpy,
   type AiBillingMode,
   aiReservationMilliJpy,
   aiSettledMilliJpy,
@@ -85,4 +87,40 @@ export function aiRefusalMessage(reason: "monthly_limit" | "daily_limit" | "cost
     case "cost_budget":
       return "今月のAI利用枠(原価予算)に達しました。来月1日に自動で再開します。在庫・注文の同期は止まりません。";
   }
+}
+
+/**
+ * V16: a phrase-translation call. Same limits and budget as any AI processing, but the
+ * reservation is sized to the translation's own small ceiling (AI_TRANSLATION_CEILING), not
+ * a full listing's -- so a tenant near its budget can still have a few words translated.
+ */
+export async function admitAiTranslation(db: Database, tenantId: string, plan: string, env: AiEnv, now: Date = new Date()): Promise<AiAdmissionResult> {
+  const limits = getPlanLimits(plan);
+  return tryReserveAiProcessing(
+    db,
+    tenantId,
+    {
+      monthlyLimit: limits.maxAiGenerationsPerMonth,
+      dailyLimit: limits.maxAiGenerationsPerDay,
+      budgetMilliJpy: limits.aiCostBudgetMilliJpyPerMonth,
+      reserveMilliJpy: aiBillingMode(env) === "free" ? 0 : aiCallCostMilliJpy(configuredAiModel(env), AI_TRANSLATION_CEILING),
+    },
+    now,
+  );
+}
+
+/** Settles a translation call; a call with no reported usage keeps the translation reservation. */
+export async function settleAiTranslation(
+  db: Database,
+  reservation: AiReservation,
+  calls: Array<{ model: string; usage: TokenUsage | null }>,
+  env: AiEnv,
+): Promise<number> {
+  const billing = aiBillingMode(env);
+  const actual = calls.reduce(
+    (sum, c) => sum + (billing === "free" ? 0 : c.usage ? aiSettledMilliJpy(c.model, billing, c.usage) : aiCallCostMilliJpy(c.model, AI_TRANSLATION_CEILING)),
+    0,
+  );
+  await settleAiProcessing(db, reservation, actual);
+  return actual;
 }

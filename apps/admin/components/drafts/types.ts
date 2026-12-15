@@ -9,7 +9,7 @@ export interface DraftListItem {
   needsHumanReview: boolean;
   sourceMismatch: boolean;
   /** V14.4: "rules" = written by the rule engine without AI. */
-  generationSource?: "rules" | "ai";
+  generationSource?: "rules" | "translation" | "ai";
   createdAt: string;
 }
 

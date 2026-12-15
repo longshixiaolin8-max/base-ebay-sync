@@ -1492,7 +1492,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           confidenceScore: draftConfidenceScore(draft.confidenceFlags),
           needsHumanReview: draft.needsHumanReview,
           sourceMismatch: draftFreshness(draft, product) === "stale",
-          // V14.4: "rules" (no AI used) or "ai"; null for drafts from before V14.4 (AI).
+          // V14.4: "rules" (no AI used) or "ai"; V16 "translation" (rules + AI phrase translation); null before V14.4 (AI).
           generationSource: draft.generationSource ?? "ai",
           createdAt: draft.createdAt.toISOString(),
         })),
