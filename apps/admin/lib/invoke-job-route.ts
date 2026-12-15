@@ -20,3 +20,13 @@ export async function invokeJobRoute(req: NextRequest, run: () => Promise<unknow
     return NextResponse.json({ ok: false, error: (err as Error).message }, { status: 500 });
   }
 }
+
+/**
+ * The `?after=` cursor of a continued scheduled call (worker.ts callRoute): a route whose
+ * handler returns `{ next }` is called again with it, in a new invocation with a fresh
+ * subrequest budget. Undefined on the first call of a tick.
+ */
+export function continuationCursor(req: NextRequest): string | undefined {
+  const after = req.nextUrl.searchParams.get("after");
+  return after && after.length <= 200 ? after : undefined;
+}

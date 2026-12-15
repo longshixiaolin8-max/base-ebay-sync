@@ -7,6 +7,7 @@ import {
   listConnectedAccountIds,
   getDb,
   getQueueUrls,
+  hasSubrequestBudget,
   pollChannelSales,
   recordAuditLog,
   recordSyncError,
@@ -26,13 +27,57 @@ import {
 // A single pass per invocation, relying on the 1-minute EventBridge schedule alone for
 // cadence, is the right tradeoff: double-sell risk within a <75s window is already rare
 // regardless of 15s vs 60s granularity, and the cost difference is not.
-const LOOKBACK_MS = 5 * 60 * 1000; // 5 min lookback vs. a 1-minute poll interval
+/**
+ * Poll interval per plan, in minutes. Paid plans are polled every minute. The Free plan is
+ * polled every 5 minutes, each Free tenant at its own minute (staggerMinute), so the load
+ * is spread evenly: Free tenants cost a fifth of the poll requests of paid ones
+ * (docs/commerce-os/CAPACITY-WORKERS.md, "sales-poller").
+ */
+export function pollIntervalMinutes(plan: string): number {
+  return plan === "free" ? 5 : 1;
+}
+
+/** Lookback = interval + this margin, so consecutive polls overlap: an order BASE or eBay
+ *  lists a little late is still seen. 1 + 4 = the 5 minutes paid tenants always had. */
+export const LOOKBACK_MARGIN_MS = 4 * 60 * 1000;
+
+/** Stable 0..n-1 offset of a tenant within its interval (FNV-1a over the id). */
+export function staggerMinute(tenantId: string, interval: number): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < tenantId.length; i++) {
+    h ^= tenantId.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h % interval;
+}
+
+export function isPollDue(tenantId: string, plan: string, minuteIndex: number): boolean {
+  const interval = pollIntervalMinutes(plan);
+  return interval === 1 || minuteIndex % interval === staggerMinute(tenantId, interval);
+}
+
+/** Two channels x (token refresh + list call): what one tenant needs to start. */
+const MIN_FETCHES_TO_START_TENANT = 4;
+
+/** Continuation cursor: the tick's minute (so a follow-up call judges "due" for the same
+ *  minute even after the clock moved on) and the tenant to resume at. */
+export function formatSalesPollCursor(minuteIndex: number, tenantId: string): string {
+  return `${minuteIndex}|${tenantId}`;
+}
+
+export function parseSalesPollCursor(raw: string | undefined): { minuteIndex: number; tenantId: string } | undefined {
+  if (!raw) return undefined;
+  const [minute, tenantId] = raw.split("|");
+  const minuteIndex = Number(minute);
+  if (!tenantId || !Number.isInteger(minuteIndex) || minuteIndex < 0) return undefined;
+  return { minuteIndex, tenantId };
+}
 
 /**
- * Scheduled (EventBridge) poller: asks each connected channel for orders placed
- * recently and forwards every line item as a "sale happened" event onto the inventory
- * sync queue. The lookback window intentionally overlaps between runs — duplicate events
- * are safe because inventory-sync-worker dedupes on (channel, orderId, sku).
+ * Scheduled poller: asks each connected channel for orders placed recently and forwards
+ * every new line item as a "sale happened" event onto the inventory sync queue. The lookback
+ * window intentionally overlaps between runs; sales already recorded or queued are skipped
+ * (pollChannelSales), and inventory-sync-worker dedupes on (channel, orderId, sku) anyway.
  *
  * Neither channel offers a real "item sold" push signal: BASE has no webhook feature at
  * all (confirmed against BASE's own help center), and eBay's Notification API has no
@@ -41,28 +86,47 @@ const LOOKBACK_MS = 5 * 60 * 1000; // 5 min lookback vs. a 1-minute poll interva
  * (ebay-webhook is built and deployed for when that scope becomes available, but is
  * currently dormant/unregistered). Until then, this poll is the practical substitute for
  * real-time sync on both channels.
+ *
+ * Fetches grow with tenants (about 2 per tenant and run, plus one per new BASE order), and
+ * Workers Free allows 50 per invocation. When the budget runs out the handler returns
+ * `next` and is called again in a new invocation (apps/admin/worker.ts); a tenant stopped
+ * half-way is resumed, and its already-queued orders are not fetched again.
  */
-export async function handler(): Promise<void> {
+export async function handler(opts: { after?: string } = {}): Promise<{ next?: string }> {
   const db = getDb();
   const queues = getQueueUrls();
-  const since = new Date(Date.now() - LOOKBACK_MS);
-  const tenants = await listWorkerEligibleTenants(db);
+  const resume = parseSalesPollCursor(opts.after);
+  const minuteIndex = resume?.minuteIndex ?? Math.floor(Date.now() / 60_000);
+  const tenants = [...(await listWorkerEligibleTenants(db))].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   for (const tenant of tenants) {
+    if (resume && tenant.id < resume.tenantId) continue;
+    if (!isPollDue(tenant.id, tenant.plan, minuteIndex)) continue;
+    if (!hasSubrequestBudget(MIN_FETCHES_TO_START_TENANT)) return { next: formatSalesPollCursor(minuteIndex, tenant.id) };
+
+    const since = new Date(Date.now() - pollIntervalMinutes(tenant.plan) * 60_000 - LOOKBACK_MARGIN_MS);
+    const canFetchMore = () => hasSubrequestBudget(1);
+    let complete = true;
+
     if (await hasConnectedAccount(db, tenant.id, "base")) {
       await pollChannelIfHealthy(db, tenant.id, "base", async () => {
         const baseCreds = await getAppCredentials<{ clientId: string; clientSecret: string }>("base");
-        await pollChannelSales(tenant.id, new BaseAdapter(baseCreds), since, db, queues.inventorySync);
+        const result = await pollChannelSales(tenant.id, new BaseAdapter(baseCreds), since, db, queues.inventorySync, { canFetchMore });
+        if (!result.complete) complete = false;
       });
     }
 
     if (await hasConnectedAccount(db, tenant.id, "ebay")) {
       await pollChannelIfHealthy(db, tenant.id, "ebay", async () => {
         const ebayCreds = await getAppCredentials<EbayAppCredentials>("ebay");
-        await pollChannelSales(tenant.id, createEbayAdapter(ebayCreds), since, db, queues.inventorySync);
+        const result = await pollChannelSales(tenant.id, createEbayAdapter(ebayCreds), since, db, queues.inventorySync, { canFetchMore });
+        if (!result.complete) complete = false;
       });
     }
+
+    if (!complete) return { next: formatSalesPollCursor(minuteIndex, tenant.id) };
   }
+  return {};
 }
 
 /**

@@ -2,6 +2,7 @@ import type {
   ChannelAdapter,
   CreateListingInput,
   ExternalProduct,
+  ListRecentSalesOptions,
   ListProductsParams,
   ListProductsResult,
   OAuthTokenSet,
@@ -257,7 +258,7 @@ export class BaseAdapter implements ChannelAdapter {
     return product?.quantity ?? null;
   }
 
-  async listRecentSales(accessToken: string, since: Date): Promise<SaleEvent[]> {
+  async listRecentSales(accessToken: string, since: Date, options: ListRecentSalesOptions = {}): Promise<SaleEvent[]> {
     // BASE's own reference wants "yyyy-mm-dd hh:mm:ss", not full ISO 8601 -- but its
     // timezone is undocumented anywhere found, so this is only a best-effort server-side
     // prefilter (assuming JST, a Japan-only API); the client-side filter below against each
@@ -272,8 +273,15 @@ export class BaseAdapter implements ChannelAdapter {
     // The list response has no order_items (see BaseOrderSummary above) -- same
     // "list is thin, detail has the real data" shape already established for items
     // (getProduct), so each order needs its own detail call.
+    // The poll looks back several minutes on every run, so most listed orders were already
+    // handled by an earlier run: skip their detail calls (one fetch each).
+    const known = options.knownOrderIds && recentOrders.length > 0
+      ? await options.knownOrderIds(recentOrders.map((o) => o.unique_key))
+      : new Set<string>();
     const sales: SaleEvent[] = [];
     for (const orderSummary of recentOrders) {
+      if (known.has(orderSummary.unique_key)) continue;
+      if (options.canFetchMore && !options.canFetchMore()) break;
       const detailRes = await this.authedFetch(accessToken, `/1/orders/detail/${orderSummary.unique_key}`);
       const { order } = (await detailRes.json()) as BaseOrderDetailResponse;
       const buyerName = [order.last_name, order.first_name].filter(Boolean).join(" ") || undefined;

@@ -17,6 +17,7 @@ import {
   getDb,
   getIdempotencyStore,
   getValidAccessToken,
+  hasSubrequestBudget,
   listConnectedAccountIds,
   loadImplementedChannelAdapters,
   recordAuditLog,
@@ -30,8 +31,19 @@ interface SaleDetectedMessage {
   sale: SaleEvent;
 }
 
-// Mirrors the old SQS event source's batchSize (1) -- see infra/lib/lambda-stack.ts.
-const BATCH_SIZE = 1;
+/**
+ * Sales handled per run. The old SQS source delivered one at a time; the per-minute run here
+ * then capped inventory sync at 1,440 sales a day for all tenants together, and a burst of k
+ * sales took k minutes to reach the other channels -- the window in which the same item can
+ * sell twice. Now one run drains up to MAX_SALES_PER_RUN, one claim at a time (so ordering
+ * and the fair share between tenants are unchanged), while the subrequest budget and the
+ * time limit allow (docs/commerce-os/CAPACITY-WORKERS.md, "inventory-sync").
+ */
+export const MAX_SALES_PER_RUN = 20;
+/** Worst case per sale: 2 other channels x (token refresh + stock push + one retry). */
+export const FETCHES_PER_SALE = 6;
+/** Stop claiming after this long, well inside the next tick. */
+export const RUN_TIME_LIMIT_MS = 25_000;
 
 /**
  * Marks a failure that already happened *inside* dispatchPhaseB, which has already recorded
@@ -52,12 +64,14 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
   const db = getDb();
 
   const adapters = await loadImplementedChannelAdapters();
-  const batch = await claimJobs<SaleDetectedMessage>("inventory_sync", BATCH_SIZE);
+  const startedAt = Date.now();
 
   let processed = 0;
   let failed = 0;
 
-  for (const job of batch) {
+  while (processed + failed < MAX_SALES_PER_RUN && hasSubrequestBudget(FETCHES_PER_SALE) && Date.now() - startedAt < RUN_TIME_LIMIT_MS) {
+    const [job] = await claimJobs<SaleDetectedMessage>("inventory_sync", 1);
+    if (!job) break;
     const message = job.payload;
     const { tenantId, sale } = message;
     const idempotencyStore = getIdempotencyStore(tenantId);

@@ -12,24 +12,26 @@ const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const emitChannelIsolatedMetricMock = vi.fn();
 const getAppCredentialsMock = vi.fn();
 const listConnectedAccountIdsMock = vi.fn();
-const pollChannelSalesMock = vi.fn().mockResolvedValue(undefined);
+const pollChannelSalesMock = vi.fn().mockResolvedValue({ complete: true });
+let budget = Infinity;
 vi.mock("@ai-ec/lambda-shared", () => ({
   createEbayAdapter: vi.fn(),
   emitChannelIsolatedMetric: (...args: unknown[]) => emitChannelIsolatedMetricMock(...args),
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
   getDb: vi.fn(),
   getQueueUrls: vi.fn().mockReturnValue({ inventorySync: "inventory_sync" }),
+  hasSubrequestBudget: (needed: number) => budget >= needed,
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   pollChannelSales: (...args: unknown[]) => pollChannelSalesMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
 }));
 
-const { handler, pollChannelIfHealthy } = await import("./handler.js");
+const { handler, pollChannelIfHealthy, isPollDue, staggerMinute, pollIntervalMinutes, parseSalesPollCursor } = await import("./handler.js");
 
 describe("handler", () => {
   it("skips a channel the tenant has not connected: no credentials read, no error recorded", async () => {
-    listWorkerEligibleTenantsMock.mockResolvedValueOnce([{ id: "tenant-a" }]);
+    listWorkerEligibleTenantsMock.mockResolvedValueOnce([{ id: "tenant-a", plan: "standard" }]);
     listConnectedAccountIdsMock.mockResolvedValue([]);
     getAppCredentialsMock.mockRejectedValue(new Error("Missing EBAY_APP_CREDENTIALS"));
     recordSyncErrorMock.mockClear();
@@ -44,7 +46,7 @@ describe("handler", () => {
   });
 
   it("polls only the channels the tenant has connected", async () => {
-    listWorkerEligibleTenantsMock.mockResolvedValueOnce([{ id: "tenant-a" }]);
+    listWorkerEligibleTenantsMock.mockResolvedValueOnce([{ id: "tenant-a", plan: "standard" }]);
     listConnectedAccountIdsMock.mockImplementation(async (_db: unknown, _t: string, channel: string) => (channel === "ebay" ? ["seller-1"] : []));
     isChannelIsolatedMock.mockResolvedValue({ channel: "ebay", isolated: false, reasons: [], windowMinutes: 15 });
     getAppCredentialsMock.mockReset().mockResolvedValue({ clientId: "cid", clientSecret: "sec", ruName: "r", merchantLocationKey: "" });
@@ -55,6 +57,69 @@ describe("handler", () => {
     expect(getAppCredentialsMock).toHaveBeenCalledTimes(1);
     expect(getAppCredentialsMock).toHaveBeenCalledWith("ebay");
     expect(pollChannelSalesMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("handler: cadence and subrequest budget", () => {
+  const connectedEverywhere = async () => ["acct"];
+  function setup(tenants: Array<{ id: string; plan: string }>) {
+    budget = Infinity;
+    listWorkerEligibleTenantsMock.mockResolvedValueOnce(tenants);
+    listConnectedAccountIdsMock.mockReset().mockImplementation(connectedEverywhere);
+    isChannelIsolatedMock.mockResolvedValue({ isolated: false, reasons: [], windowMinutes: 15 });
+    getAppCredentialsMock.mockReset().mockResolvedValue({ clientId: "cid", clientSecret: "sec" });
+    pollChannelSalesMock.mockReset().mockResolvedValue({ complete: true });
+  }
+
+  it("polls a Free tenant only at its own minute of every 5, with a lookback covering the gap", async () => {
+    const id = "free-tenant";
+    const due = staggerMinute(id, 5);
+    vi.useFakeTimers();
+    try {
+      for (let m = 0; m < 5; m++) {
+        setup([{ id, plan: "free" }]);
+        vi.setSystemTime(new Date((1_000_000 * 5 + m) * 60_000));
+        await handler();
+        expect(pollChannelSalesMock).toHaveBeenCalledTimes(m === due ? 2 : 0);
+        if (m === due) {
+          const since = pollChannelSalesMock.mock.calls[0]?.[2] as Date;
+          expect(Date.now() - since.getTime()).toBe(9 * 60_000); // 5-minute interval + 4-minute margin
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("hands on to a follow-up call when the budget cannot start the next tenant", async () => {
+    setup([{ id: "t-1", plan: "standard" }, { id: "t-2", plan: "standard" }]);
+    budget = 3;
+    const result = await handler();
+    expect(result.next).toMatch(/^\d+\|t-1$/);
+    expect(pollChannelSalesMock).not.toHaveBeenCalled();
+  });
+
+  it("resumes the tenant a stopped poll left, in the same tick's minute", async () => {
+    setup([{ id: "t-1", plan: "standard" }, { id: "t-2", plan: "standard" }]);
+    pollChannelSalesMock.mockResolvedValueOnce({ complete: false });
+    const first = await handler();
+    expect(first.next).toMatch(/\|t-1$/);
+
+    setup([{ id: "t-1", plan: "standard" }, { id: "t-2", plan: "standard" }]);
+    const second = await handler({ after: first.next });
+    expect(second).toEqual({});
+    expect(parseSalesPollCursor(first.next)?.tenantId).toBe("t-1");
+    expect(pollChannelSalesMock).toHaveBeenCalledTimes(4); // t-1 again, then t-2, both channels
+  });
+
+  it("gives every plan but Free a 1-minute interval, and spreads Free tenants over the 5 minutes", () => {
+    expect(pollIntervalMinutes("standard")).toBe(1);
+    expect(pollIntervalMinutes("pro")).toBe(1);
+    expect(pollIntervalMinutes("free")).toBe(5);
+    expect(isPollDue("x", "standard", 7)).toBe(true);
+    const counts = [0, 0, 0, 0, 0];
+    for (let i = 0; i < 1000; i++) counts[staggerMinute(`tenant-${i}`, 5)]! += 1;
+    for (const c of counts) expect(c).toBeGreaterThan(150); // ~200 each
   });
 });
 

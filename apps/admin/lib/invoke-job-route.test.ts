@@ -41,3 +41,12 @@ describe("invokeJobRoute", () => {
     expect(await res.json()).toEqual({ ok: false, error: "DB connection refused" });
   });
 });
+
+describe("continuationCursor", () => {
+  it("reads ?after= and ignores a missing or oversized value", async () => {
+    const { continuationCursor } = await import("./invoke-job-route");
+    expect(continuationCursor(new NextRequest("https://a.example/api/cron/x?after=t1%7C0%7C100"))).toBe("t1|0|100");
+    expect(continuationCursor(new NextRequest("https://a.example/api/cron/x"))).toBeUndefined();
+    expect(continuationCursor(new NextRequest(`https://a.example/api/cron/x?after=${"a".repeat(201)}`))).toBeUndefined();
+  });
+});

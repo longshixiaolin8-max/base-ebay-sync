@@ -58,6 +58,8 @@ export interface WorkerEligibleTenant {
   status: TenantStatus;
   marketplaceOffboardedAt: Date | null;
   trialEndsAt: Date | null;
+  /** Pricing plan id (PLAN_CATALOG key); drives how often its sales are polled. */
+  plan: string;
 }
 
 export interface TenantSyncCapabilities {
@@ -138,6 +140,7 @@ export async function listWorkerEligibleTenants(db: Database): Promise<WorkerEli
       status: tenants.status,
       marketplaceOffboardedAt: tenants.marketplaceOffboardedAt,
       trialEndsAt: tenants.trialEndsAt,
+      plan: tenants.plan,
     })
     .from(tenants)
     .where(and(ne(tenants.status, "pending_payment"), or(ne(tenants.status, "canceled"), isNull(tenants.marketplaceOffboardedAt))));

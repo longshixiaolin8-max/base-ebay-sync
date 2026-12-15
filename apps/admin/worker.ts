@@ -31,15 +31,45 @@ type OpenNextHandler = { fetch(request: Request, env: Env, ctx: ExecutionContext
 
 const handler = openNext as OpenNextHandler;
 
+/**
+ * Most follow-up invocations one scheduled route may chain in one tick. A route whose work
+ * outgrows one invocation's subrequest budget (50 external fetches on Workers Free) returns
+ * `result.next`, a cursor, and is called again with `?after=<cursor>` -- each call its own
+ * invocation with its own budget. Service-binding calls count against the separate limit
+ * of 1,000 Cloudflare-internal subrequests, not the 50.
+ */
+const MAX_CONTINUATIONS = 40;
+
 async function callRoute(env: Env, path: string): Promise<void> {
-  const res = await env.WORKER_SELF_REFERENCE.fetch(
-    new Request(`https://scheduled.internal${path}`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${env.CRON_SECRET ?? ""}` },
-    }),
-  );
-  if (!res.ok) {
-    console.error(`scheduled ${path} failed: ${res.status} ${(await res.text()).slice(0, 300)}`);
+  let after: string | undefined;
+  for (let hop = 0; hop <= MAX_CONTINUATIONS; hop++) {
+    const url = new URL(`https://scheduled.internal${path}`);
+    if (after) url.searchParams.set("after", after);
+    const res = await env.WORKER_SELF_REFERENCE.fetch(
+      new Request(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${env.CRON_SECRET ?? ""}` },
+      }),
+    );
+    // Always read the body: an unread one is cancelled when this event ends, which showed
+    // the route's invocation as "canceled" in the logs even when it had succeeded.
+    const text = await res.text();
+    if (!res.ok) {
+      console.error(`scheduled ${path} failed: ${res.status} ${text.slice(0, 300)}`);
+      return;
+    }
+    after = nextCursor(text);
+    if (!after) return;
+  }
+  console.error(`scheduled ${path}: still more work after ${MAX_CONTINUATIONS} follow-up calls; the rest waits for the next tick`);
+}
+
+function nextCursor(body: string): string | undefined {
+  try {
+    const next = (JSON.parse(body) as { result?: { next?: unknown } }).result?.next;
+    return typeof next === "string" && next.length > 0 ? next : undefined;
+  } catch {
+    return undefined;
   }
 }
 

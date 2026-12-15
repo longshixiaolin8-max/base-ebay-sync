@@ -1,21 +1,45 @@
+import type { ExternalProduct } from "@ai-ec/core";
+import { contentHash } from "@ai-ec/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * The scheduled entry point (handler -> pollTenant), with everything below it mocked: which
- * tenants get polled, and when BASE's app credentials are needed at all.
+ * tenants get polled, when BASE's app credentials are needed at all, which products need a
+ * detail call, and how work is handed on when the subrequest budget runs out.
  */
 const listConnectedAccountIdsMock = vi.fn();
 const getAppCredentialsMock = vi.fn();
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const getValidAccessTokenMock = vi.fn().mockResolvedValue("token");
 const selectWhereMock = vi.fn().mockResolvedValue([]);
-const db = { select: () => ({ from: () => ({ where: selectWhereMock }) }) };
+/** Rows loadKnownProducts reads (product_master joined with inventory_master). */
+let knownRows: Array<{ sku: string; contentHash: string; images: string[]; lastBaseSeq: Date | null }> = [];
+const db = {
+  select: () => ({
+    from: () => ({
+      where: selectWhereMock,
+      leftJoin: () => ({ where: async () => knownRows }),
+    }),
+  }),
+};
+
+const countManagedProductsMock = vi.fn().mockResolvedValue(0);
+
+/** Fetches left in the simulated invocation; the mocked adapter spends them. */
+let budget = Infinity;
+function spend(): void {
+  budget -= 1;
+}
 
 vi.mock("@ai-ec/db", () => ({
   syncJobs: { tenantId: "tenantId", type: "type", status: "status" },
+  productMaster: { sku: "sku", tenantId: "tenantId", id: "id", contentHash: "contentHash", images: "images" },
+  inventoryMaster: { productId: "productId", lastBaseSeq: "lastBaseSeq" },
   isChannelIsolated: vi.fn().mockResolvedValue({ isolated: false, reasons: [] }),
-  listWorkerEligibleTenants: vi.fn().mockResolvedValue([{ id: "tenant-a" }]),
+  listWorkerEligibleTenants: vi.fn().mockResolvedValue([{ id: "tenant-b" }, { id: "tenant-a" }]),
   tenantSyncCapabilities: () => ({ syncExistingInventory: true, onboardNewProducts: true }),
+  getTenantBillingStatus: vi.fn().mockResolvedValue({ plan: "standard" }),
+  countManagedProducts: (...args: unknown[]) => countManagedProductsMock(...args),
 }));
 vi.mock("@ai-ec/lambda-shared", () => ({
   emitChannelIsolatedMetric: vi.fn(),
@@ -24,37 +48,66 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   getDb: () => db,
   getQueueUrls: () => ({}),
   getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),
+  hasSubrequestBudget: (needed: number) => budget >= needed,
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   recordAuditLog: vi.fn(),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
 }));
-const listProductsMock = vi.fn().mockResolvedValue({ items: [], nextCursor: undefined });
+const listProductsMock = vi.fn();
+const getProductMock = vi.fn();
 vi.mock("@ai-ec/adapter-base", () => ({
   BaseAdapter: class {
-    listProducts = listProductsMock;
-    getProduct = vi.fn();
+    listProducts = (...args: unknown[]) => {
+      spend();
+      return listProductsMock(...args);
+    };
+    getProduct = (...args: unknown[]) => {
+      spend();
+      return getProductMock(...args);
+    };
   },
 }));
 
-const { handler } = await import("./handler.js");
+const handlerModule = await import("./handler.js");
+const { handler, resolveListedItem, parseProductFetchCursor, formatProductFetchCursor, pollDeps } = handlerModule;
+const upsertSpy = vi.spyOn(pollDeps, "upsertProducts").mockResolvedValue(undefined);
+
+const T0 = new Date("2026-12-01T00:00:00Z");
+function product(id: string, images: number, updatedAt = T0): ExternalProduct {
+  return {
+    externalId: id,
+    title: `item ${id}`,
+    descriptionHtml: "",
+    priceJpy: 1000,
+    quantity: 1,
+    images: Array.from({ length: images }, (_, i) => `https://img/${id}/${i}`),
+    updatedAt,
+  };
+}
+function hashOf(p: ExternalProduct): string {
+  return contentHash({ title: p.title, descriptionHtml: p.descriptionHtml, priceJpy: p.priceJpy, images: p.images });
+}
 
 describe("product-fetch handler", () => {
   beforeEach(() => {
+    budget = Infinity;
+    knownRows = [];
     listConnectedAccountIdsMock.mockReset();
     getAppCredentialsMock.mockReset();
     recordSyncErrorMock.mockClear();
     selectWhereMock.mockClear();
-    listProductsMock.mockClear();
+    listProductsMock.mockReset().mockResolvedValue({ items: [], nextCursor: undefined });
+    getProductMock.mockReset().mockImplementation(async (_t: string, id: string) => product(id, 8));
   });
 
   it("does not need BASE's app credentials, or record an error, for a tenant with no BASE shop connected", async () => {
     listConnectedAccountIdsMock.mockResolvedValue([]);
     getAppCredentialsMock.mockRejectedValue(new Error("Missing BASE_APP_CREDENTIALS"));
-    await handler();
+    await expect(handler()).resolves.toEqual({});
     expect(getAppCredentialsMock).not.toHaveBeenCalled();
     expect(recordSyncErrorMock).not.toHaveBeenCalled();
-    // The outbox pass still runs for the tenant.
-    expect(selectWhereMock).toHaveBeenCalledTimes(1);
+    // The outbox pass still runs for each tenant.
+    expect(selectWhereMock).toHaveBeenCalledTimes(2);
   });
 
   it("fetches products for a connected shop", async () => {
@@ -74,5 +127,112 @@ describe("product-fetch handler", () => {
       db,
       expect.objectContaining({ channel: "base", errorCode: "product_fetch_failed" }),
     );
+  });
+
+  it("fetches details only for new or changed products whose list entry may be missing images", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    const fewImages = product("1", 3); // complete in the list
+    const unchangedMany = { ...product("2", 5) }; // stored with 8 images, same modified
+    const changedMany = product("3", 5, new Date(T0.getTime() + 60_000));
+    const newMany = product("4", 5);
+    const stored2 = { ...unchangedMany, images: [...unchangedMany.images, "x", "y", "z"] };
+    knownRows = [
+      { sku: "base-2", contentHash: hashOf(stored2), images: stored2.images, lastBaseSeq: T0 },
+      { sku: "base-3", contentHash: "old", images: changedMany.images, lastBaseSeq: T0 },
+    ];
+    listProductsMock.mockResolvedValue({ items: [fewImages, unchangedMany, changedMany, newMany], nextCursor: undefined });
+
+    await handler();
+
+    expect(getProductMock.mock.calls.map((c) => c[1])).toEqual(["3", "4", "3", "4"]); // once per tenant
+  });
+
+  it("hands the rest of the work to a follow-up call when the budget runs out, and resumes on the same page", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    const items = Array.from({ length: 10 }, (_, i) => product(String(i), 6));
+    listProductsMock.mockResolvedValue({ items, nextCursor: undefined });
+
+    budget = 5; // 1 list call + 4 detail calls
+    const first = await handler();
+    expect(first.next).toBe(formatProductFetchCursor({ tenantId: "tenant-a", accountIndex: 0, offset: 0 }));
+    expect(getProductMock).toHaveBeenCalledTimes(4);
+    // The 4 fetched products were upserted before handing on.
+    expect(upsertSpy.mock.calls.at(-1)?.[2]).toHaveLength(4);
+  });
+
+  it("does not fetch details of new products the plan has no room for", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    countManagedProductsMock.mockResolvedValueOnce(1499).mockResolvedValueOnce(1500); // standard: 1,500
+    listProductsMock.mockResolvedValue({ items: [product("1", 6), product("2", 6)], nextCursor: undefined });
+
+    await handler();
+
+    // tenant-a: room for one; tenant-b: none. Unfetched entries still reach the upsert,
+    // which reports them as over the limit.
+    expect(getProductMock).toHaveBeenCalledTimes(1);
+    expect(upsertSpy.mock.calls.at(-1)?.[2]).toHaveLength(2);
+  });
+
+  it("resumes at the cursor's tenant and page, skipping tenants before it", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    listProductsMock.mockResolvedValue({ items: [], nextCursor: undefined });
+
+    await handler({ after: "tenant-b|0|200" });
+
+    expect(listProductsMock).toHaveBeenCalledTimes(1);
+    expect(listProductsMock).toHaveBeenCalledWith("token", { cursor: "200" });
+  });
+
+  it("does not start a tenant it cannot make progress on", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    budget = 2;
+    await expect(handler()).resolves.toEqual({ next: "tenant-a|0|0" });
+    expect(listProductsMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("resolveListedItem", () => {
+  it("uses a list entry with fewer than 5 images as complete, even when changed", () => {
+    const p = product("1", 4);
+    expect(resolveListedItem(p, undefined)).toEqual({ kind: "use", item: p });
+  });
+
+  it("reports an entry with the same BASE state and content as unchanged", () => {
+    const p = product("1", 2);
+    expect(resolveListedItem(p, { contentHash: hashOf(p), images: p.images, lastBaseSeq: T0 })).toEqual({ kind: "unchanged" });
+  });
+
+  it("still uses an entry whose content changed although `modified` did not", () => {
+    const p = product("1", 2);
+    expect(resolveListedItem(p, { contentHash: "different", images: p.images, lastBaseSeq: T0 })).toEqual({ kind: "use", item: p });
+  });
+
+  it("completes a possibly cut-off image list from the stored one when nothing changed", () => {
+    const p = product("1", 5);
+    const stored = [...p.images, "6", "7"];
+    const decision = resolveListedItem(p, { contentHash: "h", images: stored, lastBaseSeq: T0 });
+    expect(decision).toEqual({ kind: "use", item: { ...p, images: stored } });
+  });
+
+  it("fetches the detail for a new product, a newer `modified`, or different first images", () => {
+    const p = product("1", 5);
+    expect(resolveListedItem(p, undefined)).toEqual({ kind: "fetch_detail" });
+    expect(resolveListedItem(p, { contentHash: "h", images: p.images, lastBaseSeq: new Date(T0.getTime() - 1) })).toEqual({ kind: "fetch_detail" });
+    expect(resolveListedItem(p, { contentHash: "h", images: ["other"], lastBaseSeq: T0 })).toEqual({ kind: "fetch_detail" });
+  });
+});
+
+describe("product-fetch cursor", () => {
+  it("round-trips and rejects malformed values", () => {
+    const c = { tenantId: "t-1", accountIndex: 1, offset: 300 };
+    expect(parseProductFetchCursor(formatProductFetchCursor(c))).toEqual(c);
+    expect(parseProductFetchCursor(undefined)).toBeUndefined();
+    expect(parseProductFetchCursor("t-1|x|0")).toBeUndefined();
+    expect(parseProductFetchCursor("|0|0")).toBeUndefined();
+    expect(parseProductFetchCursor("t|0|-1")).toBeUndefined();
   });
 });

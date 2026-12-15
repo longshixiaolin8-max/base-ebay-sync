@@ -216,6 +216,30 @@ describe("BaseAdapter", () => {
     expect(sales[0]).toMatchObject({ buyerEmail: "buyer@example.com", buyerName: "山田 太郎" });
   });
 
+  it("listRecentSales skips the detail call of orders the caller already handled, and stops when told", async () => {
+    const since = new Date("2026-08-01T00:00:00Z");
+    const t = Math.floor(since.getTime() / 1000) + 60;
+    const detail = (key: string) => ({ order: { unique_key: key, ordered: t, order_items: [{ item_id: 1, amount: 1, total: 100 }] } });
+    const fetchMock = mockFetchSequence([
+      { orders: [{ unique_key: "seen", ordered: t }, { unique_key: "new-1", ordered: t }, { unique_key: "new-2", ordered: t }] },
+      detail("new-1"),
+      detail("new-2"),
+    ]);
+    vi.stubGlobal("fetch", fetchMock);
+
+    const knownOrderIds = vi.fn().mockResolvedValue(new Set(["seen"]));
+    let allowed = 1;
+    const sales = await new BaseAdapter(config).listRecentSales("token", since, {
+      knownOrderIds,
+      canFetchMore: () => allowed-- > 0,
+    });
+
+    expect(knownOrderIds).toHaveBeenCalledWith(["seen", "new-1", "new-2"]);
+    // list + one detail: "seen" skipped, "new-2" left for the next run.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(sales.map((s) => s.externalOrderId)).toEqual(["new-1"]);
+  });
+
   it("listRecentSales leaves buyerEmail/buyerName undefined when the order detail response omits them", async () => {
     const since = new Date("2026-08-01T00:00:00Z");
     const fetchMock = mockFetchSequence([
