@@ -117,6 +117,29 @@ function parseEbayErrorDetail(body: string): { userMessage: string; actionUrl?: 
   return { userMessage, actionUrl };
 }
 
+/**
+ * eBay's "Duplicate Policy" rejection (errorId 20400) names the policy that already has the
+ * same settings in a `duplicatePolicyId` parameter. Returns that id, or null for any other
+ * error. Creating the three business policies is not atomic -- if one create failed, the
+ * others already exist on eBay without their ids having been saved, and every retry would
+ * otherwise fail on them (seen live on 2026-12-15 in the eBay Sandbox).
+ */
+export function duplicatePolicyIdOf(err: unknown): string | null {
+  if (!(err instanceof EbayApiError) || err.status !== 400) return null;
+  let parsed: { errors?: Array<{ errorId?: number; parameters?: Array<{ name?: string; value?: string }> }> };
+  try {
+    parsed = JSON.parse(err.body);
+  } catch {
+    return null;
+  }
+  for (const e of parsed.errors ?? []) {
+    if (e.errorId !== 20400) continue;
+    const id = e.parameters?.find((p) => p.name === "duplicatePolicyId")?.value;
+    if (id) return id;
+  }
+  return null;
+}
+
 export class EbayApiError extends Error {
   /** eBay's own human-readable message for this error, when its body parses as eBay's error JSON shape. */
   readonly userMessage?: string;
@@ -890,62 +913,80 @@ export class EbayAdapter implements ChannelAdapter {
   }
 
   async createFulfillmentPolicy(accessToken: string, name: string): Promise<string> {
-    const res = await this.authedFetch(accessToken, `/sell/account/v1/fulfillment_policy`, {
-      method: "POST",
-      body: JSON.stringify({
-        name,
-        marketplaceId: this.config.marketplaceId ?? "EBAY_US",
-        categoryTypes: [{ name: "ALL_EXCLUDING_MOTORS_VEHICLES" }],
-        handlingTime: { value: 3, unit: "DAY" },
-        shippingOptions: [
-          {
-            optionType: "DOMESTIC",
-            costType: "FLAT_RATE",
-            shippingServices: [
-              {
-                sortOrder: 1,
-                shippingCarrierCode: "USPS",
-                shippingServiceCode: "USPSPriority",
-                shippingCost: { value: "15.00", currency: "USD" },
-              },
-            ],
-          },
-        ],
-      }),
-    });
-    const json = (await res.json()) as { fulfillmentPolicyId: string };
-    return json.fulfillmentPolicyId;
+    try {
+      const res = await this.authedFetch(accessToken, `/sell/account/v1/fulfillment_policy`, {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          marketplaceId: this.config.marketplaceId ?? "EBAY_US",
+          categoryTypes: [{ name: "ALL_EXCLUDING_MOTORS_VEHICLES" }],
+          handlingTime: { value: 3, unit: "DAY" },
+          shippingOptions: [
+            {
+              optionType: "DOMESTIC",
+              costType: "FLAT_RATE",
+              shippingServices: [
+                {
+                  sortOrder: 1,
+                  shippingCarrierCode: "USPS",
+                  shippingServiceCode: "USPSPriority",
+                  shippingCost: { value: "15.00", currency: "USD" },
+                },
+              ],
+            },
+          ],
+        }),
+      });
+      const json = (await res.json()) as { fulfillmentPolicyId: string };
+      return json.fulfillmentPolicyId;
+    } catch (err) {
+      const existing = duplicatePolicyIdOf(err);
+      if (existing) return existing;
+      throw err;
+    }
   }
 
   async createPaymentPolicy(accessToken: string, name: string): Promise<string> {
-    const res = await this.authedFetch(accessToken, `/sell/account/v1/payment_policy`, {
-      method: "POST",
-      body: JSON.stringify({
-        name,
-        marketplaceId: this.config.marketplaceId ?? "EBAY_US",
-        categoryTypes: [{ name: "ALL_EXCLUDING_MOTORS_VEHICLES" }],
-        immediatePay: false,
-      }),
-    });
-    const json = (await res.json()) as { paymentPolicyId: string };
-    return json.paymentPolicyId;
+    try {
+      const res = await this.authedFetch(accessToken, `/sell/account/v1/payment_policy`, {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          marketplaceId: this.config.marketplaceId ?? "EBAY_US",
+          categoryTypes: [{ name: "ALL_EXCLUDING_MOTORS_VEHICLES" }],
+          immediatePay: false,
+        }),
+      });
+      const json = (await res.json()) as { paymentPolicyId: string };
+      return json.paymentPolicyId;
+    } catch (err) {
+      const existing = duplicatePolicyIdOf(err);
+      if (existing) return existing;
+      throw err;
+    }
   }
 
   async createReturnPolicy(accessToken: string, name: string): Promise<string> {
-    const res = await this.authedFetch(accessToken, `/sell/account/v1/return_policy`, {
-      method: "POST",
-      body: JSON.stringify({
-        name,
-        marketplaceId: this.config.marketplaceId ?? "EBAY_US",
-        categoryTypes: [{ name: "ALL_EXCLUDING_MOTORS_VEHICLES" }],
-        returnsAccepted: true,
-        returnPeriod: { value: 30, unit: "DAY" },
-        refundMethod: "MONEY_BACK",
-        returnShippingCostPayer: "BUYER",
-      }),
-    });
-    const json = (await res.json()) as { returnPolicyId: string };
-    return json.returnPolicyId;
+    try {
+      const res = await this.authedFetch(accessToken, `/sell/account/v1/return_policy`, {
+        method: "POST",
+        body: JSON.stringify({
+          name,
+          marketplaceId: this.config.marketplaceId ?? "EBAY_US",
+          categoryTypes: [{ name: "ALL_EXCLUDING_MOTORS_VEHICLES" }],
+          returnsAccepted: true,
+          returnPeriod: { value: 30, unit: "DAY" },
+          refundMethod: "MONEY_BACK",
+          returnShippingCostPayer: "BUYER",
+        }),
+      });
+      const json = (await res.json()) as { returnPolicyId: string };
+      return json.returnPolicyId;
+    } catch (err) {
+      const existing = duplicatePolicyIdOf(err);
+      if (existing) return existing;
+      throw err;
+    }
   }
 
   private async findOfferId(accessToken: string, sku: string): Promise<string | null> {
