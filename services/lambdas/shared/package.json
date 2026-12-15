@@ -29,7 +29,7 @@
     "@supabase/supabase-js": "^2.120.0",
     "drizzle-orm": "^0.36.1",
     "resend": "^6.42.0",
-    "stripe": "^22.6.1"
+    "stripe": "^23.3.0"
   },
   "devDependencies": {
     "@types/aws-lambda": "^8.10.145",
