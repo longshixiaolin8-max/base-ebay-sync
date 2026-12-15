@@ -10,7 +10,9 @@ import { readFileSync, existsSync } from "node:fs";
 
 const [dir, ...versions] = process.argv.slice(2);
 const F = 10_253;
-const perDay = (route, n) => n * (route === "inventory-diff-check" ? 4 : 24);
+// price-guard: every listing is due once per 20 h, so the measured hour (all due) is a full
+// scan, repeated about 1.2 times a day; its other hourly ticks find nothing due.
+const perDay = (route, n) => n * (route === "inventory-diff-check" ? 4 : route === "price-guard" ? 1.2 : 24);
 const scenarios = ["50-1", "100-1", "200-1", "500-1"];
 
 const rows = [];

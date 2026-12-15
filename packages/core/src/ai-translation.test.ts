@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isTranslationOnly, translationPhrases, translationPrompt, validateTranslations } from "./ai-translation.js";
+import { isTranslationOnly, rulesCompleteOnceTranslated, translationPhrases, translationPrompt, validateTranslations } from "./ai-translation.js";
 import { BUILTIN_GLOSSARY } from "./listing-glossary.js";
 import { analyzeProduct } from "./rule-listing.js";
 
@@ -43,5 +43,13 @@ describe("V16 translation-only path", () => {
     const after = analyzeProduct(source, { ...BUILTIN_GLOSSARY, ...check.translations });
     expect(after.gaps).not.toContain("untranslated_title");
     expect(after.titleEn).toMatch(/Teapot/);
+  });
+
+  it("pays for a translation only when the known words already complete the rules", () => {
+    const base = { descriptionJa: "未使用品です。", brand: null, material: null, sizeLabel: null, priceJpy: 9800, imageCount: 3 };
+    // The category comes from the known words ("Teapot"): translating 南部鉄器 finishes it.
+    expect(rulesCompleteOnceTranslated({ ...base, titleJa: "南部鉄器 急須" }, ["南部鉄器"])).toBe(true);
+    // Trading cards have no category rule: the translation alone could never finish it.
+    expect(rulesCompleteOnceTranslated({ ...base, titleJa: "ポケモンカード 25枚セット" }, ["ポケモンカード"])).toBe(false);
   });
 });

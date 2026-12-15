@@ -54,6 +54,17 @@ for (const p of products) {
   } else {
     outcome = result.gaps.every((g) => core.AI_RESOLVABLE_GAPS.has(g)) ? "ai" : "hold";
   }
+  // V16: an "ai" product whose only gaps are untranslated words gets a phrase-translation
+  // call instead of a full AI draft -- only when the words already known complete the rules
+  // (the same pre-check as ai-generate-worker); otherwise the full AI draft, as before V16.
+  let translation = null;
+  if (outcome === "ai" && core.isTranslationOnly(result.gaps)) {
+    const untranslated = [...core.translateJa(source.titleJa).untranslated];
+    const brand = source.brand?.normalize("NFKC").trim();
+    if (brand && !/^[\x20-\x7e]+$/.test(brand)) untranslated.push(...core.translateJa(brand).untranslated);
+    const phrases = core.translationPhrases(untranslated);
+    translation = { phrases: phrases?.length ?? untranslated.length, completes: Boolean(phrases) && core.rulesCompleteOnceTranslated(source, phrases) };
+  }
   const prompt = buildGenerationPrompt({ ...source });
   rows.push({
     id: p.id,
@@ -65,6 +76,7 @@ for (const p of products) {
     condition: result.ok ? result.listing.condition : null,
     category: result.ok ? result.listing.categoryCandidates[0].ebayCategoryId : null,
     autoPublish,
+    translation,
     ruleUs: Math.round(ruleUs * 10) / 10,
     promptChars: prompt.system.length + prompt.user.length,
   });
@@ -92,10 +104,17 @@ const costLite = core.aiCallCostMilliJpy("gemini-2.5-flash-lite", ceiling) / 100
 const pct = (x) => `${Math.round((x / n) * 1000) / 10}%`;
 const yen = (x) => `¥${(Math.round(x * 100) / 100).toLocaleString("en-US")}`;
 
+// V16: phrase translation instead of a full AI draft.
+const trOnly = count((r) => r.translation);
+const trDone = count((r) => r.translation?.completes);
+const costTrFlash = core.aiCallCostMilliJpy("gemini-2.5-flash", core.AI_TRANSLATION_CEILING) / 1000;
+const v16Yen = trDone * costTrFlash + (ai - trDone) * costFlash;
+
 const summary = {
   products: n,
   before: { aiCalls: n, draftsWithoutAiKey: 0, aiUpperBoundYenFlash: n * costFlash, aiUpperBoundYenLite: n * costLite },
   after: { rules, ai, hold, aiCalls: ai, autoPublishable: autoOk, aiUpperBoundYenFlash: ai * costFlash, aiUpperBoundYenLite: ai * costLite, ruleUsP50: p50, ruleUsP95: p95 },
+  v16: { translationOnly: trOnly, completedByTranslation: trDone, fullAiCalls: ai - trDone, costPerTranslationYenFlash: costTrFlash, aiUpperBoundYenFlash: v16Yen },
   gapCounts,
   autoPublishHoldReasons: holdReasons,
 };
@@ -110,6 +129,9 @@ console.log(`| 確認待ち（推測せず保留） | 0（AIが uncertain のま
 console.log(`| 自動出品の事前条件を満たす下書き（AIなし） | 0 | ${autoOk} (${pct(autoOk)}) |`);
 console.log(`| AI原価 上限（gemini-2.5-flash, 1回 ${yen(costFlash)}） | ${yen(n * costFlash)} | ${yen(ai * costFlash)} |`);
 console.log(`| AI原価 上限（gemini-2.5-flash-lite, 1回 ${yen(costLite)}） | ${yen(n * costLite)} | ${yen(ai * costLite)} |`);
+console.log(`| V16: 語句の翻訳だけで下書き完成（1回 上限 ${yen(costTrFlash)}, flash） | — | ${trDone} / ${trOnly}（翻訳だけが不足の商品。残り ${trOnly - trDone} 件はカテゴリ対応表になく、翻訳を試さず全文AIへ） |`);
+console.log(`| V16: 全文のAI生成 | ${n} | ${ai - trDone} (${pct(ai - trDone)}) |`);
+console.log(`| V16: AI原価 上限（flash） | ${yen(n * costFlash)} | ${yen(v16Yen)} |`);
 console.log(`| 下書き作成の処理時間（ルール部分, CPU） | 未計測（AI応答待ち、外部API） | p50 ${p50}µs / p95 ${p95}µs |`);
 console.log("");
 console.log("残った理由（件数）:", JSON.stringify(gapCounts));

@@ -195,7 +195,7 @@ describe("ai-generate-worker handler", () => {
   });
 
   describe("V16 translation-only path", () => {
-    const JA = { ...PRODUCT, title: "南部鉄器 急須" };
+    const JA = { ...PRODUCT, title: "南部鉄器 急須", descriptionJa: "未使用品です。" };
     const model = (answer: unknown) => ({ generateJson: vi.fn().mockResolvedValue(answer) });
     beforeEach(() => {
       translationCache.clear();
@@ -223,6 +223,20 @@ describe("ai-generate-worker handler", () => {
       expect(glossary["南部鉄器"]).toBe("Nambu Cast Iron");
       expect(settleAiTranslationMock).toHaveBeenCalledTimes(1);
       expect([...translationCache.keys()]).toEqual(["tr:v1:tenant-a:南部鉄器"]);
+    });
+
+    it("does not pay for a translation that could not finish the draft (no category rule): full AI draft as before V16", async () => {
+      fakeDb = createFakeDb({ ...PRODUCT, title: "ポケモンカード 25枚セット", descriptionJa: "未使用品です。" });
+      const m = model({ translations: { ポケモンカード: "Pokemon Card" } });
+      createAIModelClientMock.mockImplementation(() => m);
+      buildRuleDraftMock.mockResolvedValue({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
+
+      const result = await handler();
+
+      expect(admitAiTranslationMock).not.toHaveBeenCalled();
+      expect(m.generateJson).not.toHaveBeenCalled();
+      expect(result.outcomes.translation).toBe(0);
+      expect(admitAiProcessingMock).toHaveBeenCalledTimes(1);
     });
 
     it("uses cached words without any AI call", async () => {

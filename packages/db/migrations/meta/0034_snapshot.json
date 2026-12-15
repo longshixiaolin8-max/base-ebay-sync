@@ -1,5 +1,5 @@
 {
-  "id": "a2f72f8c-fe88-4502-b756-cc0f5f9280a9",
+  "id": "3abd9539-eb8a-437a-9682-6242c6df2c9a",
   "prevId": "66a47890-60ce-4790-af6b-718b1bd506cd",
   "version": "7",
   "dialect": "postgresql",
@@ -404,6 +404,12 @@
         "paused_reason": {
           "name": "paused_reason",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "price_checked_at": {
+          "name": "price_checked_at",
+          "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
         },
@@ -1724,6 +1730,96 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.product_candidates": {
+      "name": "product_candidates",
+      "schema": "",
+      "columns": {
+        "tenant_id": {
+          "name": "tenant_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sku": {
+          "name": "sku",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "external_id": {
+          "name": "external_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "price_jpy": {
+          "name": "price_jpy",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "image_url": {
+          "name": "image_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "quantity": {
+          "name": "quantity",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pinned_at": {
+          "name": "pinned_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_seen_at": {
+          "name": "last_seen_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "product_candidates_tenant_id_tenants_id_fk": {
+          "name": "product_candidates_tenant_id_tenants_id_fk",
+          "tableFrom": "product_candidates",
+          "tableTo": "tenants",
+          "columnsFrom": [
+            "tenant_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "product_candidates_tenant_id_sku_pk": {
+          "name": "product_candidates_tenant_id_sku_pk",
+          "columns": [
+            "tenant_id",
+            "sku"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.product_master": {
       "name": "product_master",
       "schema": "",
@@ -2503,6 +2599,13 @@
           "type": "jsonb",
           "primaryKey": false,
           "notNull": false
+        },
+        "product_selection_mode": {
+          "name": "product_selection_mode",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
         },
         "created_at": {
           "name": "created_at",

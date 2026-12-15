@@ -13,6 +13,7 @@
  * What is fake: BASE and eBay (fake-world.mjs), with Workers Free's 50-fetch limit per
  * invocation and BASE's per-shop hourly/daily quota enforced; and the clock (simulated).
  */
+import { existsSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { FakeWorld, invocation, makeShop } from "./fake-world.mjs";
 
@@ -83,6 +84,9 @@ const handlers = {
   "product-fetch": (await mod("services/lambdas/product-fetch/dist/handler.js")).handler,
   "inventory-diff-check": (await mod("services/lambdas/inventory-diff-check/dist/handler.js")).handler,
 };
+// V15 automatic repricing: measured only on checkouts that have it.
+const hasPriceGuard = existsSync(`${ROOT}/services/lambdas/price-guard/dist/handler.js`);
+if (hasPriceGuard) handlers["price-guard"] = (await mod("services/lambdas/price-guard/dist/handler.js")).handler;
 
 const db = dbmod.createDbClient({ connectionString: process.env.DATABASE_URL });
 const rows = async (q) => [...(await db.execute(q))];
@@ -113,6 +117,11 @@ async function callRoute(name) {
     r.maxWallMs = Math.max(r.maxWallMs, ms);
     r.fetches += scope.fetches;
     stats.maxFetchesPerInvocation = Math.max(stats.maxFetchesPerInvocation, scope.fetches);
+    if (result && typeof result === "object" && result.stats && typeof result.stats.checked === "number") {
+      const acc = (r.handlerStats ??= { checked: 0, held: 0, lossRisk: 0, paused: 0, capReached: 0, changed: 0 });
+      for (const k of ["checked", "held", "lossRisk", "paused", "capReached"]) acc[k] += result.stats[k] ?? 0;
+      acc.changed += Object.values(result.stats.changed ?? {}).reduce((a, b) => a + b, 0);
+    }
     after = result && typeof result === "object" ? result.next : undefined;
     if (!after) return;
   }
@@ -177,6 +186,25 @@ async function measure() {
   const tenantIds = await rows(sql`SELECT id, contact_email FROM tenants WHERE contact_email LIKE '%@load.test'`);
   const byKey = new Map(tenantIds.map((r) => [r.contact_email.split("@")[0], r.id]));
   for (const t of tenantsSpec) t.id = byKey.get(t.key);
+  if (hasPriceGuard) {
+    // Worst case for V15: every tenant turned automatic repricing on and every product has a
+    // known cost and shipping, so every listing is evaluated (none is held for missing input).
+    const core = await mod("packages/core/dist/index.js");
+    const policy = core.ProfitPolicy.parse({
+      ebayFees: [{ label: "load fee", rateBps: 1325, fixedUsdCents: 40 }],
+      payoutFxSpreadBps: 200,
+      costBasis: "product_cost",
+      baseFeeRateBps: 0,
+      baseFeeFixedJpy: 0,
+      minimumProfitJpy: 500,
+      targetMarkupBps: 3000,
+      repricing: { ...core.DEFAULT_REPRICING_POLICY, enabled: true, onLoss: "pause" },
+      confirmedAt: new RealDate(SIM_START).toISOString(),
+    });
+    for (const t of tenantsSpec) await dbmod.setProfitPolicy(db, t.id, policy);
+    await db.execute(sql`UPDATE tenants SET default_shipping_cost_jpy_intl = 2000, default_shipping_cost_jpy_domestic = 600 WHERE contact_email LIKE '%@load.test'`);
+    await db.execute(sql`UPDATE product_master SET cost_jpy = price_jpy / 2`);
+  }
   const statBefore = (await rows(sql`SELECT xact_commit::bigint AS c, tup_inserted::bigint AS i, tup_updated::bigint AS u, tup_deleted::bigint AS d FROM pg_stat_database WHERE datname = current_database()`))[0];
   const sizeBefore = Number((await rows(sql`SELECT pg_database_size(current_database())::bigint AS b`))[0].b);
   const tableSizes = async () =>
@@ -233,6 +261,7 @@ async function measure() {
     await callRoute("inventory-sync");
     if (m % 15 === 0) await callRoute("product-fetch");
     if (m === 0) await callRoute("inventory-diff-check");
+    if (m === 23 && hasPriceGuard) await callRoute("price-guard");
   }
   const wallTotal = performance.now() - wall0;
 

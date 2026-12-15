@@ -1,5 +1,6 @@
 import type { TokenUsage } from "./provider-pricing.js";
-import type { RuleGap } from "./rule-listing.js";
+import { BUILTIN_GLOSSARY } from "./listing-glossary.js";
+import { analyzeProduct, type RuleGap, type RuleSourceProduct } from "./rule-listing.js";
 
 /**
  * V16 英語翻訳に特化した低原価の自動出品. When the only thing the rule engine could not do is
@@ -15,6 +16,25 @@ export const TRANSLATION_ONLY_GAPS: ReadonlySet<RuleGap> = new Set<RuleGap>(["un
 
 export function isTranslationOnly(gaps: readonly RuleGap[]): boolean {
   return gaps.length > 0 && gaps.every((g) => TRANSLATION_ONLY_GAPS.has(g));
+}
+
+/** Stands in for a not-yet-translated phrase: plain ASCII that matches no category rule. */
+const PENDING_WORD = "Zzq";
+
+/**
+ * Would the rules complete this product once the phrases are translated, judging only by the
+ * words already known? The category is matched on the English title, so a phrase that is
+ * itself the category word cannot be judged in advance; such a product goes straight to a
+ * full AI draft (the pre-V16 path) instead of spending a translation call and then a full
+ * call -- two AI counts -- on it.
+ */
+export function rulesCompleteOnceTranslated(
+  source: RuleSourceProduct,
+  pending: readonly string[],
+  glossary: Readonly<Record<string, string>> = BUILTIN_GLOSSARY,
+): boolean {
+  const withPending = { ...glossary, ...Object.fromEntries(pending.map((p) => [p, PENDING_WORD])) };
+  return analyzeProduct(source, withPending).gaps.length === 0;
 }
 
 /** Worst case for one translation call (system + up to MAX_PHRASES short phrases). */

@@ -5,6 +5,8 @@ import {
   BUILTIN_GLOSSARY,
   buildIdempotencyKey,
   isTranslationOnly,
+  rulesCompleteOnceTranslated,
+  type RuleSourceProduct,
   translateJa,
   translationPhrases,
   translationPrompt,
@@ -313,7 +315,7 @@ const translationKey = (tenantId: string, phrase: string) => `tr:v1:${tenantId}:
 async function translateMissingWords(
   db: Db,
   tenantId: string,
-  source: { titleJa: string; brand: string | null },
+  source: RuleSourceProduct,
   ctx: { aiAllowed: boolean; model: () => AIModelClient | null },
 ): Promise<{ glossary: Record<string, string>; aiCalled: boolean; phrases: string[] } | null> {
   const untranslated = [...translateJa(source.titleJa).untranslated];
@@ -330,6 +332,8 @@ async function translateMissingWords(
     else missing.push(phrase);
   }
   if (missing.length === 0) return { glossary: { ...BUILTIN_GLOSSARY, ...known }, aiCalled: false, phrases };
+  // Only pay for a translation that can finish the draft by itself.
+  if (!rulesCompleteOnceTranslated(source, missing, { ...BUILTIN_GLOSSARY, ...known })) return null;
 
   const model = ctx.model();
   if (!model) return null;
