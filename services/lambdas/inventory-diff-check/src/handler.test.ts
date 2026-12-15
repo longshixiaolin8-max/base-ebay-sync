@@ -1,19 +1,44 @@
 import type { ChannelAdapter, ChannelType } from "@ai-ec/core";
-import { channelListings, inventoryMaster, productMaster } from "@ai-ec/db";
-import { describe, expect, it, vi } from "vitest";
+import { stableSlot } from "@ai-ec/core";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const getValidAccessTokenMock = vi.fn();
 const listConnectedAccountIdsMock = vi.fn();
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
+const listWorkerEligibleTenantsMock = vi.fn();
+/** Fetches left in the simulated invocation; the fake adapters spend them. */
+let budget = Infinity;
+let quotaLeft = Infinity;
+const quotaScopes: string[] = [];
+vi.mock("@ai-ec/db", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@ai-ec/db")>()),
+  listWorkerEligibleTenants: (...args: unknown[]) => listWorkerEligibleTenantsMock(...args),
+}));
 vi.mock("@ai-ec/lambda-shared", () => ({
-  getDb: vi.fn(),
-  getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),
+  baseQuotaScope: (shop: string) => `base:${shop}`,
+  getDb: () => currentDb,
+  getValidAccessToken: (...args: unknown[]) => {
+    budget -= 1;
+    return getValidAccessTokenMock(...args);
+  },
+  hasSubrequestBudget: (n: number) => budget >= n,
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
-  loadImplementedChannelAdapters: vi.fn().mockResolvedValue({ base: {}, ebay: {} }),
+  loadImplementedChannelAdapters: async () => currentAdapters,
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  runResumableJob: (_db: unknown, _job: string, after: string | undefined, run: (a?: string) => unknown) => run(after),
+  runWithApiQuota: async (_db: unknown, scope: string, fn: (g: unknown) => Promise<unknown>, opts: { minCalls?: number } = {}) => {
+    quotaScopes.push(scope);
+    if (quotaLeft < (opts.minCalls ?? 1)) return { ran: false, reason: "quota" };
+    const startBudget = budget;
+    const startQuota = quotaLeft;
+    return { ran: true, value: await fn({ remaining: () => startQuota - (startBudget - budget) }) };
+  },
 }));
 
-const { checkTenant } = await import("./handler.js");
+const { checkTenant, currentRound, handler, ITEM_PAGE, ROUNDS_PER_DAY } = await import("./handler.js");
+
+let currentDb: unknown;
+let currentAdapters: Partial<Record<ChannelType, ChannelAdapter>> = {};
 
 interface ListingRow {
   channel: string;
@@ -31,32 +56,59 @@ interface ProductRow {
   sourceChannel: string;
 }
 
-/** A minimal fake db: the only table-shaped selects checkTenant issues are (1) the published
- *  channel_listings for a tenant, and, per listing, (2) its inventory_master row and (3) its
- *  product_master row -- each test drives exactly one listing, so the master/product rows are
- *  returned unconditionally rather than re-implementing drizzle's WHERE filtering. */
-function fakeDb(listings: ListingRow[], master: MasterRow, product: ProductRow) {
-  return {
-    select: () => ({
-      from: (table: unknown) => {
-        if (table === channelListings) {
-          return { where: async () => listings };
-        }
-        if (table === inventoryMaster) {
-          return { where: () => ({ limit: async () => [master] }) };
-        }
-        if (table === productMaster) {
-          return { where: () => ({ limit: async () => [product] }) };
-        }
-        throw new Error("unexpected table in fakeDb.select().from()");
-      },
-    }),
-  } as never;
+/** A fake db for checkTenant's one query shape: published listings joined with their stock
+ *  and product, filtered by channel and paged by listing id (offset taken from the call
+ *  count, since drizzle's SQL filters are not evaluated here). */
+function fakeDb(listings: ListingRow[], master: MasterRow, product: ProductRow, ids?: string[]) {
+  const rows = listings.map((l, i) => ({
+    listingId: ids?.[i] ?? `listing-${String(i).padStart(4, "0")}`,
+    productId: l.productId,
+    channel: l.channel,
+    externalId: l.externalId,
+    quantity: master.quantity,
+    safetyStockBuffer: master.safetyStockBuffer,
+    sourceChannel: product.sourceChannel,
+  }));
+  let served = 0;
+  const chain = {
+    from: () => chain,
+    innerJoin: () => chain,
+    where: () => chain,
+    orderBy: () => chain,
+    limit: async (n: number) => {
+      const page = rows.slice(served, served + n);
+      served += page.length;
+      return page;
+    },
+  };
+  return { select: () => chain } as never;
 }
 
-function fakeAdapter(liveQuantity: number | null): ChannelAdapter {
-  return { getInventory: vi.fn().mockResolvedValue(liveQuantity) } as unknown as ChannelAdapter;
+/** A channel whose live quantity is `liveQuantity` for every listing: per listing
+ *  (getInventory) and, for BASE, 100 per list call (listProducts). */
+function fakeAdapter(liveQuantity: number | null, externalIds: string[] = ["ext-1"]): ChannelAdapter {
+  return {
+    getInventory: vi.fn().mockImplementation(async () => {
+      budget -= 1;
+      return liveQuantity;
+    }),
+    listProducts: vi.fn().mockImplementation(async (_t: string, { cursor }: { cursor?: string }) => {
+      budget -= 1;
+      const offset = Number(cursor ?? 0);
+      const page = liveQuantity === null ? [] : externalIds.slice(offset, offset + 100);
+      return {
+        items: page.map((externalId) => ({ externalId, quantity: liveQuantity })),
+        nextCursor: offset + 100 < externalIds.length ? String(offset + 100) : undefined,
+      };
+    }),
+  } as unknown as ChannelAdapter;
 }
+
+beforeEach(() => {
+  budget = Infinity;
+  quotaLeft = Infinity;
+  quotaScopes.length = 0;
+});
 
 const TENANT_ID = "tenant-a";
 const PRODUCT_ID = "product-1";
@@ -145,12 +197,106 @@ describe("checkTenant (safety-stock-aware drift detection)", () => {
     // is correctly flagged as drift against the clamped expected=0.
     recordSyncErrorMock.mockClear();
     const adapterOffFloor = fakeAdapter(1);
-    await checkTenant(db, TENANT_ID, { ebay: adapterOffFloor } as Partial<Record<ChannelType, ChannelAdapter>>);
+    const db2 = fakeDb([listing], master, product);
+    await checkTenant(db2, TENANT_ID, { ebay: adapterOffFloor } as Partial<Record<ChannelType, ChannelAdapter>>);
     expect(recordSyncErrorMock).toHaveBeenCalledWith(
-      db,
+      db2,
       expect.objectContaining({
         payload: expect.objectContaining({ liveQuantity: 1, expectedQuantity: 0, centralQuantity: 5, safetyStockBuffer: 10 }),
       }),
     );
+  });
+});
+
+describe("checkTenant: fetch cost", () => {
+  beforeEach(() => {
+    getValidAccessTokenMock.mockResolvedValue("token-abc");
+    listConnectedAccountIdsMock.mockResolvedValue(["shop-1"]);
+    recordSyncErrorMock.mockClear();
+  });
+
+  it("reads BASE stock 100 products per list call, under the shop's quota", async () => {
+    const ids = Array.from({ length: 250 }, (_, i) => `ext-${i}`);
+    const listings = ids.map((externalId) => ({ channel: "base", productId: "p", externalId, status: "published" }));
+    const db = fakeDb(listings, { quantity: 3, safetyStockBuffer: 0 }, { sourceChannel: "base" });
+    const adapter = fakeAdapter(3, ids);
+
+    await expect(checkTenant(db, TENANT_ID, { base: adapter })).resolves.toBeUndefined();
+
+    expect(adapter.listProducts).toHaveBeenCalledTimes(3);
+    expect(adapter.getInventory).not.toHaveBeenCalled();
+    expect(quotaScopes).toEqual(["base:shop-1"]);
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("leaves BASE for the next round when the shop's quota share is spent", async () => {
+    quotaLeft = 1;
+    const adapter = fakeAdapter(3);
+    await expect(checkTenant(fakeDb([], { quantity: 3, safetyStockBuffer: 0 }, { sourceChannel: "base" }), TENANT_ID, { base: adapter })).resolves.toBeUndefined();
+    expect(adapter.listProducts).not.toHaveBeenCalled();
+  });
+
+  it("stops at the fetch budget and resumes after the last listing checked", async () => {
+    const listings = Array.from({ length: 10 }, (_, i) => ({ channel: "ebay", productId: `p${i}`, externalId: `e${i}`, status: "published" }));
+    const db = fakeDb(listings, { quantity: 5, safetyStockBuffer: 0 }, { sourceChannel: "base" });
+    const adapter = fakeAdapter(5);
+    budget = 5; // token + 4 listings
+
+    const stopped = await checkTenant(db, TENANT_ID, { ebay: adapter });
+
+    expect(stopped).toEqual({ channel: "ebay", position: "listing-0003" });
+    expect(adapter.getInventory).toHaveBeenCalledTimes(4);
+  });
+
+  it("pages listings from the database", async () => {
+    const n = ITEM_PAGE + 5;
+    const listings = Array.from({ length: n }, (_, i) => ({ channel: "ebay", productId: `p${i}`, externalId: `e${i}`, status: "published" }));
+    const adapter = fakeAdapter(5);
+    await checkTenant(fakeDb(listings, { quantity: 5, safetyStockBuffer: 0 }, { sourceChannel: "base" }), TENANT_ID, { ebay: adapter });
+    expect(adapter.getInventory).toHaveBeenCalledTimes(n);
+  });
+});
+
+describe("rounds", () => {
+  it("reads each per-listing channel's listing once a day: in its own round only", async () => {
+    getValidAccessTokenMock.mockResolvedValue("token-abc");
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    const listings = Array.from({ length: 40 }, (_, i) => ({ channel: "ebay", productId: `p${i}`, externalId: `e${i}`, status: "published" }));
+    let calls = 0;
+    for (let round = 0; round < ROUNDS_PER_DAY; round++) {
+      const adapter = fakeAdapter(5);
+      await checkTenant(fakeDb(listings, { quantity: 5, safetyStockBuffer: 0 }, { sourceChannel: "base" }), TENANT_ID, { ebay: adapter }, undefined, round);
+      calls += (adapter.getInventory as ReturnType<typeof vi.fn>).mock.calls.length;
+    }
+    expect(calls).toBe(40);
+  });
+
+  it("moves to the next round every 6 hours", () => {
+    const t = Date.UTC(2026, 11, 15, 0, 0);
+    expect(currentRound(new Date(t + 6 * 3_600_000))).toBe((currentRound(new Date(t)) + 1) % ROUNDS_PER_DAY);
+  });
+});
+
+describe("handler", () => {
+  it("hands on a cursor when the budget runs out, and resumes at that tenant", async () => {
+    getValidAccessTokenMock.mockResolvedValue("token-abc");
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    listWorkerEligibleTenantsMock.mockResolvedValue([{ id: "tenant-b" }, { id: "tenant-a" }]);
+    const listings = Array.from({ length: 40 }, (_, i) => ({ channel: "ebay", productId: `p${i}`, externalId: `e${i}`, status: "published" }));
+    currentDb = fakeDb(listings, { quantity: 5, safetyStockBuffer: 0 }, { sourceChannel: "base" });
+    currentAdapters = { ebay: fakeAdapter(5) };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(0); // round 0
+    const ids = listings.map((_, i) => `listing-${String(i).padStart(4, "0")}`);
+    const inRound = ids.filter((id) => stableSlot(id, ROUNDS_PER_DAY) === 0);
+
+    budget = 3; // token + 2 of tenant-a's listings due this round
+    // Stops before the third due listing, after the last one passed over.
+    expect(await handler()).toEqual({ next: `tenant-a|ebay|${ids[ids.indexOf(inRound[2]!) - 1]}` });
+    vi.useRealTimers();
+
+    budget = 1; // not enough to start tenant-b
+    currentDb = fakeDb(listings, { quantity: 5, safetyStockBuffer: 0 }, { sourceChannel: "base" });
+    expect(await handler({ after: "tenant-b|base|" })).toEqual({ next: "tenant-b|base|" });
   });
 });

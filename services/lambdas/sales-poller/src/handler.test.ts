@@ -15,6 +15,7 @@ const listConnectedAccountIdsMock = vi.fn();
 const pollChannelSalesMock = vi.fn().mockResolvedValue({ complete: true });
 let budget = Infinity;
 vi.mock("@ai-ec/lambda-shared", () => ({
+  baseQuotaScope: (shop: string) => `base:${shop}`,
   createEbayAdapter: vi.fn(),
   emitChannelIsolatedMetric: (...args: unknown[]) => emitChannelIsolatedMetricMock(...args),
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
@@ -27,7 +28,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
 }));
 
-const { handler, pollChannelIfHealthy, isPollDue, staggerMinute, pollIntervalMinutes, parseSalesPollCursor } = await import("./handler.js");
+const { handler, rotateForMinute, pollChannelIfHealthy, isPollDue, staggerMinute, pollIntervalMinutes, parseSalesPollCursor } = await import("./handler.js");
 
 describe("handler", () => {
   it("skips a channel the tenant has not connected: no credentials read, no error recorded", async () => {
@@ -92,14 +93,19 @@ describe("handler: cadence and subrequest budget", () => {
   });
 
   it("hands on to a follow-up call when the budget cannot start the next tenant", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(0); // minute 0: the rotation starts at the first tenant
     setup([{ id: "t-1", plan: "standard" }, { id: "t-2", plan: "standard" }]);
     budget = 3;
     const result = await handler();
     expect(result.next).toMatch(/^\d+\|t-1$/);
     expect(pollChannelSalesMock).not.toHaveBeenCalled();
+    vi.useRealTimers();
   });
 
   it("resumes the tenant a stopped poll left, in the same tick's minute", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(0);
     setup([{ id: "t-1", plan: "standard" }, { id: "t-2", plan: "standard" }]);
     pollChannelSalesMock.mockResolvedValueOnce({ complete: false });
     const first = await handler();
@@ -110,6 +116,15 @@ describe("handler: cadence and subrequest budget", () => {
     expect(second).toEqual({});
     expect(parseSalesPollCursor(first.next)?.tenantId).toBe("t-1");
     expect(pollChannelSalesMock).toHaveBeenCalledTimes(4); // t-1 again, then t-2, both channels
+    vi.useRealTimers();
+  });
+
+  it("starts each minute at a different tenant, so a tick that cannot reach everyone misses different ones", () => {
+    const ids = ["a", "b", "c"];
+    expect(rotateForMinute(ids, 0)).toEqual(["a", "b", "c"]);
+    expect(rotateForMinute(ids, 1)).toEqual(["b", "c", "a"]);
+    expect(rotateForMinute(ids, 5)).toEqual(["c", "a", "b"]);
+    expect(rotateForMinute([], 5)).toEqual([]);
   });
 
   it("gives every plan but Free a 1-minute interval, and spreads Free tenants over the 5 minutes", () => {

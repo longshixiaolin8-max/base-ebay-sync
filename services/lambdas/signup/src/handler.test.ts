@@ -18,7 +18,9 @@ const setPendingTenantStripeCustomerIdMock = vi.fn();
 const upsertSignupVerificationMock = vi.fn();
 const findAuthUserIdByEmailMock = vi.fn();
 const setUserPasswordMock = vi.fn();
+const measureCapacityAdmissionMock = vi.fn().mockResolvedValue({ admitted: true, limitedBy: null, slots: 10, tenants: 0 });
 vi.mock("@ai-ec/db", () => ({
+  measureCapacityAdmission: (...args: unknown[]) => measureCapacityAdmissionMock(...args),
   findAuthUserIdByEmail: (...args: unknown[]) => findAuthUserIdByEmailMock(...args),
   claimSignupVerification: (...args: unknown[]) => claimSignupVerificationMock(...args),
   createTrialTenant: (...args: unknown[]) => createTrialTenantMock(...args),
@@ -271,6 +273,15 @@ describe("public signup", () => {
     expect(incrementSignupVerificationAttemptMock).toHaveBeenCalledWith(expect.anything(), "a@example.com");
     expect(createTenantUserMock).not.toHaveBeenCalled();
     expect(createTrialTenantMock).not.toHaveBeenCalled();
+  });
+
+  it("refuses a signup the remaining capacity cannot hold at its plan's limits (V14.2)", async () => {
+    measureCapacityAdmissionMock.mockResolvedValueOnce({ admitted: false, limitedBy: "dbBytes", slots: 0, tenants: 180 });
+    const start = await callHandler({ action: "start", companyName: "Acme", email: "a@example.com", password: "Password!123", acceptedTerms: true, plan: "pro" });
+    expect(start.statusCode).toBe(503);
+    expect(JSON.parse(start.body as string)).toMatchObject({ error: "signups_paused" });
+    expect(measureCapacityAdmissionMock).toHaveBeenLastCalledWith(expect.anything(), "pro");
+    expect(upsertSignupVerificationMock).not.toHaveBeenCalled();
   });
 
   it("while signups are paused (V14.1), sends no code and creates nothing, without revealing why", async () => {

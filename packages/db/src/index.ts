@@ -25,3 +25,6 @@ export * from "./jobs.js";
 export * from "./product-archive.js";
 export * from "./auto-publish.js";
 export * from "./scaling.js";
+export * from "./api-rate.js";
+export * from "./job-cursor.js";
+export * from "./admission.js";

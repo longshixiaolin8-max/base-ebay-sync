@@ -1,0 +1,8 @@
+{
+  "name": "@ai-ec/sync-load",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Load test of the sync engine on Workers Free limits (V14.2). Not part of `pnpm test`: run tests/sync-load/run.sh.",
+  "scripts": {}
+}

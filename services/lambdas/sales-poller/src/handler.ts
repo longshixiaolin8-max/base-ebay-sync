@@ -1,6 +1,7 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
 import { isChannelIsolated, listWorkerEligibleTenants } from "@ai-ec/db";
 import {
+  baseQuotaScope,
   createEbayAdapter,
   emitChannelIsolatedMetric,
   getAppCredentials,
@@ -56,6 +57,17 @@ export function isPollDue(tenantId: string, plan: string, minuteIndex: number): 
   return interval === 1 || minuteIndex % interval === staggerMinute(tenantId, interval);
 }
 
+/**
+ * The tick's tenant order: sorted by id, starting at a different tenant each minute. If a
+ * tick cannot poll every due tenant (its continuations run out), the ones it misses are
+ * not always the same: each tenant is first in turn.
+ */
+export function rotateForMinute<T>(sorted: T[], minuteIndex: number): T[] {
+  if (sorted.length === 0) return sorted;
+  const start = minuteIndex % sorted.length;
+  return [...sorted.slice(start), ...sorted.slice(0, start)];
+}
+
 /** Two channels x (token refresh + list call): what one tenant needs to start. */
 const MIN_FETCHES_TO_START_TENANT = 4;
 
@@ -97,10 +109,11 @@ export async function handler(opts: { after?: string } = {}): Promise<{ next?: s
   const queues = getQueueUrls();
   const resume = parseSalesPollCursor(opts.after);
   const minuteIndex = resume?.minuteIndex ?? Math.floor(Date.now() / 60_000);
-  const tenants = [...(await listWorkerEligibleTenants(db))].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const sorted = [...(await listWorkerEligibleTenants(db))].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const tenants = rotateForMinute(sorted, minuteIndex);
+  const resumeAt = resume ? tenants.findIndex((t) => t.id === resume.tenantId) : 0;
 
-  for (const tenant of tenants) {
-    if (resume && tenant.id < resume.tenantId) continue;
+  for (const tenant of tenants.slice(Math.max(0, resumeAt))) {
     if (!isPollDue(tenant.id, tenant.plan, minuteIndex)) continue;
     if (!hasSubrequestBudget(MIN_FETCHES_TO_START_TENANT)) return { next: formatSalesPollCursor(minuteIndex, tenant.id) };
 
@@ -111,7 +124,10 @@ export async function handler(opts: { after?: string } = {}): Promise<{ next?: s
     if (await hasConnectedAccount(db, tenant.id, "base")) {
       await pollChannelIfHealthy(db, tenant.id, "base", async () => {
         const baseCreds = await getAppCredentials<{ clientId: string; clientSecret: string }>("base");
-        const result = await pollChannelSales(tenant.id, new BaseAdapter(baseCreds), since, db, queues.inventorySync, { canFetchMore });
+        const result = await pollChannelSales(tenant.id, new BaseAdapter(baseCreds), since, db, queues.inventorySync, {
+          canFetchMore,
+          quotaScope: baseQuotaScope,
+        });
         if (!result.complete) complete = false;
       });
     }

@@ -15,6 +15,7 @@ import {
   type Database,
 } from "@ai-ec/db";
 import {
+  baseQuotaScope,
   emitChannelIsolatedMetric,
   enqueue,
   getAppCredentials,
@@ -25,7 +26,10 @@ import {
   listConnectedAccountIds,
   recordAuditLog,
   recordSyncError,
+  runResumableJob,
+  runWithApiQuota,
   type BaseAppCredentials,
+  type QuotaGrant,
 } from "@ai-ec/lambda-shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
@@ -217,8 +221,13 @@ export async function dispatchPendingOutboxJobs(
  */
 export async function handler(opts: { after?: string } = {}): Promise<{ next?: string }> {
   const db = getDb();
+  verifySlot = currentVerifySlot(new Date());
+  return runResumableJob(db, "product-fetch", opts.after, (after) => pollAll(db, after));
+}
+
+async function pollAll(db: Database, after: string | undefined): Promise<{ next?: string }> {
   const queues = getQueueUrls();
-  const resume = parseProductFetchCursor(opts.after);
+  const resume = parseProductFetchCursor(after);
   const tenants = [...(await listWorkerEligibleTenants(db))].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   for (const tenant of tenants) {
@@ -232,6 +241,32 @@ export async function handler(opts: { after?: string } = {}): Promise<{ next?: s
     if (stoppedAt) return { next: formatProductFetchCursor({ tenantId: tenant.id, ...stoppedAt }) };
   }
   return {};
+}
+
+/**
+ * Daily verification (V14.2). Change detection trusts BASE's `modified` and the first 5
+ * listed images; a change BASE made without moving `modified` (images 6-20, say) would
+ * otherwise never be seen. So each product is also re-read from its detail once a day: the
+ * day is cut into VERIFY_SLOTS_PER_DAY cycles of 15 minutes, a product's slot is a stable
+ * hash of its SKU, and in its slot it is fetched and reconciled as if changed. That costs
+ * N / 96 detail calls per cycle (15.6 for 1,500 products), only for products whose list
+ * entry may be cut off: one with fewer than 5 images is complete in the list already.
+ */
+export const VERIFY_SLOTS_PER_DAY = 96;
+let verifySlot = -1;
+
+export function currentVerifySlot(now: Date): number {
+  return Math.floor(now.getTime() / (15 * 60_000)) % VERIFY_SLOTS_PER_DAY;
+}
+
+/** Stable slot of a SKU (FNV-1a). */
+export function verifySlotOf(sku: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < sku.length; i++) {
+    h ^= sku.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h % VERIFY_SLOTS_PER_DAY;
 }
 
 /** Token refresh + one list page + one detail call: the least that guarantees progress. */
@@ -304,56 +339,29 @@ async function pollTenant(
     // New products the plan still has room for. A product that cannot be imported (limit
     // reached, or the tenant may not onboard new products) needs no detail call: its list
     // entry goes to upsertProducts as-is, which skips and reports it (product_quota_exceeded).
-    let newProductRoom = 0;
+    const room = { newProducts: 0 };
     if (adapter && canOnboardNewProducts) {
       const billing = await getTenantBillingStatus(db, tenantId);
       const limit = getPlanLimits(billing?.plan ?? "standard").maxProducts;
-      newProductRoom = Math.max(0, limit - (await countManagedProducts(db, tenantId)));
+      room.newProducts = Math.max(0, limit - (await countManagedProducts(db, tenantId)));
     }
     for (let accountIndex = startAt.accountIndex; adapter && accountIndex < accountIds.length; accountIndex++) {
-      const accessToken = await getValidAccessToken(db, tenantId, adapter, accountIds[accountIndex]!);
-      let offset = accountIndex === startAt.accountIndex ? startAt.offset : 0;
-      let cursor: string | undefined = offset > 0 ? String(offset) : undefined;
-      do {
-        if (!hasSubrequestBudget(MIN_FETCHES_TO_START_PAGE)) {
-          stoppedAt = { accountIndex, offset };
-          break;
-        }
-        const { items, nextCursor } = await adapter.listProducts(accessToken, { cursor });
-        const known = await loadKnownProducts(db, tenantId, items.map((i) => skuOf(i.externalId)));
-        const page: ExternalProduct[] = [];
-        let pageComplete = true;
-        for (const item of items) {
-          const decision = resolveListedItem(item, known.get(skuOf(item.externalId)));
-          if (decision.kind === "unchanged") continue;
-          if (decision.kind === "use") {
-            page.push(decision.item);
-            continue;
-          }
-          const isNew = !known.has(skuOf(item.externalId));
-          if (isNew && newProductRoom <= 0) {
-            page.push(item);
-            continue;
-          }
-          if (!hasSubrequestBudget(1)) {
-            pageComplete = false;
-            break;
-          }
-          // BASE's list response may hold only the first 5 image slots while the detail
-          // has all 20, so a changed or new product with 5+ listed images needs its detail.
-          page.push((await adapter.getProduct(accessToken, item.externalId)) ?? item);
-          if (isNew) newProductRoom -= 1;
-        }
-        await pollDeps.upsertProducts(db, tenantId, page, canOnboardNewProducts);
-        if (!pageComplete) {
-          // Same page again next call: the items just upserted now read as unchanged.
-          stoppedAt = { accountIndex, offset };
-          break;
-        }
-        cursor = nextCursor;
-        offset = nextCursor ? Number(nextCursor) : offset;
-      } while (cursor);
-      if (stoppedAt) break;
+      const accountId = accountIds[accountIndex]!;
+      const fromOffset = accountIndex === startAt.accountIndex ? startAt.offset : 0;
+      // BASE allows 5,000 calls an hour and 100,000 a day per shop. Catalog import is
+      // background work: it stops at its share, leaving the rest for sales detection and
+      // stock pushes, and a shop whose share is spent waits for the window to reset (the
+      // next cycle starts it again from the first page; unchanged pages cost one call).
+      const run = await runWithApiQuota(
+        db,
+        baseQuotaScope(accountId),
+        (grant) => pollShop(db, tenantId, adapter, accountId, fromOffset, grant, canOnboardNewProducts, room),
+        { minCalls: MIN_FETCHES_TO_START_TENANT },
+      );
+      if (run.ran && run.value !== undefined) {
+        stoppedAt = { accountIndex, offset: run.value };
+        break;
+      }
     }
 
     // Separate dispatcher pass -- see dispatchPendingOutboxJobs' own comment. Covers this
@@ -374,6 +382,66 @@ async function pollTenant(
     return undefined;
   }
   return stoppedAt;
+}
+
+/**
+ * Imports one BASE shop's catalog from `offset`. Returns the offset to resume at when the
+ * invocation's fetch budget ran out, or undefined when the shop is done for this cycle
+ * (finished, or its API quota share is spent).
+ */
+async function pollShop(
+  db: Database,
+  tenantId: string,
+  adapter: BaseAdapter,
+  accountId: string,
+  offset: number,
+  grant: QuotaGrant,
+  canOnboardNewProducts: boolean,
+  room: { newProducts: number },
+): Promise<number | undefined> {
+  const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+  let cursor: string | undefined = offset > 0 ? String(offset) : undefined;
+  do {
+    if (grant.remaining() < MIN_FETCHES_TO_START_PAGE) return undefined;
+    if (!hasSubrequestBudget(MIN_FETCHES_TO_START_PAGE)) return offset;
+    const { items, nextCursor } = await adapter.listProducts(accessToken, { cursor });
+    const known = await loadKnownProducts(db, tenantId, items.map((i) => skuOf(i.externalId)));
+    const page: ExternalProduct[] = [];
+    let stop: "budget" | "quota" | undefined;
+    for (const item of items) {
+      const sku = skuOf(item.externalId);
+      const decision = resolveListedItem(item, known.get(sku), verifySlotOf(sku) === verifySlot);
+      if (decision.kind === "unchanged") continue;
+      if (decision.kind === "use") {
+        page.push(decision.item);
+        continue;
+      }
+      const isNew = !known.has(skuOf(item.externalId));
+      if (isNew && room.newProducts <= 0) {
+        page.push(item);
+        continue;
+      }
+      if (grant.remaining() < 1) {
+        stop = "quota";
+        break;
+      }
+      if (!hasSubrequestBudget(1)) {
+        stop = "budget";
+        break;
+      }
+      // BASE's list response may hold only the first 5 image slots while the detail
+      // has all 20, so a changed or new product with 5+ listed images needs its detail.
+      page.push((await adapter.getProduct(accessToken, item.externalId)) ?? item);
+      if (isNew) room.newProducts -= 1;
+    }
+    await pollDeps.upsertProducts(db, tenantId, page, canOnboardNewProducts);
+    // Same page again next call: the items just upserted now read as unchanged.
+    if (stop === "budget") return offset;
+    if (stop === "quota") return undefined;
+    cursor = nextCursor;
+    offset = nextCursor ? Number(nextCursor) : offset;
+  } while (cursor);
+  return undefined;
 }
 
 /** Seam for the poll-level tests, which check fetch planning without a database. */
@@ -437,12 +505,15 @@ export type ListedItemDecision =
  *   platform applied and the listed images are the start of the stored ones, nothing that
  *   the list cannot show has changed: the stored images complete the entry.
  * - Anything else (new product, newer `modified`, different first images) fetches the detail.
+ * - `verify` (the product's daily slot) fetches the detail of a known product whose list
+ *   entry may be cut off, whatever the list says.
  *
  * An entry whose `modified` equals the stored watermark and whose content hash (with the
  * resolved images) equals the stored one is "unchanged": applyBaseStockReport would report
  * "unchanged" and upsertKnownProduct would find the same hash, so skipping both is exact.
  */
-export function resolveListedItem(item: ExternalProduct, known: KnownProduct | undefined): ListedItemDecision {
+export function resolveListedItem(item: ExternalProduct, known: KnownProduct | undefined, verify = false): ListedItemDecision {
+  if (verify && known && item.images.length >= LIST_IMAGE_SLOTS) return { kind: "fetch_detail" };
   const sameState = known?.lastBaseSeq != null && item.updatedAt.getTime() === known.lastBaseSeq.getTime();
   let resolved: ExternalProduct | undefined;
   if (item.images.length < LIST_IMAGE_SLOTS) {

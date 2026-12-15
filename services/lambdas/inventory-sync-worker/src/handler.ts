@@ -1,16 +1,19 @@
-import { buildIdempotencyKey, otherChannels, withIdempotency, type ChannelAdapter, type ChannelType, type SaleEvent } from "@ai-ec/core";
+import { BASE_API_QUOTA, buildIdempotencyKey, otherChannels, quotaErrorKind, withIdempotency, type ChannelAdapter, type ChannelType, type SaleEvent } from "@ai-ec/core";
 import {
+  addApiUsage,
   applySaleWithOutbox,
   calculateChannelAvailableQuantity,
   channelListings,
   inventoryMaster,
   isChannelIsolated,
+  markApiQuotaSpent,
   productMaster,
   syncJobs,
   upsertOrderReceived,
   type ApplySaleWithOutboxResult,
 } from "@ai-ec/db";
 import {
+  baseQuotaScope,
   claimJobs,
   completeJob,
   failJob,
@@ -73,7 +76,8 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
     const [job] = await claimJobs<SaleDetectedMessage>("inventory_sync", 1);
     if (!job) break;
     const message = job.payload;
-    const { tenantId, sale } = message;
+    const { tenantId } = message;
+    const sale = reviveSale(message.sale);
     const idempotencyStore = getIdempotencyStore(tenantId);
 
     try {
@@ -137,6 +141,17 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
   }
 
   return { processed, failed };
+}
+
+/**
+ * A queued sale comes back from the jobs table's JSON payload with its dates as ISO strings.
+ * Found by the V14.2 load test: passed on as-is, the database driver rejected them
+ * ("value.toISOString is not a function"), so every queued sale failed -- the stock was never
+ * decremented, and the other channel never zeroed -- since the queue moved to Postgres (#63).
+ */
+export function reviveSale(sale: SaleEvent): SaleEvent {
+  const occurredAt = sale.occurredAt instanceof Date ? sale.occurredAt : new Date(sale.occurredAt as unknown as string);
+  return { ...sale, occurredAt };
 }
 
 /**
@@ -354,7 +369,7 @@ async function dispatchToChannel(
         product.sourceChannel,
       );
     }
-    await adapter.setInventory(accessToken, otherListing.externalId, pushedQuantity);
+    await pushStock(db, otherChannel, accountId, () => adapter.setInventory(accessToken, otherListing.externalId!, pushedQuantity));
 
     await db
       .update(channelListings)
@@ -390,5 +405,29 @@ async function dispatchToChannel(
     // fresh Phase A failure) is what wraps this into PhaseBDispatchError, once, after every
     // other channel in the same sale has also had its own chance to dispatch.
     throw error;
+  }
+}
+
+/**
+ * A stock push after a sale is never held back by the BASE quota (it prevents a double
+ * sale), but it is counted, so background work sees the shop's real usage. A quota error
+ * marks the window spent and fails the push as before: the job is retried later.
+ */
+export async function pushStock(
+  db: ReturnType<typeof getDb>,
+  channel: ChannelType,
+  accountId: string,
+  push: () => Promise<void>,
+): Promise<void> {
+  if (channel !== "base") return push();
+  const scope = baseQuotaScope(accountId);
+  try {
+    await push();
+  } catch (err) {
+    const kind = quotaErrorKind((err as Error).message ?? "");
+    if (kind) await markApiQuotaSpent(db, scope, kind, BASE_API_QUOTA);
+    throw err;
+  } finally {
+    await addApiUsage(db, scope, 1);
   }
 }

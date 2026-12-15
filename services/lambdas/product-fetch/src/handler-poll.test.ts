@@ -1,6 +1,6 @@
 import type { ExternalProduct } from "@ai-ec/core";
 import { contentHash } from "@ai-ec/core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /**
  * The scheduled entry point (handler -> pollTenant), with everything below it mocked: which
@@ -27,8 +27,10 @@ const countManagedProductsMock = vi.fn().mockResolvedValue(0);
 
 /** Fetches left in the simulated invocation; the mocked adapter spends them. */
 let budget = Infinity;
+let spent = 0;
 function spend(): void {
   budget -= 1;
+  spent += 1;
 }
 
 vi.mock("@ai-ec/db", () => ({
@@ -41,7 +43,18 @@ vi.mock("@ai-ec/db", () => ({
   getTenantBillingStatus: vi.fn().mockResolvedValue({ plan: "standard" }),
   countManagedProducts: (...args: unknown[]) => countManagedProductsMock(...args),
 }));
+/** BASE calls left under the shop's quota share (Infinity: no quota pressure). */
+let quotaLeft = Infinity;
 vi.mock("@ai-ec/lambda-shared", () => ({
+  baseQuotaScope: (shop: string) => `base:${shop}`,
+  runResumableJob: (_db: unknown, _job: string, after: string | undefined, run: (a?: string) => unknown) => run(after),
+  runWithApiQuota: async (_db: unknown, _scope: string, fn: (g: unknown) => Promise<unknown>, opts: { minCalls?: number } = {}) => {
+    if (quotaLeft < (opts.minCalls ?? 1)) return { ran: false, reason: "quota" };
+    const startSpent = spent;
+    const startQuota = quotaLeft;
+    const remaining = () => startQuota - (spent - startSpent);
+    return { ran: true, value: await fn({ allowance: startQuota, remaining, canCall: () => remaining() > 0 }) };
+  },
   emitChannelIsolatedMetric: vi.fn(),
   enqueue: vi.fn(),
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
@@ -90,7 +103,13 @@ function hashOf(p: ExternalProduct): string {
 
 describe("product-fetch handler", () => {
   beforeEach(() => {
+    // A cycle in which none of the test products is due for its daily verification.
+    const taken = new Set(Array.from({ length: 20 }, (_, i) => handlerModule.verifySlotOf(`base-${i}`)));
+    const slot = Array.from({ length: 96 }, (_, i) => i).find((i) => !taken.has(i))!;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(slot * 15 * 60_000));
     budget = Infinity;
+    quotaLeft = Infinity;
     knownRows = [];
     listConnectedAccountIdsMock.mockReset();
     getAppCredentialsMock.mockReset();
@@ -187,11 +206,60 @@ describe("product-fetch handler", () => {
     expect(listProductsMock).toHaveBeenCalledWith("token", { cursor: "200" });
   });
 
+  it("waits for the quota window when the shop's share is spent, without handing on a cursor", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    listProductsMock.mockResolvedValue({ items: Array.from({ length: 10 }, (_, i) => product(String(i), 6)), nextCursor: "100" });
+
+    quotaLeft = 4; // 1 list call + 3 detail calls, per shop and tenant
+    await expect(handler()).resolves.toEqual({});
+    expect(getProductMock).toHaveBeenCalledTimes(6);
+    expect(listProductsMock).toHaveBeenCalledTimes(2); // the next page waits for the reset
+
+    getProductMock.mockClear();
+    quotaLeft = 2; // below what a tenant needs to start
+    await expect(handler()).resolves.toEqual({});
+    expect(getProductMock).not.toHaveBeenCalled();
+  });
+
   it("does not start a tenant it cannot make progress on", async () => {
     listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
     budget = 2;
     await expect(handler()).resolves.toEqual({ next: "tenant-a|0|0" });
     expect(listProductsMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("daily verification in the poll", () => {
+  afterEach(() => vi.useRealTimers());
+  it("re-reads a stored product in its slot although the list shows no change", async () => {
+    const p = product("7", 6);
+    budget = Infinity;
+    quotaLeft = Infinity;
+    knownRows = [{ sku: "base-7", contentHash: hashOf(p), images: p.images, lastBaseSeq: T0 }];
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    listProductsMock.mockReset().mockResolvedValue({ items: [p], nextCursor: undefined });
+    getProductMock.mockReset().mockResolvedValue(p);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(handlerModule.verifySlotOf("base-7") * 15 * 60_000));
+    await handler();
+    expect(getProductMock).toHaveBeenCalledWith("token", "7");
+  });
+});
+
+describe("verify slots", () => {
+  it("spreads SKUs over the day's 96 cycles", () => {
+    const counts = new Array(handlerModule.VERIFY_SLOTS_PER_DAY).fill(0);
+    for (let i = 0; i < 9600; i++) counts[handlerModule.verifySlotOf(`base-${100000 + i}`)]++;
+    // Expected 100 per slot; a fair hash stays well within +-50%.
+    expect(Math.min(...counts)).toBeGreaterThan(50);
+    expect(Math.max(...counts)).toBeLessThan(150);
+  });
+
+  it("walks one slot per 15-minute cycle", () => {
+    const t = Date.UTC(2026, 11, 15, 0, 0);
+    expect(handlerModule.currentVerifySlot(new Date(t + 15 * 60_000))).toBe((handlerModule.currentVerifySlot(new Date(t)) + 1) % 96);
   });
 });
 
@@ -216,6 +284,15 @@ describe("resolveListedItem", () => {
     const stored = [...p.images, "6", "7"];
     const decision = resolveListedItem(p, { contentHash: "h", images: stored, lastBaseSeq: T0 });
     expect(decision).toEqual({ kind: "use", item: { ...p, images: stored } });
+  });
+
+  it("fetches the detail of a possibly cut-off entry in the product's daily verify slot", () => {
+    const p = product("1", 5);
+    const known = { contentHash: hashOf(p), images: p.images, lastBaseSeq: T0 };
+    expect(resolveListedItem(p, known, true)).toEqual({ kind: "fetch_detail" });
+    // Complete in the list: nothing to verify.
+    const few = product("2", 3);
+    expect(resolveListedItem(few, { contentHash: hashOf(few), images: few.images, lastBaseSeq: T0 }, true)).toEqual({ kind: "unchanged" });
   });
 
   it("fetches the detail for a new product, a newer `modified`, or different first images", () => {

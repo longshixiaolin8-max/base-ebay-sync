@@ -12,6 +12,8 @@ import {
   treasuryPosition,
 } from "@ai-ec/core";
 import {
+  measureCapacityAdmission,
+  pruneApiRateCounters,
   type Database,
   auditLog,
   getScalingHistory,
@@ -82,6 +84,8 @@ export async function readStripeMoney(now: Date = new Date()): Promise<StripeMon
 export interface GovernorDeps {
   readStripe: (now: Date) => Promise<StripeMoney | null>;
   notify: (subject: string, body: string) => Promise<void>;
+  /** Remaining-capacity measure (V14.2); measureCapacityAdmission unless replaced in tests. */
+  measureAdmission?: typeof measureCapacityAdmission;
 }
 
 export interface GovernorResult {
@@ -91,6 +95,8 @@ export interface GovernorResult {
   stripe: "ok" | "unavailable" | "error";
   /** Free-plan tenants that are active, trialing or past due. */
   freeTenants: number;
+  /** Tenant slots left at plan limits (V14.2). */
+  capacity: { standardSlots: number; freeSlots: number };
 }
 
 /**
@@ -151,6 +157,58 @@ export async function alertOnFreeTenants(
     console.error("capacity-governor: free-tenant notify failed", (err as Error).message);
   }
   return count;
+}
+
+/** Below this many Standard-sized slots left, the operator is told (weekly). */
+export const LOW_CAPACITY_SLOTS = 3;
+const LOW_CAPACITY_ACTION = "capacity_slots_low";
+
+/**
+ * Remaining capacity in tenant slots (V14.2): how many more Standard / Free tenants fit at
+ * their plan's limits, from every tenant's actual load (the same measure signup admits by).
+ * When few Standard slots are left, tells the operator once a week: signups will start to be
+ * refused, and paying for more capacity needs real income and an approved budget first.
+ */
+export async function alertOnLowCapacity(
+  db: Database,
+  notify: GovernorDeps["notify"],
+  now: Date,
+  measure: typeof measureCapacityAdmission = measureCapacityAdmission,
+): Promise<{ standardSlots: number; freeSlots: number }> {
+  const [standard, free] = [await measure(db, "standard"), await measure(db, "free")];
+  const result = { standardSlots: standard.slots, freeSlots: free.slots };
+  if (standard.slots >= LOW_CAPACITY_SLOTS) return result;
+  const since = new Date(now.getTime() - FREE_TENANT_ALERT_INTERVAL_DAYS * 86_400_000);
+  const [recent] = await db
+    .select({ id: auditLog.id })
+    .from(auditLog)
+    .where(and(eq(auditLog.action, LOW_CAPACITY_ACTION), gte(auditLog.createdAt, since)))
+    .limit(1);
+  if (recent) return result;
+  await recordAuditLog(db, {
+    tenantId: null,
+    actor: "system:capacity-governor",
+    action: LOW_CAPACITY_ACTION,
+    entityType: "platform",
+    entityId: "capacity",
+    after: { ...result, limitedBy: standard.limitedBy, headroom: standard.headroom },
+  });
+  try {
+    await notify(
+      `[容量管理] 残り容量: スタンダード${standard.slots}社分`,
+      [
+        `今の無料枠で、あとスタンダード${standard.slots}社分、フリー${free.slots}社分を受け入れられます（上限まで使った場合の見積もり）。`,
+        standard.slots === 0
+          ? "スタンダードの新規申し込みは、容量が空くか増えるまで受け付けを止めています。"
+          : "残りが0になると、新規申し込みの受け付けを自動で止めます。",
+        `制約: ${standard.limitedBy === "workerRequests" ? "Cloudflare 1日のリクエスト数" : "Supabase のDB容量"}`,
+        "容量を増やす有料化は、実際の入金と承認済み予算の範囲でのみ行ってください（自動では行いません）。",
+      ].join("\n"),
+    );
+  } catch (err) {
+    console.error("capacity-governor: low-capacity notify failed", (err as Error).message);
+  }
+  return result;
 }
 
 /** Sum of the AI budgets of tenants that can use AI: the platform's AI ceiling this month. */
@@ -270,7 +328,10 @@ export async function governCapacity(db: Database, deps: GovernorDeps, now: Date
     }
   }
   const freeTenants = await alertOnFreeTenants(db, deps.notify, now);
-  return { takenOn, decision, changed, stripe: stripeStatus, freeTenants };
+  const capacity = await alertOnLowCapacity(db, deps.notify, now, deps.measureAdmission);
+  // API rate windows older than the day window are never read again.
+  await pruneApiRateCounters(db, now);
+  return { takenOn, decision, changed, stripe: stripeStatus, freeTenants, capacity };
 }
 
 export async function handler(): Promise<GovernorResult> {

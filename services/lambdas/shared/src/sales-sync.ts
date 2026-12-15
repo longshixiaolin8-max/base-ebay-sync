@@ -1,5 +1,6 @@
 import type { ChannelAdapter, SaleEvent } from "@ai-ec/core";
 import { findHandledSaleOrderIds, type Database } from "@ai-ec/db";
+import { runWithApiQuota } from "./api-quota.js";
 import { enqueue } from "./queue.js";
 import { getValidAccessToken, listConnectedAccountIds } from "./secrets.js";
 
@@ -14,6 +15,11 @@ export interface PollChannelSalesOptions {
   /** Asked before each per-order call (BASE order details); false leaves the remaining
    *  orders for the next run. */
   canFetchMore?: () => boolean;
+  /** API quota counter scope of a connected account (runWithApiQuota), or null for none.
+   *  Sales may use the whole quota (share 1): background work stops at its share, so the
+   *  rest is always left for detecting sales. A spent quota skips the account until the
+   *  window resets. */
+  quotaScope?: (accountId: string) => string | null;
 }
 
 /**
@@ -45,13 +51,29 @@ export async function pollChannelSales(
   const accountIds = await listConnectedAccountIds(db, tenantId, adapter.channel);
   for (const accountId of accountIds) {
     if (canFetchMore && !canFetchMore()) break;
-    const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
-    const sales = await adapter.listRecentSales(accessToken, since, { knownOrderIds, canFetchMore });
-    // Channels whose list call already carries line items ignore knownOrderIds: filter here.
-    const handled = await knownOrderIds([...new Set(sales.map((s) => s.externalOrderId))]);
-    for (const sale of sales) {
-      if (handled.has(sale.externalOrderId)) continue;
-      await enqueueSale(queueUrl, tenantId, sale);
+    const pollAccount = async (canCall?: () => boolean): Promise<void> => {
+      const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+      const canFetch = canCall
+        ? () => {
+            // Out of quota: the rest waits for the window to reset (not "incomplete",
+            // which would only re-run this account at once and be refused again).
+            if (!canCall()) return false;
+            return canFetchMore ? canFetchMore() : true;
+          }
+        : canFetchMore;
+      const sales = await adapter.listRecentSales(accessToken, since, { knownOrderIds, canFetchMore: canFetch });
+      // Channels whose list call already carries line items ignore knownOrderIds: filter here.
+      const handled = await knownOrderIds([...new Set(sales.map((s) => s.externalOrderId))]);
+      for (const sale of sales) {
+        if (handled.has(sale.externalOrderId)) continue;
+        await enqueueSale(queueUrl, tenantId, sale);
+      }
+    };
+    const scope = options.quotaScope?.(accountId) ?? null;
+    if (scope) {
+      await runWithApiQuota(db, scope, (grant) => pollAccount(() => grant.remaining() > 0), { share: 1, minCalls: 2 });
+    } else {
+      await pollAccount();
     }
   }
   return { complete };

@@ -3,7 +3,7 @@ import { getScalingHistory, getServiceState, setScalingPolicy } from "@ai-ec/db"
 import { getDb } from "@ai-ec/lambda-shared";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { type StripeMoney, alertOnFreeTenants, governCapacity } from "./handler.js";
+import { type StripeMoney, alertOnFreeTenants, alertOnLowCapacity, governCapacity } from "./handler.js";
 
 /**
  * Mock test of the daily governor on a real Postgres (V14.1 模擬試験): fake Stripe, real
@@ -17,6 +17,16 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
   const notify = vi.fn().mockResolvedValue(undefined);
   const stripeOk = (over: Partial<StripeMoney> = {}) =>
     vi.fn().mockResolvedValue({ availableJpy: 0, pendingJpy: 2_980, overduePayouts: 0, monthlyRecurringRevenueJpy: 2_980, ...over });
+
+  const admissionWith = (slots: number) =>
+    vi.fn().mockResolvedValue({
+      admitted: slots >= 1,
+      limitedBy: slots >= 1 ? null : "dbBytes",
+      slots,
+      tenants: 1,
+      headroom: { workerRequests: { projected: 0, allowed: 70_000 }, dbBytes: { projected: 0, allowed: 350e6 } },
+    });
+  const roomy = admissionWith(20);
 
   beforeEach(async () => {
     notify.mockClear();
@@ -35,12 +45,12 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
     Number((await db.execute<{ n: string }>(sql`SELECT count(*)::text AS n FROM audit_log WHERE action = 'scaling_decision_changed'`))[0]!.n);
 
   it("a quiet free platform: records the day, stays normal, tells no one; a re-run is idempotent", async () => {
-    const r1 = await governCapacity(db, { readStripe: stripeOk(), notify }, NOW);
+    const r1 = await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy }, NOW);
     expect(r1).toMatchObject({ takenOn: "2027-03-10", changed: true, stripe: "ok" });
     expect(r1.decision).toMatchObject({ serviceMode: "normal", signupsOpen: true, monthlyInfraCostJpy: 0 });
     expect(notify).not.toHaveBeenCalled();
 
-    const r2 = await governCapacity(db, { readStripe: stripeOk(), notify }, new Date(NOW.getTime() + 3_600_000));
+    const r2 = await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy }, new Date(NOW.getTime() + 3_600_000));
     expect(r2.changed).toBe(false);
     expect(await getScalingHistory(db, 30)).toHaveLength(1);
     expect(await auditCount()).toBe(1);
@@ -49,7 +59,7 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
 
   it("a funds shortfall puts the platform in protect mode, audits it once and notifies the operator", async () => {
     await setScalingPolicy(db, { ...DEFAULT_SCALING_POLICY, bankBalanceJpy: 1_000, bankBalanceConfirmedOn: "2027-03-09", unpaidBillsJpy: 20_000 }, "op");
-    const r = await governCapacity(db, { readStripe: stripeOk(), notify }, NOW);
+    const r = await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy }, NOW);
     expect(r.decision.serviceMode).toBe("protect");
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify.mock.calls[0]![0]).toContain("protect");
@@ -59,16 +69,30 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
 
   it("a Stripe outage doesn't stop the day's decision, and an overdue payout is flagged", async () => {
     const failing = vi.fn().mockRejectedValue(new Error("stripe down"));
-    expect((await governCapacity(db, { readStripe: failing, notify }, NOW)).stripe).toBe("error");
-    const late = await governCapacity(db, { readStripe: stripeOk({ overduePayouts: 1 }), notify }, NOW);
+    expect((await governCapacity(db, { readStripe: failing, notify, measureAdmission: roomy }, NOW)).stripe).toBe("error");
+    const late = await governCapacity(db, { readStripe: stripeOk({ overduePayouts: 1 }), notify, measureAdmission: roomy }, NOW);
     expect(late.decision.alerts.map((a) => a.kind)).toContain("payout_delay");
   });
 
   it("the forecast uses the recorded history of earlier days", async () => {
-    for (let d = 1; d <= 3; d++) await governCapacity(db, { readStripe: stripeOk(), notify }, new Date(Date.UTC(2027, 2, d, 1)));
-    const r = await governCapacity(db, { readStripe: stripeOk(), notify }, new Date(Date.UTC(2027, 2, 4, 1)));
+    for (let d = 1; d <= 3; d++) await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy }, new Date(Date.UTC(2027, 2, d, 1)));
+    const r = await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy }, new Date(Date.UTC(2027, 2, 4, 1)));
     expect(r.decision.resources.map((x) => x.resource).sort()).toEqual(["aiCost", "dbStorage", "jobsPerDay"]);
     expect(await getScalingHistory(db, 30)).toHaveLength(4);
+  });
+
+  it("reports the tenant slots left, and tells the operator once a week when few Standard slots remain", async () => {
+    await db.execute(sql`DELETE FROM audit_log WHERE action = 'capacity_slots_low'`);
+    const t0 = new Date();
+    expect(await alertOnLowCapacity(db, notify, t0, roomy)).toEqual({ standardSlots: 20, freeSlots: 20 });
+    expect(notify).not.toHaveBeenCalled();
+
+    const tight = admissionWith(2);
+    expect(await alertOnLowCapacity(db, notify, t0, tight)).toEqual({ standardSlots: 2, freeSlots: 2 });
+    await alertOnLowCapacity(db, notify, new Date(t0.getTime() + 86_400_000), tight);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0]![0]).toContain("スタンダード2社分");
+    await db.execute(sql`DELETE FROM audit_log WHERE action = 'capacity_slots_low'`);
   });
 
   it("tells the operator once a week while Free tenants are at or above the threshold", async () => {
