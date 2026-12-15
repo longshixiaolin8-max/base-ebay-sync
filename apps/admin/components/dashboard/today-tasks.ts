@@ -22,6 +22,40 @@ export interface TodaySummary {
   pausedForLoss: number;
   syncErrors: number;
   profitPolicySet: boolean;
+  setup?: SetupState;
+}
+
+export interface SetupState {
+  baseConnected: boolean;
+  ebayConnected: boolean;
+  ebayPoliciesConfigured: boolean;
+  ebayLocationConfigured: boolean;
+  profitPolicySet: boolean;
+  productsImported: boolean;
+  autoPublishEnabled: boolean;
+}
+
+export interface SetupStep {
+  key: keyof SetupState;
+  label: string;
+  href: string;
+  done: boolean;
+}
+
+/**
+ * V19 はじめに: the steps from sign-up to "BASEに登録するだけで海外販売", in order, each
+ * linking to the one screen where it is done. Auto-publish is last and optional.
+ */
+export function setupSteps(s: SetupState): SetupStep[] {
+  return [
+    { key: "baseConnected", label: "BASEを接続", href: "/onboarding/", done: s.baseConnected },
+    { key: "ebayConnected", label: "eBayを接続", href: "/onboarding/", done: s.ebayConnected },
+    { key: "ebayPoliciesConfigured", label: "eBayの配送・支払・返品ポリシー", href: "/onboarding/", done: s.ebayPoliciesConfigured },
+    { key: "ebayLocationConfigured", label: "発送元の住所", href: "/onboarding/", done: s.ebayLocationConfigured },
+    { key: "productsImported", label: "取り込む商品を選ぶ", href: "/products/select/", done: s.productsImported },
+    { key: "profitPolicySet", label: "赤字防止の設定（手数料・最低利益）", href: "/billing/?tab=pricing", done: s.profitPolicySet },
+    { key: "autoPublishEnabled", label: "自動出品をオンにする（任意）", href: "/billing/?tab=auto-publish", done: s.autoPublishEnabled },
+  ];
 }
 
 export interface TodayTask {
@@ -50,7 +84,8 @@ export function todayTasks(s: TodaySummary): TodayTask[] {
   if (s.pausedForLoss > 0) {
     out.push({ key: "paused", label: `赤字のため販売停止中 ${s.pausedForLoss}件`, href: "/billing/?tab=pricing", urgent: true, hint: "価格・費用を見直すと自動で再開します" });
   }
-  if (!s.profitPolicySet) {
+  // With setup state present, the はじめに checklist lists this step instead.
+  if (!s.profitPolicySet && !s.setup) {
     out.push({ key: "policy", label: "赤字防止の設定（eBay手数料・最低利益）", href: "/billing/?tab=pricing", urgent: false, hint: "未設定の間は自動出品が止まっています" });
   }
   if (s.priceHolds > 0) {

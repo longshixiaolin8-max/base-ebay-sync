@@ -1099,12 +1099,13 @@ describe("admin-api handler", () => {
   });
 
   it("GET /admin/today returns the open-work summary with ISO dates", async () => {
-    fakeDb = createFakeDb([]);
+    fakeDb = createFakeDb([[{ policy: "fp-1", location: null }]]);
     const res = await callHandler(makeEvent("GET", "/admin/today"));
     expect(res.statusCode).toBe(200);
     const out = JSON.parse(res.body!);
     expect(out.unshipped.oldest[0].placedAt).toBe("2026-12-10T00:00:00.000Z");
     expect(out).toMatchObject({ listingHolds: 2, syncErrors: 3, profitPolicySet: false });
+    expect(out.setup).toMatchObject({ ebayPoliciesConfigured: true, ebayLocationConfigured: false, profitPolicySet: false });
   });
 
   describe("V15 profit policy", () => {

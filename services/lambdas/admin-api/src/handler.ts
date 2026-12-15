@@ -820,9 +820,30 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // V18 今日やること: open orders to ship, tracking not yet on eBay, listings waiting for
     // input, profit holds and pauses, unresolved errors -- one DB-only read for the dashboard.
     if (method === "GET" && path === "/admin/today") {
-      const s = await getTodaySummary(db, tenantId);
+      const [s, [baseAccountId], [ebayAccountId], [tenantRow], autoPublish, productCount] = await Promise.all([
+        getTodaySummary(db, tenantId),
+        listConnectedAccountIds(db, tenantId, "base"),
+        listConnectedAccountIds(db, tenantId, "ebay"),
+        db
+          .select({ policy: tenants.ebayFulfillmentPolicyId, location: tenants.ebayLocationKey })
+          .from(tenants)
+          .where(eq(tenants.id, tenantId))
+          .limit(1),
+        getAutoPublishPolicy(db, tenantId),
+        countManagedProducts(db, tenantId),
+      ]);
       return json(200, {
         ...s,
+        // V19 はじめに: what is still missing for "BASEに登録するだけで海外販売".
+        setup: {
+          baseConnected: Boolean(baseAccountId),
+          ebayConnected: Boolean(ebayAccountId),
+          ebayPoliciesConfigured: Boolean(tenantRow?.policy),
+          ebayLocationConfigured: Boolean(tenantRow?.location),
+          profitPolicySet: s.profitPolicySet,
+          productsImported: productCount > 0,
+          autoPublishEnabled: autoPublish.enabled,
+        },
         unshipped: {
           ...s.unshipped,
           oldestPlacedAt: s.unshipped.oldestPlacedAt?.toISOString() ?? null,
