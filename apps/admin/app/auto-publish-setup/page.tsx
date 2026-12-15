@@ -5,9 +5,9 @@ import { useEffect, useState } from "react";
 import type { Readiness } from "@ai-ec/core";
 import { EBAY_FEE_PRESET_CHECKED_ON, EBAY_FEE_PRESET_SOURCES, EBAY_STANDARD_FEES_JP } from "@ai-ec/core/ebay-fee-preset";
 import { apiGet, apiPatch } from "@/lib/api-client";
-import { buildSetupRequests, SUGGESTED_FIRST_DAILY_CAP, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
+import { buildSetupRequests, isAgreed, NEW_SETUP_FORM, setAgreement, SUGGESTED_FIRST_DAILY_CAP, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { EMPTY_FEE_ROW, EMPTY_PROFIT_POLICY_FORM, policyToForm, type ProfitPolicyBody, type ProfitPolicyForm } from "@/components/settings/profit-policy-form";
+import { EMPTY_FEE_ROW, policyToForm, type ProfitPolicyBody, type ProfitPolicyForm } from "@/components/settings/profit-policy-form";
 import type { PricingDefaults } from "@/components/settings/types";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
@@ -20,18 +20,6 @@ interface AutoPublishResponse {
   policy: { enabled: boolean; acknowledgedListingFees: boolean; maxPerDay: number; minPriceJpy: number | null; maxPriceJpy: number | null };
 }
 
-const EMPTY_FORM: AutoPublishSetupForm = {
-  feeMode: "ebay_standard",
-  intlShippingJpy: "",
-  domesticShippingJpy: "",
-  profit: { ...EMPTY_PROFIT_POLICY_FORM, costBasis: "base_price" },
-  feesConfirmed: false,
-  enableAutoPublish: true,
-  acknowledgedListingFees: false,
-  maxPerDay: SUGGESTED_FIRST_DAILY_CAP,
-  minPriceJpy: "",
-  maxPriceJpy: "",
-};
 
 const pct = (bps: number) => `${bps / 100}%`;
 
@@ -58,6 +46,7 @@ export default function AutoPublishSetupPage() {
   const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showDetails, setShowDetails] = useState(false);
 
   async function loadReadiness() {
     try {
@@ -77,18 +66,20 @@ export default function AutoPublishSetupPage() {
     ])
       .then(([pricing, profit, auto]) => {
         setForm({
-          ...EMPTY_FORM,
+          ...NEW_SETUP_FORM,
           intlShippingJpy: pricing.defaultShippingCostJpyIntl?.toString() ?? "",
           domesticShippingJpy: pricing.defaultShippingCostJpyDomestic?.toString() ?? "",
           // A saved schedule is kept as it is (custom); a first setup starts from eBay's standard fees.
           feeMode: profit.policy && !isStandardPreset(profit.policy) ? "custom" : "ebay_standard",
-          profit: profit.policy ? policyToForm(profit.policy) : EMPTY_FORM.profit,
-          enableAutoPublish: auto.policy.enabled || EMPTY_FORM.enableAutoPublish,
+          profit: profit.policy ? policyToForm(profit.policy) : NEW_SETUP_FORM.profit,
+          enableAutoPublish: auto.policy.enabled || NEW_SETUP_FORM.enableAutoPublish,
           acknowledgedListingFees: auto.policy.acknowledgedListingFees,
           maxPerDay: auto.policy.enabled ? String(auto.policy.maxPerDay) : SUGGESTED_FIRST_DAILY_CAP,
           minPriceJpy: auto.policy.minPriceJpy?.toString() ?? "",
           maxPriceJpy: auto.policy.maxPriceJpy?.toString() ?? "",
         });
+        // Fees the merchant typed are shown open, so they see what is saved.
+        if (profit.policy && !isStandardPreset(profit.policy)) setShowDetails(true);
       })
       .catch((err) => notify(`設定を取得できませんでした: ${(err as Error).message}`));
   }, [authReady]);
@@ -105,7 +96,9 @@ export default function AutoPublishSetupPage() {
   }
 
   const set = <K extends keyof AutoPublishSetupForm>(key: K, value: AutoPublishSetupForm[K]) => {
-    setForm({ ...form, [key]: value });
+    const next = { ...form, [key]: value };
+    // The agreement names the daily cap, so changing what it covers asks for it again.
+    setForm(key === "maxPerDay" || key === "enableAutoPublish" ? setAgreement(next, false) : next);
     setError(null);
   };
   const setProfit = <K extends keyof ProfitPolicyForm>(key: K, value: ProfitPolicyForm[K]) => {
@@ -125,6 +118,8 @@ export default function AutoPublishSetupPage() {
     const built = buildSetupRequests(form);
     if (!built.ok) {
       setError(built.error);
+      // A problem in a changeable value: show those fields.
+      if (!/海外送料|同意します/.test(built.error)) setShowDetails(true);
       return;
     }
     setSaving(true);
@@ -152,8 +147,8 @@ export default function AutoPublishSetupPage() {
           <div>
             <h1>自動出品をはじめる</h1>
             <p className="page-lead">
-              このページの3つを入力して保存すると、BASEに登録した商品のうち条件を満たすものが、自動でeBayに出品されます。
-              分からない値は推測しません。足りない商品は出品せず「確認待ち」に回します。
+              海外送料を1つ入れて、同意にチェックして保存するだけです。手数料・利益・1日の上限には、おすすめの値が入っています（あとから変更できます）。
+              分からない値は推測しません。情報が足りない商品は出品せず「確認待ち」に回します。
             </p>
           </div>
         </div>
@@ -187,15 +182,28 @@ export default function AutoPublishSetupPage() {
           )}
 
           <section className="card card-pad">
-            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>① 送料</h2>
-            <p className="inventory-detail-hint">商品ごとの送料をBASE側で決めていない場合に使う標準の値です。</p>
+            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>① 海外送料（入力が必要なのはここだけです）</h2>
+            <p className="inventory-detail-hint">
+              海外へ1商品を送るのにかかる、だいたいの送料です（日本郵便などの料金表で、よく送る大きさ・重さの料金）。
+              BASEの商品データには重さがないため、自動では計算できません。商品ごとの送料をBASE側で決めている商品は、そちらを使います。
+            </p>
             {field("海外送料（1商品あたり・円）", form.intlShippingJpy, (v) => set("intlShippingJpy", v), "例: 2500")}
-            {p.costBasis === "base_price" &&
-              field("国内送料（BASEで売る場合の1商品あたり・円）", form.domesticShippingJpy, (v) => set("domesticShippingJpy", v), "なければ空欄", "BASEで売った場合の手取りを計算するために使います。")}
           </section>
 
           <section className="card card-pad">
-            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>② 赤字防止（eBayの手数料と最低利益）</h2>
+            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>② おすすめの設定（このままで大丈夫です）</h2>
+            <ul style={{ margin: "0 0 0.5rem 1rem", padding: 0, display: "grid", gap: "0.2rem" }}>
+              <li>eBayの手数料: {form.feeMode === "ebay_standard" ? "eBay公式の標準手数料（入力不要・赤字にならない側で計算）" : "自分で入力した手数料"}</li>
+              <li>
+                最低利益: {p.minimumProfitJpy || "未入力"}円
+                {p.costBasis === "base_price" ? "（BASEで売った場合の手取りより、少なくともこれだけ多く残る価格にします）" : "（仕入価格に対して）"}
+              </li>
+              <li>通常の上乗せ: {p.targetMarkupPercent || "未入力"}%（最低利益より大きい場合はこちらで価格を決めます）</li>
+              <li>{form.enableAutoPublish ? `自動出品: 1日${form.maxPerDay || "?"}件まで（内容を確認してから増やせます）` : "自動出品: オフ（保存のみ）"}</li>
+            </ul>
+            <details open={showDetails} onToggle={(e) => setShowDetails((e.target as HTMLDetailsElement).open)}>
+              <summary style={{ cursor: "pointer" }}>設定を変更する</summary>
+              <div style={{ display: "grid", gap: "0.5rem", marginTop: "0.75rem" }}>
             <label className="ui-checkbox">
               <input type="radio" name="feeMode" checked={form.feeMode === "ebay_standard"}
                 onChange={() => setForm({ ...form, feeMode: "ebay_standard", feesConfirmed: false })} />
@@ -277,16 +285,8 @@ export default function AutoPublishSetupPage() {
             {field("最低利益額(円)", p.minimumProfitJpy, (v) => setProfit("minimumProfitJpy", v), "例: 500", "これを下回る価格では出品しません。")}
             {field("通常価格の上乗せ率(%)", p.targetMarkupPercent, (v) => setProfit("targetMarkupPercent", v), "例: 30", "eBayでの通常の価格を決めるための上乗せです。")}
             <p className="inventory-detail-hint">為替・送料の変化に合わせた自動の価格見直しは、あとから「請求・設定 &gt; 価格設定」でオンにできます。</p>
-            <label className="ui-checkbox">
-              <input type="checkbox" checked={form.feesConfirmed} onChange={(e) => set("feesConfirmed", e.target.checked)} />
-              {form.feeMode === "ebay_standard"
-                ? "eBay公式の標準手数料（上の料率）で計算することに同意します"
-                : "入力した手数料は、自分のeBayアカウントの現在の条件で確認しました"}
-            </label>
-          </section>
-
-          <section className="card card-pad">
-            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>③ 自動出品</h2>
+            {p.costBasis === "base_price" &&
+              field("国内送料（BASEで売る場合の1商品あたり・円・任意）", form.domesticShippingJpy, (v) => set("domesticShippingJpy", v), "なければ空欄", "BASEで売った場合の手取りを計算するために使います。")}
             <label className="ui-checkbox">
               <input type="checkbox" checked={form.enableAutoPublish} onChange={(e) => set("enableAutoPublish", e.target.checked)} />
               条件を満たす商品を、承認なしでeBayに出品する
@@ -297,12 +297,22 @@ export default function AutoPublishSetupPage() {
               <div style={{ flex: "1 1 10rem" }}>{field("対象の最低価格(円・任意)", form.minPriceJpy, (v) => set("minPriceJpy", v), "制限なし")}</div>
               <div style={{ flex: "1 1 10rem" }}>{field("対象の最高価格(円・任意)", form.maxPriceJpy, (v) => set("maxPriceJpy", v), "制限なし")}</div>
             </div>
-            {form.enableAutoPublish && (
-              <label className="ui-checkbox">
-                <input type="checkbox" checked={form.acknowledgedListingFees} onChange={(e) => set("acknowledgedListingFees", e.target.checked)} />
-                自動で出品された商品にも、eBayの出品手数料・落札手数料がかかる場合があることを理解しました
-              </label>
-            )}
+              </div>
+            </details>
+          </section>
+
+          <section className="card card-pad">
+            <label className="ui-checkbox">
+              <input type="checkbox" checked={isAgreed(form)} onChange={(e) => { setForm(setAgreement(form, e.target.checked)); setError(null); }} />
+              <span>
+                同意します:
+                {form.feeMode === "ebay_standard"
+                  ? " 上のeBay公式の標準手数料で価格を計算します。"
+                  : " 入力した手数料は、自分のeBayアカウントの現在の条件で確認しました。"}
+                {form.enableAutoPublish &&
+                  ` 条件を満たすBASEの商品を、承認なしで1日${form.maxPerDay || "?"}件までeBayに出品します。自動で出品された商品にも、eBayの出品手数料・落札手数料がかかる場合があります。`}
+              </span>
+            </label>
           </section>
 
           {error && <p className="auth-error" role="alert">{error}</p>}

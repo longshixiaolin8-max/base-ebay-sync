@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_PROFIT_POLICY_FORM } from "../components/settings/profit-policy-form";
-import { buildSetupRequests, SUGGESTED_FIRST_DAILY_CAP, type AutoPublishSetupForm } from "./auto-publish-setup";
+import { buildSetupRequests, isAgreed, NEW_SETUP_FORM, setAgreement, SUGGESTED_FIRST_DAILY_CAP, type AutoPublishSetupForm } from "./auto-publish-setup";
 
 const filled: AutoPublishSetupForm = {
   feeMode: "custom",
@@ -25,6 +25,33 @@ const filled: AutoPublishSetupForm = {
 };
 
 describe("buildSetupRequests", () => {
+  it("a first setup needs only the shipping cost and one agreement", () => {
+    const blank = buildSetupRequests(NEW_SETUP_FORM);
+    expect(blank).toEqual({ ok: false, error: "海外送料を入力してください。" });
+    const noAgreement = buildSetupRequests({ ...NEW_SETUP_FORM, intlShippingJpy: "2500" });
+    expect(noAgreement).toEqual({ ok: false, error: "いちばん下の「同意します」の欄にチェックしてください。" });
+
+    const r = buildSetupRequests(setAgreement({ ...NEW_SETUP_FORM, intlShippingJpy: "2500" }, true));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.requests.profitPolicy.ebayFees.map((f) => f.rateBps)).toEqual([1530, 135, 200]);
+    expect(r.requests.profitPolicy.costBasis).toBe("base_price");
+    expect(r.requests.profitPolicy.minimumProfitJpy).toBe(500);
+    expect(r.requests.profitPolicy.targetMarkupBps).toBe(1000);
+    expect(r.requests.profitPolicy.repricing.enabled).toBe(false);
+    expect(r.requests.autoPublish).toEqual({ enabled: true, acknowledgedListingFees: true, maxPerDay: 2, minPriceJpy: null, maxPriceJpy: null });
+  });
+
+  it("one agreement covers both the fees and eBay's listing fees", () => {
+    const agreed = setAgreement(NEW_SETUP_FORM, true);
+    expect(agreed.feesConfirmed && agreed.acknowledgedListingFees).toBe(true);
+    expect(isAgreed(agreed)).toBe(true);
+    expect(isAgreed({ ...agreed, acknowledgedListingFees: false })).toBe(false);
+    // With auto-publish off there are no listing fees to agree to.
+    expect(isAgreed({ ...agreed, enableAutoPublish: false, acknowledgedListingFees: false })).toBe(true);
+    expect(isAgreed(setAgreement(agreed, false))).toBe(false);
+  });
+
   it("fills eBay's published standard fees in the standard mode, so only shipping, profit and the cap are typed", () => {
     const r = buildSetupRequests({
       ...filled,
@@ -42,7 +69,7 @@ describe("buildSetupRequests", () => {
 
   it("still requires the merchant to agree to the standard fees", () => {
     const r = buildSetupRequests({ ...filled, feeMode: "ebay_standard", feesConfirmed: false });
-    expect(r).toEqual({ ok: false, error: "eBay公式の標準手数料で計算することに同意する欄にチェックしてください。" });
+    expect(r).toEqual({ ok: false, error: "いちばん下の「同意します」の欄にチェックしてください。" });
   });
 
   it("turns the one-page form into the three existing settings requests", () => {
