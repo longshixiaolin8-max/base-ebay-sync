@@ -118,6 +118,7 @@ const getScalingPolicyMock = vi.fn();
 const setScalingPolicyMock = vi.fn();
 const getScalingHistoryMock = vi.fn().mockResolvedValue([]);
 vi.mock("@ai-ec/db", () => ({
+  clearAutoReprice: async () => undefined,
   getServiceState: (...args: unknown[]) => getServiceStateMock(...args),
   getScalingPolicy: (...args: unknown[]) => getScalingPolicyMock(...args),
   setScalingPolicy: (...args: unknown[]) => setScalingPolicyMock(...args),

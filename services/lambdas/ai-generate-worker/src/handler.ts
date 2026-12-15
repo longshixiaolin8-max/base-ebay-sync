@@ -5,6 +5,7 @@ import {
   buildIdempotencyKey,
   type ChannelType,
   evaluateAutoPublish,
+  guardPrice,
   otherChannels,
   RULE_ENGINE_VERSION,
   type RuleGap,
@@ -16,7 +17,9 @@ import {
   channelListings,
   clearListingHold,
   getAutoPublishPolicy,
+  getProfitPolicy,
   getServiceState,
+  loadGuardProduct,
   getTenantBillingStatus,
   type ListingHoldReason,
   nextAiAdmissionTime,
@@ -33,6 +36,7 @@ import {
   enqueue,
   failJob,
   getDb,
+  getFxQuote,
   getQueueUrls,
   getIdempotencyStore,
   recordAuditLog,
@@ -108,6 +112,19 @@ async function autoPublishIfApproved(
       });
       return;
     }
+    // V15: an automatic listing needs a price proven to keep the merchant's minimum profit.
+    const priceHold = await profitGuardHold(db, tenantId, product.id);
+    if (priceHold) {
+      await recordAuditLog(db, {
+        tenantId,
+        actor: "system:auto-publish",
+        action: "ebay_auto_publish_held",
+        entityType: "product",
+        entityId: product.id,
+        after: { reasons: priceHold },
+      });
+      return;
+    }
     if (!(await tryReserveAutoPublishSlot(db, tenantId, policy.maxPerDay))) {
       await recordAuditLog(db, {
         tenantId,
@@ -138,6 +155,20 @@ async function autoPublishIfApproved(
       payload: {},
     });
   }
+}
+
+/** The profit guard's hold reasons for this product right now, or null when its price is safe. */
+async function profitGuardHold(db: Db, tenantId: string, productId: string): Promise<string[] | null> {
+  const profitPolicy = await getProfitPolicy(db, tenantId);
+  if (!profitPolicy) return ["profit_policy_missing"];
+  const [row] = await db
+    .select({ priceJpy: productMaster.priceJpy, costJpy: productMaster.costJpy, shippingCostUsdCents: productMaster.shippingCostUsdCents })
+    .from(productMaster)
+    .where(eq(productMaster.id, productId))
+    .limit(1);
+  if (!row) return ["price_out_of_range"];
+  const guarded = guardPrice(profitPolicy, await loadGuardProduct(db, tenantId, row), await getFxQuote(db), null);
+  return guarded.ok ? null : guarded.reasons;
 }
 
 async function isLiveOnEbay(db: Db, productId: string): Promise<boolean> {

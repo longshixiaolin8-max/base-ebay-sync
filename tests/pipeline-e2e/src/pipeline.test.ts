@@ -17,7 +17,7 @@
  * worker invocations run side by side, like overlapping cron ticks. `pnpm bench` runs a
  * bigger N and prints per-stage throughput. Skipped without DATABASE_URL.
  */
-import { aiSettledMilliJpy, type ExternalProduct, getPlanLimits } from "@ai-ec/core";
+import { aiSettledMilliJpy, computePriceBands, DEFAULT_REPRICING_POLICY, type ExternalProduct, getPlanLimits, ProfitPolicy } from "@ai-ec/core";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -101,7 +101,22 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => {
 });
 
 const { getDb, getQueueUrls } = await import("@ai-ec/lambda-shared");
-const { setAutoPublishPolicy } = await import("@ai-ec/db");
+const { setAutoPublishPolicy, setProfitPolicy, writeFxQuote } = await import("@ai-ec/db");
+
+// V15: auto-publish needs a proven-profitable price. Example settings only (not eBay's real fees).
+const PROFIT_POLICY = ProfitPolicy.parse({
+  ebayFees: [{ label: "fee", rateBps: 1325, fixedUsdCents: 40 }],
+  payoutFxSpreadBps: 200,
+  costBasis: "base_price",
+  baseFeeRateBps: 0,
+  baseFeeFixedJpy: 0,
+  minimumProfitJpy: 0,
+  targetMarkupBps: 1000,
+  repricing: DEFAULT_REPRICING_POLICY,
+  confirmedAt: "2026-12-01T00:00:00.000Z",
+});
+const INTL_SHIPPING_JPY = 1500;
+const fxNow = () => ({ usdPerJpy: 1 / 150, rateDate: new Date().toISOString().slice(0, 10), fetchedAt: new Date() });
 const { upsertProduct, upsertProducts, dispatchPendingOutboxJobs } = await import("@ai-ec/lambda-product-fetch");
 const aiWorker = await import("@ai-ec/lambda-ai-generate-worker");
 const ebayWorker = await import("@ai-ec/lambda-ebay-sync-worker");
@@ -207,6 +222,10 @@ describe.skipIf(!DATABASE_URL)(`BASE -> rules/AI -> eBay pipeline, ${N} products
       maxPerDay: 10_000,
       allowSellerStatedBrands: false,
     });
+    await setProfitPolicy(db, tenantId, PROFIT_POLICY);
+    await db.execute(sql`UPDATE tenants SET default_shipping_cost_jpy_intl = ${INTL_SHIPPING_JPY} WHERE id = ${tenantId}`);
+    // The shared FX quote, as the worker's cache holds it (no external call from the test).
+    await writeFxQuote(db, fxNow(), "test");
   }, 60_000);
 
   /** Items each stage actually handled, for the per-second figure. */
@@ -400,8 +419,10 @@ describe.skipIf(!DATABASE_URL)(`BASE -> rules/AI -> eBay pipeline, ${N} products
     expect(e).toEqual({ processed: 1, failed: 0 });
     expect(aiCalls).toBe(aiBefore); // no regeneration, so the AI limit can't delay it
     expect(created.length).toBe(createdBefore);
-    // The draft's USD price (24.5) moved in proportion to the yen price.
-    expect(updatedPrices.get(live!.sku)).toBe(Math.round(((24.5 * newPrice) / before.priceJpy) * 100) / 100);
+    // V15: priced by the formula for the new yen price (the AI's 24.5 is never used).
+    const bands = computePriceBands(PROFIT_POLICY, { priceJpy: newPrice, costJpy: null, intlShipping: { jpy: INTL_SHIPPING_JPY }, domesticShippingJpy: null }, fxNow());
+    if (!bands.ok) throw new Error(bands.reasons.join(","));
+    expect(updatedPrices.get(live!.sku)).toBe(bands.bands.targetUsdCents / 100);
     const [row] = await db.execute<{ status: string; last_synced_price_jpy: number }>(sql`
       SELECT cl.status, cl.last_synced_price_jpy FROM channel_listings cl JOIN product_master pm ON pm.id = cl.product_id
       WHERE pm.tenant_id = ${tenantId} AND pm.sku = ${live!.sku} AND cl.channel = 'ebay'`);

@@ -128,6 +128,13 @@ export const tenants = pgTable("tenants", {
     allowSellerStatedBrands: boolean;
   }>(),
 
+  /**
+   * V15 profit guard: the merchant's confirmed eBay fees, payout FX spread, cost basis,
+   * minimum profit and automatic repricing rules. Validated by ProfitPolicy in @ai-ec/core.
+   * null = not configured: auto-publish and automatic repricing are held until it is.
+   */
+  profitPolicy: jsonb("profit_policy").$type<Record<string, unknown>>(),
+
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -267,6 +274,9 @@ export const aiListingDraft = pgTable("ai_listing_draft", {
   itemSpecifics: jsonb("item_specifics").notNull().$type<Record<string, string | null>>(),
   seoKeywords: jsonb("seo_keywords").notNull().$type<string[]>().default([]),
   suggestedPriceUsd: integer("suggested_price_usd_cents"),
+  /** V15: "merchant" when the merchant set suggestedPriceUsd by hand. Otherwise the price came
+   *  from the AI and, once a profit policy exists, is ignored in favour of the formula. */
+  priceSetBy: text("price_set_by"),
   /** eBay ConditionEnum value, derived from the source text -- never defaulted to "NEW". */
   condition: text("condition").notNull(),
   confidenceFlags: jsonb("confidence_flags").notNull().$type<Record<string, string>>(),
@@ -315,6 +325,20 @@ export const channelListings = pgTable(
      * next to what we last told the channel?") and, for eBay, the auto-rollback target.
      */
     lastSyncedPriceJpy: integer("last_synced_price_jpy"),
+    /** V15: the USD price (cents) last pushed to eBay. null = published before V15 (unknown). */
+    lastSyncedPriceUsdCents: integer("last_synced_price_usd_cents"),
+    /** V15: when the listing first went live (null for listings published before V15). */
+    publishedAt: timestamp("published_at", { withTimezone: true }),
+    /** V15 automatic repricing: the price decided for the BASE price it was decided at. A BASE
+     *  price change makes it stale (the next update prices from the draft/target again). */
+    repricedUsdCents: integer("repriced_usd_cents"),
+    repricedForPriceJpy: integer("repriced_for_price_jpy"),
+    repricedAt: timestamp("repriced_at", { withTimezone: true }),
+    repriceReason: text("reprice_reason"),
+    /** V15: set while the listing is paused on eBay (quantity 0) because it would sell at a loss. */
+    pausedReason: text("paused_reason"),
+    /** V15: when the repricing job last evaluated this listing (one check a day). */
+    priceCheckedAt: timestamp("price_checked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -821,6 +845,15 @@ export const listingHolds = pgTable(
  * category), shared by every tenant -- the category tree is the same for all sellers -- so
  * the rule engine asks eBay once per query instead of once per product.
  */
+/** V15: the latest JPY->USD reference rate (ECB via Frankfurter), read at most every few hours. */
+export const fxRateCache = pgTable("fx_rate_cache", {
+  pair: text("pair").primaryKey(),
+  usdPerJpy: doublePrecision("usd_per_jpy").notNull(),
+  rateDate: text("rate_date").notNull(),
+  source: text("source").notNull(),
+  fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const ebayTaxonomyCache = pgTable("ebay_taxonomy_cache", {
   key: text("key").primaryKey(),
   value: jsonb("value").notNull(),

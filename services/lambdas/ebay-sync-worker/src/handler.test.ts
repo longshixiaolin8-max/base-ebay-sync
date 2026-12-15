@@ -1,5 +1,5 @@
 import { EbayPartialUpdateRolledBackError, type EbayAdapter } from "@ai-ec/adapter-ebay";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const computeSyncConfidenceMock = vi.fn().mockResolvedValue({
   channel: "ebay",
@@ -52,6 +52,9 @@ const getSyncJobByIdempotencyKeyMock = vi.fn().mockResolvedValue(undefined);
 const markEbayTrackingSyncedMock = vi.fn().mockResolvedValue(undefined);
 const markSyncJobCompletedMock = vi.fn().mockResolvedValue(undefined);
 const markSyncJobFailedMock = vi.fn().mockResolvedValue(undefined);
+const getProfitPolicyMock = vi.fn().mockResolvedValue(null);
+const loadGuardProductMock = vi.fn().mockResolvedValue({ priceJpy: 10000, costJpy: 5000, intlShipping: { jpy: 2000 }, domesticShippingJpy: null });
+const getFxQuoteMock = vi.fn().mockResolvedValue(null);
 
 vi.mock("@ai-ec/db", () => ({
   productMaster: {},
@@ -75,6 +78,8 @@ vi.mock("@ai-ec/db", () => ({
   markEbayTrackingSynced: (...args: unknown[]) => markEbayTrackingSyncedMock(...args),
   markSyncJobCompleted: (...args: unknown[]) => markSyncJobCompletedMock(...args),
   markSyncJobFailed: (...args: unknown[]) => markSyncJobFailedMock(...args),
+  getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
+  loadGuardProduct: (...args: unknown[]) => loadGuardProductMock(...args),
 }));
 
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
@@ -113,9 +118,13 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   claimJobs: (...args: unknown[]) => claimJobsMock(...args),
   completeJob: (...args: unknown[]) => completeJobMock(...args),
   failJob: (...args: unknown[]) => failJobMock(...args),
+  getFxQuote: (...args: unknown[]) => getFxQuoteMock(...args),
 }));
 
-const { handler, publish, update, buildEbayUpdateIdempotencyKey, processTrackingUploadRetry } = await import("./handler.js");
+const { handler, publish, update, buildEbayUpdateIdempotencyKey, listingPriceState, PriceGuardHoldError, processTrackingUploadRetry } = await import(
+  "./handler.js"
+);
+const core = await import("@ai-ec/core");
 
 const TENANT_ID = "tenant-a";
 
@@ -941,6 +950,143 @@ describe("update", () => {
     ).rejects.toThrow(/Refusing to update product p1 on eBay: condition is empty/);
 
     expect(updateListing).not.toHaveBeenCalled();
+  });
+});
+
+describe("V15 profit guard in publish/update", () => {
+  const policy = core.ProfitPolicy.parse({
+    ebayFees: [{ label: "fee", rateBps: 1325, fixedUsdCents: 40 }],
+    payoutFxSpreadBps: 200,
+    costBasis: "product_cost",
+    baseFeeRateBps: 0,
+    baseFeeFixedJpy: 0,
+    minimumProfitJpy: 1000,
+    targetMarkupBps: 3000,
+    repricing: core.DEFAULT_REPRICING_POLICY,
+    confirmedAt: "2026-12-14T00:00:00.000Z",
+  });
+  const fx = { usdPerJpy: 1 / 150, rateDate: new Date().toISOString().slice(0, 10), fetchedAt: new Date() };
+  const guardProduct = { priceJpy: 10000, costJpy: 5000, intlShipping: { jpy: 2000 }, domesticShippingJpy: null };
+  const bands = () => {
+    const b = core.computePriceBands(policy, guardProduct, fx);
+    if (!b.ok) throw new Error("bands");
+    return b.bands;
+  };
+  const inventory = { quantity: 5, safetyStockBuffer: 0, version: 1 };
+
+  beforeEach(() => {
+    computeSyncConfidenceMock.mockResolvedValue({ channel: "ebay", score: 100, windowHours: 24, successCount: 0, failureCount: 0, outOfOrderEventCount: 0, totalEventCount: 0 });
+    computeDynamicSafetyStockMock.mockResolvedValue({ productId: "p1", channel: "ebay", recommendedBuffer: 0, salesPerDay: 0, windowDays: 7, pollIntervalMinutes: 1, confidenceScore: 100, riskMultiplier: 1 });
+    detectInventoryAnomalyMock.mockResolvedValue({ productId: "p1", anomalous: false, reasons: [], windowMinutes: 60, saleEventCount: 0, maxSingleSaleQuantity: 0 });
+    detectPriceAnomalyMock.mockReturnValue({ anomalous: false });
+    predictStockoutRiskMock.mockResolvedValue({ productId: "p1", daysUntilStockout: null, highRisk: false, salesPerDay: 0, currentQuantity: 5, windowDays: 7 });
+    isChannelIsolatedMock.mockResolvedValue({ channel: "ebay", isolated: false, reasons: [], windowMinutes: 15 });
+    getTenantBillingStatusMock.mockResolvedValue({ plan: "standard" });
+    tryReserveMonthlyEbaySyncMock.mockResolvedValue(true);
+    getProfitPolicyMock.mockResolvedValue(policy);
+    getFxQuoteMock.mockResolvedValue(fx);
+    loadGuardProductMock.mockResolvedValue(guardProduct);
+    fetchFxRateMock.mockClear();
+    recordAuditLogMock.mockClear();
+    recordSyncErrorMock.mockClear();
+  });
+  afterEach(() => {
+    getProfitPolicyMock.mockResolvedValue(null);
+    getFxQuoteMock.mockResolvedValue(null);
+  });
+
+  function adapter() {
+    return {
+      createListing: vi.fn().mockResolvedValue({ externalId: "base-1" }),
+      updateListing: vi.fn().mockResolvedValue(undefined),
+      getApplicationAccessToken: vi.fn().mockResolvedValue("app-token"),
+      getRequiredItemAspects: vi.fn().mockResolvedValue([]),
+    } as unknown as EbayAdapter & { createListing: ReturnType<typeof vi.fn>; updateListing: ReturnType<typeof vi.fn> };
+  }
+
+  it("publishes at the formula's target price and ignores an AI-suggested price", async () => {
+    const a = adapter();
+    const db = createFakeDb([[product], [{ ...draft, suggestedPriceUsd: 999 }], [listing], [inventory]]);
+    await publish(db, TENANT_ID, a, "token", "p1");
+    expect(a.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ priceUsd: bands().targetUsdCents / 100 }));
+    expect(fetchFxRateMock).not.toHaveBeenCalled(); // no per-listing FX fetch and no static fallback rate
+    expect(db.setMock).toHaveBeenCalledWith(expect.objectContaining({ lastSyncedPriceUsdCents: bands().targetUsdCents, publishedAt: expect.any(Date) }));
+  });
+
+  it("raises a merchant-set price that would lose money to the profit floor", async () => {
+    const a = adapter();
+    const db = createFakeDb([[product], [{ ...draft, suggestedPriceUsd: 100, priceSetBy: "merchant", sourcePriceJpy: 10000 }], [listing], [inventory]]);
+    await publish(db, TENANT_ID, a, "token", "p1");
+    expect(a.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ priceUsd: bands().floorUsdCents / 100 }));
+    expect(recordAuditLogMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "price_raised_to_profit_floor" }));
+  });
+
+  it("holds a publish when the cost or the FX rate is unknown -- no guessed price reaches eBay", async () => {
+    loadGuardProductMock.mockResolvedValue({ ...guardProduct, costJpy: null });
+    getFxQuoteMock.mockResolvedValue(null);
+    const a = adapter();
+    const err = await publish(createFakeDb([[product], [draft], [listing], [inventory]]), TENANT_ID, a, "token", "p1").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PriceGuardHoldError);
+    expect((err as InstanceType<typeof PriceGuardHoldError>).reasons).toEqual(["fx_unavailable", "cost_unknown"]);
+    expect(a.createListing).not.toHaveBeenCalled();
+  });
+
+  it("an update keeps eBay's price when the guard cannot decide, but still syncs stock", async () => {
+    getFxQuoteMock.mockResolvedValue(null);
+    const a = adapter();
+    const live = { lastSyncedPriceJpy: 10000, lastSyncedPriceUsdCents: 9000, repricedUsdCents: null, pausedReason: null };
+    await update(createFakeDb([[product], [draft], [live], [inventory]]), TENANT_ID, a, "token", "p1", "base-1");
+    const payload = a.updateListing.mock.calls[0]![2] as { priceUsd?: number; quantity?: number };
+    expect(payload.priceUsd).toBeUndefined();
+    expect(payload.quantity).toBe(5);
+    expect(recordSyncErrorMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ errorCode: "price_guard_hold" }));
+  });
+
+  it("an update lifts a live price that fell below the floor, and keeps one above it", async () => {
+    const a = adapter();
+    const low = { lastSyncedPriceJpy: 10000, lastSyncedPriceUsdCents: 100, repricedUsdCents: null, pausedReason: null };
+    await update(createFakeDb([[product], [draft], [low], [inventory]]), TENANT_ID, a, "token", "p1", "base-1");
+    expect((a.updateListing.mock.calls[0]![2] as { priceUsd: number }).priceUsd).toBe(bands().floorUsdCents / 100);
+
+    const b = adapter();
+    const high = { ...low, lastSyncedPriceUsdCents: bands().targetUsdCents + 500 };
+    await update(createFakeDb([[product], [draft], [high], [inventory]]), TENANT_ID, b, "token", "p1", "base-1");
+    expect((b.updateListing.mock.calls[0]![2] as { priceUsd: number }).priceUsd).toBe((bands().targetUsdCents + 500) / 100);
+  });
+
+  it("an update sends an automatic reprice made for the current BASE price, and 0 stock while paused for a loss", async () => {
+    const a = adapter();
+    const repriced = {
+      lastSyncedPriceJpy: 10000,
+      lastSyncedPriceUsdCents: 9000,
+      repricedUsdCents: bands().targetUsdCents + 100,
+      repricedForPriceJpy: 10000,
+      pausedReason: "loss_risk",
+    };
+    await update(createFakeDb([[product], [draft], [repriced], [inventory]]), TENANT_ID, a, "token", "p1", "base-1");
+    expect(a.updateListing.mock.calls[0]![2]).toMatchObject({ priceUsd: (bands().targetUsdCents + 100) / 100, quantity: 0 });
+  });
+
+  it("a held publish waits for the merchant instead of failing and retrying", async () => {
+    loadGuardProductMock.mockResolvedValue({ ...guardProduct, intlShipping: null });
+    claimJobsMock.mockResolvedValueOnce([{ id: "job-1", payload: { type: "ebay_publish", tenantId: TENANT_ID, productId: "p1" }, attempts: 0 }]);
+    const db = createFakeDb([[product], [{ productId: "p1", channel: "ebay", externalId: null, status: "pending_approval" }], [product], [draft], [listing], [inventory]]);
+    handlerFakeDb = db;
+    completeJobMock.mockClear();
+    failJobMock.mockClear();
+    const result = await handler();
+    expect(result).toEqual({ processed: 1, failed: 0 });
+    expect(completeJobMock).toHaveBeenCalledWith(expect.anything(), "job-1");
+    expect(failJobMock).not.toHaveBeenCalled();
+    expect(db.setMock).toHaveBeenCalledWith(expect.objectContaining({ status: "pending_approval", lastError: expect.stringContaining("海外送料が未入力です") }));
+  });
+
+  it("a reprice or a pause changes the update's idempotency key", () => {
+    const base = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: null, pausedReason: null }));
+    expect(base).toBe(buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1));
+    const repriced = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: new Date(1), pausedReason: null }));
+    const paused = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: new Date(1), pausedReason: "loss_risk" }));
+    expect(new Set([base, repriced, paused]).size).toBe(3);
   });
 });
 

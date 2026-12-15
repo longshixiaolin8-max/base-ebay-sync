@@ -31,7 +31,24 @@ const getAutoPublishPolicyMock = vi.fn().mockResolvedValue(OFF_POLICY);
 const tryReserveAutoPublishSlotMock = vi.fn().mockResolvedValue(true);
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
 const getServiceStateMock = vi.fn().mockResolvedValue({ serviceMode: "normal", signupsOpen: true, reason: null });
+const PROFIT_POLICY = {
+  ebayFees: [{ label: "fee", rateBps: 1325, fixedUsdCents: 40 }],
+  payoutFxSpreadBps: 200,
+  costBasis: "product_cost",
+  baseFeeRateBps: 0,
+  baseFeeFixedJpy: 0,
+  minimumProfitJpy: 500,
+  targetMarkupBps: 3000,
+  repricing: { enabled: false, maxIncreaseBps: 1000, maxDecreaseBps: 0, driftThresholdBps: 300, markdown: { enabled: false, afterDays: 30, stepBps: 500, everyDays: 14 }, maxChangesPerDay: 50, onLoss: "hold" },
+  confirmedAt: "2026-12-14T00:00:00.000Z",
+};
+const getProfitPolicyMock = vi.fn();
+const loadGuardProductMock = vi.fn();
+const getFxQuoteMock = vi.fn();
+
 vi.mock("@ai-ec/db", () => ({
+  getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
+  loadGuardProduct: (...args: unknown[]) => loadGuardProductMock(...args),
   getServiceState: (...args: unknown[]) => getServiceStateMock(...args),
   getAutoPublishPolicy: (...args: unknown[]) => getAutoPublishPolicyMock(...args),
   tryReserveAutoPublishSlot: (...args: unknown[]) => tryReserveAutoPublishSlotMock(...args),
@@ -73,6 +90,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   releaseAiProcessing: (...args: unknown[]) => releaseAiProcessingMock(...args),
   settleAiCalls: (...args: unknown[]) => settleAiCallsMock(...args),
   aiRefusalMessage: (reason: string) => `refused: ${reason}`,
+  getFxQuote: (...args: unknown[]) => getFxQuoteMock(...args),
 }));
 
 const PRODUCT = {
@@ -157,6 +175,9 @@ describe("ai-generate-worker handler", () => {
     createAIModelClientMock.mockClear().mockImplementation(() => ({}));
     buildRuleDraftMock.mockReset().mockResolvedValue({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
     getAutoPublishPolicyMock.mockClear().mockResolvedValue(OFF_POLICY);
+    getProfitPolicyMock.mockReset().mockResolvedValue(PROFIT_POLICY);
+    loadGuardProductMock.mockReset().mockResolvedValue({ priceJpy: 3000, costJpy: 1500, intlShipping: { jpy: 1500 }, domesticShippingJpy: null });
+    getFxQuoteMock.mockReset().mockResolvedValue({ usdPerJpy: 1 / 150, rateDate: new Date().toISOString().slice(0, 10), fetchedAt: new Date() });
     tryReserveAutoPublishSlotMock.mockClear().mockResolvedValue(true);
     enqueueMock.mockClear();
     recordAuditLogMock.mockClear();
@@ -359,6 +380,28 @@ describe("ai-generate-worker handler", () => {
       needsHumanReview: true,
       reviewNotes: [],
     };
+
+    it("V15: holds an automatic listing until its price is proven profitable", async () => {
+      getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+      generateEbayListingMock.mockResolvedValue(cleanDraft);
+      getProfitPolicyMock.mockResolvedValue(null);
+      await handler();
+      expect(enqueueMock).not.toHaveBeenCalled();
+      expect(recordAuditLogMock).toHaveBeenCalledWith(
+        fakeDb,
+        expect.objectContaining({ action: "ebay_auto_publish_held", after: { reasons: ["profit_policy_missing"] } }),
+      );
+
+      enqueueMock.mockClear();
+      getProfitPolicyMock.mockResolvedValue(PROFIT_POLICY);
+      loadGuardProductMock.mockResolvedValue({ priceJpy: 3000, costJpy: null, intlShipping: null, domesticShippingJpy: null });
+      await handler();
+      expect(enqueueMock).not.toHaveBeenCalled();
+      expect(recordAuditLogMock).toHaveBeenCalledWith(
+        fakeDb,
+        expect.objectContaining({ action: "ebay_auto_publish_held", after: { reasons: ["shipping_unknown", "cost_unknown"] } }),
+      );
+    });
 
     it("does nothing (no publish, no audit noise) while the merchant hasn't opted in", async () => {
       generateEbayListingMock.mockResolvedValue(cleanDraft);

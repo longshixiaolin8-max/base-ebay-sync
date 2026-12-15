@@ -211,6 +211,7 @@ interface ListingRow {
   quantity: number;
   safetyStockBuffer: number;
   sourceChannel: string;
+  pausedReason: string | null;
 }
 
 async function loadListings(db: Db, tenantId: string, channel: ChannelType, filter: SQL | undefined, limit: number): Promise<ListingRow[]> {
@@ -223,6 +224,7 @@ async function loadListings(db: Db, tenantId: string, channel: ChannelType, filt
       quantity: inventoryMaster.quantity,
       safetyStockBuffer: inventoryMaster.safetyStockBuffer,
       sourceChannel: productMaster.sourceChannel,
+      pausedReason: channelListings.pausedReason,
     })
     .from(channelListings)
     .innerJoin(inventoryMaster, eq(inventoryMaster.productId, channelListings.productId))
@@ -249,7 +251,10 @@ async function compare(db: Db, tenantId: string, row: ListingRow, liveQuantity: 
   // itself has no buffer withheld (calculateChannelAvailableQuantity returns the true
   // quantity unbuffered when channel === sourceChannel), matching what
   // ebay-sync-worker/inventory-sync-worker actually push to each channel.
-  const expectedQuantity = calculateChannelAvailableQuantity(row.quantity, row.safetyStockBuffer, row.channel, row.sourceChannel);
+  // V15: a listing paused by the profit guard is intentionally held at quantity 0.
+  const expectedQuantity = row.pausedReason
+    ? 0
+    : calculateChannelAvailableQuantity(row.quantity, row.safetyStockBuffer, row.channel, row.sourceChannel);
   if (liveQuantity === expectedQuantity) return;
   await recordSyncError(db, {
     tenantId,

@@ -32,10 +32,15 @@ describe("dueRoutes", () => {
     expect(dueRoutes(at("2026-12-08T00:17:00Z"))).toContain("/api/cron/capacity-governor");
   });
 
+  it("runs automatic repricing hourly at :23", () => {
+    expect(dueRoutes(at("2026-12-08T05:23:00Z"))).toContain("/api/cron/price-guard");
+    expect(dueRoutes(at("2026-12-08T05:24:00Z"))).not.toContain("/api/cron/price-guard");
+  });
+
   it("fires about 8,800 route calls a day (the Workers Free plan allows 100,000 requests a day)", () => {
     let calls = 0;
     for (let m = 0; m < 24 * 60; m++) calls += dueRoutes(at("2026-12-08T00:00:00Z") + m * 60_000).length;
-    expect(calls).toBe(6 * 1440 + 96 + 48 + 24 + 4 + 1);
+    expect(calls).toBe(6 * 1440 + 96 + 48 + 24 + 24 + 4 + 1);
   });
 
   it("every scheduled path exists as a route in this app", async () => {

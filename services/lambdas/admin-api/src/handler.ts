@@ -32,6 +32,7 @@ import {
   type RuleGap,
 } from "@ai-ec/core";
 import {
+  clearAutoReprice,
   aiListingDraft,
   listListingHolds,
   applyReconstructedInventory,
@@ -1368,7 +1369,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!draft) return json(404, { error: "no_draft_for_product" });
 
-      await db.update(aiListingDraft).set({ suggestedPriceUsd: priceUsdCents }).where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
+      // V15: a merchant-entered price is honoured by the profit guard (only ever raised to
+      // the profit floor) and supersedes any earlier automatic reprice of this listing.
+      await db
+        .update(aiListingDraft)
+        .set({ suggestedPriceUsd: priceUsdCents, priceSetBy: "merchant" })
+        .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
+      await clearAutoReprice(db, tenantId, id);
 
       await recordAuditLog(db, {
         tenantId,
@@ -2137,7 +2144,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       });
       const suggestedPriceUsdCents = Math.round(price.recommendedPriceUsd * 100);
 
-      await db.update(aiListingDraft).set({ suggestedPriceUsd: suggestedPriceUsdCents }).where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
+      await db
+        .update(aiListingDraft)
+        .set({ suggestedPriceUsd: suggestedPriceUsdCents, priceSetBy: "merchant" })
+        .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
+      await clearAutoReprice(db, tenantId, id);
 
       const queues = getQueueUrls();
       await enqueue(

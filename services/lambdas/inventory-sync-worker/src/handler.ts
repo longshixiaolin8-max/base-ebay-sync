@@ -356,7 +356,9 @@ async function dispatchToChannel(
     // Recomputed fresh, live, right before pushing -- never trusted from whenever Phase A
     // actually ran, since this call may be a retry happening well after that.
     let pushedQuantity: number;
-    if (phaseA.sale.soldOut) {
+    // V15: a listing paused by the profit guard (selling would be a loss) is held at 0
+    // until price-guard restores it -- never re-opened by an unrelated stock push.
+    if (phaseA.sale.soldOut || otherListing.pausedReason) {
       pushedQuantity = 0;
     } else {
       const [product] = await db.select().from(productMaster).where(eq(productMaster.id, productId)).limit(1);

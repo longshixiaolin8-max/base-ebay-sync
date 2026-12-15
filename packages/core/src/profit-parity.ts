@@ -183,3 +183,14 @@ export function planProtectedPrice(input: ProfitParityInput, policy: PriceProtec
     suggestedProfitJpy: signedNumber(netAtPrice(model, candidate).jpy - cost),
   };
 }
+
+/** Net proceeds of one sale at a given eBay item price (same conservative rounding as
+ *  computeProfitParityPrice). netJpy may be negative: a loss. */
+export function netProceedsAtPrice(
+  input: ProfitParityInput,
+  itemPriceUsdCents: number,
+): { ebayFeeUsdCents: number; ebayNetUsdCents: number; estimatedEbayNetJpy: number } {
+  const model = prepareParity(input);
+  const { actualFees, net, jpy } = netAtPrice(model, money(itemPriceUsdCents, "itemPriceUsdCents"));
+  return { ebayFeeUsdCents: safeNumber(actualFees), ebayNetUsdCents: signedNumber(net), estimatedEbayNetJpy: signedNumber(jpy) };
+}
