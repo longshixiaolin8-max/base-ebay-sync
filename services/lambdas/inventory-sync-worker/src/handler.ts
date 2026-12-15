@@ -317,11 +317,10 @@ async function dispatchToChannel(
     }
     const adapter = adapters[otherChannel];
     if (!adapter) {
-      // Can't actually happen today -- otherChannel always comes from otherChannels(), which
-      // only ever returns channels in IMPLEMENTED_CHANNELS, and loadImplementedChannelAdapters()
-      // covers exactly IMPLEMENTED_CHANNELS. Guarded anyway so a future gap between those two
-      // fails loudly here rather than crashing on a bare undefined a few lines down.
-      throw new Error(`No ChannelAdapter wired for "${otherChannel}" -- loadImplementedChannelAdapters() is out of sync with IMPLEMENTED_CHANNELS`);
+      // loadImplementedChannelAdapters() leaves out a channel whose app credentials aren't
+      // configured. Reaching here means this tenant has that channel connected anyway, so
+      // its stock can't be pushed: fail loudly so the job is retried and the error recorded.
+      throw new Error(`No app credentials configured for "${otherChannel}" -- cannot push this sale's stock to it`);
     }
     const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
 

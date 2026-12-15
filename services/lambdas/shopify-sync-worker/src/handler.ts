@@ -282,8 +282,11 @@ export async function update(
 
 export async function handler(): Promise<{ processed: number; failed: number }> {
   const db = getDb();
-  const creds = await getAppCredentials<ShopifyAppCredentials>("shopify");
   const batch = await claimJobs<ShopifySyncMessage>("shopify_sync", BATCH_SIZE);
+  // Nothing to do: don't require Shopify's app credentials just to find that out (without
+  // keys this used to fail every minute in production, 2026-12-09, for a channel nobody used).
+  if (batch.length === 0) return { processed: 0, failed: 0 };
+  const creds = await getAppCredentials<ShopifyAppCredentials>("shopify");
 
   let processed = 0;
   let failed = 0;

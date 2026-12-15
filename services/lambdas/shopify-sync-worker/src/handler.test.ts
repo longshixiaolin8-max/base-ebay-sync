@@ -27,6 +27,7 @@ const getDbMock = vi.fn();
 function fakeIdempotencyStore() {
   return { tryClaim: async () => null, complete: async () => undefined, fail: async () => undefined };
 }
+const getAppCredentialsMock = vi.fn().mockResolvedValue({ clientId: "cid", clientSecret: "secret" });
 vi.mock("@ai-ec/lambda-shared", () => ({
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   fetchFxRate: (...args: unknown[]) => fetchFxRateMock(...args),
@@ -34,7 +35,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
   createShopifyAdapter: (...args: unknown[]) => createShopifyAdapterMock(...args),
-  getAppCredentials: vi.fn().mockResolvedValue({ clientId: "cid", clientSecret: "secret" }),
+  getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
   getDb: (...args: unknown[]) => getDbMock(...args),
   getIdempotencyStore: () => fakeIdempotencyStore(),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
@@ -233,6 +234,13 @@ describe("handler", () => {
     getValidAccessTokenMock.mockClear().mockResolvedValue("token");
     createShopifyAdapterMock.mockReset();
     isChannelIsolatedMock.mockClear().mockResolvedValue({ channel: "shopify", isolated: false, reasons: [], windowMinutes: 15 });
+  });
+
+  it("does nothing, and doesn't need Shopify's app credentials, when there are no jobs", async () => {
+    getAppCredentialsMock.mockClear().mockRejectedValueOnce(new Error("Missing SHOPIFY_APP_CREDENTIALS"));
+    await expect(handler()).resolves.toEqual({ processed: 0, failed: 0 });
+    expect(getAppCredentialsMock).not.toHaveBeenCalled();
+    getAppCredentialsMock.mockReset().mockResolvedValue({ clientId: "cid", clientSecret: "secret" });
   });
 
   it("completes a shopify_publish job that succeeds", async () => {
