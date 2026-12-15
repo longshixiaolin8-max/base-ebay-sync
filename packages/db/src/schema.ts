@@ -921,3 +921,19 @@ export const scalingSnapshots = pgTable("scaling_snapshots", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * One row per scheduled route (/api/jobs/*, /api/cron/*): when it last succeeded and how it
+ * last failed. Proof that the Worker's Cron Trigger is really running each route, readable
+ * from the database alone. A success is written at most every 5 minutes per route, so this
+ * stays a handful of rows and a few writes an hour (scheduled-runs.ts).
+ */
+export const scheduledRuns = pgTable("scheduled_runs", {
+  route: text("route").primaryKey(),
+  lastOkAt: timestamp("last_ok_at", { withTimezone: true }),
+  lastErrorAt: timestamp("last_error_at", { withTimezone: true }),
+  lastError: text("last_error"),
+  lastDurationMs: integer("last_duration_ms"),
+  consecutiveFailures: integer("consecutive_failures").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

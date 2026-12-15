@@ -36,3 +36,43 @@ export function dueRoutes(scheduledTime: number): string[] {
   const at = new Date(scheduledTime);
   return SCHEDULED_ROUTES.filter((r) => r.due(at.getUTCMinutes(), at.getUTCHours())).map((r) => r.path);
 }
+
+/** Longest wait, in minutes, between two runs of a route over a day (1 for per-minute routes). */
+export function maxGapMinutes(route: ScheduledRoute): number {
+  const day = 24 * 60;
+  const dueAt: number[] = [];
+  for (let m = 0; m < day; m++) if (route.due(m % 60, Math.floor(m / 60))) dueAt.push(m);
+  if (dueAt.length === 0) return Infinity;
+  let gap = dueAt[0]! + day - dueAt[dueAt.length - 1]!;
+  for (let i = 1; i < dueAt.length; i++) gap = Math.max(gap, dueAt[i]! - dueAt[i - 1]!);
+  return gap;
+}
+
+/** A success is written at most this often per route (SCHEDULED_RUN_OK_REFRESH_MINUTES in @ai-ec/db). */
+const OK_REFRESH_MINUTES = 5;
+/** Slack for a tick that starts late or a run that takes a while. */
+const LATE_MINUTES = 3;
+
+export interface ScheduledRunRecord {
+  route: string;
+  lastOkAt: string | null;
+  lastErrorAt: string | null;
+  lastError: string | null;
+  lastDurationMs: number | null;
+  consecutiveFailures: number;
+}
+
+export type RunHealth = "ok" | "failing" | "late" | "never";
+
+/**
+ * Whether a scheduled route is really running, from its scheduled_runs record:
+ * never = no record since the table existed (the trigger or the route never ran);
+ * failing = its latest run threw; late = no success for longer than its schedule allows.
+ */
+export function runHealth(route: ScheduledRoute, record: ScheduledRunRecord | undefined, now: number): RunHealth {
+  if (!record) return "never";
+  if (record.consecutiveFailures > 0) return "failing";
+  if (!record.lastOkAt) return "never";
+  const allowedMinutes = maxGapMinutes(route) + OK_REFRESH_MINUTES + LATE_MINUTES;
+  return now - Date.parse(record.lastOkAt) > allowedMinutes * 60_000 ? "late" : "ok";
+}
