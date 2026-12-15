@@ -136,8 +136,8 @@ async function seed() {
       scope: null,
     });
     await shared.saveOAuthToken(db, id, "ebay", `ebay-${t.shopId}`, {
-      accessToken: "ebay:0",
-      refreshToken: "ebay-refresh",
+      accessToken: `ebay:${t.shopId}:0`,
+      refreshToken: `ebay-refresh:${t.shopId}`,
       expiresAt: new RealDate(SIM_START + 2 * 3_600_000),
       scope: null,
     });
@@ -179,6 +179,9 @@ async function measure() {
   for (const t of tenantsSpec) t.id = byKey.get(t.key);
   const statBefore = (await rows(sql`SELECT xact_commit::bigint AS c, tup_inserted::bigint AS i, tup_updated::bigint AS u, tup_deleted::bigint AS d FROM pg_stat_database WHERE datname = current_database()`))[0];
   const sizeBefore = Number((await rows(sql`SELECT pg_database_size(current_database())::bigint AS b`))[0].b);
+  const tableSizes = async () =>
+    new Map((await rows(sql`SELECT relname, pg_total_relation_size(relid)::bigint AS b FROM pg_stat_user_tables`)).map((r) => [r.relname, Number(r.b)]));
+  const tablesBefore = await tableSizes();
   const evBefore = Number((await rows(sql`SELECT count(*)::bigint AS n FROM inventory_events`))[0].n);
 
   const rand = prng(42);
@@ -213,7 +216,8 @@ async function measure() {
       }
       if (t.plan !== "free" && (m === 20 || m === 50)) {
         const item = items[(m * 37) % items.length];
-        world.ebayOrders.push({
+        if (!world.ebayOrders.has(t.shopId)) world.ebayOrders.set(t.shopId, []);
+        world.ebayOrders.get(t.shopId).push({
           orderId: `eo-${t.shopId}-${m}`,
           creationDate: new RealDate(simNow).toISOString(),
           lineItems: [{ lineItemId: `li-${m}`, sku: `base-${item.item_id}`, quantity: 1, total: { value: "20.00", currency: "USD" } }],
@@ -234,6 +238,10 @@ async function measure() {
 
   const statAfter = (await rows(sql`SELECT xact_commit::bigint AS c, tup_inserted::bigint AS i, tup_updated::bigint AS u, tup_deleted::bigint AS d FROM pg_stat_database WHERE datname = current_database()`))[0];
   const sizeAfter = Number((await rows(sql`SELECT pg_database_size(current_database())::bigint AS b`))[0].b);
+  const tablesAfter = await tableSizes();
+  const tableGrowth = Object.fromEntries(
+    [...tablesAfter].map(([t, b]) => [t, b - (tablesBefore.get(t) ?? 0)]).filter(([, g]) => g > 0).sort((a, b) => b[1] - a[1]).slice(0, 8),
+  );
   const evAfter = Number((await rows(sql`SELECT count(*)::bigint AS n FROM inventory_events`))[0].n);
   const errors = await rows(sql`SELECT error_code, count(*)::int AS n FROM sync_errors GROUP BY error_code ORDER BY n DESC`);
   const orders = Number((await rows(sql`SELECT count(*)::int AS n FROM orders`))[0].n);
@@ -277,6 +285,7 @@ async function measure() {
       rowsDeleted: Number(statAfter.d) - Number(statBefore.d),
       bytesGrowth: sizeAfter - sizeBefore,
       inventoryEvents: evAfter - evBefore,
+      tableGrowth,
     },
     syncErrors: Object.fromEntries(errors.map((e) => [e.error_code, e.n])),
     wall: { totalMs: Math.round(wallTotal), retrySleepMs: Math.round(sleptMs), invocationP50Ms: pct(0.5), invocationP95Ms: pct(0.95), invocationMaxMs: Math.round(sorted.at(-1) ?? 0) },

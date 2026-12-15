@@ -42,7 +42,7 @@ export class FakeWorld {
     this.now = now; // () => ms
     this.shops = new Map(); // shopId -> shop
     this.ebay = new Map(); // sku -> quantity
-    this.ebayOrders = [];
+    this.ebayOrders = new Map(); // shopId -> orders of that seller
     this.metrics = this.freshMetrics();
     this.baseHour = new Map(); // shopId|hour -> calls
     this.baseDay = new Map();
@@ -151,11 +151,16 @@ export class FakeWorld {
     const path = url.pathname;
     if (path === "/identity/v1/oauth2/token") {
       this.count("ebay:token");
-      return json({ access_token: `ebay:${this.now()}`, refresh_token: "ebay-refresh", expires_in: 7200, refresh_token_expires_in: 47304000 });
+      const body = new URLSearchParams(await req.text());
+      const shopId = (body.get("refresh_token") ?? "").replace(/^ebay-refresh:/, "");
+      return json({ access_token: `ebay:${shopId}:${this.now()}`, refresh_token: `ebay-refresh:${shopId}`, expires_in: 7200, refresh_token_expires_in: 47304000 });
     }
     if (path === "/sell/fulfillment/v1/order") {
       this.count("ebay:orders");
-      return json({ orders: this.ebayOrders, total: this.ebayOrders.length, limit: 200, offset: 0 });
+      // Each seller sees only its own orders (the token names the seller).
+      const shopId = /Bearer ebay:([^:]+):/.exec(req.headers.get("authorization") ?? "")?.[1];
+      const orders = this.ebayOrders.get(shopId) ?? [];
+      return json({ orders, total: orders.length, limit: 200, offset: 0 });
     }
     const m = /^\/sell\/inventory\/v1\/inventory_item\/(.+)$/.exec(path);
     if (m) {
