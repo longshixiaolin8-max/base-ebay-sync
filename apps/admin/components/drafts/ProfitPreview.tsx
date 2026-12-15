@@ -48,7 +48,7 @@ export function ProfitPreview({ productId, priceInput }: { productId: string; pr
     <div className="draft-editor-readonly-note" role="status">
       利益保護: 下限 {usd(p.floorUsdCents)}（利益 {yen(p.atFloor.profitJpy)}）／ 目標 {usd(p.targetUsdCents)}（利益 {yen(p.atTarget.profitJpy)}）
       {p.current && <>／ eBay現在 {usd(p.current.priceUsdCents)}（利益 {yen(p.current.profitJpy)}）</>}
-      {p.fxRateDate && <>　為替 ECB {p.fxRateDate}</>}
+      {p.fxRateDate && <> ／ 為替 ECB {p.fxRateDate}</>}
       {below && <strong> — 入力価格は下限未満のため、送信時に下限 {usd(p.floorUsdCents)} へ引き上げます。</strong>}
       {p.pausedReason && <strong> — 赤字のため販売停止中（在庫0）。</strong>}
     </div>

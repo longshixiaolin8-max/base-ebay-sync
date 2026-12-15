@@ -119,6 +119,15 @@ const setScalingPolicyMock = vi.fn();
 const getScalingHistoryMock = vi.fn().mockResolvedValue([]);
 vi.mock("@ai-ec/db", () => ({
   clearAutoReprice: async () => undefined,
+  getTodaySummary: async () => ({
+    unshipped: { count: 1, oldestPlacedAt: new Date("2026-12-10T00:00:00Z"), overdueCount: 1, oldest: [{ orderId: "o1", productId: "p1", title: "t", channel: "ebay", externalOrderId: "x", status: "PAID", placedAt: new Date("2026-12-10T00:00:00Z"), shipToCountryCode: "US" }] },
+    trackingNotSynced: 0,
+    listingHolds: 2,
+    priceHolds: 0,
+    pausedForLoss: 0,
+    syncErrors: 3,
+    profitPolicySet: false,
+  }),
   getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
   setProfitPolicy: (...args: unknown[]) => setProfitPolicyMock(...args),
   getRepricesToday: async () => 0,
@@ -1064,6 +1073,15 @@ describe("admin-api handler", () => {
     fakeDb = createFakeDb([[]]);
     const res = await callHandler(makeEvent("POST", "/admin/products/p1/draft-price", {}, { suggestedPriceUsd: 24.99 }));
     expect(res.statusCode).toBe(404);
+  });
+
+  it("GET /admin/today returns the open-work summary with ISO dates", async () => {
+    fakeDb = createFakeDb([]);
+    const res = await callHandler(makeEvent("GET", "/admin/today"));
+    expect(res.statusCode).toBe(200);
+    const out = JSON.parse(res.body!);
+    expect(out.unshipped.oldest[0].placedAt).toBe("2026-12-10T00:00:00.000Z");
+    expect(out).toMatchObject({ listingHolds: 2, syncErrors: 3, profitPolicySet: false });
   });
 
   describe("V15 profit policy", () => {

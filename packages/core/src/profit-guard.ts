@@ -124,6 +124,9 @@ export type PriceHoldReason =
   | "base_net_not_positive"
   | "price_out_of_range";
 
+/** Start of the merchant-facing message stored on a listing whose publish the guard held. */
+export const PRICE_HOLD_MESSAGE_PREFIX = "赤字防止のため出品を保留しました";
+
 export const PRICE_HOLD_LABELS: Record<PriceHoldReason, string> = {
   profit_policy_missing: "利益設定(eBay手数料・為替手数料・原価の考え方)が未設定です",
   fx_unavailable: "最新の為替レートを取得できませんでした",

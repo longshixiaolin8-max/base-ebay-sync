@@ -38,6 +38,7 @@ import {
 } from "@ai-ec/core";
 import {
   clearAutoReprice,
+  getTodaySummary,
   getProfitPolicy,
   getRepricesToday,
   loadGuardProduct,
@@ -758,6 +759,20 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (!updated) return json(404, { error: "not_found" });
       await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "pricing_defaults_updated", entityType: "tenant", entityId: tenantId, after: patch });
       return json(200, updated);
+    }
+
+    // V18 今日やること: open orders to ship, tracking not yet on eBay, listings waiting for
+    // input, profit holds and pauses, unresolved errors -- one DB-only read for the dashboard.
+    if (method === "GET" && path === "/admin/today") {
+      const s = await getTodaySummary(db, tenantId);
+      return json(200, {
+        ...s,
+        unshipped: {
+          ...s.unshipped,
+          oldestPlacedAt: s.unshipped.oldestPlacedAt?.toISOString() ?? null,
+          oldest: s.unshipped.oldest.map((o) => ({ ...o, placedAt: o.placedAt.toISOString() })),
+        },
+      });
     }
 
     // V15 利益保護: the merchant's own fee schedule, minimum profit and repricing rules.

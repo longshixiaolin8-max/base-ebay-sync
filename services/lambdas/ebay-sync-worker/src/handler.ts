@@ -13,6 +13,7 @@ import {
   getPlanLimits,
   guardPrice,
   PRICE_HOLD_LABELS,
+  PRICE_HOLD_MESSAGE_PREFIX,
   type PriceHoldReason,
   repriceUsdForBaseChange,
   withIdempotency,
@@ -196,7 +197,7 @@ async function resolvePriceUsd(
 
 /** Japanese, merchant-facing reason for a held price. */
 export function priceHoldMessage(reasons: PriceHoldReason[]): string {
-  return `赤字防止のため出品を保留しました: ${reasons.map((r) => PRICE_HOLD_LABELS[r]).join("、")}。請求・設定 > 価格設定 で設定すると、再承認で出品できます。`;
+  return `${PRICE_HOLD_MESSAGE_PREFIX}: ${reasons.map((r) => PRICE_HOLD_LABELS[r]).join("、")}。請求・設定 > 価格設定 で設定すると、再承認で出品できます。`;
 }
 
 const USD_PER_JPY_FALLBACK = 0.0067; // last-resort rate if the real FX API call itself fails
