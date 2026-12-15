@@ -21,6 +21,10 @@
     "./profit-parity": {
       "types": "./dist/profit-parity.d.ts",
       "default": "./dist/profit-parity.js"
+    },
+    "./ebay-fee-preset": {
+      "types": "./dist/ebay-fee-preset.d.ts",
+      "default": "./dist/ebay-fee-preset.js"
     }
   },
   "scripts": {

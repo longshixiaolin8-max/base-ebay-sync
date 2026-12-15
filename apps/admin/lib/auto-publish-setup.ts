@@ -1,4 +1,5 @@
-import { formToPolicy, type ProfitPolicyBody, type ProfitPolicyForm } from "../components/settings/profit-policy-form";
+import { EBAY_STANDARD_FEES_JP } from "@ai-ec/core/ebay-fee-preset";
+import { formToPolicy, type FeeRow, type ProfitPolicyBody, type ProfitPolicyForm } from "../components/settings/profit-policy-form";
 
 /**
  * 自動出品をはじめる: the one-page setup's form -> the three existing settings requests
@@ -6,6 +7,8 @@ import { formToPolicy, type ProfitPolicyBody, type ProfitPolicyForm } from "../c
  * Fees are never prefilled; only the safety cap for the first days has a suggested value.
  */
 export interface AutoPublishSetupForm {
+  /** ebay_standard = eBay's published standard fees (safe side, nothing to type); custom = the merchant's own. */
+  feeMode: "ebay_standard" | "custom";
   intlShippingJpy: string;
   domesticShippingJpy: string;
   profit: ProfitPolicyForm;
@@ -15,6 +18,16 @@ export interface AutoPublishSetupForm {
   maxPerDay: string;
   minPriceJpy: string;
   maxPriceJpy: string;
+}
+
+const pct = (bps: number) => String(bps / 100);
+
+/** The preset as form rows, so the same validation and conversion apply to both modes. */
+export function presetFeeRows(): { fees: FeeRow[]; payoutSpreadPercent: string } {
+  return {
+    fees: EBAY_STANDARD_FEES_JP.fees.map((f) => ({ label: f.label, ratePercent: pct(f.rateBps), fixedUsd: String(f.fixedUsdCents / 100) })),
+    payoutSpreadPercent: pct(EBAY_STANDARD_FEES_JP.payoutFxSpreadBps),
+  };
 }
 
 /** Start small: a mistake in the settings then reaches at most this many eBay listings a day. */
@@ -40,9 +53,25 @@ export function buildSetupRequests(f: AutoPublishSetupForm): { ok: true; request
   const domestic = yen(f.domesticShippingJpy, "国内送料", false);
   if (typeof domestic === "string") return { ok: false, error: domestic };
 
-  const profit = formToPolicy(f.profit);
+  // A blank BASE fee counts as 0: that only raises the eBay floor (the BASE take-home looks
+  // larger), so leaving it out can make a price a little high but never a loss.
+  const profitForm: ProfitPolicyForm = {
+    ...f.profit,
+    ...(f.feeMode === "ebay_standard" ? presetFeeRows() : {}),
+    baseFeePercent: f.profit.baseFeePercent.trim() === "" ? "0" : f.profit.baseFeePercent,
+    baseFeeFixedJpy: f.profit.baseFeeFixedJpy.trim() === "" ? "0" : f.profit.baseFeeFixedJpy,
+  };
+  const profit = formToPolicy(profitForm);
   if (!profit.ok) return { ok: false, error: profit.error };
-  if (!f.feesConfirmed) return { ok: false, error: "手数料を自分のeBayアカウントの条件で確認した上で、確認欄にチェックしてください。" };
+  if (!f.feesConfirmed) {
+    return {
+      ok: false,
+      error:
+        f.feeMode === "ebay_standard"
+          ? "eBay公式の標準手数料で計算することに同意する欄にチェックしてください。"
+          : "手数料を自分のeBayアカウントの条件で確認した上で、確認欄にチェックしてください。",
+    };
+  }
 
   const perDay = yen(f.maxPerDay, "1日の上限", true);
   if (typeof perDay === "string") return { ok: false, error: perDay };

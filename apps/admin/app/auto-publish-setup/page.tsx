@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { Readiness } from "@ai-ec/core";
+import { EBAY_FEE_PRESET_CHECKED_ON, EBAY_FEE_PRESET_SOURCES, EBAY_STANDARD_FEES_JP } from "@ai-ec/core/ebay-fee-preset";
 import { apiGet, apiPatch } from "@/lib/api-client";
 import { buildSetupRequests, SUGGESTED_FIRST_DAILY_CAP, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
 import { useRequireAuth } from "@/lib/use-require-auth";
@@ -20,6 +21,7 @@ interface AutoPublishResponse {
 }
 
 const EMPTY_FORM: AutoPublishSetupForm = {
+  feeMode: "ebay_standard",
   intlShippingJpy: "",
   domesticShippingJpy: "",
   profit: { ...EMPTY_PROFIT_POLICY_FORM, costBasis: "base_price" },
@@ -30,6 +32,17 @@ const EMPTY_FORM: AutoPublishSetupForm = {
   minPriceJpy: "",
   maxPriceJpy: "",
 };
+
+const pct = (bps: number) => `${bps / 100}%`;
+
+function isStandardPreset(p: ProfitPolicyBody): boolean {
+  const preset = EBAY_STANDARD_FEES_JP;
+  return (
+    p.payoutFxSpreadBps === preset.payoutFxSpreadBps &&
+    p.ebayFees.length === preset.fees.length &&
+    p.ebayFees.every((f, i) => f.rateBps === preset.fees[i]!.rateBps && f.fixedUsdCents === preset.fees[i]!.fixedUsdCents)
+  );
+}
 
 const FEE_LABEL_EXAMPLES = ["例: 落札手数料（Final value fee）", "例: 海外取引手数料（International fee）", "例: その他の手数料"];
 
@@ -67,6 +80,8 @@ export default function AutoPublishSetupPage() {
           ...EMPTY_FORM,
           intlShippingJpy: pricing.defaultShippingCostJpyIntl?.toString() ?? "",
           domesticShippingJpy: pricing.defaultShippingCostJpyDomestic?.toString() ?? "",
+          // A saved schedule is kept as it is (custom); a first setup starts from eBay's standard fees.
+          feeMode: profit.policy && !isStandardPreset(profit.policy) ? "custom" : "ebay_standard",
           profit: profit.policy ? policyToForm(profit.policy) : EMPTY_FORM.profit,
           enableAutoPublish: auto.policy.enabled || EMPTY_FORM.enableAutoPublish,
           acknowledgedListingFees: auto.policy.acknowledgedListingFees,
@@ -181,9 +196,40 @@ export default function AutoPublishSetupPage() {
 
           <section className="card card-pad">
             <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>② 赤字防止（eBayの手数料と最低利益）</h2>
+            <label className="ui-checkbox">
+              <input type="radio" name="feeMode" checked={form.feeMode === "ebay_standard"}
+                onChange={() => setForm({ ...form, feeMode: "ebay_standard", feesConfirmed: false })} />
+              eBay公式の標準手数料で計算する（おすすめ・入力不要）
+            </label>
+            {form.feeMode === "ebay_standard" && (
+              <div className="inventory-detail-hint" style={{ margin: "0.25rem 0 0.75rem 1.5rem" }}>
+                <ul style={{ margin: "0 0 0.4rem 1rem", padding: 0 }}>
+                  {EBAY_STANDARD_FEES_JP.fees.map((f) => (
+                    <li key={f.label}>
+                      {f.label}: {pct(f.rateBps)}
+                      {f.fixedUsdCents > 0 ? ` + 1注文 $${(f.fixedUsdCents / 100).toFixed(2)}` : ""}
+                    </li>
+                  ))}
+                  <li>ドル→円の受取時の為替手数料（eBay）: {pct(EBAY_STANDARD_FEES_JP.payoutFxSpreadBps)}</li>
+                </ul>
+                日本に住む出品者（eBayストアなし）向けにeBayが公開している料率です（{EBAY_FEE_PRESET_CHECKED_ON} 確認・
+                {EBAY_FEE_PRESET_SOURCES.map((u, i) => (
+                  <a key={u} href={u} target="_blank" rel="noreferrer">{i === 0 ? "販売手数料" : "海外取引手数料"}</a>
+                )).reduce<React.ReactNode[]>((acc, el, i) => (i === 0 ? [el] : [...acc, "・", el]), [])}
+                ）。カテゴリによる違いは一番高い料率にそろえているため、価格は少し高めになることはあっても、手数料の見込み違いで赤字にはなりません。
+                eBayストア契約や取引量による割引がある方は、実際の手数料はこれより安くなります。
+                <strong>セラーレベルが「Below Standard」の方は手数料が6%上乗せされるため、「自分で入力する」を選んでください。</strong>
+              </div>
+            )}
+            <label className="ui-checkbox">
+              <input type="radio" name="feeMode" checked={form.feeMode === "custom"}
+                onChange={() => setForm({ ...form, feeMode: "custom", feesConfirmed: false })} />
+              自分のeBayアカウントの手数料を入力する
+            </label>
+            {form.feeMode === "custom" && (
+            <div style={{ marginLeft: "1.5rem" }}>
             <p className="inventory-detail-hint">
-              eBayの手数料は、カテゴリやストア契約によって人ごとに違うため、アプリでは決めません。eBayのSeller
-              Hubの手数料の明細や、eBayの手数料の案内で、あなたのアカウントの料率を確認して入力してください。
+              eBayのSeller Hubの手数料の明細や、eBayの手数料の案内で、あなたのアカウントの料率を確認して入力してください。
             </p>
             {p.fees.map((row, i) => (
               <div key={i} style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "end" }}>
@@ -211,6 +257,8 @@ export default function AutoPublishSetupPage() {
               <button type="button" className="secondary" onClick={() => setProfit("fees", [...p.fees, { ...EMPTY_FEE_ROW }])}>手数料を追加</button>
             )}
             {field("ドル→円の受取時の為替差(%)", p.payoutSpreadPercent, (v) => setProfit("payoutSpreadPercent", v), "なければ0")}
+            </div>
+            )}
 
             <label className="settings-field">
               利益の基準
@@ -221,8 +269,9 @@ export default function AutoPublishSetupPage() {
             </label>
             {p.costBasis === "base_price" && (
               <>
-                {field("BASEの手数料率(%)", p.baseFeePercent, (v) => setProfit("baseFeePercent", v), "未入力")}
-                {field("BASEの1注文の固定手数料(円)", p.baseFeeFixedJpy, (v) => setProfit("baseFeeFixedJpy", v), "なければ0")}
+                {field("BASEの手数料率(%・任意)", p.baseFeePercent, (v) => setProfit("baseFeePercent", v), "空欄なら0",
+                  "空欄でもかまいません。その場合はeBayの価格が少し高めになります（赤字にはなりません）。")}
+                {field("BASEの1注文の固定手数料(円・任意)", p.baseFeeFixedJpy, (v) => setProfit("baseFeeFixedJpy", v), "空欄なら0")}
               </>
             )}
             {field("最低利益額(円)", p.minimumProfitJpy, (v) => setProfit("minimumProfitJpy", v), "例: 500", "これを下回る価格では出品しません。")}
@@ -230,7 +279,9 @@ export default function AutoPublishSetupPage() {
             <p className="inventory-detail-hint">為替・送料の変化に合わせた自動の価格見直しは、あとから「請求・設定 &gt; 価格設定」でオンにできます。</p>
             <label className="ui-checkbox">
               <input type="checkbox" checked={form.feesConfirmed} onChange={(e) => set("feesConfirmed", e.target.checked)} />
-              入力した手数料は、自分のeBayアカウントの現在の条件で確認しました
+              {form.feeMode === "ebay_standard"
+                ? "eBay公式の標準手数料（上の料率）で計算することに同意します"
+                : "入力した手数料は、自分のeBayアカウントの現在の条件で確認しました"}
             </label>
           </section>
 

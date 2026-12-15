@@ -3,6 +3,7 @@ import { EMPTY_PROFIT_POLICY_FORM } from "../components/settings/profit-policy-f
 import { buildSetupRequests, SUGGESTED_FIRST_DAILY_CAP, type AutoPublishSetupForm } from "./auto-publish-setup";
 
 const filled: AutoPublishSetupForm = {
+  feeMode: "custom",
   intlShippingJpy: "2,500",
   domesticShippingJpy: "",
   profit: {
@@ -24,6 +25,26 @@ const filled: AutoPublishSetupForm = {
 };
 
 describe("buildSetupRequests", () => {
+  it("fills eBay's published standard fees in the standard mode, so only shipping, profit and the cap are typed", () => {
+    const r = buildSetupRequests({
+      ...filled,
+      feeMode: "ebay_standard",
+      profit: { ...filled.profit, fees: [{ label: "", ratePercent: "", fixedUsd: "" }], payoutSpreadPercent: "", baseFeePercent: "", baseFeeFixedJpy: "" },
+    });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.requests.profitPolicy.ebayFees.map((f) => [f.rateBps, f.fixedUsdCents])).toEqual([[1530, 40], [135, 0], [200, 0]]);
+    expect(r.requests.profitPolicy.payoutFxSpreadBps).toBe(325);
+    // Blank BASE fees count as 0 (the safe side for the floor).
+    expect(r.requests.profitPolicy.baseFeeRateBps).toBe(0);
+    expect(r.requests.profitPolicy.baseFeeFixedJpy).toBe(0);
+  });
+
+  it("still requires the merchant to agree to the standard fees", () => {
+    const r = buildSetupRequests({ ...filled, feeMode: "ebay_standard", feesConfirmed: false });
+    expect(r).toEqual({ ok: false, error: "eBay公式の標準手数料で計算することに同意する欄にチェックしてください。" });
+  });
+
   it("turns the one-page form into the three existing settings requests", () => {
     const r = buildSetupRequests(filled);
     expect(r.ok).toBe(true);
