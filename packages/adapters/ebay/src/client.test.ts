@@ -464,6 +464,25 @@ describe("EbayAdapter", () => {
     expect(await adapter.createReturnPolicy("token", "30 Day Returns")).toBe("6248408000");
   });
 
+  it("reuses the existing policy when eBay rejects a create because the name is taken", async () => {
+    const duplicateName = JSON.stringify({
+      errors: [{
+        errorId: 20400,
+        longMessage: "This policy already exists",
+        parameters: [
+          { name: "DuplicateProfileName", value: "Standard Shipping" },
+          { name: "Shipping Profile Id", value: "6248410000" },
+          { name: "DuplicateProfileType", value: "SHIPPING" },
+          { name: "DuplicateProfileId", value: "6248410000" },
+        ],
+      }],
+    });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 400, text: async () => duplicateName }));
+
+    const adapter = new EbayAdapter(config);
+    expect(await adapter.createFulfillmentPolicy("token", "Standard Shipping")).toBe("6248410000");
+  });
+
   it("still throws any other policy-create error", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: false,

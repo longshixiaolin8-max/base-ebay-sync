@@ -119,7 +119,8 @@ function parseEbayErrorDetail(body: string): { userMessage: string; actionUrl?: 
 
 /**
  * eBay's "Duplicate Policy" rejection (errorId 20400) names the policy that already has the
- * same settings in a `duplicatePolicyId` parameter. Returns that id, or null for any other
+ * same settings in a `duplicatePolicyId` parameter (or, for one with the same name, in
+ * `DuplicateProfileId`). Returns that id, or null for any other
  * error. Creating the three business policies is not atomic -- if one create failed, the
  * others already exist on eBay without their ids having been saved, and every retry would
  * otherwise fail on them (seen live on 2026-12-15 in the eBay Sandbox).
@@ -134,7 +135,9 @@ export function duplicatePolicyIdOf(err: unknown): string | null {
   }
   for (const e of parsed.errors ?? []) {
     if (e.errorId !== 20400) continue;
-    const id = e.parameters?.find((p) => p.name === "duplicatePolicyId")?.value;
+    // Two shapes seen live (2026-12-15, Sandbox): same settings -> "duplicatePolicyId";
+    // same name -> "DuplicateProfileId" (alongside "DuplicateProfileName"/"...Type").
+    const id = e.parameters?.find((p) => /^duplicate(policy|profile)id$/i.test(p.name ?? ""))?.value;
     if (id) return id;
   }
   return null;
