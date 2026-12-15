@@ -232,6 +232,12 @@ export const productMaster = pgTable(
    *  createdAt: a product can exist in product_master (synced from BASE) before its
    *  purchase/cost data has been entered by a human. */
   purchasedAt: timestamp("purchased_at", { withTimezone: true }),
+  /**
+   * eBay item specifics the merchant entered for this product (aspect name -> value), e.g.
+   * a required "Main Stone" their BASE text does not state. Applied over every later draft
+   * (rules or AI) and at publish. Never written by the BASE import.
+   */
+  merchantAspects: jsonb("merchant_aspects").notNull().$type<Record<string, string>>().default({}),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -832,6 +838,8 @@ export const listingHolds = pgTable(
     gaps: jsonb("gaps").notNull().$type<string[]>(),
     /** eBay-required aspects no stated fact fills, when that is one of the gaps. */
     missingAspects: jsonb("missing_aspects").notNull().$type<string[]>().default([]),
+    /** The eBay category the missing aspects belong to (for offering eBay's values). */
+    ebayCategoryId: text("ebay_category_id"),
     /** Why AI did not complete it: "needs_merchant" (a fact only the merchant can give),
      *  "ai_unavailable" (no AI key configured) or "ai_failed". */
     reason: text("reason").notNull(),

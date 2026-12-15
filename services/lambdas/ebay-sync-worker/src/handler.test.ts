@@ -386,6 +386,20 @@ describe("publish", () => {
     expect(adapter.createListing).toHaveBeenCalledTimes(1);
   });
 
+  it("uses the merchant's own entries for required item specifics, over the draft's", async () => {
+    const inventory = { quantity: 5, safetyStockBuffer: 0 };
+    const withMerchant = { ...product, merchantAspects: { Type: "Beaded", "Main Stone": "Amethyst" } };
+    const draftWithType = { ...draft, itemSpecifics: { Type: "Bracelet" } };
+    const adapter = ebayAdapter({ getRequiredItemAspects: vi.fn().mockResolvedValue(["Brand", "Type", "Main Stone"]) });
+
+    await publish(createFakeDb([[withMerchant], [draftWithType], [listing], [inventory]]), TENANT_ID, adapter, "token", "p1");
+
+    expect(adapter.createListing).toHaveBeenCalledWith(
+      "token",
+      expect.objectContaining({ itemSpecifics: { Brand: "Unbranded", Type: "Beaded", "Main Stone": "Amethyst" } }),
+    );
+  });
+
   it("fills a required but unknown Brand with the standard 'Unbranded' placeholder instead of blocking", async () => {
     const inventory = { quantity: 5, safetyStockBuffer: 0 };
     const draftWithType = { ...draft, itemSpecifics: { Type: "Bracelet" } }; // Brand still null

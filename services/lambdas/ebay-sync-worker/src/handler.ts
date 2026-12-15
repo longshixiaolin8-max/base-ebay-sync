@@ -1,6 +1,7 @@
 import { EbayApiError, EbayPartialUpdateRolledBackError, type EbayAdapter } from "@ai-ec/adapter-ebay";
 import {
   applyStandardAspectFallbacks,
+  mergeMerchantAspects,
   buildIdempotencyKey,
   computeDynamicPrice,
   DEFAULT_SHIPPING_USD,
@@ -751,7 +752,8 @@ export async function publish(
   // (currently: Brand -> "Unbranded") before checking what's genuinely missing -- see
   // applyStandardAspectFallbacks's own doc comment for why this stays narrow. Real, confirmed
   // values from the AI draft are never touched.
-  const itemSpecifics = applyStandardAspectFallbacks(draft.itemSpecifics, requiredAspects);
+  // The merchant's own entries for this product (review screen) win over the draft's.
+  const itemSpecifics = applyStandardAspectFallbacks(mergeMerchantAspects(draft.itemSpecifics, product.merchantAspects), requiredAspects);
   const missingAspects = findMissingRequiredAspects(itemSpecifics, requiredAspects);
   if (missingAspects.length > 0) {
     throw new Error(
@@ -881,7 +883,7 @@ export async function update(
   const itemSpecifics =
     draft && primaryCategory
       ? applyStandardAspectFallbacks(
-          draft.itemSpecifics,
+          mergeMerchantAspects(draft.itemSpecifics, product.merchantAspects),
           await adapter.getRequiredItemAspects(await adapter.getApplicationAccessToken(), primaryCategory.ebayCategoryId),
         )
       : draft?.itemSpecifics;

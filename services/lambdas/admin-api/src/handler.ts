@@ -4,6 +4,9 @@ import { createAIModelClient, generateSnsScript, meterModelClient, suggestStaleP
 import { boundedDashboardLimit } from "./query-limits.js";
 import {
   applyStandardAspectFallbacks,
+  type ItemAspectSpec,
+  mergeMerchantAspects,
+  validateMerchantAspects,
   AutoPublishPolicy,
   ChannelType,
   IMPLEMENTED_CHANNELS,
@@ -49,7 +52,10 @@ import {
   loadGuardProduct,
   setProfitPolicy,
   aiListingDraft,
+  aspectSpecsCacheKey,
   listListingHolds,
+  readTaxonomyCache,
+  setMerchantAspects,
   applyReconstructedInventory,
   auditLog,
   getAutoPublishPolicy,
@@ -97,6 +103,7 @@ import {
   orders,
   OrderStatusConflictError,
   predictStockoutRisk,
+  listingHolds,
   productMaster,
   PROFIT_AFFECTING_EXTRA_KEYS,
   reconstructInventory,
@@ -1320,7 +1327,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const adapter = createEbayAdapter(creds);
       const appAccessToken = await adapter.getApplicationAccessToken();
       const requiredAspects = await adapter.getRequiredItemAspects(appAccessToken, primaryCategory.ebayCategoryId);
-      const itemSpecifics = applyStandardAspectFallbacks(draft.itemSpecifics, requiredAspects);
+      const [owner] = await db
+        .select({ merchantAspects: productMaster.merchantAspects })
+        .from(productMaster)
+        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
+        .limit(1);
+      // Same as publish: the merchant's own entries count (see ebay-sync-worker).
+      const itemSpecifics = applyStandardAspectFallbacks(mergeMerchantAspects(draft.itemSpecifics, owner?.merchantAspects), requiredAspects);
       const missingAspects = findMissingRequiredAspects(itemSpecifics, requiredAspects);
 
       return json(200, { categoryId: primaryCategory.ebayCategoryId, missingAspects });
@@ -1401,18 +1414,73 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // merchant's own data and AI did not complete, each with the reasons in Japanese.
     if (method === "GET" && path === "/admin/listing-holds") {
       const holds = await listListingHolds(db, tenantId);
+      // eBay's choices for each missing aspect, from the cache the worker filled when it
+      // found them missing -- no eBay call here. Missing from the cache: free text input.
+      const specsByCategory = new Map<string, ItemAspectSpec[] | undefined>();
+      for (const h of holds) {
+        if (h.ebayCategoryId && h.missingAspects.length > 0 && !specsByCategory.has(h.ebayCategoryId)) {
+          specsByCategory.set(h.ebayCategoryId, await readTaxonomyCache<ItemAspectSpec[]>(db, aspectSpecsCacheKey(h.ebayCategoryId)));
+        }
+      }
       return json(200, {
-        holds: holds.map((h) => ({
-          productId: h.productId,
-          sku: h.sku,
-          title: h.title,
-          gaps: h.gaps,
-          gapLabels: h.gaps.map((g) => RULE_GAP_LABELS[g as RuleGap] ?? g),
-          missingAspects: h.missingAspects,
-          reason: h.reason,
-          updatedAt: h.updatedAt.toISOString(),
-        })),
+        holds: holds.map((h) => {
+          const specs = h.ebayCategoryId ? specsByCategory.get(h.ebayCategoryId) : undefined;
+          return {
+            productId: h.productId,
+            sku: h.sku,
+            title: h.title,
+            gaps: h.gaps,
+            gapLabels: h.gaps.map((g) => RULE_GAP_LABELS[g as RuleGap] ?? g),
+            missingAspects: h.missingAspects,
+            ebayCategoryId: h.ebayCategoryId,
+            merchantAspects: h.merchantAspects ?? {},
+            aspectOptions: h.missingAspects.map((name) => {
+              const spec = specs?.find((a) => a.name === name);
+              return { name, selectionOnly: spec?.selectionOnly ?? false, values: spec?.values ?? [] };
+            }),
+            reason: h.reason,
+            updatedAt: h.updatedAt.toISOString(),
+          };
+        }),
       });
+    }
+
+    // The merchant's item specifics for one product (確認待ち: an eBay-required aspect their
+    // BASE text does not state). Checked against eBay's list for a selection-only aspect,
+    // saved on the product, and the product is evaluated again at once.
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/aspects$/.test(path)) {
+      const id = path.split("/")[3]!;
+      let body: { aspects?: unknown };
+      try {
+        body = JSON.parse(event.body ?? "{}") as { aspects?: unknown };
+      } catch {
+        return json(400, { error: "invalid_json" });
+      }
+      const [hold] = await db
+        .select({ ebayCategoryId: listingHolds.ebayCategoryId })
+        .from(listingHolds)
+        .where(and(eq(listingHolds.tenantId, tenantId), eq(listingHolds.productId, id)))
+        .limit(1);
+      const specs = hold?.ebayCategoryId ? ((await readTaxonomyCache<ItemAspectSpec[]>(db, aspectSpecsCacheKey(hold.ebayCategoryId))) ?? null) : null;
+      const check = validateMerchantAspects(body?.aspects, specs);
+      if (!check.ok) return json(400, { error: "invalid_aspects", details: check.errors });
+      const saved = await setMerchantAspects(db, tenantId, id, check.aspects);
+      if (!saved) return json(404, { error: "product_not_found" });
+      await recordAuditLog(db, {
+        tenantId,
+        actor: actorFromEvent(event),
+        action: "merchant_aspects_updated",
+        entityType: "product",
+        entityId: id,
+        after: { aspects: check.aspects },
+      });
+      let requeued = false;
+      if (hold) {
+        const retry = new Date().toISOString();
+        await enqueue(getQueueUrls().aiGenerate, { type: "ai_generate", tenantId, productId: id, retry }, `${tenantId}:ai-generate:${id}:aspects:${retry}`);
+        requeued = true;
+      }
+      return json(requeued ? 202 : 200, { aspects: saved, requeued });
     }
 
     // Evaluate a held product again (after the merchant fixed BASE, added an AI key, or the

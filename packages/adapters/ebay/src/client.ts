@@ -8,7 +8,7 @@ import type {
   SaleEvent,
   UpdateListingInput,
 } from "@ai-ec/core";
-import { fetchWithRetry } from "@ai-ec/core";
+import { fetchWithRetry, type ItemAspectSpec } from "@ai-ec/core";
 import {
   EBAY_API_DEFAULT_HOST,
   EBAY_AUTH_DEFAULT_HOST,
@@ -17,6 +17,9 @@ import {
   type EbayAdapterConfig,
 } from "./config.js";
 import type { EbayPublicKey } from "./notification.js";
+
+/** Values kept per aspect (eBay lists the most used first). */
+const MAX_ASPECT_VALUES = 300;
 
 interface EbayTokenResponse {
   access_token: string;
@@ -446,15 +449,38 @@ export class EbayAdapter implements ChannelAdapter {
    * a publish attempt on it, instead of only discovering a missing one from a live 400.
    */
   async getRequiredItemAspects(appAccessToken: string, categoryId: string): Promise<string[]> {
+    return (await this.getItemAspectSpecs(appAccessToken, categoryId)).filter((a) => a.required).map((a) => a.name);
+  }
+
+  /**
+   * The same eBay call, with each aspect's details: required or not, whether eBay accepts
+   * only its own values (SELECTION_ONLY), and the values. Used to fill a required aspect from
+   * a value the merchant's text names, and to offer the merchant eBay's list.
+   */
+  async getItemAspectSpecs(appAccessToken: string, categoryId: string): Promise<ItemAspectSpec[]> {
     const res = await fetchWithRetry(
       `${this.apiBaseUrl}/commerce/taxonomy/v1/category_tree/0/get_item_aspects_for_category?category_id=${encodeURIComponent(categoryId)}`,
       { headers: { Authorization: `Bearer ${appAccessToken}` } },
     );
     if (!res.ok) throw new EbayApiError(res.status, await res.text());
     const json = (await res.json()) as {
-      aspects?: Array<{ localizedAspectName: string; aspectConstraint?: { aspectRequired?: boolean } }>;
+      aspects?: Array<{
+        localizedAspectName: string;
+        aspectConstraint?: { aspectRequired?: boolean; aspectMode?: string; itemToAspectCardinality?: string };
+        aspectValues?: Array<{ localizedValue?: string }>;
+      }>;
     };
-    return (json.aspects ?? []).filter((a) => a.aspectConstraint?.aspectRequired).map((a) => a.localizedAspectName);
+    return (json.aspects ?? []).map((a) => ({
+      name: a.localizedAspectName,
+      required: a.aspectConstraint?.aspectRequired === true,
+      selectionOnly: a.aspectConstraint?.aspectMode === "SELECTION_ONLY",
+      multi: a.aspectConstraint?.itemToAspectCardinality === "MULTI",
+      // Bounded: some categories list thousands (e.g. models); the first ones are eBay's most used.
+      values: (a.aspectValues ?? [])
+        .map((v) => v.localizedValue)
+        .filter((v): v is string => typeof v === "string" && v.length > 0)
+        .slice(0, MAX_ASPECT_VALUES),
+    }));
   }
 
   /**

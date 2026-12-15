@@ -4,10 +4,11 @@ import {
   categoryKey,
   pickSuggestedCategory,
   type CategorySuggestion,
+  type ItemAspectSpec,
   type RuleListingResult,
   type RuleSourceProduct,
 } from "@ai-ec/core";
-import { learnedCategories, readTaxonomyCache, writeTaxonomyCache } from "@ai-ec/db";
+import { aspectSpecsCacheKey, learnedCategories, readTaxonomyCache, writeTaxonomyCache } from "@ai-ec/db";
 import { createEbayAdapter, getAppCredentials, type EbayAppCredentials, type getDb } from "@ai-ec/lambda-shared";
 
 type Db = ReturnType<typeof getDb>;
@@ -15,7 +16,8 @@ type Db = ReturnType<typeof getDb>;
 /** eBay's Taxonomy API, the only source of category IDs and required aspects. */
 export interface TaxonomyClient {
   suggest(query: string): Promise<CategorySuggestion[]>;
-  requiredAspects(categoryId: string): Promise<string[]>;
+  /** Every aspect of the category with eBay's mode and values (required ones flagged). */
+  aspectSpecs(categoryId: string): Promise<ItemAspectSpec[]>;
 }
 
 /**
@@ -37,8 +39,8 @@ export async function createTaxonomyClient(): Promise<TaxonomyClient | null> {
     async suggest(query) {
       return adapter.suggestCategories(await appToken(), query);
     },
-    async requiredAspects(categoryId) {
-      return adapter.getRequiredItemAspects(await appToken(), categoryId);
+    async aspectSpecs(categoryId) {
+      return adapter.getItemAspectSpecs(await appToken(), categoryId);
     },
   };
 }
@@ -82,7 +84,7 @@ export async function buildRuleDraft(
 ): Promise<RuleListingResult> {
   const analysis = glossary ? analyzeProduct(source, glossary) : analyzeProduct(source);
   let category: { ebayCategoryId: string; label: string } | null = null;
-  let aspects: string[] | null = null;
+  let specs: ItemAspectSpec[] | null = null;
   // Only worth an eBay lookup when nothing else already rules the product out.
   const blocked = analysis.gaps.some((g) => g !== "no_images");
   const match = analysis.category;
@@ -100,10 +102,11 @@ export async function buildRuleDraft(
     if (category && deps.taxonomy) {
       const taxonomy = deps.taxonomy;
       const id = category.ebayCategoryId;
-      aspects = await cached(db, `aspects:${id}`, deps.stats, () => taxonomy.requiredAspects(id));
+      specs = await cached(db, aspectSpecsCacheKey(id), deps.stats, () => taxonomy.aspectSpecs(id));
     }
   }
-  return assembleRuleListing(source, analysis, category, aspects);
+  const required = specs ? specs.filter((a) => a.required).map((a) => a.name) : null;
+  return assembleRuleListing(source, analysis, category, required, { specs, merchant: source.merchantAspects ?? null });
 }
 
 /** learnedCategories, read at most once per tenant per worker run. */

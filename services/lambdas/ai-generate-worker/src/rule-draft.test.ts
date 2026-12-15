@@ -5,6 +5,7 @@ vi.mock("@ai-ec/db", () => ({
   readTaxonomyCache: async (_db: unknown, key: string) => cache.get(key),
   writeTaxonomyCache: async (_db: unknown, key: string, value: unknown) => void cache.set(key, value),
   learnedCategories: async () => new Map(),
+  aspectSpecsCacheKey: (id: string) => `aspectspec:v1:${id}`,
 }));
 vi.mock("@ai-ec/lambda-shared", () => ({
   createEbayAdapter: vi.fn(),
@@ -29,7 +30,10 @@ function taxonomy() {
       { ebayCategoryId: "900", label: "Charms & Charm Bracelets", path: "Jewelry & Watches > Fashion Jewelry" },
       { ebayCategoryId: "901", label: "Bracelets", path: "Jewelry & Watches > Fine Jewelry" },
     ]),
-    requiredAspects: vi.fn(async () => ["Brand", "Metal"]),
+    aspectSpecs: vi.fn(async () => [
+      { name: "Brand", required: true, selectionOnly: false, multi: false, values: [] },
+      { name: "Metal", required: true, selectionOnly: false, multi: false, values: ["Sterling Silver", "Silver"] },
+    ]),
   };
 }
 
@@ -48,7 +52,7 @@ describe("buildRuleDraft", () => {
     const second = await buildRuleDraft({} as never, "tenant-b", { ...bracelet, titleJa: "シルバー925 ブレスレット" }, { taxonomy: t, learned: noLearned, stats });
     expect(second.ok).toBe(true);
     expect(t.suggest).toHaveBeenCalledTimes(1);
-    expect(t.requiredAspects).toHaveBeenCalledTimes(1);
+    expect(t.aspectSpecs).toHaveBeenCalledTimes(1);
     expect(stats).toEqual({ taxonomyCalls: 2, taxonomyCacheHits: 2, learnedHits: 0 });
   });
 
@@ -78,5 +82,35 @@ describe("buildRuleDraft", () => {
   it("lets an eBay outage propagate so the job is retried", async () => {
     const t = { ...taxonomy(), suggest: vi.fn(async () => Promise.reject(new Error("503"))) };
     await expect(buildRuleDraft({} as never, "tenant-a", bracelet, { taxonomy: t, learned: noLearned, stats: newRuleRunStats() })).rejects.toThrow("503");
+  });
+
+  describe("required item specifics (eBay's values, the merchant's words)", () => {
+    const braceletSpecs = [
+      { name: "Brand", required: true, selectionOnly: false, multi: false, values: [] },
+      { name: "Type", required: true, selectionOnly: true, multi: false, values: ["Bangle", "Beaded", "Chain", "Cuff"] },
+      { name: "Main Stone", required: true, selectionOnly: false, multi: false, values: ["Amethyst", "Pearl", "No Stone"] },
+      { name: "Metal", required: false, selectionOnly: false, multi: false, values: ["Sterling Silver"] },
+    ];
+    const withSpecs = () => ({ ...taxonomy(), aspectSpecs: vi.fn(async () => braceletSpecs) });
+
+    it("fills what the title names from eBay's list and holds the rest with the category", async () => {
+      const r = await buildRuleDraft({} as never, "tenant-a", bracelet, { taxonomy: withSpecs(), learned: noLearned, stats: newRuleRunStats() });
+      expect(r).toMatchObject({ ok: false, gaps: ["missing_required_aspects"], missingAspects: ["Main Stone"], categoryId: "900" });
+      expect(r.ok ? null : r.analysis.titleEn).toContain("Bead");
+    });
+
+    it("completes once the merchant entered the missing aspect, and says where each value came from", async () => {
+      const r = await buildRuleDraft(
+        {} as never,
+        "tenant-a",
+        { ...bracelet, merchantAspects: { "Main Stone": "No Stone" } },
+        { taxonomy: withSpecs(), learned: noLearned, stats: newRuleRunStats() },
+      );
+      expect(r.ok).toBe(true);
+      if (!r.ok) return;
+      expect(r.listing.itemSpecifics).toMatchObject({ Type: "Beaded", "Main Stone": "No Stone", Brand: "Unbranded" });
+      expect(r.listing.reviewNotes.join(" ")).toMatch(/entered by the seller: Main Stone/);
+      expect(r.listing.reviewNotes.join(" ")).toMatch(/named in the title: Type=Beaded/);
+    });
   });
 });

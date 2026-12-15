@@ -83,6 +83,7 @@ const updatedPrices = new Map<string, number>();
 const fakeEbay = {
   getApplicationAccessToken: async () => "app-token",
   getRequiredItemAspects: async () => ["Brand"],
+  getItemAspectSpecs: async () => [{ name: "Brand", required: true, selectionOnly: false, multi: false, values: [] }],
   suggestCategories: async (_token: string, query: string) =>
     query === "plate" ? [{ ebayCategoryId: "262998", label: "Plates", path: "Pottery & Glass > Pottery & China > Plates" }] : [],
   createListing: async (_token: string, input: { sku: string }) => {

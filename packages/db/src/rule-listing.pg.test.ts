@@ -6,6 +6,7 @@ import {
   learnedCategories,
   listListingHolds,
   readTaxonomyCache,
+  setMerchantAspects,
   upsertListingHold,
   writeTaxonomyCache,
 } from "./rule-listing.js";
@@ -91,5 +92,25 @@ describe.skipIf(!DATABASE_URL)("rule-based listing storage (real Postgres)", () 
     expect(holds[0]).toMatchObject({ sku: "rl-hold", gaps: ["no_category_rule"], reason: "ai_unavailable" });
     await clearListingHold(db, p);
     expect(await listListingHolds(db, tenantId)).toHaveLength(0);
+  });
+
+  it("keeps the merchant's item specifics per product, merged, and the hold's eBay category", async () => {
+    const p = await product("rl-aspects", "ボールビーズブレスレット");
+    await upsertListingHold(db, {
+      tenantId,
+      productId: p,
+      contentHash: "h1",
+      gaps: ["missing_required_aspects"],
+      missingAspects: ["Main Stone", "Style", "Type"],
+      reason: "needs_merchant",
+      ebayCategoryId: "261988",
+    });
+    expect(await setMerchantAspects(db, tenantId, p, { Type: "Beaded", Style: "Boho" })).toEqual({ Type: "Beaded", Style: "Boho" });
+    expect(await setMerchantAspects(db, tenantId, p, { "Main Stone": "Amethyst", Style: "" })).toEqual({ Type: "Beaded", "Main Stone": "Amethyst" });
+    const [hold] = await listListingHolds(db, tenantId);
+    expect(hold).toMatchObject({ ebayCategoryId: "261988", merchantAspects: { Type: "Beaded", "Main Stone": "Amethyst" } });
+    // Another tenant's product is never written.
+    expect(await setMerchantAspects(db, "00000000-0000-0000-0000-000000000000", p, { Type: "Cuff" })).toBeNull();
+    await clearListingHold(db, p);
   });
 });

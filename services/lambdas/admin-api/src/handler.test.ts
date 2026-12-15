@@ -151,7 +151,11 @@ vi.mock("@ai-ec/db", () => ({
   setAutoPublishPolicy: (...args: unknown[]) => setAutoPublishPolicyMock(...args),
   getAutoPublishedToday: (...args: unknown[]) => getAutoPublishedTodayMock(...args),
   listListingHolds: (...args: unknown[]) => listListingHoldsMock(...args),
+  aspectSpecsCacheKey: (id: string) => `aspectspec:v1:${id}`,
+  readTaxonomyCache: (...args: unknown[]) => readTaxonomyCacheMock(...args),
+  setMerchantAspects: (...args: unknown[]) => setMerchantAspectsMock(...args),
   productMaster: {},
+  listingHolds: {},
   channelListings: { productId: "productId" },
   tenants: { id: "id", status: "status", contactEmail: "contactEmail", ebayFulfillmentPolicyId: "ebayFulfillmentPolicyId", ebayPaymentPolicyId: "ebayPaymentPolicyId", ebayReturnPolicyId: "ebayReturnPolicyId" },
   inventoryMaster: {},
@@ -239,6 +243,8 @@ vi.mock("@ai-ec/ai", () => ({
 
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
 const listListingHoldsMock = vi.fn().mockResolvedValue([]);
+const readTaxonomyCacheMock = vi.fn().mockResolvedValue(undefined);
+const setMerchantAspectsMock = vi.fn(async (...args: unknown[]): Promise<Record<string, string> | null> => args[3] as Record<string, string>);
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const getQueueUrlsMock = vi.fn(() => ({
   aiGenerate: "ai-generate-url",
@@ -445,6 +451,7 @@ describe("admin-api handler", () => {
     getScalingHistoryMock.mockReset().mockResolvedValue([]);
     enqueueMock.mockClear();
     recordAuditLogMock.mockClear();
+    setMerchantAspectsMock.mockClear();
     finalizeOrderProfitMock.mockClear();
     findStaleProductsMock.mockClear();
     getInventoryBreakdownMock.mockClear();
@@ -945,6 +952,85 @@ describe("admin-api handler", () => {
       gapLabels: ["商品の状態（新品・中古など）が商品説明に書かれていません"],
       reason: "needs_merchant",
     });
+  });
+
+  it("offers eBay's own choices for each missing item specific, from the cache only", async () => {
+    fakeDb = createFakeDb([]);
+    listListingHoldsMock.mockResolvedValueOnce([
+      {
+        productId: "p1", sku: "base-1", title: "Bracelet", gaps: ["missing_required_aspects"], missingAspects: ["Main Stone", "Style"],
+        ebayCategoryId: "900", merchantAspects: { Style: "Beaded" }, reason: "needs_merchant", updatedAt: new Date("2026-12-15T00:00:00Z"),
+      },
+      {
+        productId: "p2", sku: "base-2", title: "Ring", gaps: ["missing_required_aspects"], missingAspects: ["Metal"],
+        ebayCategoryId: "901", merchantAspects: {}, reason: "needs_merchant", updatedAt: new Date("2026-12-15T00:00:00Z"),
+      },
+    ]);
+    readTaxonomyCacheMock.mockImplementation(async (_db: unknown, key: string) =>
+      key === "aspectspec:v1:900"
+        ? [
+            { name: "Main Stone", required: true, selectionOnly: false, multi: false, values: ["Amethyst", "No Stone"] },
+            { name: "Style", required: true, selectionOnly: true, multi: false, values: ["Beaded", "Chain"] },
+          ]
+        : undefined,
+    );
+    const res = await callHandler(makeEvent("GET", "/admin/listing-holds"));
+    readTaxonomyCacheMock.mockReset();
+    readTaxonomyCacheMock.mockResolvedValue(undefined);
+    const [h1, h2] = JSON.parse(res.body!).holds;
+    expect(h1).toMatchObject({
+      ebayCategoryId: "900",
+      merchantAspects: { Style: "Beaded" },
+      aspectOptions: [
+        { name: "Main Stone", selectionOnly: false, values: ["Amethyst", "No Stone"] },
+        { name: "Style", selectionOnly: true, values: ["Beaded", "Chain"] },
+      ],
+    });
+    // Not cached: free text, never a live eBay call from the list.
+    expect(h2.aspectOptions).toEqual([{ name: "Metal", selectionOnly: false, values: [] }]);
+    expect(getRequiredItemAspectsMock).not.toHaveBeenCalled();
+  });
+
+  it("saves the merchant's item specifics and evaluates the held product again", async () => {
+    fakeDb = createFakeDb([[{ ebayCategoryId: "900" }]]);
+    readTaxonomyCacheMock.mockResolvedValueOnce([
+      { name: "Style", required: true, selectionOnly: true, multi: false, values: ["Beaded", "Chain"] },
+    ]);
+    const res = await callHandler(makeEvent("POST", "/admin/products/p1/aspects", {}, { aspects: { Style: "beaded", "Main Stone": "No Stone" } }));
+    expect(res.statusCode).toBe(202);
+    // Stored in eBay's own spelling.
+    expect(setMerchantAspectsMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "p1", { Style: "Beaded", "Main Stone": "No Stone" });
+    expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "merchant_aspects_updated", entityId: "p1" }));
+    expect(enqueueMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ type: "ai_generate", tenantId: TENANT_A, productId: "p1", retry: expect.any(String) }),
+      expect.stringContaining(`${TENANT_A}:ai-generate:p1:aspects:`),
+    );
+  });
+
+  it("refuses a value outside eBay's list for a selection-only item specific", async () => {
+    fakeDb = createFakeDb([[{ ebayCategoryId: "900" }]]);
+    readTaxonomyCacheMock.mockResolvedValueOnce([
+      { name: "Style", required: true, selectionOnly: true, multi: false, values: ["Beaded", "Chain"] },
+    ]);
+    const res = await callHandler(makeEvent("POST", "/admin/products/p1/aspects", {}, { aspects: { Style: "Cute" } }));
+    expect(res.statusCode).toBe(400);
+    expect(JSON.parse(res.body!).error).toBe("invalid_aspects");
+    expect(setMerchantAspectsMock).not.toHaveBeenCalled();
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it("saves item specifics for a product that is not held without queuing anything, and 404s another tenant's", async () => {
+    fakeDb = createFakeDb([[]]);
+    const ok = await callHandler(makeEvent("POST", "/admin/products/p1/aspects", {}, { aspects: { Color: "Blue" } }));
+    expect(ok.statusCode).toBe(200);
+    expect(enqueueMock).not.toHaveBeenCalled();
+
+    fakeDb = createFakeDb([[]]);
+    setMerchantAspectsMock.mockResolvedValueOnce(null);
+    const missing = await callHandler(makeEvent("POST", "/admin/products/p-other/aspects", {}, { aspects: { Color: "Blue" } }));
+    expect(missing.statusCode).toBe(404);
+    expect(recordAuditLogMock).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ entityId: "p-other" }));
   });
 
   it("re-evaluates a held product as a new evaluation, not a cached replay", async () => {
@@ -1951,6 +2037,7 @@ describe("admin-api handler", () => {
   it("GET /admin/products/{id}/preflight-check reports missing required aspects before approval", async () => {
     fakeDb = createFakeDb([
       [{ id: "draft-1", categoryCandidates: [{ ebayCategoryId: "262003", label: "Jewelry" }], itemSpecifics: { Brand: null, Type: "Bracelet" } }],
+      [{ merchantAspects: {} }],
     ]);
     getRequiredItemAspectsMock.mockResolvedValueOnce(["Brand", "Type", "Metal"]);
     const res = await callHandler(makeEvent("GET", "/admin/products/p1/preflight-check"));
@@ -1963,10 +2050,21 @@ describe("admin-api handler", () => {
   it("GET /admin/products/{id}/preflight-check returns no missing aspects once everything required is present", async () => {
     fakeDb = createFakeDb([
       [{ id: "draft-1", categoryCandidates: [{ ebayCategoryId: "262003", label: "Jewelry" }], itemSpecifics: { Brand: "Tiffany", Type: "Bracelet" } }],
+      [{ merchantAspects: {} }],
     ]);
     getRequiredItemAspectsMock.mockResolvedValueOnce(["Brand", "Type"]);
     const res = await callHandler(makeEvent("GET", "/admin/products/p1/preflight-check"));
     expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body!)).toEqual({ categoryId: "262003", missingAspects: [] });
+  });
+
+  it("GET /admin/products/{id}/preflight-check counts the merchant's own item specifics, like publish does", async () => {
+    fakeDb = createFakeDb([
+      [{ id: "draft-1", categoryCandidates: [{ ebayCategoryId: "262003", label: "Jewelry" }], itemSpecifics: { Type: "Bracelet" } }],
+      [{ merchantAspects: { Metal: "Sterling Silver" } }],
+    ]);
+    getRequiredItemAspectsMock.mockResolvedValueOnce(["Brand", "Type", "Metal"]);
+    const res = await callHandler(makeEvent("GET", "/admin/products/p1/preflight-check"));
     expect(JSON.parse(res.body!)).toEqual({ categoryId: "262003", missingAspects: [] });
   });
 
