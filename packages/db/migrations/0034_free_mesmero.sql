@@ -20,3 +20,17 @@ ALTER TABLE "tenants" ADD COLUMN IF NOT EXISTS "profit_policy" jsonb;--> stateme
 UPDATE "channel_listings" SET "published_at" = coalesce("last_synced_at", "created_at") WHERE "published_at" IS NULL AND "external_id" IS NOT NULL AND "status" = 'published';--> statement-breakpoint
 -- Internal table: never readable through Supabase's public API (the app connects as the owner).
 ALTER TABLE "fx_rate_cache" ENABLE ROW LEVEL SECURITY;
+--> statement-breakpoint
+ALTER TABLE "tenants" ADD COLUMN IF NOT EXISTS "product_selection_mode" boolean DEFAULT false NOT NULL;--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS "product_candidates" (
+	"tenant_id" uuid NOT NULL,
+	"sku" text NOT NULL,
+	"external_id" text NOT NULL,
+	"title" text NOT NULL,
+	"price_jpy" integer NOT NULL,
+	"image_url" text,
+	"quantity" integer NOT NULL,
+	"pinned_at" timestamp with time zone,
+	"last_seen_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "product_candidates_tenant_id_sku_pk" PRIMARY KEY("tenant_id","sku")
+);

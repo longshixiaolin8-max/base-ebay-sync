@@ -134,6 +134,9 @@ export const tenants = pgTable("tenants", {
    * null = not configured: auto-publish and automatic repricing are held until it is.
    */
   profitPolicy: jsonb("profit_policy").$type<Record<string, unknown>>(),
+  /** V17: true = import only the BASE products the merchant picked (product_candidates
+   *  pinned), not simply the first ones BASE lists, up to the plan's product limit. */
+  productSelectionMode: boolean("product_selection_mode").notNull().default(false),
 
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -846,6 +849,32 @@ export const listingHolds = pgTable(
  * the rule engine asks eBay once per query instead of once per product.
  */
 /** V15: the latest JPY->USD reference rate (ECB via Frankfurter), read at most every few hours. */
+/**
+ * V17: BASE products seen but not imported (plan limit reached, or not picked in selection
+ * mode). Lets the merchant choose which products use the plan's slots. Written from BASE's
+ * list response only -- no extra API calls. A pinned candidate is imported first when a
+ * slot is free; the row is removed once imported.
+ */
+export const productCandidates = pgTable(
+  "product_candidates",
+  {
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    sku: text("sku").notNull(),
+    externalId: text("external_id").notNull(),
+    title: text("title").notNull(),
+    priceJpy: integer("price_jpy").notNull(),
+    imageUrl: text("image_url"),
+    quantity: integer("quantity").notNull(),
+    pinnedAt: timestamp("pinned_at", { withTimezone: true }),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.tenantId, t.sku] }),
+  }),
+);
+
 export const fxRateCache = pgTable("fx_rate_cache", {
   pair: text("pair").primaryKey(),
   usdPerJpy: doublePrecision("usd_per_jpy").notNull(),

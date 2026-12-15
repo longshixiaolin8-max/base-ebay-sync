@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { ProductSlotActions } from "@/components/products/ProductSlotActions";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { CONFIDENCE_LABEL, FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
@@ -492,6 +493,16 @@ function ProductDetailInner() {
             )}
 
             <ReplenishmentPlanner key={product.id} productId={product.id} available={inventory?.available ?? null} archived={product.status === "archived"} />
+            <ProductSlotActions
+              productId={product.id}
+              status={product.status}
+              available={inventory?.available ?? null}
+              onDone={(message, leftPage) => {
+                notify(message, "success");
+                if (leftPage) router.push("/products/select/");
+                else void load();
+              }}
+            />
 
             {!draft ? (
               <EmptyStateBlock>この商品はまだAIによる出品ドラフトが生成されていません。</EmptyStateBlock>

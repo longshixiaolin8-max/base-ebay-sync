@@ -1,0 +1,80 @@
+import { sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createDbClient, type Database } from "./client.js";
+import { getImportSelection, listProductCandidates, recordProductCandidates, setCandidatePinned, unimportProduct } from "./product-selection.js";
+
+/** Real-Postgres test (skipped without DATABASE_URL, always run in CI). */
+const DATABASE_URL = process.env.DATABASE_URL;
+
+describe.skipIf(!DATABASE_URL)("V17 product selection (real Postgres)", () => {
+  let db: Database;
+  let tenantId: string;
+
+  const product = async (sku: string, extra: { listedOnEbay?: boolean; ordered?: boolean } = {}) => {
+    const [p] = await db.execute<{ id: string }>(
+      sql`INSERT INTO product_master (tenant_id, sku, source_channel, title, price_jpy, content_hash, images)
+          VALUES (${tenantId}, ${sku}, 'base', ${`title ${sku}`}, 1200, 'h', '["https://img/1.jpg"]'::jsonb) RETURNING id`,
+    );
+    const id = p!.id;
+    await db.execute(sql`INSERT INTO inventory_master (tenant_id, product_id, quantity) VALUES (${tenantId}, ${id}, 3)`);
+    await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status)
+      VALUES (${tenantId}, ${id}, 'base', ${sku.replace("base-", "")}, 'published')`);
+    if (extra.listedOnEbay) {
+      await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status)
+        VALUES (${tenantId}, ${id}, 'ebay', 'e-1', 'published')`);
+    }
+    if (extra.ordered) {
+      await db.execute(sql`INSERT INTO orders (tenant_id, product_id, channel, external_order_id, quantity, status, placed_at)
+        VALUES (${tenantId}, ${id}, 'base', ${`o-${sku}`}, 1, 'PAID', now())`);
+    }
+    return id;
+  };
+
+  beforeAll(async () => {
+    db = createDbClient({ connectionString: DATABASE_URL! });
+    const [t] = await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES ('selection-test') RETURNING id`);
+    tenantId = t!.id;
+  });
+
+  afterAll(async () => {
+    for (const table of ["product_candidates", "orders", "channel_listings", "inventory_master", "product_master"]) {
+      await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id = ${tenantId}`);
+    }
+    await db.execute(sql`DELETE FROM tenants WHERE id = ${tenantId}`);
+    await db.$client.end();
+  });
+
+  it("records candidates idempotently, pins them, and turns selection on once anything is pinned", async () => {
+    const c = (sku: string, title: string) => ({ sku, externalId: sku.slice(5), title, priceJpy: 800, imageUrl: null, quantity: 1 });
+    await recordProductCandidates(db, tenantId, [c("base-10", "a"), c("base-11", "b")]);
+    await recordProductCandidates(db, tenantId, [c("base-10", "a renamed")]);
+    expect((await getImportSelection(db, tenantId)).selective).toBe(false);
+
+    expect(await setCandidatePinned(db, tenantId, "base-11", true)).toBe(true);
+    expect(await setCandidatePinned(db, tenantId, "base-404", true)).toBe(false);
+    const sel = await getImportSelection(db, tenantId);
+    expect(sel).toEqual({ selective: true, pinned: new Set(["base-11"]) });
+
+    const list = await listProductCandidates(db, tenantId);
+    expect(list).toMatchObject({ total: 2, pinned: 1 });
+    expect(list.candidates[0]!.sku).toBe("base-11"); // pinned first
+    expect(list.candidates.find((x) => x.sku === "base-10")!.title).toBe("a renamed");
+  });
+
+  it("takes a never-listed product back out to the candidates, and refuses one that is live or sold", async () => {
+    const free = await product("base-20");
+    const onEbay = await product("base-21", { listedOnEbay: true });
+    const sold = await product("base-22", { ordered: true });
+
+    expect(await unimportProduct(db, tenantId, onEbay)).toEqual({ ok: false, error: "listed_elsewhere" });
+    expect(await unimportProduct(db, tenantId, sold)).toEqual({ ok: false, error: "has_orders" });
+
+    expect(await unimportProduct(db, tenantId, free)).toEqual({ ok: true, sku: "base-20" });
+    const [gone] = await db.execute<{ n: string }>(sql`SELECT count(*)::text AS n FROM product_master WHERE id = ${free}`);
+    expect(gone!.n).toBe("0");
+    const back = (await listProductCandidates(db, tenantId)).candidates.find((x) => x.sku === "base-20");
+    expect(back).toMatchObject({ externalId: "20", title: "title base-20", imageUrl: "https://img/1.jpg", quantity: 3, pinnedAt: null });
+    const [mode] = await db.execute<{ m: boolean }>(sql`SELECT product_selection_mode AS m FROM tenants WHERE id = ${tenantId}`);
+    expect(mode!.m).toBe(true);
+  });
+});

@@ -38,6 +38,11 @@ import {
 } from "@ai-ec/core";
 import {
   clearAutoReprice,
+  listProductCandidates,
+  productSlots,
+  setCandidatePinned,
+  setProductSelectionMode,
+  unimportProduct,
   getTodaySummary,
   getProfitPolicy,
   getRepricesToday,
@@ -759,6 +764,57 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (!updated) return json(404, { error: "not_found" });
       await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "pricing_defaults_updated", entityType: "tenant", entityId: tenantId, after: patch });
       return json(200, updated);
+    }
+
+    // V17 無料20商品の選択: BASE products not imported (limit reached or not picked), the
+    // plan's slots, and selection mode. DB only.
+    if (method === "GET" && path === "/admin/product-candidates") {
+      const billing = await getTenantBillingStatus(db, tenantId);
+      const limit = getPlanLimits(billing?.plan ?? "standard").maxProducts;
+      const [list, slots, [tenant]] = await Promise.all([
+        listProductCandidates(db, tenantId),
+        productSlots(db, tenantId, limit),
+        db.select({ mode: tenants.productSelectionMode }).from(tenants).where(eq(tenants.id, tenantId)).limit(1),
+      ]);
+      return json(200, { ...list, slots, selectionMode: tenant?.mode ?? false });
+    }
+
+    if (method === "POST" && /^\/admin\/product-candidates\/[^/]+\/pin$/.test(path)) {
+      const sku = decodeURIComponent(path.split("/")[3]!);
+      const body = JSON.parse(event.body ?? "{}") as { pinned?: unknown };
+      if (typeof body.pinned !== "boolean") return json(400, { error: "invalid_pinned" });
+      if (!(await setCandidatePinned(db, tenantId, sku, body.pinned))) return json(404, { error: "not_found" });
+      await recordAuditLog(db, {
+        tenantId,
+        actor: actorFromEvent(event),
+        action: body.pinned ? "product_candidate_pinned" : "product_candidate_unpinned",
+        entityType: "product_candidate",
+        entityId: sku,
+      });
+      return json(200, { sku, pinned: body.pinned });
+    }
+
+    if (method === "PATCH" && path === "/admin/tenant/product-selection") {
+      const body = JSON.parse(event.body ?? "{}") as { enabled?: unknown };
+      if (typeof body.enabled !== "boolean") return json(400, { error: "invalid_enabled" });
+      await setProductSelectionMode(db, tenantId, body.enabled);
+      await recordAuditLog(db, {
+        tenantId,
+        actor: actorFromEvent(event),
+        action: "product_selection_mode_changed",
+        entityType: "tenant",
+        entityId: tenantId,
+        after: { enabled: body.enabled },
+      });
+      return json(200, { selectionMode: body.enabled });
+    }
+
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/unimport$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const result = await unimportProduct(db, tenantId, id);
+      if (!result.ok) return json(result.error === "not_found" ? 404 : 409, result);
+      await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "product_unimported", entityType: "product", entityId: id, after: { sku: result.sku } });
+      return json(200, result);
     }
 
     // V18 今日やること: open orders to ship, tracking not yet on eBay, listings waiting for

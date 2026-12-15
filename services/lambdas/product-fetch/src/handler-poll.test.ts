@@ -42,7 +42,12 @@ vi.mock("@ai-ec/db", () => ({
   tenantSyncCapabilities: () => ({ syncExistingInventory: true, onboardNewProducts: true }),
   getTenantBillingStatus: vi.fn().mockResolvedValue({ plan: "standard" }),
   countManagedProducts: (...args: unknown[]) => countManagedProductsMock(...args),
+  getImportSelection: (...args: unknown[]) => getImportSelectionMock(...args),
+  recordProductCandidates: (...args: unknown[]) => recordProductCandidatesMock(...args),
+  removeProductCandidates: async () => undefined,
 }));
+const getImportSelectionMock = vi.fn(async (..._args: unknown[]) => ({ selective: false, pinned: new Set<string>() }));
+const recordProductCandidatesMock = vi.fn(async (..._args: unknown[]) => undefined);
 /** BASE calls left under the shop's quota share (Infinity: no quota pressure). */
 let quotaLeft = Infinity;
 vi.mock("@ai-ec/lambda-shared", () => ({
