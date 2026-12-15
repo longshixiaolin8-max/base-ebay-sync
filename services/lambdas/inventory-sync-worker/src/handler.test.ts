@@ -6,7 +6,11 @@ const applySaleWithOutboxMock = vi.fn();
 const isChannelIsolatedMock = vi.fn().mockResolvedValue({ channel: "ebay", isolated: false, reasons: [], windowMinutes: 15 });
 const upsertOrderReceivedMock = vi.fn().mockResolvedValue(undefined);
 
+const addApiUsageMock = vi.fn().mockResolvedValue(undefined);
+const markApiQuotaSpentMock = vi.fn().mockResolvedValue(undefined);
 vi.mock("@ai-ec/db", () => ({
+  addApiUsage: (...args: unknown[]) => addApiUsageMock(...args),
+  markApiQuotaSpent: (...args: unknown[]) => markApiQuotaSpentMock(...args),
   applySaleWithOutbox: (...args: unknown[]) => applySaleWithOutboxMock(...args),
   calculateChannelAvailableQuantity: (trueQuantity: number, buffer: number, channel: string, sourceChannel: string) =>
     channel === sourceChannel ? trueQuantity : Math.max(0, trueQuantity - buffer),
@@ -31,6 +35,7 @@ const completeJobMock = vi.fn().mockResolvedValue(undefined);
 const failJobMock = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@ai-ec/lambda-shared", () => ({
+  baseQuotaScope: (shop: string) => `base:${shop}`,
   getDb: (...args: unknown[]) => getDbMock(...args),
   getIdempotencyStore: (...args: unknown[]) => getIdempotencyStoreMock(...args),
   getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),
@@ -614,5 +619,40 @@ describe("handler: draining several sales per run", () => {
     const result = await handler();
     expect(result).toEqual({ processed: 0, failed: 0 });
     expect(claimJobsMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("reviveSale", () => {
+  it("turns the ISO date a queued payload carries back into a Date", async () => {
+    const { reviveSale } = await import("./handler.js");
+    const fromQueue = JSON.parse(JSON.stringify({ channel: "base", externalProductId: "p", externalOrderId: "o", quantitySold: 1, occurredAt: new Date("2027-01-04T00:10:00Z") }));
+    const sale = reviveSale(fromQueue);
+    expect(sale.occurredAt).toBeInstanceOf(Date);
+    expect(sale.occurredAt.toISOString()).toBe("2027-01-04T00:10:00.000Z");
+  });
+});
+
+describe("pushStock", () => {
+  it("counts a BASE stock push against the shop's quota without holding it back", async () => {
+    const { pushStock } = await import("./handler.js");
+    addApiUsageMock.mockClear();
+    const push = vi.fn().mockResolvedValue(undefined);
+    await pushStock({} as never, "base", "shop-1", push);
+    expect(push).toHaveBeenCalled();
+    expect(addApiUsageMock).toHaveBeenCalledWith({}, "base:shop-1", 1);
+  });
+
+  it("marks the window spent on BASE's quota error and still fails the push, for a retry", async () => {
+    const { pushStock } = await import("./handler.js");
+    const push = vi.fn().mockRejectedValue(new Error('BASE 400 {"error":"day_api_limit"}'));
+    await expect(pushStock({} as never, "base", "shop-1", push)).rejects.toThrow("day_api_limit");
+    expect(markApiQuotaSpentMock).toHaveBeenCalledWith({}, "base:shop-1", "day", expect.anything());
+  });
+
+  it("does not count other channels' pushes", async () => {
+    const { pushStock } = await import("./handler.js");
+    addApiUsageMock.mockClear();
+    await pushStock({} as never, "ebay", "acct", vi.fn().mockResolvedValue(undefined));
+    expect(addApiUsageMock).not.toHaveBeenCalled();
   });
 });

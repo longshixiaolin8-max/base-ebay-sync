@@ -8,6 +8,7 @@ import {
   deleteSignupVerification,
   findAuthUserIdByEmail,
   getServiceState,
+  measureCapacityAdmission,
   getSignupVerification,
   incrementSignupVerificationAttempt,
   upsertSignupVerification,
@@ -214,7 +215,8 @@ async function startSignup(body: SignupRequestBody): Promise<JsonResult> {
     return json(400, { error: "missing_fields_or_terms" });
   }
 
-  const paused = await signupsPaused();
+  const requested = body.plan ?? "standard";
+  const paused = await signupsPaused(isPlanId(requested) ? requested : "standard");
   if (paused) return paused;
 
   // No tenant, Cognito identity, Stripe Customer, or password is persisted before email
@@ -226,11 +228,19 @@ async function startSignup(body: SignupRequestBody): Promise<JsonResult> {
 /**
  * V14.1: the capacity governor closes signups while a resource is near its limit (an
  * upgrade is pending) or funds are short, so that existing customers keep their service.
+ * V14.2: and each signup is admitted only if the capacity left now still holds one more
+ * tenant of its plan at that plan's limits (measureCapacityAdmission), so the number of
+ * tenants follows the real remaining capacity instead of a fixed cap.
  * The public answer never includes the internal reason (it can mention money).
  */
-async function signupsPaused(): Promise<JsonResult | null> {
-  const state = await getServiceState(getDb());
-  if (state.signupsOpen) return null;
+async function signupsPaused(plan: string): Promise<JsonResult | null> {
+  const db = getDb();
+  const state = await getServiceState(db);
+  if (state.signupsOpen) {
+    const admission = await measureCapacityAdmission(db, plan);
+    if (admission.admitted) return null;
+    console.warn("signup: refused for capacity", JSON.stringify({ plan, limitedBy: admission.limitedBy, tenants: admission.tenants }));
+  }
   return json(503, {
     error: "signups_paused",
     message: "ただいま、ご利用中のお客様のサービス品質を守るため、新規のお申し込みを一時停止しています。時間をおいて再度お試しください。",
@@ -315,7 +325,7 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
   if (!priceId) return json(409, { error: "plan_not_available", plan });
 
   // Checked again here: signups may have closed between the code being sent and used.
-  const paused = await signupsPaused();
+  const paused = await signupsPaused(plan);
   if (paused) return paused;
 
   const claimed = await claimSignupVerification(db, {

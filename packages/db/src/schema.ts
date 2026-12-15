@@ -751,6 +751,36 @@ export const jobSchedulerState = pgTable(
 );
 
 /**
+ * V14.2: external API calls counted per scope and window, to stay inside a provider's
+ * quota. BASE allows each shop (user) 5,000 calls an hour (reset at minute 00) and 100,000 a
+ * day. scope is e.g. "base:<shop_id>:h" with window_start the hour's start, or
+ * "base:<shop_id>:d" with the JST day's start. One upsert per shop and poll, not per call.
+ */
+export const apiRateCounters = pgTable(
+  "api_rate_counters",
+  {
+    scope: text("scope").notNull(),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    calls: integer("calls").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.scope, t.windowStart] }),
+  }),
+);
+
+/**
+ * Where a scheduled job's last round stopped (V14.2), so the next tick resumes there instead
+ * of starting over: a round too large for one tick's continuations still reaches every
+ * tenant, in turn. One row per job, deleted when a round completes.
+ */
+export const jobCursors = pgTable("job_cursors", {
+  job: text("job").primaryKey(),
+  cursor: text("cursor").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
  * Platform-wide (not per-tenant) operator settings, one JSON value per key -- V14.1's
  * scaling policy ("scaling_policy": approved budget, bank confirmation, active upgrades).
  * Written only by the operator routes; every change is audit-logged.
