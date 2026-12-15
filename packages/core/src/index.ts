@@ -37,3 +37,4 @@ export * from "./profit-parity.js";
 export * from "./profit-guard.js";
 export * from "./ai-translation.js";
 export * from "./aspect-fill.js";
+export * from "./auto-publish-readiness.js";
