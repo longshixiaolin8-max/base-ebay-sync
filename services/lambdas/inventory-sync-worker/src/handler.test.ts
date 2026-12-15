@@ -26,6 +26,7 @@ const getIdempotencyStoreMock = vi.fn();
 const getDbMock = vi.fn();
 const loadImplementedChannelAdaptersMock = vi.fn().mockResolvedValue({ base: {}, ebay: {} });
 const claimJobsMock = vi.fn().mockResolvedValue([]);
+let budget = Infinity;
 const completeJobMock = vi.fn().mockResolvedValue(undefined);
 const failJobMock = vi.fn().mockResolvedValue(undefined);
 
@@ -38,6 +39,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
   claimJobs: (...args: unknown[]) => claimJobsMock(...args),
+  hasSubrequestBudget: (needed: number) => budget >= needed,
   completeJob: (...args: unknown[]) => completeJobMock(...args),
   failJob: (...args: unknown[]) => failJobMock(...args),
 }));
@@ -453,7 +455,8 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
     loadImplementedChannelAdaptersMock.mockReset().mockResolvedValue({ base: {}, ebay: {} });
     getDbMock.mockReset();
     applySaleWithOutboxMock.mockReset();
-    claimJobsMock.mockReset();
+    claimJobsMock.mockReset().mockResolvedValue([]);
+    budget = Infinity;
     completeJobMock.mockClear();
     failJobMock.mockClear();
   });
@@ -573,5 +576,43 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
 
     expect(applySaleWithOutboxMock).toHaveBeenCalledTimes(2);
     expect(tracker.stock).toBe(3);
+  });
+});
+
+describe("handler: draining several sales per run", () => {
+  const sale = { channel: "base", externalProductId: "p", externalOrderId: "o", quantitySold: 1, occurredAt: new Date() } as SaleEvent;
+  const job = (id: string) => ({ id, type: "inventory_sync", payload: { type: "sale_detected", tenantId: TENANT_ID, sale }, attempts: 0, maxAttempts: 5 });
+
+  beforeEach(() => {
+    // Every job fails fast here (no listing mapped): enough to count the loop's claims.
+    getDbMock.mockReturnValue(createFakeDb([]));
+    getIdempotencyStoreMock.mockReturnValue(createInMemoryIdempotencyStore());
+    loadImplementedChannelAdaptersMock.mockReset().mockResolvedValue({ base: {}, ebay: {} });
+    claimJobsMock.mockReset().mockResolvedValue([]);
+    budget = Infinity;
+  });
+
+  it("claims one sale at a time until the queue is empty", async () => {
+    claimJobsMock.mockResolvedValueOnce([job("1")]).mockResolvedValueOnce([job("2")]).mockResolvedValueOnce([job("3")]);
+    const result = await handler();
+    expect(result.processed + result.failed).toBe(3);
+    expect(claimJobsMock).toHaveBeenCalledTimes(4);
+    expect(claimJobsMock).toHaveBeenCalledWith("inventory_sync", 1);
+  });
+
+  it("stops at MAX_SALES_PER_RUN", async () => {
+    const { MAX_SALES_PER_RUN } = await import("./handler.js");
+    claimJobsMock.mockImplementation(async () => [job("n")]);
+    const result = await handler();
+    expect(result.processed + result.failed).toBe(MAX_SALES_PER_RUN);
+  });
+
+  it("does not claim a sale the remaining subrequest budget could not push", async () => {
+    const { FETCHES_PER_SALE } = await import("./handler.js");
+    budget = FETCHES_PER_SALE - 1;
+    claimJobsMock.mockImplementation(async () => [job("n")]);
+    const result = await handler();
+    expect(result).toEqual({ processed: 0, failed: 0 });
+    expect(claimJobsMock).not.toHaveBeenCalled();
   });
 });

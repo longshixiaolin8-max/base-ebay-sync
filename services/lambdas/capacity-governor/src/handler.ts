@@ -13,6 +13,7 @@ import {
 } from "@ai-ec/core";
 import {
   type Database,
+  auditLog,
   getScalingHistory,
   getScalingPolicy,
   jstDay,
@@ -28,7 +29,7 @@ import {
   sendEmail,
   type StripeAppCredentials,
 } from "@ai-ec/lambda-shared";
-import { inArray, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, sql } from "drizzle-orm";
 
 /**
  * Capacity governor (V14.1 収益連動型自動スケーリング), run once a day.
@@ -88,6 +89,68 @@ export interface GovernorResult {
   decision: ScalingDecision;
   changed: boolean;
   stripe: "ok" | "unavailable" | "error";
+  /** Free-plan tenants that are active, trialing or past due. */
+  freeTenants: number;
+}
+
+/**
+ * Free-plan tenants past which the operator is told to plan for a paid tier. At the Free
+ * plan's limits a Free tenant costs about 45 Worker requests a day after the polling
+ * changes (docs/commerce-os/CAPACITY-WORKERS.md), and the free 500 MB database holds roughly 200 at
+ * full use for a year; 100 keeps half of both for paying customers.
+ */
+export const FREE_TENANT_ALERT_THRESHOLD = 100;
+const FREE_TENANT_ALERT_ACTION = "free_tenants_over_threshold";
+/** While above the threshold, remind at most this often. */
+const FREE_TENANT_ALERT_INTERVAL_DAYS = 7;
+
+async function countFreeTenants(db: Database): Promise<number> {
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(tenants)
+    .where(and(eq(tenants.plan, "free"), inArray(tenants.status, ["active", "trialing", "past_due"])));
+  return row?.n ?? 0;
+}
+
+/** Tells the operator once a week while Free tenants are at or above the threshold. */
+export async function alertOnFreeTenants(
+  db: Database,
+  notify: GovernorDeps["notify"],
+  now: Date,
+  threshold = FREE_TENANT_ALERT_THRESHOLD,
+): Promise<number> {
+  const count = await countFreeTenants(db);
+  if (count < threshold) return count;
+  const since = new Date(now.getTime() - FREE_TENANT_ALERT_INTERVAL_DAYS * 86_400_000);
+  const [recent] = await db
+    .select({ id: auditLog.id })
+    .from(auditLog)
+    .where(and(eq(auditLog.action, FREE_TENANT_ALERT_ACTION), gte(auditLog.createdAt, since)))
+    .limit(1);
+  if (recent) return count;
+
+  await recordAuditLog(db, {
+    tenantId: null,
+    actor: "system:capacity-governor",
+    action: FREE_TENANT_ALERT_ACTION,
+    entityType: "platform",
+    entityId: "free_tenants",
+    after: { count, threshold },
+  });
+  try {
+    await notify(
+      `[容量管理] フリープラン利用者が${count}人になりました（目安${threshold}人）`,
+      [
+        `フリープランの利用者が${count}人です（目安${threshold}人）。`,
+        "無料枠（Cloudflare 1日10万リクエスト、Supabase 500MB）の半分を有料のお客様用に残す目安を超えました。",
+        "有料のお客様がいれば Cloudflare Workers Paid（月$5）や Supabase Pro（月$25）への切り替えを検討してください。",
+        "切り替えは自動では行いません。",
+      ].join("\n"),
+    );
+  } catch (err) {
+    console.error("capacity-governor: free-tenant notify failed", (err as Error).message);
+  }
+  return count;
 }
 
 /** Sum of the AI budgets of tenants that can use AI: the platform's AI ceiling this month. */
@@ -206,7 +269,8 @@ export async function governCapacity(db: Database, deps: GovernorDeps, now: Date
       }
     }
   }
-  return { takenOn, decision, changed, stripe: stripeStatus };
+  const freeTenants = await alertOnFreeTenants(db, deps.notify, now);
+  return { takenOn, decision, changed, stripe: stripeStatus, freeTenants };
 }
 
 export async function handler(): Promise<GovernorResult> {

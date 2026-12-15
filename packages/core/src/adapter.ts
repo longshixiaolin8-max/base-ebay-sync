@@ -69,5 +69,18 @@ export interface ChannelAdapter {
   getInventory(accessToken: string, externalId: string): Promise<number | null>;
 
   /** Sales that happened since `since`, used to detect "sold on this channel" events. */
-  listRecentSales(accessToken: string, since: Date): Promise<SaleEvent[]>;
+  listRecentSales(accessToken: string, since: Date, options?: ListRecentSalesOptions): Promise<SaleEvent[]>;
+}
+
+/**
+ * Lets the caller spare per-order calls. A channel whose order list lacks line items (BASE)
+ * fetches each order's detail; these hooks let it skip orders already handled and stop
+ * when the caller's request budget is spent. Channels that get line items from the list
+ * call may ignore them: the caller filters the returned sales the same way.
+ */
+export interface ListRecentSalesOptions {
+  /** Of these order ids, the ones already handled (no detail call needed). */
+  knownOrderIds?: (externalOrderIds: string[]) => Promise<Set<string>>;
+  /** Asked before each per-order call; false stops fetching further orders this time. */
+  canFetchMore?: () => boolean;
 }

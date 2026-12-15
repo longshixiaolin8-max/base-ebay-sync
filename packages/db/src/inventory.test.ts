@@ -505,9 +505,23 @@ describe("applyBaseStockReport", () => {
     const t1 = new Date("2026-09-02T00:00:00Z");
     row.lastBaseSeq = t1;
 
-    const result = await applyBaseStockReport(asDatabase(fakeDb(row)), "tenant-a", "product-1", 5, t1);
+    const db = fakeDb(row);
+    const result = await applyBaseStockReport(asDatabase(db), "tenant-a", "product-1", 5, t1);
 
     expect(result).toEqual({ applied: false, quantity: 5, reason: "unchanged" });
+    // Not recorded: one row per product per poll was the database's largest growth.
+    expect(db.events).toHaveLength(0);
+  });
+
+  it("still records a genuine reversal", async () => {
+    const row = new FakeInventoryRow(5);
+    row.lastBaseSeq = new Date("2026-09-02T00:00:00Z");
+    const db = fakeDb(row);
+
+    await applyBaseStockReport(asDatabase(db), "tenant-a", "product-1", 99, new Date("2026-09-01T00:00:00Z"));
+
+    expect(db.events).toHaveLength(1);
+    expect(db.events[0]).toMatchObject({ applied: false, skippedReason: "out_of_order" });
   });
 
   it("floors the reconciled quantity at 0 rather than going negative", async () => {

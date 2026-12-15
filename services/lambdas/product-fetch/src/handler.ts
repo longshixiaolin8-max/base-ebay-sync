@@ -21,6 +21,7 @@ import {
   getDb,
   getQueueUrls,
   getValidAccessToken,
+  hasSubrequestBudget,
   listConnectedAccountIds,
   recordAuditLog,
   recordSyncError,
@@ -198,34 +199,83 @@ export async function dispatchPendingOutboxJobs(
 }
 
 /**
- * Scheduled (EventBridge) poller: pulls BASE's product catalog into the Product Master.
- * BASE is always the origin for product data — this lambda only ever creates/updates
- * product_master rows sourced from BASE, never the reverse.
+ * Scheduled poller: pulls BASE's product catalog into the Product Master. BASE is always the
+ * origin for product data -- this lambda only ever creates/updates product_master rows
+ * sourced from BASE, never the reverse.
+ *
+ * Fetch cost (docs/commerce-os/CAPACITY-WORKERS.md, "product-fetch"): per BASE shop and cycle,
+ * ceil(N / 100) list pages plus one detail call per product that is new or changed AND whose
+ * list entry may be missing images (5+ image slots filled). Before, every product's detail
+ * was fetched every cycle -- N + ceil(N / 100) calls -- which on Workers Free (50 fetches per
+ * invocation) stopped the import for everyone once all tenants together had ~45 products.
+ *
+ * Work that does not fit one invocation's subrequest budget is handed on: the handler
+ * returns `next`, a cursor (tenant, shop, page offset), and is called again with it as
+ * `after` in a new invocation (apps/admin/worker.ts). Each call makes progress -- it only
+ * starts a page when the list call and at least one detail call fit -- so a catalog of any
+ * size finishes in a bounded number of calls.
  */
-export async function handler(): Promise<void> {
+export async function handler(opts: { after?: string } = {}): Promise<{ next?: string }> {
   const db = getDb();
   const queues = getQueueUrls();
-  const tenants = await listWorkerEligibleTenants(db);
+  const resume = parseProductFetchCursor(opts.after);
+  const tenants = [...(await listWorkerEligibleTenants(db))].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   for (const tenant of tenants) {
+    if (resume && tenant.id < resume.tenantId) continue;
+    const startAt = resume && tenant.id === resume.tenantId ? resume : { accountIndex: 0, offset: 0 };
+    if (!hasSubrequestBudget(MIN_FETCHES_TO_START_TENANT)) {
+      return { next: formatProductFetchCursor({ tenantId: tenant.id, accountIndex: startAt.accountIndex, offset: startAt.offset }) };
+    }
     const { onboardNewProducts } = tenantSyncCapabilities(tenant);
-    await pollTenant(db, queues, tenant.id, onboardNewProducts);
+    const stoppedAt = await pollTenant(db, queues, tenant.id, onboardNewProducts, startAt);
+    if (stoppedAt) return { next: formatProductFetchCursor({ tenantId: tenant.id, ...stoppedAt }) };
   }
+  return {};
 }
+
+/** Token refresh + one list page + one detail call: the least that guarantees progress. */
+const MIN_FETCHES_TO_START_TENANT = 3;
+/** One list page + one detail call. */
+const MIN_FETCHES_TO_START_PAGE = 2;
+
+export interface ProductFetchCursor {
+  tenantId: string;
+  /** Index into the tenant's connected BASE shops (listConnectedAccountIds order). */
+  accountIndex: number;
+  /** BASE list offset of the page to resume at. */
+  offset: number;
+}
+
+export function formatProductFetchCursor(c: ProductFetchCursor): string {
+  return `${c.tenantId}|${c.accountIndex}|${c.offset}`;
+}
+
+export function parseProductFetchCursor(raw: string | undefined): ProductFetchCursor | undefined {
+  if (!raw) return undefined;
+  const [tenantId, accountIndex, offset] = raw.split("|");
+  const a = Number(accountIndex);
+  const o = Number(offset);
+  if (!tenantId || !Number.isInteger(a) || a < 0 || !Number.isInteger(o) || o < 0) return undefined;
+  return { tenantId, accountIndex: a, offset: o };
+}
+
+/** Where a tenant's poll stopped for lack of budget, or undefined when it finished. */
+type StoppedAt = { accountIndex: number; offset: number } | undefined;
 
 async function pollTenant(
   db: Database,
   queues: ReturnType<typeof getQueueUrls>,
   tenantId: string,
   canOnboardNewProducts: boolean,
-): Promise<void> {
+  startAt: { accountIndex: number; offset: number } = { accountIndex: 0, offset: 0 },
+): Promise<StoppedAt> {
   // Item A of the third hardening round ("チャネル障害時の隔離モード"), superseding item #4
   // of the second round ("チャネル別レート制御") -- isChannelIsolated() composes that same
   // 429/5xx signal and also reacts to a real authentication failure (an expired token with
   // no refresh token, or no OAuth connection at all), which never resolves itself by
-  // retrying. CDK owns this Lambda's EventBridge schedule, so rewriting the cron expression
-  // at runtime would just get reset on the next deploy; skipping this cycle's poll is the
-  // effective-frequency-reduction that's actually safe to do from inside the function itself.
+  // retrying. Skipping this cycle's poll is the effective-frequency-reduction that's
+  // actually safe to do from inside the function itself.
   const isolation = await isChannelIsolated(db, tenantId, "base");
   if (isolation.isolated) {
     emitChannelIsolatedMetric("base");
@@ -237,9 +287,10 @@ async function pollTenant(
       entityId: "base",
       after: { reasons: isolation.reasons },
     });
-    return;
+    return undefined;
   }
 
+  let stoppedAt: StoppedAt;
   try {
     // Accounts first: a tenant with no BASE shop connected has nothing to fetch, and must
     // not need BASE's app credentials at all -- otherwise, before the operator has entered
@@ -250,31 +301,64 @@ async function pollTenant(
     const adapter = accountIds.length > 0
       ? new BaseAdapter(await getAppCredentials<BaseAppCredentials>("base"))
       : undefined;
-    for (const accountId of accountIds) {
-      if (!adapter) break;
-      const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
-
-      let cursor: string | undefined;
+    // New products the plan still has room for. A product that cannot be imported (limit
+    // reached, or the tenant may not onboard new products) needs no detail call: its list
+    // entry goes to upsertProducts as-is, which skips and reports it (product_quota_exceeded).
+    let newProductRoom = 0;
+    if (adapter && canOnboardNewProducts) {
+      const billing = await getTenantBillingStatus(db, tenantId);
+      const limit = getPlanLimits(billing?.plan ?? "standard").maxProducts;
+      newProductRoom = Math.max(0, limit - (await countManagedProducts(db, tenantId)));
+    }
+    for (let accountIndex = startAt.accountIndex; adapter && accountIndex < accountIds.length; accountIndex++) {
+      const accessToken = await getValidAccessToken(db, tenantId, adapter, accountIds[accountIndex]!);
+      let offset = accountIndex === startAt.accountIndex ? startAt.offset : 0;
+      let cursor: string | undefined = offset > 0 ? String(offset) : undefined;
       do {
-        const { items, nextCursor } = await adapter.listProducts(accessToken, { cursor });
-        const page: ExternalProduct[] = [];
-        for (const item of items) {
-          // BASE's list endpoint (items/search) only ever returns up to 5 image slots
-          // (img1_origin..img5_origin) by design -- confirmed against BASE's own API
-          // reference -- while items/detail supports the full 20. A real product with 6+
-          // photos would silently lose the rest if we trusted the list response's images,
-          // so re-fetch the authoritative per-item detail before upserting.
-          page.push((await adapter.getProduct(accessToken, item.externalId)) ?? item);
+        if (!hasSubrequestBudget(MIN_FETCHES_TO_START_PAGE)) {
+          stoppedAt = { accountIndex, offset };
+          break;
         }
-        await upsertProducts(db, tenantId, page, canOnboardNewProducts);
+        const { items, nextCursor } = await adapter.listProducts(accessToken, { cursor });
+        const known = await loadKnownProducts(db, tenantId, items.map((i) => skuOf(i.externalId)));
+        const page: ExternalProduct[] = [];
+        let pageComplete = true;
+        for (const item of items) {
+          const decision = resolveListedItem(item, known.get(skuOf(item.externalId)));
+          if (decision.kind === "unchanged") continue;
+          if (decision.kind === "use") {
+            page.push(decision.item);
+            continue;
+          }
+          const isNew = !known.has(skuOf(item.externalId));
+          if (isNew && newProductRoom <= 0) {
+            page.push(item);
+            continue;
+          }
+          if (!hasSubrequestBudget(1)) {
+            pageComplete = false;
+            break;
+          }
+          // BASE's list response may hold only the first 5 image slots while the detail
+          // has all 20, so a changed or new product with 5+ listed images needs its detail.
+          page.push((await adapter.getProduct(accessToken, item.externalId)) ?? item);
+          if (isNew) newProductRoom -= 1;
+        }
+        await pollDeps.upsertProducts(db, tenantId, page, canOnboardNewProducts);
+        if (!pageComplete) {
+          // Same page again next call: the items just upserted now read as unchanged.
+          stoppedAt = { accountIndex, offset };
+          break;
+        }
         cursor = nextCursor;
+        offset = nextCursor ? Number(nextCursor) : offset;
       } while (cursor);
+      if (stoppedAt) break;
     }
 
-    // Separate dispatcher pass -- see dispatchPendingOutboxJobs' own comment. Runs after
-    // every account's full catalog page has been upserted, and covers this tenant's whole
-    // backlog of not-yet-completed jobs, not just ones this cycle just created, so a job
-    // that failed to dispatch on an earlier poll gets retried here too.
+    // Separate dispatcher pass -- see dispatchPendingOutboxJobs' own comment. Covers this
+    // tenant's whole backlog of not-yet-completed jobs, not just ones this cycle created, so
+    // a job that failed to dispatch on an earlier poll gets retried here too.
     await dispatchPendingOutboxJobs(db, queues, tenantId);
   } catch (err) {
     // Previously an unhandled failure here (e.g. a broken BASE token) would just abort the
@@ -287,7 +371,101 @@ async function pollTenant(
       errorCode: "product_fetch_failed",
       errorMessage: (err as Error).message,
     });
+    return undefined;
   }
+  return stoppedAt;
+}
+
+/** Seam for the poll-level tests, which check fetch planning without a database. */
+export const pollDeps = {
+  upsertProducts: (...args: Parameters<typeof upsertProducts>) => upsertProducts(...args),
+};
+
+function skuOf(externalId: string): string {
+  return `base-${externalId}`;
+}
+
+/** What this platform already holds for a BASE product, to judge a list entry without
+ *  fetching its detail. */
+export interface KnownProduct {
+  contentHash: string;
+  images: string[];
+  /** BASE `modified` of the last state applied (inventory_master.last_base_seq). */
+  lastBaseSeq: Date | null;
+}
+
+async function loadKnownProducts(db: Database, tenantId: string, skus: string[]): Promise<Map<string, KnownProduct>> {
+  const known = new Map<string, KnownProduct>();
+  if (skus.length === 0) return known;
+  const rows = await db
+    .select({
+      sku: productMaster.sku,
+      contentHash: productMaster.contentHash,
+      images: productMaster.images,
+      lastBaseSeq: inventoryMaster.lastBaseSeq,
+    })
+    .from(productMaster)
+    .leftJoin(inventoryMaster, eq(inventoryMaster.productId, productMaster.id))
+    .where(and(eq(productMaster.tenantId, tenantId), inArray(productMaster.sku, skus)));
+  for (const row of rows) {
+    known.set(row.sku, {
+      contentHash: row.contentHash ?? "",
+      images: Array.isArray(row.images) ? (row.images as string[]) : [],
+      lastBaseSeq: row.lastBaseSeq ?? null,
+    });
+  }
+  return known;
+}
+
+/** Image slots BASE's list endpoint is documented to return at most. */
+export const LIST_IMAGE_SLOTS = 5;
+
+export type ListedItemDecision =
+  /** Nothing changed since the last applied state: no fetch, no DB write. */
+  | { kind: "unchanged" }
+  /** The list entry is enough (as given, or with the stored full image list). */
+  | { kind: "use"; item: ExternalProduct }
+  /** New or changed, and the list may be missing images: fetch the detail. */
+  | { kind: "fetch_detail" };
+
+/**
+ * Decides, from a list entry and what is stored, whether the product needs its detail call.
+ *
+ * - Fewer than LIST_IMAGE_SLOTS images listed: the list entry holds every image, so it is
+ *   complete. No detail call, whatever changed.
+ * - Otherwise the list may be cut off at 5. If BASE's `modified` equals the last state this
+ *   platform applied and the listed images are the start of the stored ones, nothing that
+ *   the list cannot show has changed: the stored images complete the entry.
+ * - Anything else (new product, newer `modified`, different first images) fetches the detail.
+ *
+ * An entry whose `modified` equals the stored watermark and whose content hash (with the
+ * resolved images) equals the stored one is "unchanged": applyBaseStockReport would report
+ * "unchanged" and upsertKnownProduct would find the same hash, so skipping both is exact.
+ */
+export function resolveListedItem(item: ExternalProduct, known: KnownProduct | undefined): ListedItemDecision {
+  const sameState = known?.lastBaseSeq != null && item.updatedAt.getTime() === known.lastBaseSeq.getTime();
+  let resolved: ExternalProduct | undefined;
+  if (item.images.length < LIST_IMAGE_SLOTS) {
+    resolved = item;
+  } else if (known && sameState && startsWith(known.images, item.images)) {
+    resolved = { ...item, images: known.images };
+  }
+  if (!resolved) return { kind: "fetch_detail" };
+  if (known && sameState && hashOf(resolved) === known.contentHash) return { kind: "unchanged" };
+  return { kind: "use", item: resolved };
+}
+
+function startsWith(full: string[], prefix: string[]): boolean {
+  return prefix.length <= full.length && prefix.every((url, i) => full[i] === url);
+}
+
+function hashOf(item: ExternalProduct): string {
+  return contentHash({
+    title: item.title,
+    descriptionHtml: item.descriptionHtml,
+    priceJpy: item.priceJpy,
+    images: item.images,
+  });
 }
 
 /** A BASE product this platform doesn't have yet, waiting for insertNewProducts. */
@@ -343,13 +521,8 @@ export async function upsertProduct(
 /** Reconciles a product this platform already has. Returns the product instead when it's
  *  new, for insertNewProducts. */
 async function upsertKnownProduct(db: Database, tenantId: string, item: ExternalProduct): Promise<NewProduct | null> {
-  const sku = `base-${item.externalId}`;
-  const hash = contentHash({
-    title: item.title,
-    descriptionHtml: item.descriptionHtml,
-    priceJpy: item.priceJpy,
-    images: item.images,
-  });
+  const sku = skuOf(item.externalId);
+  const hash = hashOf(item);
 
   const [existing] = await db
     .select()

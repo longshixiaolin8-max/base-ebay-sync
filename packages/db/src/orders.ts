@@ -7,7 +7,7 @@ import {
   type OrderProfitResult,
   type OrderStatus,
 } from "@ai-ec/core";
-import { and, desc, eq, inArray, isNotNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { orders } from "./schema.js";
 
@@ -416,4 +416,40 @@ export async function listReservedOrdersForProduct(db: Database, tenantId: strin
     .select()
     .from(orders)
     .where(and(eq(orders.tenantId, tenantId), eq(orders.productId, productId), inArray(orders.status, RESERVED_ORDER_STATUSES)));
+}
+
+/**
+ * Of these channel order ids, the ones this platform already has in hand: recorded as an
+ * order (the sale's Phase A ran) or waiting as a pending/processing inventory_sync job.
+ *
+ * The sales poll looks back several minutes on every run, so without this every order was
+ * fetched (BASE: one detail call each) and enqueued again on each run inside that window --
+ * up to 5 jobs per real sale, each holding one inventory-sync slot. Two queries per call,
+ * whatever the number of orders: the orders lookup uses the (channel, external_order_id,
+ * product_id) unique index, the jobs lookup the (type, status, ...) index.
+ */
+export async function findHandledSaleOrderIds(
+  db: Database,
+  tenantId: string,
+  channel: string,
+  externalOrderIds: string[],
+): Promise<Set<string>> {
+  const handled = new Set<string>();
+  if (externalOrderIds.length === 0) return handled;
+  const recorded = await db
+    .selectDistinct({ id: orders.externalOrderId })
+    .from(orders)
+    .where(and(eq(orders.tenantId, tenantId), eq(orders.channel, channel), inArray(orders.externalOrderId, externalOrderIds)));
+  for (const row of recorded) handled.add(row.id);
+
+  const queued = await db.execute<{ id: string }>(sql`
+    SELECT DISTINCT payload -> 'sale' ->> 'externalOrderId' AS id
+    FROM jobs
+    WHERE type = 'inventory_sync' AND status IN ('pending', 'processing')
+      AND payload ->> 'tenantId' = ${tenantId}
+      AND payload -> 'sale' ->> 'channel' = ${channel}
+      AND payload -> 'sale' ->> 'externalOrderId' IN ${sql`(${sql.join(externalOrderIds.map((id) => sql`${id}`), sql`, `)})`}
+  `);
+  for (const row of queued) if (row.id) handled.add(row.id);
+  return handled;
 }

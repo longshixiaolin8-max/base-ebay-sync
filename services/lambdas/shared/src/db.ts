@@ -2,7 +2,13 @@ import { createDbClient, createDbIdempotencyStore, type Database } from "@ai-ec/
 import { getDbConfig } from "./env.js";
 import { currentRequestScope } from "./request-scope.js";
 
-export { runInRequestScope } from "./request-scope.js";
+export {
+  hasSubrequestBudget,
+  noteSubrequest,
+  runInRequestScope,
+  subrequestBudget,
+  type SubrequestBudget,
+} from "./request-scope.js";
 
 let cachedDb: Database | undefined;
 

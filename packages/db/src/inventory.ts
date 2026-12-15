@@ -263,6 +263,12 @@ export async function applyBaseStockReport(
       // let ordinary no-op polls masquerade as sync-quality problems.
       const isGenuineReversal = sequenceAt.getTime() < current.lastBaseSeq.getTime();
       const reason = isGenuineReversal ? "out_of_order" : "unchanged";
+      // An unchanged report is not recorded. It used to be, once per product per poll: every
+      // 15 minutes, for every product of every tenant, ~96 rows a day each, which no reader
+      // uses (sync-confidence filters them out, the trace only lists them). That is about
+      // 7 MB a year per product, so 20 products filled the free 500 MB database in ~3.5
+      // years per tenant and one 1,500-product tenant in weeks. A reversal is still recorded.
+      if (!isGenuineReversal) return { applied: false, quantity: current.quantity, reason };
       await db.insert(inventoryEvents).values({
         tenantId,
         productId,
