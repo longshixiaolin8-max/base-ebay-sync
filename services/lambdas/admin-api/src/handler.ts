@@ -4,6 +4,7 @@ import { createAIModelClient, generateSnsScript, meterModelClient, suggestStaleP
 import { boundedDashboardLimit } from "./query-limits.js";
 import {
   applyStandardAspectFallbacks,
+  autoPublishReadiness,
   type ItemAspectSpec,
   mergeMerchantAspects,
   validateMerchantAspects,
@@ -857,6 +858,41 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           oldestPlacedAt: s.unshipped.oldestPlacedAt?.toISOString() ?? null,
           oldest: s.unshipped.oldest.map((o) => ({ ...o, placedAt: o.placedAt.toISOString() })),
         },
+      });
+    }
+
+    // 自動出品の準備状況: each thing still missing for "BASEに登録するだけで eBay に出品", in
+    // order, with where it is fixed. Reading it also refreshes the shared FX quote when it is
+    // older than 6 hours (at most one external fetch per 6 hours for every tenant together).
+    if (method === "GET" && path === "/admin/auto-publish/readiness") {
+      const [[baseAccountId], [ebayAccountId], [tenantRow], autoPublish, profitPolicy, fx, publishedToday] = await Promise.all([
+        listConnectedAccountIds(db, tenantId, "base"),
+        listConnectedAccountIds(db, tenantId, "ebay"),
+        db
+          .select({ policy: tenants.ebayFulfillmentPolicyId, location: tenants.ebayLocationKey, intl: tenants.defaultShippingCostJpyIntl })
+          .from(tenants)
+          .where(eq(tenants.id, tenantId))
+          .limit(1),
+        getAutoPublishPolicy(db, tenantId),
+        getProfitPolicy(db, tenantId),
+        getFxQuote(db),
+        getAutoPublishedToday(db, tenantId),
+      ]);
+      const readiness = autoPublishReadiness({
+        baseConnected: Boolean(baseAccountId),
+        ebayConnected: Boolean(ebayAccountId),
+        ebayPoliciesConfigured: Boolean(tenantRow?.policy),
+        ebayLocationConfigured: Boolean(tenantRow?.location),
+        intlShippingSet: tenantRow?.intl != null,
+        profitPolicySet: profitPolicy !== null,
+        fx: fx ? { fresh: isFxQuoteFresh(fx) } : null,
+        autoPublishEnabled: autoPublish.enabled,
+        feesAcknowledged: autoPublish.acknowledgedListingFees,
+      });
+      return json(200, {
+        ...readiness,
+        fx: fx ? { usdPerJpy: fx.usdPerJpy, rateDate: fx.rateDate, fresh: isFxQuoteFresh(fx) } : null,
+        autoPublish: { maxPerDay: autoPublish.maxPerDay, publishedToday },
       });
     }
 

@@ -1197,6 +1197,36 @@ describe("admin-api handler", () => {
     expect(out.setup).toMatchObject({ ebayPoliciesConfigured: true, ebayLocationConfigured: false, profitPolicySet: false });
   });
 
+  describe("auto-publish readiness", () => {
+    it("lists what is still missing, in setup order, and points at the next step", async () => {
+      fakeDb = createFakeDb([[{ policy: "fp-1", location: "loc-1", intl: null }]]);
+      const res = await callHandler(makeEvent("GET", "/admin/auto-publish/readiness"));
+      expect(res.statusCode).toBe(200);
+      const out = JSON.parse(res.body!);
+      expect(out.ready).toBe(false);
+      expect(out.next).toMatchObject({ key: "intl_shipping", href: "/auto-publish-setup/" });
+      expect(out.steps.filter((s: { ok: boolean }) => !s.ok).map((s: { key: string }) => s.key)).toEqual([
+        "intl_shipping",
+        "profit_policy",
+        "fx_rate",
+        "auto_publish",
+      ]);
+      expect(out.fx).toBeNull();
+      expect(out.autoPublish).toEqual({ maxPerDay: 50, publishedToday: 0 });
+    });
+
+    it("is ready once shipping, the profit policy, a fresh FX rate and auto-publish are all in place", async () => {
+      fakeDb = createFakeDb([[{ policy: "fp-1", location: "loc-1", intl: 2500 }]]);
+      getProfitPolicyMock.mockResolvedValueOnce({ ebayFees: [] });
+      getFxQuoteMock.mockResolvedValueOnce({ usdPerJpy: 1 / 150, rateDate: new Date().toISOString().slice(0, 10), fetchedAt: new Date() });
+      getAutoPublishPolicyMock.mockResolvedValueOnce({ ...AP_OFF, enabled: true, acknowledgedListingFees: true, maxPerDay: 2 });
+      const res = await callHandler(makeEvent("GET", "/admin/auto-publish/readiness"));
+      const out = JSON.parse(res.body!);
+      expect(out).toMatchObject({ ready: true, next: null, autoPublish: { maxPerDay: 2 } });
+      expect(out.fx.fresh).toBe(true);
+    });
+  });
+
   describe("V15 profit policy", () => {
     const body = {
       ebayFees: [{ label: "落札手数料", rateBps: 1325, fixedUsdCents: 40 }],

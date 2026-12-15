@@ -53,8 +53,8 @@ export function setupSteps(s: SetupState): SetupStep[] {
     { key: "ebayPoliciesConfigured", label: "eBayの配送・支払・返品ポリシー", href: "/onboarding/", done: s.ebayPoliciesConfigured },
     { key: "ebayLocationConfigured", label: "発送元の住所", href: "/onboarding/", done: s.ebayLocationConfigured },
     { key: "productsImported", label: "取り込む商品を選ぶ", href: "/products/select/", done: s.productsImported },
-    { key: "profitPolicySet", label: "赤字防止の設定（手数料・最低利益）", href: "/billing/?tab=pricing", done: s.profitPolicySet },
-    { key: "autoPublishEnabled", label: "自動出品をオンにする（任意）", href: "/billing/?tab=auto-publish", done: s.autoPublishEnabled },
+    { key: "profitPolicySet", label: "赤字防止の設定（手数料・最低利益）", href: "/auto-publish-setup/", done: s.profitPolicySet },
+    { key: "autoPublishEnabled", label: "自動出品をオンにする（任意）", href: "/auto-publish-setup/", done: s.autoPublishEnabled },
   ];
 }
 
@@ -86,7 +86,7 @@ export function todayTasks(s: TodaySummary): TodayTask[] {
   }
   // With setup state present, the はじめに checklist lists this step instead.
   if (!s.profitPolicySet && !s.setup) {
-    out.push({ key: "policy", label: "赤字防止の設定（eBay手数料・最低利益）", href: "/billing/?tab=pricing", urgent: false, hint: "未設定の間は自動出品が止まっています" });
+    out.push({ key: "policy", label: "赤字防止の設定（eBay手数料・最低利益）", href: "/auto-publish-setup/", urgent: false, hint: "未設定の間は自動出品が止まっています" });
   }
   if (s.priceHolds > 0) {
     out.push({ key: "priceHolds", label: `価格の条件不足で保留中の出品 ${s.priceHolds}件`, href: "/drafts/", urgent: false, hint: "仕入価格・送料・手数料の入力で出品できます" });

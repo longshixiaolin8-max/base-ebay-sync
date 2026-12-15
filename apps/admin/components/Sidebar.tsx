@@ -17,6 +17,7 @@ import { PlanUsageWidget } from "@/components/dashboard/PlanUsageWidget";
 const LINKS = [
   { href: "/dashboard", label: "ダッシュボード", icon: DashboardIcon },
   { href: "/onboarding", label: "導入設定", icon: PlugIcon },
+  { href: "/auto-publish-setup", label: "自動出品をはじめる", icon: SparkleIcon },
   { href: "/products", label: "商品マスター", icon: BoxIcon },
   { href: "/drafts", label: "AI出品下書き", icon: SparkleIcon },
   { href: "/channel-sync", label: "チャネル同期", icon: SyncIcon },

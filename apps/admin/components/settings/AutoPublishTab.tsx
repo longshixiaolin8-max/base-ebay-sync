@@ -66,6 +66,13 @@ export default function AutoPublishTab() {
 
   return (
     <div className="settings-grid">
+      {!state.policy.enabled && (
+        <Card>
+          <p style={{ margin: 0 }}>
+            送料・赤字防止・自動出品の3つを1ページで設定できます: <Link href="/auto-publish-setup/">自動出品をはじめる</Link>
+          </p>
+        </Card>
+      )}
       <Card>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "1rem" }}>
           <div>
