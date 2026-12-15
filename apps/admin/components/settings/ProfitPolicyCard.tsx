@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { EBAY_FEE_PRESET_CHECKED_ON } from "@ai-ec/core/ebay-fee-preset";
 import { apiGet, apiPatch } from "@/lib/api-client";
+import { presetFeeRows } from "@/lib/auto-publish-setup";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import {
@@ -135,9 +137,24 @@ export function ProfitPolicyCard() {
             )}
           </div>
         ))}
-        {form.fees.length < 6 && (
-          <button type="button" className="secondary" onClick={() => set("fees", [...form.fees, { ...EMPTY_FEE_ROW }])}>手数料を追加</button>
-        )}
+        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          {form.fees.length < 6 && (
+            <button type="button" className="secondary" onClick={() => set("fees", [...form.fees, { ...EMPTY_FEE_ROW }])}>手数料を追加</button>
+          )}
+          <button
+            type="button"
+            className="secondary"
+            title={`日本の出品者（eBayストアなし）向けにeBayが公開している料率（${EBAY_FEE_PRESET_CHECKED_ON} 確認）。カテゴリの最高料率にそろえた安全側の値です。`}
+            onClick={() => {
+              const preset = presetFeeRows();
+              setForm((f) => ({ ...f, fees: preset.fees, payoutSpreadPercent: preset.payoutSpreadPercent }));
+              setConfirmed(false);
+              setError(null);
+            }}
+          >
+            eBay公式の標準手数料を入れる
+          </button>
+        </div>
         {text("payoutSpreadPercent", "ドル→円の受取時の為替差(%)", "なければ0")}
       </fieldset>
 
