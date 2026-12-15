@@ -1,10 +1,12 @@
 import { EBAY_STANDARD_FEES_JP } from "@ai-ec/core/ebay-fee-preset";
-import { formToPolicy, type FeeRow, type ProfitPolicyBody, type ProfitPolicyForm } from "../components/settings/profit-policy-form";
+import { EMPTY_PROFIT_POLICY_FORM, formToPolicy, type FeeRow, type ProfitPolicyBody, type ProfitPolicyForm } from "../components/settings/profit-policy-form";
 
 /**
  * 自動出品をはじめる: the one-page setup's form -> the three existing settings requests
  * (pricing defaults, profit policy, auto-publish policy), checked before anything is sent.
- * Fees are never prefilled; only the safety cap for the first days has a suggested value.
+ * A first setup starts from shown, changeable starting values (eBay's published standard fees,
+ * a small minimum profit and markup, 2 a day), so the merchant types only the shipping cost
+ * and agrees once. Nothing is saved until they do.
  */
 export interface AutoPublishSetupForm {
   /** ebay_standard = eBay's published standard fees (safe side, nothing to type); custom = the merchant's own. */
@@ -32,6 +34,39 @@ export function presetFeeRows(): { fees: FeeRow[]; payoutSpreadPercent: string }
 
 /** Start small: a mistake in the settings then reaches at most this many eBay listings a day. */
 export const SUGGESTED_FIRST_DAILY_CAP = "2";
+
+/** Starting values for a first setup, shown on the page and changeable there. */
+export const RECOMMENDED_MINIMUM_PROFIT_JPY = "500";
+export const RECOMMENDED_MARKUP_PERCENT = "10";
+
+export const NEW_SETUP_FORM: AutoPublishSetupForm = {
+  feeMode: "ebay_standard",
+  intlShippingJpy: "",
+  domesticShippingJpy: "",
+  profit: {
+    ...EMPTY_PROFIT_POLICY_FORM,
+    costBasis: "base_price",
+    minimumProfitJpy: RECOMMENDED_MINIMUM_PROFIT_JPY,
+    targetMarkupPercent: RECOMMENDED_MARKUP_PERCENT,
+  },
+  feesConfirmed: false,
+  enableAutoPublish: true,
+  acknowledgedListingFees: false,
+  maxPerDay: SUGGESTED_FIRST_DAILY_CAP,
+  minPriceJpy: "",
+  maxPriceJpy: "",
+};
+
+/** The page asks for one agreement: to the fees shown and, when auto-publish is on, to eBay's listing fees. */
+export function setAgreement(f: AutoPublishSetupForm, agreed: boolean): AutoPublishSetupForm {
+  return { ...f, feesConfirmed: agreed, acknowledgedListingFees: agreed };
+}
+
+export function isAgreed(f: AutoPublishSetupForm): boolean {
+  return f.feesConfirmed && (!f.enableAutoPublish || f.acknowledgedListingFees);
+}
+
+const AGREE_ERROR = "いちばん下の「同意します」の欄にチェックしてください。";
 
 export interface SetupRequests {
   pricingDefaults: { defaultShippingCostJpyIntl: number; defaultShippingCostJpyDomestic: number | null };
@@ -68,8 +103,8 @@ export function buildSetupRequests(f: AutoPublishSetupForm): { ok: true; request
       ok: false,
       error:
         f.feeMode === "ebay_standard"
-          ? "eBay公式の標準手数料で計算することに同意する欄にチェックしてください。"
-          : "手数料を自分のeBayアカウントの条件で確認した上で、確認欄にチェックしてください。",
+          ? AGREE_ERROR
+          : "入力した手数料を自分のeBayアカウントの条件で確認した上で、いちばん下の「同意します」の欄にチェックしてください。",
     };
   }
 
@@ -83,7 +118,7 @@ export function buildSetupRequests(f: AutoPublishSetupForm): { ok: true; request
   if (max === 0) return { ok: false, error: "最高価格は1円以上で入力してください（上限なしなら空欄）。" };
   if (min !== null && max !== null && min > max) return { ok: false, error: "最低価格が最高価格を上回っています。" };
   if (f.enableAutoPublish && !f.acknowledgedListingFees) {
-    return { ok: false, error: "自動出品をオンにするには、eBayの出品手数料についての確認欄にチェックしてください。" };
+    return { ok: false, error: AGREE_ERROR };
   }
 
   return {
