@@ -444,6 +444,38 @@ describe("EbayAdapter", () => {
     expect(id).toBe("rp-1");
   });
 
+  it("reuses the existing policy when eBay rejects a create as a duplicate", async () => {
+    const duplicate = JSON.stringify({
+      errors: [{
+        errorId: 20400,
+        domain: "API_ACCOUNT",
+        category: "REQUEST",
+        message: "Invalid request.",
+        longMessage: "Duplicate Policy",
+        parameters: [{ name: "duplicatePolicyId", value: "6248408000" }],
+      }],
+    });
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 400, text: async () => duplicate });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const adapter = new EbayAdapter(config);
+    expect(await adapter.createFulfillmentPolicy("token", "Standard Shipping")).toBe("6248408000");
+    expect(await adapter.createPaymentPolicy("token", "Standard Payment")).toBe("6248408000");
+    expect(await adapter.createReturnPolicy("token", "30 Day Returns")).toBe("6248408000");
+  });
+
+  it("still throws any other policy-create error", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 400,
+      text: async () => JSON.stringify({ errors: [{ errorId: 20403, message: "Invalid shipping service" }] }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const adapter = new EbayAdapter(config);
+    await expect(adapter.createFulfillmentPolicy("token", "Standard Shipping")).rejects.toThrow(/20403/);
+  });
+
   it("includes listing policy ids on the offer when configured", async () => {
     const fetchMock = vi
       .fn()
