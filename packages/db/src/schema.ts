@@ -286,6 +286,11 @@ export const aiListingDraft = pgTable("ai_listing_draft", {
    *  shown to a buyer or sent to eBay, purely for the admin team reviewing this draft.
    *  Nullable: most drafts never get one. */
   internalNotes: text("internal_notes"),
+  /**
+   * V14.4: who wrote this draft -- "rules" (the rule-based engine, no AI call) or "ai".
+   * Null for drafts written before this column, all of which were AI drafts.
+   */
+  generationSource: text("generation_source"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -778,6 +783,48 @@ export const jobCursors = pgTable("job_cursors", {
   job: text("job").primaryKey(),
   cursor: text("cursor").notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * V14.4 review queue ("確認待ち"): a product the rule engine could not list from the
+ * merchant's own data and AI could not (or may not) complete. One row per product, for the
+ * content it was evaluated on; replaced when the product is evaluated again and deleted
+ * once a draft exists. Nothing in here is ever published.
+ */
+export const listingHolds = pgTable(
+  "listing_holds",
+  {
+    productId: uuid("product_id")
+      .primaryKey()
+      .references(() => productMaster.id, { onDelete: "cascade" }),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    contentHash: text("content_hash").notNull(),
+    /** RuleGap codes (packages/core rule-listing.ts). */
+    gaps: jsonb("gaps").notNull().$type<string[]>(),
+    /** eBay-required aspects no stated fact fills, when that is one of the gaps. */
+    missingAspects: jsonb("missing_aspects").notNull().$type<string[]>().default([]),
+    /** Why AI did not complete it: "needs_merchant" (a fact only the merchant can give),
+     *  "ai_unavailable" (no AI key configured) or "ai_failed". */
+    reason: text("reason").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    tenantIdx: index("listing_holds_tenant_idx").on(t.tenantId),
+  }),
+);
+
+/**
+ * V14.4: eBay Taxonomy answers (category suggestions for a query, required aspects of a
+ * category), shared by every tenant -- the category tree is the same for all sellers -- so
+ * the rule engine asks eBay once per query instead of once per product.
+ */
+export const ebayTaxonomyCache = pgTable("ebay_taxonomy_cache", {
+  key: text("key").primaryKey(),
+  value: jsonb("value").notNull(),
+  fetchedAt: timestamp("fetched_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 /**

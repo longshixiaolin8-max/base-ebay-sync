@@ -1,0 +1,95 @@
+import { sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createDbClient, type Database } from "./client.js";
+import {
+  clearListingHold,
+  learnedCategories,
+  listListingHolds,
+  readTaxonomyCache,
+  upsertListingHold,
+  writeTaxonomyCache,
+} from "./rule-listing.js";
+import { aiListingDraft, channelListings, productMaster } from "./schema.js";
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const NAME = "rule-listing-test";
+
+describe.skipIf(!DATABASE_URL)("rule-based listing storage (real Postgres)", () => {
+  let db: Database;
+  let tenantId: string;
+
+  async function product(sku: string, title: string): Promise<string> {
+    const [p] = await db
+      .insert(productMaster)
+      .values({ tenantId, sku, sourceChannel: "base", title, priceJpy: 1000, contentHash: `h-${sku}` })
+      .returning({ id: productMaster.id });
+    return p!.id;
+  }
+
+  async function draft(productId: string, titleEn: string, categoryId: string) {
+    await db.insert(aiListingDraft).values({
+      tenantId,
+      productId,
+      sourceContentHash: "h",
+      titleEn,
+      descriptionHtmlEn: "<p>x</p>",
+      categoryCandidates: [{ ebayCategoryId: categoryId, label: `cat ${categoryId}` }],
+      itemSpecifics: {},
+      condition: "USED_EXCELLENT",
+      confidenceFlags: {},
+    });
+  }
+
+  beforeAll(async () => {
+    db = createDbClient({ connectionString: DATABASE_URL! });
+    const [row] = await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES (${NAME}) RETURNING id`);
+    tenantId = row!.id;
+  });
+  afterAll(async () => {
+    if (!db) return;
+    await db.execute(sql`DELETE FROM ebay_taxonomy_cache WHERE key LIKE 'test:%'`);
+    await db.execute(sql`DELETE FROM listing_holds WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
+    await db.execute(sql`DELETE FROM channel_listings WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
+    await db.execute(sql`DELETE FROM ai_listing_draft WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
+    await db.execute(sql`DELETE FROM product_master WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
+    await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
+    await db.$client.end();
+  });
+
+  it("caches eBay taxonomy answers and lets them expire", async () => {
+    const t0 = new Date("2026-12-01T00:00:00Z");
+    await writeTaxonomyCache(db, "test:suggest:bracelet", [{ ebayCategoryId: "1", label: "Bracelets" }], t0);
+    expect(await readTaxonomyCache(db, "test:suggest:bracelet", new Date("2026-12-02T00:00:00Z"))).toEqual([{ ebayCategoryId: "1", label: "Bracelets" }]);
+    expect(await readTaxonomyCache(db, "test:suggest:bracelet", new Date("2027-02-01T00:00:00Z"))).toBeUndefined();
+    await writeTaxonomyCache(db, "test:suggest:bracelet", [], new Date("2027-02-01T00:00:00Z"));
+    expect(await readTaxonomyCache(db, "test:suggest:bracelet", new Date("2027-02-01T00:00:00Z"))).toEqual([]);
+  });
+
+  it("learns categories only from listings live on eBay, latest publish first", async () => {
+    const a = await product("rl-a", "a");
+    const b = await product("rl-b", "b");
+    const c = await product("rl-c", "c");
+    await draft(a, "Silver Bracelet", "111");
+    await draft(b, "Gold Bracelet", "222"); // newer: wins for "bracelet"
+    await draft(c, "Pearl Necklace", "333"); // never published: not learned
+    await db.insert(channelListings).values([
+      { tenantId, productId: a, channel: "ebay", status: "published", externalId: "e-a" },
+      { tenantId, productId: b, channel: "ebay", status: "published", externalId: "e-b" },
+      { tenantId, productId: c, channel: "ebay", status: "pending_approval" },
+    ]);
+    const learned = await learnedCategories(db, tenantId);
+    expect(learned.get("bracelet|")?.ebayCategoryId).toBe("222");
+    expect(learned.has("necklace|")).toBe(false);
+  });
+
+  it("keeps one review-queue row per product and clears it", async () => {
+    const p = await product("rl-hold", "SEKIRO");
+    await upsertListingHold(db, { tenantId, productId: p, contentHash: "h1", gaps: ["condition_not_stated"], missingAspects: [], reason: "needs_merchant" });
+    await upsertListingHold(db, { tenantId, productId: p, contentHash: "h2", gaps: ["no_category_rule"], missingAspects: [], reason: "ai_unavailable" });
+    const holds = await listListingHolds(db, tenantId);
+    expect(holds).toHaveLength(1);
+    expect(holds[0]).toMatchObject({ sku: "rl-hold", gaps: ["no_category_rule"], reason: "ai_unavailable" });
+    await clearListingHold(db, p);
+    expect(await listListingHolds(db, tenantId)).toHaveLength(0);
+  });
+});

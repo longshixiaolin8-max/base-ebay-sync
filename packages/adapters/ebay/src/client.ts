@@ -416,18 +416,27 @@ export class EbayAdapter implements ChannelAdapter {
   async suggestCategories(
     appAccessToken: string,
     query: string,
-  ): Promise<Array<{ ebayCategoryId: string; label: string }>> {
+  ): Promise<Array<{ ebayCategoryId: string; label: string; path: string }>> {
     const res = await fetchWithRetry(
       `${this.apiBaseUrl}/commerce/taxonomy/v1/category_tree/0/get_category_suggestions?q=${encodeURIComponent(query)}`,
       { headers: { Authorization: `Bearer ${appAccessToken}` } },
     );
     if (!res.ok) throw new EbayApiError(res.status, await res.text());
     const json = (await res.json()) as {
-      categorySuggestions?: Array<{ category: { categoryId: string; categoryName: string } }>;
+      categorySuggestions?: Array<{
+        category: { categoryId: string; categoryName: string };
+        categoryTreeNodeAncestors?: Array<{ categoryName: string; categoryTreeNodeLevel?: number }>;
+      }>;
     };
     return (json.categorySuggestions ?? []).map((s) => ({
       ebayCategoryId: s.category.categoryId,
       label: s.category.categoryName,
+      // Root first ("Clothing, Shoes & Accessories > Men > Men's Clothing"): lets the V14.4 rule
+      // engine check that a suggestion is the department the title names.
+      path: [...(s.categoryTreeNodeAncestors ?? [])]
+        .sort((a, b) => (a.categoryTreeNodeLevel ?? 0) - (b.categoryTreeNodeLevel ?? 0))
+        .map((a) => a.categoryName)
+        .join(" > "),
     }));
   }
 
