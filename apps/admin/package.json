@@ -29,11 +29,11 @@
     "@ai-ec/lambda-ebay-sync-worker": "workspace:*",
     "@ai-ec/lambda-ebay-webhook": "workspace:*",
     "@ai-ec/lambda-inventory-diff-check": "workspace:*",
-    "@ai-ec/lambda-price-guard": "workspace:*",
     "@ai-ec/lambda-inventory-sync-worker": "workspace:*",
     "@ai-ec/lambda-oauth-base": "workspace:*",
     "@ai-ec/lambda-oauth-ebay": "workspace:*",
     "@ai-ec/lambda-oauth-shopify": "workspace:*",
+    "@ai-ec/lambda-price-guard": "workspace:*",
     "@ai-ec/lambda-product-fetch": "workspace:*",
     "@ai-ec/lambda-sales-poller": "workspace:*",
     "@ai-ec/lambda-shared": "workspace:*",
@@ -60,6 +60,6 @@
     "@types/react-dom": "^18.3.1",
     "typescript": "^5.6.3",
     "vitest": "^3.2.6",
-    "wrangler": "^4.171.1"
+    "wrangler": "^4.173.1"
   }
 }
