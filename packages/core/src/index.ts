@@ -31,3 +31,5 @@ export * from "./scaling-simulation.js";
 export * from "./api-quota.js";
 export * from "./admission.js";
 export * from "./stable-slot.js";
+
+export * from "./profit-parity.js";
