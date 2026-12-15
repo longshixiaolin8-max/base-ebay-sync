@@ -154,6 +154,9 @@ vi.mock("@ai-ec/db", () => ({
   aspectSpecsCacheKey: (id: string) => `aspectspec:v1:${id}`,
   readTaxonomyCache: (...args: unknown[]) => readTaxonomyCacheMock(...args),
   setMerchantAspects: (...args: unknown[]) => setMerchantAspectsMock(...args),
+  listScheduledRuns: async () => [
+    { route: "/api/cron/price-guard", lastOkAt: new Date("2026-12-15T12:23:00Z"), lastErrorAt: null, lastError: null, lastDurationMs: 310, consecutiveFailures: 0, updatedAt: new Date() },
+  ],
   productMaster: {},
   listingHolds: {},
   channelListings: { productId: "productId" },
@@ -3947,6 +3950,18 @@ describe("admin-api handler", () => {
       const res = await callHandler(opsEvent("POST", "/admin/ops/tenants/tenant-b/channel-isolation/amazon/clear"));
 
       expect(res.statusCode).toBe(400);
+    });
+
+    it("GET /admin/ops/scheduled-runs shows each scheduled route's last success and failure (operator only)", async () => {
+      process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
+      fakeDb = createFakeDb([]);
+      const res = await callHandler(opsEvent("GET", "/admin/ops/scheduled-runs"));
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body!).runs).toEqual([
+        { route: "/api/cron/price-guard", lastOkAt: "2026-12-15T12:23:00.000Z", lastErrorAt: null, lastError: null, lastDurationMs: 310, consecutiveFailures: 0 },
+      ]);
+      const denied = await callHandler(opsEvent("GET", "/admin/ops/scheduled-runs", undefined, "someone-else@example.com"));
+      expect(denied.statusCode).toBe(403);
     });
 
     it("GET /admin/ops/scaling returns the policy, recent decisions and the upgrade guide (operator only)", async () => {

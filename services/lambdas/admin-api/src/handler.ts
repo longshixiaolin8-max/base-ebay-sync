@@ -54,6 +54,7 @@ import {
   aiListingDraft,
   aspectSpecsCacheKey,
   listListingHolds,
+  listScheduledRuns,
   readTaxonomyCache,
   setMerchantAspects,
   applyReconstructedInventory,
@@ -4017,6 +4018,25 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // policy (approved budget, bank confirmation, upgrades done). Nothing here spends money
     // or changes any customer's plan; an upgrade is done by the operator in the provider's
     // dashboard and then recorded here in activeUpgrades.
+    // Proof the Worker's Cron Trigger runs every scheduled route: each route's last success
+    // and last failure (scheduled_runs, written by apps/admin lib/invoke-job-route.ts).
+    if (method === "GET" && path === "/admin/ops/scheduled-runs") {
+      const authError = requireOperator(event);
+      if (authError) return authError;
+      const rows = await listScheduledRuns(db);
+      return json(200, {
+        now: new Date().toISOString(),
+        runs: rows.map((r) => ({
+          route: r.route,
+          lastOkAt: r.lastOkAt?.toISOString() ?? null,
+          lastErrorAt: r.lastErrorAt?.toISOString() ?? null,
+          lastError: r.lastError,
+          lastDurationMs: r.lastDurationMs,
+          consecutiveFailures: r.consecutiveFailures,
+        })),
+      });
+    }
+
     if (method === "GET" && path === "/admin/ops/scaling") {
       const authError = requireOperator(event);
       if (authError) return authError;
