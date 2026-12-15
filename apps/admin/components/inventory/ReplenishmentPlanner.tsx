@@ -77,7 +77,7 @@ export function ReplenishmentPlanner({ productId, available, archived }: {
               <label className="settings-field">入荷後に確保したい販売期間（日）<input type="text" inputMode="numeric" maxLength={3} value={coverage} onChange={(e) => setCoverage(e.target.value)} /></label>
               <label className="settings-field">追加予備在庫（点）<input type="text" inputMode="numeric" maxLength={4} value={buffer} onChange={(e) => setBuffer(e.target.value)} /></label>
               {inputError && <p role="alert" className="auth-error">{inputError}</p>}
-              {result?.state === "insufficient_history" && <p>販売実績不足（7日以上の観測期間・3点以上の販売が必要）。推奨数量は表示しません。</p>}
+              {result?.state === "insufficient_history" && <p>販売実績不足（7日以上の集計期間・3点以上の記録販売が必要）。推奨数量は表示しません。</p>}
               {result?.state === "estimate" && (
                 <div aria-live="polite">
                   <p>直近{risk.windowDays}日間の記録販売数：{result.observedUnits.toLocaleString()}点</p>
@@ -87,7 +87,7 @@ export function ReplenishmentPlanner({ productId, available, archived }: {
                     <div><dt>入荷時の予想残数</dt><dd>{result.expectedRemainingAtArrival.toLocaleString()}点</dd></div>
                     <div><dt>仕入れ数量の目安</dt><dd><strong>{result.suggestedUnits.toLocaleString()}点</strong></dd></div>
                   </dl>
-                  {result.shortageBeforeArrival > 0 && <p className="order-margin-alert" role="alert">入荷前に最大ではなく平均ペースで約{result.shortageBeforeArrival.toLocaleString()}点不足する見込みです。納期短縮などを検討してください。</p>}
+                  {result.shortageBeforeArrival > 0 && <p className="order-margin-alert" role="alert">現在の平均販売ペースでは、入荷前に約{result.shortageBeforeArrival.toLocaleString()}点不足する見込みです。納期短縮などを検討してください。</p>}
                 </div>
               )}
             </>
