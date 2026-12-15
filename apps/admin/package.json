@@ -29,6 +29,7 @@
     "@ai-ec/lambda-ebay-sync-worker": "workspace:*",
     "@ai-ec/lambda-ebay-webhook": "workspace:*",
     "@ai-ec/lambda-inventory-diff-check": "workspace:*",
+    "@ai-ec/lambda-price-guard": "workspace:*",
     "@ai-ec/lambda-inventory-sync-worker": "workspace:*",
     "@ai-ec/lambda-oauth-base": "workspace:*",
     "@ai-ec/lambda-oauth-ebay": "workspace:*",

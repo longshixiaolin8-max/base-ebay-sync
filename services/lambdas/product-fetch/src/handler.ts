@@ -13,6 +13,10 @@ import {
   syncJobs,
   tenantSyncCapabilities,
   type Database,
+  getImportSelection,
+  type ImportSelection,
+  recordProductCandidates,
+  removeProductCandidates,
 } from "@ai-ec/db";
 import {
   baseQuotaScope,
@@ -340,10 +344,13 @@ async function pollTenant(
     // reached, or the tenant may not onboard new products) needs no detail call: its list
     // entry goes to upsertProducts as-is, which skips and reports it (product_quota_exceeded).
     const room = { newProducts: 0 };
+    // V17: in selection mode only the products the merchant picked are imported.
+    let selection: ImportSelection = { selective: false, pinned: new Set() };
     if (adapter && canOnboardNewProducts) {
       const billing = await getTenantBillingStatus(db, tenantId);
       const limit = getPlanLimits(billing?.plan ?? "standard").maxProducts;
       room.newProducts = Math.max(0, limit - (await countManagedProducts(db, tenantId)));
+      if (room.newProducts > 0) selection = await getImportSelection(db, tenantId);
     }
     for (let accountIndex = startAt.accountIndex; adapter && accountIndex < accountIds.length; accountIndex++) {
       const accountId = accountIds[accountIndex]!;
@@ -355,7 +362,7 @@ async function pollTenant(
       const run = await runWithApiQuota(
         db,
         baseQuotaScope(accountId),
-        (grant) => pollShop(db, tenantId, adapter, accountId, fromOffset, grant, canOnboardNewProducts, room),
+        (grant) => pollShop(db, tenantId, adapter, accountId, fromOffset, grant, canOnboardNewProducts, room, selection),
         { minCalls: MIN_FETCHES_TO_START_TENANT },
       );
       if (run.ran && run.value !== undefined) {
@@ -398,6 +405,7 @@ async function pollShop(
   grant: QuotaGrant,
   canOnboardNewProducts: boolean,
   room: { newProducts: number },
+  selection: ImportSelection,
 ): Promise<number | undefined> {
   const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
   let cursor: string | undefined = offset > 0 ? String(offset) : undefined;
@@ -417,7 +425,7 @@ async function pollShop(
         continue;
       }
       const isNew = !known.has(skuOf(item.externalId));
-      if (isNew && room.newProducts <= 0) {
+      if (isNew && (room.newProducts <= 0 || (selection.selective && !selection.pinned.has(sku)))) {
         page.push(item);
         continue;
       }
@@ -689,7 +697,14 @@ async function insertNewProducts(db: Database, tenantId: string, newProducts: Ne
 
     const currentCount = await countManagedProducts(tx, tenantId);
     const room = Math.max(0, limit - currentCount);
-    const admitted = newProducts.slice(0, room);
+    // V17: picked (pinned) products first; in selection mode, only those.
+    const selection = await getImportSelection(tx, tenantId);
+    const eligible = selection.selective
+      ? newProducts.filter((p) => selection.pinned.has(p.sku))
+      : [...newProducts].sort((a, b) => Number(selection.pinned.has(b.sku)) - Number(selection.pinned.has(a.sku)));
+    const admitted = eligible.slice(0, room);
+    const admittedSkus = new Set(admitted.map((p) => p.sku));
+    const notAdmitted = newProducts.filter((p) => !admittedSkus.has(p.sku));
     const created: Array<{ productId: string; sku: string; title: string }> = [];
 
     for (const { item, sku, hash } of admitted) {
@@ -736,7 +751,22 @@ async function insertNewProducts(db: Database, tenantId: string, newProducts: Ne
       created.push({ productId: newProductId, sku, title: item.title });
     }
 
-    return { created, currentCount, skipped: newProducts.slice(room).map((p) => p.sku) };
+    await removeProductCandidates(tx, tenantId, [...admittedSkus]);
+    await recordProductCandidates(
+      tx,
+      tenantId,
+      notAdmitted.map(({ item, sku }) => ({
+        sku,
+        externalId: item.externalId,
+        title: item.title,
+        priceJpy: item.priceJpy,
+        imageUrl: item.images[0] ?? null,
+        quantity: item.quantity,
+      })),
+    );
+    // Not picked in selection mode is the merchant's choice, not a limit problem.
+    const refused = notAdmitted.filter((p) => !selection.selective || selection.pinned.has(p.sku));
+    return { created, currentCount, skipped: refused.map((p) => p.sku) };
   });
 
   if (result.skipped.length > 0) {

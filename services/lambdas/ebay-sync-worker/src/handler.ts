@@ -11,6 +11,10 @@ import {
   finalSafetyCheckForNewListing,
   finalSafetyCheckForUpdate,
   getPlanLimits,
+  guardPrice,
+  PRICE_HOLD_LABELS,
+  PRICE_HOLD_MESSAGE_PREFIX,
+  type PriceHoldReason,
   repriceUsdForBaseChange,
   withIdempotency,
 } from "@ai-ec/core";
@@ -23,7 +27,9 @@ import {
   detectInventoryAnomaly,
   detectPriceAnomaly,
   getOrderById,
+  getProfitPolicy,
   getSyncJobByIdempotencyKey,
+  loadGuardProduct,
   getTenantBillingStatus,
   inventoryMaster,
   isChannelIsolated,
@@ -45,6 +51,7 @@ import {
   failJob,
   fetchFxRate,
   getAppCredentials,
+  getFxQuote,
   getDb,
   getIdempotencyStore,
   getQueueUrls,
@@ -88,8 +95,109 @@ export function buildEbayUpdateIdempotencyKey(
   productId: string,
   contentHash: string,
   inventoryVersion: number,
+  /** V15: an automatic price change or a loss pause changes neither content nor stock, so it
+   *  is part of the key too (omitted when unset, keeping the keys of earlier updates). */
+  priceState?: string,
 ): string {
-  return buildIdempotencyKey(tenantId, ["ebay_update", productId, contentHash, inventoryVersion]);
+  return buildIdempotencyKey(tenantId, ["ebay_update", productId, contentHash, inventoryVersion, ...(priceState ? [priceState] : [])]);
+}
+
+/** V15: the listing's price state for buildEbayUpdateIdempotencyKey. */
+export function listingPriceState(listing: { repricedAt: Date | null; pausedReason: string | null }): string | undefined {
+  if (!listing.repricedAt && !listing.pausedReason) return undefined;
+  return `${listing.repricedAt?.toISOString() ?? ""}|${listing.pausedReason ?? ""}`;
+}
+
+/**
+ * V15 profit guard: a publish whose price cannot be proven profitable (profit settings, FX,
+ * cost or shipping unknown). Not a failure to retry: the listing waits for the merchant.
+ */
+export class PriceGuardHoldError extends Error {
+  constructor(readonly reasons: PriceHoldReason[]) {
+    super(`price held by the profit guard: ${reasons.join(", ")}`);
+    this.name = "PriceGuardHoldError";
+  }
+}
+
+type ListingRow = typeof channelListings.$inferSelect;
+type DraftRow = typeof aiListingDraft.$inferSelect;
+type ProductRow = typeof productMaster.$inferSelect;
+
+/**
+ * The USD price to send, in dollars, or undefined to leave eBay's price as it is.
+ *
+ * Without a profit policy: the earlier behaviour (draft price, else the dynamic formula).
+ * With one (V15): the formula decides. The candidate is, in order, an automatic reprice made
+ * for the current BASE price, a price the merchant set by hand, then -- for a live listing
+ * whose BASE price did not move -- the price already on eBay. No candidate = the target
+ * price. The guard raises anything below the profit floor to the floor. An AI-suggested price
+ * is never used. When the guard cannot decide, a publish is held (PriceGuardHoldError) and an
+ * update keeps eBay's current price while still syncing stock and content.
+ */
+async function resolvePriceUsd(
+  db: ReturnType<typeof getDb>,
+  tenantId: string,
+  mode: "publish" | "update",
+  product: ProductRow,
+  draft: DraftRow | undefined,
+  freshness: Exclude<DraftFreshness, "stale"> | "stale",
+  listing: ListingRow | undefined,
+): Promise<{ priceUsd: number | undefined; guarded: boolean }> {
+  const policy = await getProfitPolicy(db, tenantId);
+  if (!policy) {
+    if (mode === "publish") {
+      const fromDraft = draft && freshness !== "stale" ? draftPriceUsd(draft, freshness, product.priceJpy) : null;
+      return { priceUsd: fromDraft ?? (await computeFallbackPriceUsd(product)), guarded: false };
+    }
+    const priceMoved = listing?.lastSyncedPriceJpy != null && listing.lastSyncedPriceJpy !== product.priceJpy;
+    const fromDraft = draft && freshness !== "stale" ? draftPriceUsd(draft, freshness, product.priceJpy) : null;
+    return { priceUsd: fromDraft ?? (priceMoved ? await computeFallbackPriceUsd(product) : undefined), guarded: false };
+  }
+
+  const priceMoved = listing?.lastSyncedPriceJpy != null && listing.lastSyncedPriceJpy !== product.priceJpy;
+  let candidateCents: number | null = null;
+  if (listing?.repricedUsdCents != null && listing.repricedForPriceJpy === product.priceJpy) {
+    candidateCents = listing.repricedUsdCents;
+  } else if (draft?.priceSetBy === "merchant" && draft.suggestedPriceUsd && freshness !== "stale") {
+    const usd = draftPriceUsd(draft, freshness, product.priceJpy);
+    candidateCents = usd === null ? null : Math.round(usd * 100);
+  } else if (mode === "update" && !priceMoved) {
+    // Nothing decided a new price: keep eBay's (the guard still lifts it to the floor).
+    if (listing?.lastSyncedPriceUsdCents == null) return { priceUsd: undefined, guarded: true };
+    candidateCents = listing.lastSyncedPriceUsdCents;
+  }
+
+  const guardProduct = await loadGuardProduct(db, tenantId, product);
+  const guarded = guardPrice(policy, guardProduct, await getFxQuote(db), candidateCents);
+  if (!guarded.ok) {
+    if (mode === "publish") throw new PriceGuardHoldError(guarded.reasons);
+    await recordSyncError(db, {
+      tenantId,
+      channel: "ebay",
+      productId: product.id,
+      errorCode: "price_guard_hold",
+      errorMessage: `eBay price left unchanged: ${guarded.reasons.join(", ")}`,
+      payload: { reasons: guarded.reasons },
+    });
+    return { priceUsd: undefined, guarded: true };
+  }
+  if (guarded.adjusted === "raised_to_floor") {
+    await recordAuditLog(db, {
+      tenantId,
+      actor: "system:ebay-sync-worker",
+      action: "price_raised_to_profit_floor",
+      entityType: "product",
+      entityId: product.id,
+      before: { priceUsdCents: candidateCents },
+      after: { priceUsdCents: guarded.priceUsdCents, floorUsdCents: guarded.bands.floorUsdCents, profitJpy: guarded.atPrice.profitJpy },
+    });
+  }
+  return { priceUsd: guarded.priceUsdCents / 100, guarded: true };
+}
+
+/** Japanese, merchant-facing reason for a held price. */
+export function priceHoldMessage(reasons: PriceHoldReason[]): string {
+  return `${PRICE_HOLD_MESSAGE_PREFIX}: ${reasons.map((r) => PRICE_HOLD_LABELS[r]).join("、")}。請求・設定 > 価格設定 で設定すると、再承認で出品できます。`;
 }
 
 const USD_PER_JPY_FALLBACK = 0.0067; // last-resort rate if the real FX API call itself fails
@@ -452,7 +560,13 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         await withIdempotency(idempotencyStore, key, () => publish(db, message.tenantId, adapter, accessToken, product.id));
       } else {
         const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, product.id)).limit(1);
-        const key = buildEbayUpdateIdempotencyKey(message.tenantId, product.id, product.contentHash, inventory?.version ?? 0);
+        const key = buildEbayUpdateIdempotencyKey(
+          message.tenantId,
+          product.id,
+          product.contentHash,
+          inventory?.version ?? 0,
+          listingPriceState(listing),
+        );
         await withIdempotency(idempotencyStore, key, () =>
           update(db, message.tenantId, adapter, accessToken, product.id, listing.externalId!),
         );
@@ -472,6 +586,33 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         } else {
           await deferJob(db, job.id, new Date(Date.now() + STALE_DRAFT_RECHECK_MS), "waiting for regenerated AI draft");
         }
+        continue;
+      }
+      if (error instanceof PriceGuardHoldError) {
+        // Waiting for the merchant's profit settings (or a fresh FX rate): not a failure, no
+        // retry spent. The listing waits for approval again, with the reason shown.
+        await recordSyncError(db, {
+          tenantId: message.tenantId,
+          channel: "ebay",
+          productId: message.productId,
+          errorCode: "price_guard_hold",
+          errorMessage: error.message,
+          payload: { jobId: job.id, reasons: error.reasons },
+        });
+        await db
+          .update(channelListings)
+          .set({ status: "pending_approval", lastError: priceHoldMessage(error.reasons), updatedAt: new Date() })
+          .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
+        await recordAuditLog(db, {
+          tenantId: message.tenantId,
+          actor: "system:ebay-sync-worker",
+          action: "ebay_publish_price_held",
+          entityType: "product",
+          entityId: message.productId,
+          after: { reasons: error.reasons },
+        });
+        await completeJob(db, job.id);
+        processed++;
         continue;
       }
       if (error instanceof EbaySyncQuotaExceededError) {
@@ -587,7 +728,8 @@ export async function publish(
 
   const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, productId)).limit(1);
 
-  const priceUsd = draftPriceUsd(draft, freshness, product.priceJpy) ?? (await computeFallbackPriceUsd(product));
+  const { priceUsd: resolvedPrice } = await resolvePriceUsd(db, tenantId, "publish", product, draft, freshness, listing);
+  const priceUsd = resolvedPrice!;
   const primaryCategory = draft.categoryCandidates[0];
   if (!primaryCategory) throw new Error(`AI draft for product ${productId} has no category candidate`);
 
@@ -661,6 +803,8 @@ export async function publish(
       lastSyncedAt: new Date(),
       lastError: null,
       lastSyncedPriceJpy: product.priceJpy,
+      lastSyncedPriceUsdCents: listingPayload.priceUsd !== undefined ? Math.round(listingPayload.priceUsd * 100) : null,
+      publishedAt: new Date(),
       updatedAt: new Date(),
     })
     .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")));
@@ -708,23 +852,25 @@ export async function update(
 
   // A draft with no USD price of its own used to send no price at all here, so a BASE price
   // change never reached eBay. Recompute it (as publish() does) whenever the yen price moved
-  // since the last successful sync; otherwise leave eBay's price as it is.
-  const priceMoved = listing?.lastSyncedPriceJpy != null && listing.lastSyncedPriceJpy !== product.priceJpy;
-  const priceUsd =
-    (draft ? draftPriceUsd(draft, freshness, product.priceJpy) : null) ?? (priceMoved ? await computeFallbackPriceUsd(product) : undefined);
+  // since the last successful sync; otherwise leave eBay's price as it is. V15: with a profit
+  // policy the guard decides (see resolvePriceUsd).
+  const { priceUsd } = await resolvePriceUsd(db, tenantId, "update", product, draft, freshness, listing);
 
   // Also re-syncs quantity (with the safety-stock buffer applied) on every content update —
   // previously only the initial publish ever pushed a quantity, so a BASE restock after
   // publish never reached eBay at all.
   const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, productId)).limit(1);
-  const availableQuantity = inventory
-    ? calculateChannelAvailableQuantity(
-        inventory.quantity,
-        await resolveSafetyStockBuffer(db, tenantId, productId),
-        "ebay",
-        product.sourceChannel,
-      )
-    : undefined;
+  // V15: a listing paused because it would sell at a loss shows 0 on eBay until it is fixed.
+  const availableQuantity = listing?.pausedReason
+    ? 0
+    : inventory
+      ? calculateChannelAvailableQuantity(
+          inventory.quantity,
+          await resolveSafetyStockBuffer(db, tenantId, productId),
+          "ebay",
+          product.sourceChannel,
+        )
+      : undefined;
 
   // Same standard-placeholder fallback as publish() (see applyStandardAspectFallbacks) --
   // needed here too, not just at publish time: this function always resends the full
@@ -803,6 +949,7 @@ export async function update(
       lastSyncedAt: new Date(),
       lastError: null,
       lastSyncedPriceJpy: product.priceJpy,
+      ...(updatePayload.priceUsd !== undefined ? { lastSyncedPriceUsdCents: Math.round(updatePayload.priceUsd * 100) } : {}),
       updatedAt: new Date(),
     })
     .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")));

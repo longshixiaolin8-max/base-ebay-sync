@@ -26,6 +26,8 @@ export const SCHEDULED_ROUTES: ScheduledRoute[] = [
   { path: "/api/cron/dlq-redrive", due: everyNMinutes(30) },
   { path: "/api/cron/tenant-offboarding", due: (minute) => minute === 0 },
   { path: "/api/cron/inventory-diff-check", due: (minute, hour) => minute === 0 && hour % 6 === 0 },
+  // V15: automatic repricing, hourly at :23 (DB only; one FX refresh at most every 6h).
+  { path: "/api/cron/price-guard", due: (minute) => minute === 23 },
   // V14.1: once a day at 09:17 JST.
   { path: "/api/cron/capacity-governor", due: (minute, hour) => minute === 17 && hour === 0 },
 ];

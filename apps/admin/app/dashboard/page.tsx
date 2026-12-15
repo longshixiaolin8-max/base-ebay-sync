@@ -4,6 +4,7 @@ import type { AuditLogEntry, ChannelSyncState, ProductMaster, SyncError } from "
 import type { CSSProperties } from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet } from "@/lib/api-client";
+import { TodayPanel } from "@/components/dashboard/TodayPanel";
 import { ERROR_CODE_LABEL } from "@/lib/sync-error-copy";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -318,6 +319,7 @@ export default function DashboardPage() {
           <SkeletonRows count={4} />
         ) : (
           <>
+            <TodayPanel />
             {products.length === 0 && (
               <div className="auth-callout" style={{ marginBottom: "1rem" }}>
                 <span>

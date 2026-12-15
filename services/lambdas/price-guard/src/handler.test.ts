@@ -1,0 +1,190 @@
+import { computePriceBands, DEFAULT_REPRICING_POLICY, type FxQuote, type PriceBands, ProfitPolicy } from "@ai-ec/core";
+import { getRepricesToday, setProfitPolicy, toGuardProduct, writeFxQuote } from "@ai-ec/db";
+import { getDb } from "@ai-ec/lambda-shared";
+import { sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { handler } from "./handler.js";
+
+/**
+ * V15 automatic repricing on a real Postgres: one tenant with repricing on, one listing per
+ * case. Skipped without DATABASE_URL. Fee values below are test inputs, not eBay's fees.
+ */
+const DATABASE_URL = process.env.DATABASE_URL;
+const NOW = new Date("2026-12-15T03:00:00Z");
+const DAY = 86_400_000;
+const TENANT_NAME = "price-guard-test";
+
+function policyWith(repricing: Partial<ProfitPolicy["repricing"]> = {}): ProfitPolicy {
+  return ProfitPolicy.parse({
+    ebayFees: [{ label: "test fee", rateBps: 1325, fixedUsdCents: 40 }],
+    payoutFxSpreadBps: 200,
+    costBasis: "product_cost",
+    baseFeeRateBps: 0,
+    baseFeeFixedJpy: 0,
+    minimumProfitJpy: 1000,
+    targetMarkupBps: 3000,
+    repricing: {
+      ...DEFAULT_REPRICING_POLICY,
+      enabled: true,
+      onLoss: "pause",
+      markdown: { enabled: true, afterDays: 30, stepBps: 500, everyDays: 14 },
+      ...repricing,
+    },
+    confirmedAt: "2026-12-14T00:00:00.000Z",
+  });
+}
+
+describe.skipIf(!DATABASE_URL)("price-guard (real Postgres)", () => {
+  const db = DATABASE_URL ? getDb() : (undefined as never);
+  const fx: FxQuote = { usdPerJpy: 1 / 150, rateDate: "2026-12-14", fetchedAt: NOW };
+  let tenantId: string;
+  let bands: PriceBands;
+
+  // The live FX source is never reached in tests: getFxQuote falls back to the cached quote.
+  beforeAll(() => {
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline in tests")));
+  });
+
+  async function cleanup() {
+    const t = sql`(SELECT id FROM tenants WHERE name = ${TENANT_NAME})`;
+    await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (SELECT id::text FROM tenants WHERE name = ${TENANT_NAME})`);
+    for (const table of ["audit_log", "sync_errors", "usage_counters", "inventory_events", "channel_listings", "inventory_master", "product_master"]) {
+      await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id IN ${t}`);
+    }
+    await db.execute(sql`DELETE FROM job_cursors WHERE job = 'price-guard'`);
+    await db.execute(sql`DELETE FROM tenants WHERE name = ${TENANT_NAME}`);
+  }
+
+  async function listing(sku: string, o: { costJpy?: number | null; lastUsdCents: number | null; publishedDaysAgo: number }) {
+    const [p] = await db.execute<{ id: string }>(sql`
+      INSERT INTO product_master (tenant_id, sku, source_channel, title, price_jpy, cost_jpy, content_hash, status)
+      VALUES (${tenantId}, ${sku}, 'base', ${sku}, 9800, ${o.costJpy === undefined ? 5000 : o.costJpy}, ${sku}, 'active')
+      RETURNING id`);
+    const publishedAt = new Date(NOW.getTime() - o.publishedDaysAgo * DAY).toISOString();
+    await db.execute(sql`
+      INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status, last_synced_price_usd_cents, published_at, created_at)
+      VALUES (${tenantId}, ${p!.id}, 'ebay', ${`ext-${sku}`}, 'published', ${o.lastUsdCents}, ${publishedAt}, ${publishedAt})`);
+    return p!.id;
+  }
+
+  const row = async (productId: string) =>
+    (
+      await db.execute<{ repriced_usd_cents: number | null; reprice_reason: string | null; paused_reason: string | null; price_checked_at: Date | null }>(
+        sql`SELECT repriced_usd_cents, reprice_reason, paused_reason, price_checked_at FROM channel_listings WHERE product_id = ${productId}`,
+      )
+    )[0]!;
+  const updateJobs = async () =>
+    Number(
+      (
+        await db.execute<{ n: string }>(
+          sql`SELECT count(*)::text AS n FROM jobs WHERE type = 'ebay_sync' AND payload->>'tenantId' = ${tenantId} AND payload->>'type' = 'ebay_update'`,
+        )
+      )[0]!.n,
+    );
+
+  beforeEach(async () => {
+    await cleanup();
+    const [t] = await db.execute<{ id: string }>(
+      sql`INSERT INTO tenants (name, default_shipping_cost_jpy_intl, default_shipping_cost_jpy_domestic) VALUES (${TENANT_NAME}, 2000, 600) RETURNING id`,
+    );
+    tenantId = t!.id;
+    await setProfitPolicy(db, tenantId, policyWith());
+    await writeFxQuote(db, fx, "test");
+    const r = computePriceBands(policyWith(), toGuardProduct({ priceJpy: 9800, costJpy: 5000, shippingCostUsdCents: null }, { intl: 2000, domestic: 600 }), fx, NOW);
+    if (!r.ok) throw new Error(r.reasons.join(","));
+    bands = r.bands;
+  });
+  afterAll(async () => {
+    vi.unstubAllGlobals();
+    if (DATABASE_URL) await cleanup();
+  });
+
+  it("lifts a loss-making price, marks an unsold one down, pauses an unfixable loss, sets a baseline, holds unknown cost", async () => {
+    const belowFloor = await listing("pg-below", { lastUsdCents: bands.floorUsdCents - 100, publishedDaysAgo: 3 });
+    const unsold = await listing("pg-unsold", { lastUsdCents: bands.targetUsdCents, publishedDaysAgo: 40 });
+    const loss = await listing("pg-loss", { lastUsdCents: Math.floor(bands.floorUsdCents / 2), publishedDaysAgo: 3 });
+    const legacy = await listing("pg-legacy", { lastUsdCents: null, publishedDaysAgo: 3 });
+    const fine = await listing("pg-fine", { lastUsdCents: bands.targetUsdCents, publishedDaysAgo: 1 });
+    const noCost = await listing("pg-nocost", { costJpy: null, lastUsdCents: 5000, publishedDaysAgo: 3 });
+
+    const { stats } = await handler({ now: NOW });
+    expect(stats).toMatchObject({ checked: 6, held: 1, lossRisk: 1, paused: 1, capReached: 0 });
+    expect(stats.changed).toEqual({ below_floor: 1, fx_drift: 0, markdown: 1, baseline: 1 });
+
+    expect(await row(belowFloor)).toMatchObject({ repriced_usd_cents: bands.floorUsdCents, reprice_reason: "below_floor" });
+    const markdown = Math.max(bands.floorUsdCents, Math.ceil((bands.targetUsdCents * 9500) / 10_000));
+    expect(await row(unsold)).toMatchObject({ repriced_usd_cents: markdown, reprice_reason: "markdown" });
+    expect((await row(unsold)).repriced_usd_cents!).toBeGreaterThanOrEqual(bands.floorUsdCents);
+    expect(await row(loss)).toMatchObject({ repriced_usd_cents: null, paused_reason: "loss_risk" });
+    expect(await row(legacy)).toMatchObject({ repriced_usd_cents: bands.targetUsdCents, reprice_reason: "baseline" });
+    expect(await row(fine)).toMatchObject({ repriced_usd_cents: null, paused_reason: null });
+    expect(await row(noCost)).toMatchObject({ repriced_usd_cents: null });
+    for (const id of [belowFloor, unsold, loss, legacy, fine, noCost]) expect((await row(id)).price_checked_at).not.toBeNull();
+
+    // 3 price changes + 1 pause, each one eBay update; the daily counter holds the 3 changes.
+    expect(await updateJobs()).toBe(4);
+    expect(await getRepricesToday(db, tenantId, NOW)).toBe(3);
+    // Every change on record, in one audit row for the page.
+    const audits = await db.execute<{ after: { changes: Array<{ productId: string; reason: string; toUsdCents: number }> } }>(sql`
+      SELECT "after" FROM audit_log WHERE tenant_id = ${tenantId} AND action = 'prices_auto_changed'`);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]!.after.changes.map((c) => [c.productId, c.reason]).sort()).toEqual(
+      [[belowFloor, "below_floor"], [unsold, "markdown"], [legacy, "baseline"]].sort(),
+    );
+
+    // Checked once a day: a second run the same hour touches nothing.
+    const again = await handler({ now: new Date(NOW.getTime() + 3_600_000) });
+    expect(again.stats.checked).toBe(0);
+    expect(await updateJobs()).toBe(4);
+  });
+
+  it("reopens a paused listing once its price clears the floor again", async () => {
+    const loss = await listing("pg-loss", { lastUsdCents: Math.floor(bands.floorUsdCents / 2), publishedDaysAgo: 3 });
+    await handler({ now: NOW });
+    expect((await row(loss)).paused_reason).toBe("loss_risk");
+
+    // The merchant raised the eBay price by hand (the next sync recorded it).
+    await db.execute(sql`UPDATE channel_listings SET last_synced_price_usd_cents = ${bands.targetUsdCents} WHERE product_id = ${loss}`);
+    const later = new Date(NOW.getTime() + DAY);
+    const { stats } = await handler({ now: later });
+    expect(stats.unpaused).toBe(1);
+    expect((await row(loss)).paused_reason).toBeNull();
+    expect(await updateJobs()).toBe(2);
+  });
+
+  it("only alerts (no pause) when onLoss is hold, and records the alert once per check", async () => {
+    await setProfitPolicy(db, tenantId, policyWith({ onLoss: "hold" }));
+    const loss = await listing("pg-loss", { lastUsdCents: Math.floor(bands.floorUsdCents / 2), publishedDaysAgo: 3 });
+    const { stats } = await handler({ now: NOW });
+    expect(stats).toMatchObject({ lossRisk: 1, paused: 0 });
+    expect((await row(loss)).paused_reason).toBeNull();
+    const [e] = await db.execute<{ n: string }>(
+      sql`SELECT count(*)::text AS n FROM sync_errors WHERE tenant_id = ${tenantId} AND error_code = 'price_below_floor'`,
+    );
+    expect(Number(e!.n)).toBe(1);
+    expect(await updateJobs()).toBe(0);
+  });
+
+  it("stops at the daily change cap and leaves the rest for tomorrow", async () => {
+    await setProfitPolicy(db, tenantId, policyWith({ maxChangesPerDay: 2 }));
+    for (const sku of ["pg-a", "pg-b", "pg-c"]) await listing(sku, { lastUsdCents: bands.floorUsdCents - 100, publishedDaysAgo: 3 });
+    const { stats } = await handler({ now: NOW });
+    expect(stats.changed.below_floor).toBe(2);
+    expect(stats.capReached).toBe(1);
+    expect(await getRepricesToday(db, tenantId, NOW)).toBe(2);
+    expect(await updateJobs()).toBe(2);
+  });
+
+  it("does nothing for a tenant without automatic repricing, or without a fresh FX rate", async () => {
+    await setProfitPolicy(db, tenantId, policyWith({ enabled: false }));
+    await listing("pg-below", { lastUsdCents: bands.floorUsdCents - 100, publishedDaysAgo: 3 });
+    expect((await handler({ now: NOW })).stats.checked).toBe(0);
+
+    await setProfitPolicy(db, tenantId, policyWith());
+    // FX cache 5 days old and the live refresh unreachable in tests -> hold, never guess.
+    await writeFxQuote(db, { ...fx, rateDate: "2026-12-01", fetchedAt: new Date(NOW.getTime() - 5 * DAY) }, "test");
+    const { stats } = await handler({ now: NOW });
+    expect(stats).toMatchObject({ checked: 1, held: 1 });
+    expect(await updateJobs()).toBe(0);
+  });
+});

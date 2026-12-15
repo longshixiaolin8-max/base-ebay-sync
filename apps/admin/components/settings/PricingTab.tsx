@@ -5,6 +5,8 @@ import { apiGet, apiPatch } from "@/lib/api-client";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import type { PricingDefaults } from "./types";
+import { ProfitParitySimulator } from "./ProfitParitySimulator";
+import { ProfitPolicyCard } from "./ProfitPolicyCard";
 
 interface FormState {
   domestic: string;
@@ -77,6 +79,7 @@ export default function PricingTab() {
 
   return (
     <div className="settings-grid">
+      <ProfitPolicyCard />
       <Card>
         <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.4rem" }}>価格設定のデフォルト値</h2>
         <p style={{ fontSize: "0.8rem", color: "var(--fg-subtle)", margin: "0 0 0.9rem" }}>
@@ -123,11 +126,14 @@ export default function PricingTab() {
 
       <Card>
         <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.5rem" }}>為替レート</h2>
-        <p style={{ fontSize: "0.85rem", margin: 0 }}>USD/JPYの為替レートは外部APIから自動取得され、価格計算に反映されます。</p>
+        <p style={{ fontSize: "0.85rem", margin: 0 }}>
+          USD/JPYの為替レートは欧州中央銀行(ECB)の公表値を無料APIで6時間ごとに取得し、価格計算に反映します。取得できない・古い場合は推測せず価格変更を保留します。
+        </p>
         <p className="settings-disabled-note">
-          現在は自動取得モードのみ提供しています。手動レート設定・固定レートモードは未提供です。
+          実際の出品価格は自動取得モードです。下の価格試算で入力した為替は、実際の出品設定に反映されません。
         </p>
       </Card>
+      <ProfitParitySimulator />
     </div>
   );
 }

@@ -2,9 +2,19 @@ import { type AIModelClient, createAIModelClient, generateEbayListing, meterMode
 import {
   type AIGeneratedListing,
   AI_RESOLVABLE_GAPS,
+  BUILTIN_GLOSSARY,
   buildIdempotencyKey,
+  isTranslationOnly,
+  rulesCompleteOnceTranslated,
+  type RuleSourceProduct,
+  withPendingPhrases,
+  translateJa,
+  translationPhrases,
+  translationPrompt,
+  validateTranslations,
   type ChannelType,
   evaluateAutoPublish,
+  guardPrice,
   otherChannels,
   RULE_ENGINE_VERSION,
   type RuleGap,
@@ -16,16 +26,21 @@ import {
   channelListings,
   clearListingHold,
   getAutoPublishPolicy,
+  getProfitPolicy,
   getServiceState,
+  loadGuardProduct,
   getTenantBillingStatus,
   type ListingHoldReason,
   nextAiAdmissionTime,
   productMaster,
+  readTaxonomyCache,
   tryReserveAutoPublishSlot,
+  writeTaxonomyCache,
   upsertListingHold,
 } from "@ai-ec/db";
 import {
   admitAiProcessing,
+  admitAiTranslation,
   aiRefusalMessage,
   claimJobs,
   completeJob,
@@ -33,12 +48,14 @@ import {
   enqueue,
   failJob,
   getDb,
+  getFxQuote,
   getQueueUrls,
   getIdempotencyStore,
   recordAuditLog,
   recordSyncError,
   releaseAiProcessing,
   settleAiCalls,
+  settleAiTranslation,
 } from "@ai-ec/lambda-shared";
 import { and, eq } from "drizzle-orm";
 import { buildRuleDraft, createTaxonomyClient, memoizedLearned, newRuleRunStats, type RuleRunStats, type TaxonomyClient } from "./rule-draft.js";
@@ -108,6 +125,19 @@ async function autoPublishIfApproved(
       });
       return;
     }
+    // V15: an automatic listing needs a price proven to keep the merchant's minimum profit.
+    const priceHold = await profitGuardHold(db, tenantId, product.id);
+    if (priceHold) {
+      await recordAuditLog(db, {
+        tenantId,
+        actor: "system:auto-publish",
+        action: "ebay_auto_publish_held",
+        entityType: "product",
+        entityId: product.id,
+        after: { reasons: priceHold },
+      });
+      return;
+    }
     if (!(await tryReserveAutoPublishSlot(db, tenantId, policy.maxPerDay))) {
       await recordAuditLog(db, {
         tenantId,
@@ -140,6 +170,20 @@ async function autoPublishIfApproved(
   }
 }
 
+/** The profit guard's hold reasons for this product right now, or null when its price is safe. */
+async function profitGuardHold(db: Db, tenantId: string, productId: string): Promise<string[] | null> {
+  const profitPolicy = await getProfitPolicy(db, tenantId);
+  if (!profitPolicy) return ["profit_policy_missing"];
+  const [row] = await db
+    .select({ priceJpy: productMaster.priceJpy, costJpy: productMaster.costJpy, shippingCostUsdCents: productMaster.shippingCostUsdCents })
+    .from(productMaster)
+    .where(eq(productMaster.id, productId))
+    .limit(1);
+  if (!row) return ["price_out_of_range"];
+  const guarded = guardPrice(profitPolicy, await loadGuardProduct(db, tenantId, row), await getFxQuote(db), null);
+  return guarded.ok ? null : guarded.reasons;
+}
+
 async function isLiveOnEbay(db: Db, productId: string): Promise<boolean> {
   const [row] = await db
     .select({ status: channelListings.status, externalId: channelListings.externalId })
@@ -152,7 +196,7 @@ async function isLiveOnEbay(db: Db, productId: string): Promise<boolean> {
 }
 
 type ProductRow = typeof productMaster.$inferSelect;
-type DraftSource = "rules" | "ai";
+type DraftSource = "rules" | "translation" | "ai";
 
 /**
  * Saves a draft (rules or AI) and moves the product forward: one pending_approval row per
@@ -177,7 +221,7 @@ async function saveDraftAndAdvance(db: Db, tenantId: string, product: ProductRow
     needsHumanReview: listing.needsHumanReview,
     reviewNotes: listing.reviewNotes,
     generationSource: source,
-    promptVersion: source === "rules" ? RULE_ENGINE_VERSION : null,
+    promptVersion: source === "ai" ? null : RULE_ENGINE_VERSION,
   });
   await clearListingHold(db, product.id);
 
@@ -258,7 +302,74 @@ async function holdForReview(
   });
 }
 
-export type GenerationOutcome = "rules" | "ai" | "held";
+export type GenerationOutcome = "rules" | "translation" | "ai" | "held";
+
+/** Validated phrase translations are kept a year per tenant: the same word is paid for once. */
+const TRANSLATION_CACHE_MAX_AGE_MS = 365 * 86_400_000;
+const translationKey = (tenantId: string, phrase: string) => `tr:v1:${tenantId}:${phrase}`;
+
+/**
+ * V16: translations for the Japanese words the glossary lacks -- from this tenant's cache,
+ * else one small AI call (validated). Null when this path does not apply or the answer was
+ * unusable; the caller then continues exactly as before V16.
+ */
+async function translateMissingWords(
+  db: Db,
+  tenantId: string,
+  source: RuleSourceProduct,
+  ctx: { aiAllowed: boolean; model: () => AIModelClient | null },
+  /** Would the rules (eBay category step included) finish with this glossary? */
+  wouldComplete: (glossary: Record<string, string>) => Promise<boolean>,
+): Promise<{ glossary: Record<string, string>; aiCalled: boolean; phrases: string[] } | null> {
+  const untranslated = [...translateJa(source.titleJa).untranslated];
+  const brand = source.brand?.normalize("NFKC").trim();
+  if (brand && !/^[\x20-\x7e]+$/.test(brand)) untranslated.push(...translateJa(brand).untranslated);
+  const phrases = translationPhrases(untranslated);
+  if (!phrases) return null;
+
+  const known: Record<string, string> = {};
+  const missing: string[] = [];
+  for (const phrase of phrases) {
+    const hit = await readTaxonomyCache<string>(db, translationKey(tenantId, phrase), new Date(), TRANSLATION_CACHE_MAX_AGE_MS);
+    if (typeof hit === "string") known[phrase] = hit;
+    else missing.push(phrase);
+  }
+  if (missing.length === 0) return { glossary: { ...BUILTIN_GLOSSARY, ...known }, aiCalled: false, phrases };
+  // Only pay for a translation that can finish the draft by itself: the rules, the eBay
+  // category and its required aspects must all work out with the missing words pending.
+  const pending = withPendingPhrases(missing, { ...BUILTIN_GLOSSARY, ...known });
+  if (!rulesCompleteOnceTranslated(source, missing, { ...BUILTIN_GLOSSARY, ...known }) || !(await wouldComplete(pending))) return null;
+
+  const model = ctx.model();
+  if (!model) return null;
+  if (!ctx.aiAllowed) throw new AiPausedError();
+  const billing = await getTenantBillingStatus(db, tenantId);
+  const admission = await admitAiTranslation(db, tenantId, billing?.plan ?? "standard", process.env);
+  if (!admission.ok) throw new AiQuotaExceededError(admission.reason);
+  const metered = meterModelClient(model);
+  let raw: unknown;
+  try {
+    raw = await metered.client.generateJson(translationPrompt(missing));
+  } catch (err) {
+    await releaseAiProcessing(db, admission.reservation);
+    throw err;
+  }
+  await settleAiTranslation(db, admission.reservation, metered.calls, process.env);
+  const check = validateTranslations(missing, raw);
+  if (!check.ok) {
+    await recordAuditLog(db, {
+      tenantId,
+      actor: "system:ai-generate-worker",
+      action: "ai_translation_rejected",
+      entityType: "translation",
+      entityId: missing.join(" "),
+      after: { reason: check.reason },
+    });
+    return null;
+  }
+  for (const [phrase, en] of Object.entries(check.translations)) await writeTaxonomyCache(db, translationKey(tenantId, phrase), en);
+  return { glossary: { ...BUILTIN_GLOSSARY, ...known, ...check.translations }, aiCalled: true, phrases };
+}
 
 /**
  * V14.4: one product, rules first.
@@ -290,11 +401,33 @@ async function generateOne(
     priceJpy: product.priceJpy,
     imageCount: product.images.length,
   };
-  const rules = await buildRuleDraft(db, message.tenantId, source, { taxonomy: await ctx.taxonomy(), learned: ctx.learned, stats: ctx.stats });
+  const deps = { taxonomy: await ctx.taxonomy(), learned: ctx.learned, stats: ctx.stats };
+  let rules = await buildRuleDraft(db, message.tenantId, source, deps);
   if (rules.ok) {
     const { firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, rules.listing, "rules");
     await afterDraft(db, message.tenantId, product, rules.listing, firstDraft);
     return "rules";
+  }
+
+  // V16: only a few words could not be translated -- translate just those, let the rules
+  // do everything else.
+  if (isTranslationOnly(rules.gaps)) {
+    const t = await translateMissingWords(db, message.tenantId, source, ctx, async (glossary) =>
+      (await buildRuleDraft(db, message.tenantId, source, deps, glossary)).ok,
+    );
+    if (t) {
+      const again = await buildRuleDraft(db, message.tenantId, source, deps, t.glossary);
+      if (again.ok) {
+        const listing = {
+          ...again.listing,
+          reviewNotes: [...again.listing.reviewNotes, `Title words translated by AI (validated): ${t.phrases.join(", ")}`],
+        };
+        const { firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, listing, "translation");
+        await afterDraft(db, message.tenantId, product, listing, firstDraft);
+        return "translation";
+      }
+      rules = again;
+    }
   }
 
   if (!rules.gaps.every((g) => AI_RESOLVABLE_GAPS.has(g))) {
@@ -363,7 +496,7 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
 
   let processed = 0;
   let failed = 0;
-  const outcomes: Record<GenerationOutcome, number> = { rules: 0, ai: 0, held: 0 };
+  const outcomes: Record<GenerationOutcome, number> = { rules: 0, translation: 0, ai: 0, held: 0 };
 
   for (const job of batch) {
     const message = job.payload;
@@ -381,7 +514,7 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
       // without re-running anything (no second AI charge, no second draft).
       const key = buildIdempotencyKey(message.tenantId, ["ai_generate", product.id, product.contentHash, ...(message.retry ? [message.retry] : [])]);
       const outcome = await withIdempotency(idempotencyStore, key, () => generateOne(db, message, product, { aiAllowed, model, taxonomy, learned, stats }));
-      if (outcome === "rules" || outcome === "ai" || outcome === "held") outcomes[outcome]++;
+      if (outcome === "rules" || outcome === "translation" || outcome === "ai" || outcome === "held") outcomes[outcome]++;
       await completeJob(db, job.id);
       processed++;
     } catch (err) {

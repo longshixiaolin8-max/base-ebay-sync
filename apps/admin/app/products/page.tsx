@@ -189,9 +189,14 @@ function ProductsPageInner() {
           title="商品マスター"
           lead="BASEとeBayの商品を一元管理し、AIでの商品最適化・多チャネル展開を効率化します。"
           actions={
-            <Link href="/products/link-existing" className="button">
-              既存eBay出品を紐付ける
-            </Link>
+            <>
+              <Link href="/products/select/" className="button secondary">
+                取り込む商品を選ぶ
+              </Link>
+              <Link href="/products/link-existing" className="button">
+                既存eBay出品を紐付ける
+              </Link>
+            </>
           }
         />
 

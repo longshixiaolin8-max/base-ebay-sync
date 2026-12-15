@@ -2,6 +2,7 @@ import { EBAY_ITEM_CONDITIONS } from "@/lib/ai-draft-copy";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import type { AiListingDraftRow, DynamicPrice, PreflightCheck, ProductDetailRow } from "./types";
 import { Badge } from "@/components/ui/Badge";
+import { ProfitPreview } from "./ProfitPreview";
 
 interface DraftEditorPanelProps {
   product: ProductDetailRow;
@@ -133,6 +134,7 @@ export function DraftEditorPanel({
             </button>
           )}
         </div>
+        <ProfitPreview productId={product.id} priceInput={priceInput} />
       </section>
 
       <section className="card card-pad">

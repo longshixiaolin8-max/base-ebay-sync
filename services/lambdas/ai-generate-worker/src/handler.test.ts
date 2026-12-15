@@ -12,6 +12,9 @@ vi.mock("@ai-ec/ai", () => ({
 const getTenantBillingStatusMock = vi.fn().mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
 const RESERVATION = { tenantId: "tenant-a", reservedAt: new Date(), reservedMilliJpy: 3600 };
 const admitAiProcessingMock = vi.fn().mockResolvedValue({ ok: true, reservation: RESERVATION });
+const admitAiTranslationMock = vi.fn().mockResolvedValue({ ok: true, reservation: RESERVATION });
+const settleAiTranslationMock = vi.fn().mockResolvedValue(20);
+const translationCache = new Map<string, string>();
 const releaseAiProcessingMock = vi.fn().mockResolvedValue(undefined);
 const settleAiCallsMock = vi.fn().mockResolvedValue(600);
 const deferJobMock = vi.fn().mockResolvedValue(undefined);
@@ -31,7 +34,26 @@ const getAutoPublishPolicyMock = vi.fn().mockResolvedValue(OFF_POLICY);
 const tryReserveAutoPublishSlotMock = vi.fn().mockResolvedValue(true);
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
 const getServiceStateMock = vi.fn().mockResolvedValue({ serviceMode: "normal", signupsOpen: true, reason: null });
+const PROFIT_POLICY = {
+  ebayFees: [{ label: "fee", rateBps: 1325, fixedUsdCents: 40 }],
+  payoutFxSpreadBps: 200,
+  costBasis: "product_cost",
+  baseFeeRateBps: 0,
+  baseFeeFixedJpy: 0,
+  minimumProfitJpy: 500,
+  targetMarkupBps: 3000,
+  repricing: { enabled: false, maxIncreaseBps: 1000, maxDecreaseBps: 0, driftThresholdBps: 300, markdown: { enabled: false, afterDays: 30, stepBps: 500, everyDays: 14 }, maxChangesPerDay: 50, onLoss: "hold" },
+  confirmedAt: "2026-12-14T00:00:00.000Z",
+};
+const getProfitPolicyMock = vi.fn();
+const loadGuardProductMock = vi.fn();
+const getFxQuoteMock = vi.fn();
+
 vi.mock("@ai-ec/db", () => ({
+  readTaxonomyCache: async (_db: unknown, key: string) => translationCache.get(key),
+  writeTaxonomyCache: async (_db: unknown, key: string, value: string) => void translationCache.set(key, value),
+  getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
+  loadGuardProduct: (...args: unknown[]) => loadGuardProductMock(...args),
   getServiceState: (...args: unknown[]) => getServiceStateMock(...args),
   getAutoPublishPolicy: (...args: unknown[]) => getAutoPublishPolicyMock(...args),
   tryReserveAutoPublishSlot: (...args: unknown[]) => tryReserveAutoPublishSlotMock(...args),
@@ -70,9 +92,12 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   enqueue: (...args: unknown[]) => enqueueMock(...args),
   getQueueUrls: () => ({ ebaySync: "ebay_sync" }),
   admitAiProcessing: (...args: unknown[]) => admitAiProcessingMock(...args),
+  admitAiTranslation: (...args: unknown[]) => admitAiTranslationMock(...args),
+  settleAiTranslation: (...args: unknown[]) => settleAiTranslationMock(...args),
   releaseAiProcessing: (...args: unknown[]) => releaseAiProcessingMock(...args),
   settleAiCalls: (...args: unknown[]) => settleAiCallsMock(...args),
   aiRefusalMessage: (reason: string) => `refused: ${reason}`,
+  getFxQuote: (...args: unknown[]) => getFxQuoteMock(...args),
 }));
 
 const PRODUCT = {
@@ -91,12 +116,12 @@ const PRODUCT = {
 
 let fakeDb: ReturnType<typeof createFakeDb>;
 
-function createFakeDb() {
+function createFakeDb(product: Record<string, unknown> = PRODUCT) {
   return {
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: async () => [PRODUCT],
+          limit: async () => [product],
         }),
       }),
     }),
@@ -157,6 +182,9 @@ describe("ai-generate-worker handler", () => {
     createAIModelClientMock.mockClear().mockImplementation(() => ({}));
     buildRuleDraftMock.mockReset().mockResolvedValue({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
     getAutoPublishPolicyMock.mockClear().mockResolvedValue(OFF_POLICY);
+    getProfitPolicyMock.mockReset().mockResolvedValue(PROFIT_POLICY);
+    loadGuardProductMock.mockReset().mockResolvedValue({ priceJpy: 3000, costJpy: 1500, intlShipping: { jpy: 1500 }, domesticShippingJpy: null });
+    getFxQuoteMock.mockReset().mockResolvedValue({ usdPerJpy: 1 / 150, rateDate: new Date().toISOString().slice(0, 10), fetchedAt: new Date() });
     tryReserveAutoPublishSlotMock.mockClear().mockResolvedValue(true);
     enqueueMock.mockClear();
     recordAuditLogMock.mockClear();
@@ -164,6 +192,99 @@ describe("ai-generate-worker handler", () => {
     claimJobsMock.mockReset().mockResolvedValue([job("tenant-a", "product-1")]);
     completeJobMock.mockClear();
     failJobMock.mockClear();
+  });
+
+  describe("V16 translation-only path", () => {
+    const JA = { ...PRODUCT, title: "南部鉄器 急須", descriptionJa: "未使用品です。" };
+    const model = (answer: unknown) => ({ generateJson: vi.fn().mockResolvedValue(answer) });
+    beforeEach(() => {
+      translationCache.clear();
+      admitAiTranslationMock.mockClear().mockResolvedValue({ ok: true, reservation: RESERVATION });
+      settleAiTranslationMock.mockClear();
+    });
+
+    it("translates only the missing words with a small reservation, then the rules finish the draft", async () => {
+      fakeDb = createFakeDb(JA);
+      const m = model({ translations: { 南部鉄器: "Nambu Cast Iron", 急須: "Teapot" } });
+      createAIModelClientMock.mockImplementation(() => m);
+      buildRuleDraftMock
+        .mockResolvedValueOnce({ ok: false, gaps: ["untranslated_title"], missingAspects: [] })
+        .mockResolvedValueOnce({ ok: true, listing: RULE_LISTING }) // pre-check, words pending
+        .mockResolvedValueOnce({ ok: true, listing: RULE_LISTING });
+
+      const result = await handler();
+
+      expect(result.outcomes).toMatchObject({ translation: 1, ai: 0 });
+      expect(admitAiTranslationMock).toHaveBeenCalledTimes(1);
+      expect(admitAiProcessingMock).not.toHaveBeenCalled();
+      expect(generateEbayListingMock).not.toHaveBeenCalled();
+      // 急須 is already in the built-in glossary: only the unknown word is sent.
+      expect(JSON.parse(m.generateJson.mock.calls[0]![0].user)).toEqual({ phrases: ["南部鉄器"] });
+      expect((buildRuleDraftMock.mock.calls[1]![4] as Record<string, string>)["南部鉄器"]).not.toBe("Nambu Cast Iron");
+      const glossary = buildRuleDraftMock.mock.calls[2]![4] as Record<string, string>;
+      expect(glossary["南部鉄器"]).toBe("Nambu Cast Iron");
+      expect(settleAiTranslationMock).toHaveBeenCalledTimes(1);
+      expect([...translationCache.keys()]).toEqual(["tr:v1:tenant-a:南部鉄器"]);
+    });
+
+    it("does not pay for a translation that could not finish the draft (no category rule): full AI draft as before V16", async () => {
+      fakeDb = createFakeDb({ ...PRODUCT, title: "ポケモンカード 25枚セット", descriptionJa: "未使用品です。" });
+      const m = model({ translations: { ポケモンカード: "Pokemon Card" } });
+      createAIModelClientMock.mockImplementation(() => m);
+      buildRuleDraftMock.mockResolvedValue({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
+
+      const result = await handler();
+
+      expect(admitAiTranslationMock).not.toHaveBeenCalled();
+      expect(m.generateJson).not.toHaveBeenCalled();
+      expect(result.outcomes.translation).toBe(0);
+      expect(admitAiProcessingMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not pay for a translation when the eBay category step would still fail with the words pending", async () => {
+      fakeDb = createFakeDb(JA);
+      const m = model({ translations: { 南部鉄器: "Nambu Cast Iron" } });
+      createAIModelClientMock.mockImplementation(() => m);
+      buildRuleDraftMock.mockResolvedValue({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
+      buildRuleDraftMock.mockResolvedValueOnce({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
+      buildRuleDraftMock.mockResolvedValueOnce({ ok: false, gaps: ["category_unverified"], missingAspects: [] });
+
+      const result = await handler();
+
+      expect(m.generateJson).not.toHaveBeenCalled();
+      expect(admitAiTranslationMock).not.toHaveBeenCalled();
+      expect(admitAiProcessingMock).toHaveBeenCalledTimes(1);
+      expect(result.outcomes.translation).toBe(0);
+    });
+
+    it("uses cached words without any AI call", async () => {
+      fakeDb = createFakeDb(JA);
+      translationCache.set("tr:v1:tenant-a:南部鉄器", "Nambu Cast Iron");
+      buildRuleDraftMock
+        .mockResolvedValueOnce({ ok: false, gaps: ["untranslated_title"], missingAspects: [] })
+        .mockResolvedValueOnce({ ok: true, listing: RULE_LISTING });
+
+      const result = await handler();
+
+      expect(result.outcomes.translation).toBe(1);
+      expect(admitAiTranslationMock).not.toHaveBeenCalled();
+    });
+
+    it("an unusable answer is not used (audited) and the product continues on the pre-V16 path", async () => {
+      fakeDb = createFakeDb(JA);
+      createAIModelClientMock.mockImplementation(() => model({ translations: { 南部鉄器: "Brand New Nambu", 急須: "Teapot" } }));
+      buildRuleDraftMock
+        .mockResolvedValueOnce({ ok: false, gaps: ["untranslated_title"], missingAspects: [] })
+        .mockResolvedValueOnce({ ok: true, listing: RULE_LISTING }) // pre-check passes
+        .mockResolvedValue({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
+
+      const result = await handler();
+
+      expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "ai_translation_rejected" }));
+      expect(translationCache.size).toBe(0);
+      expect(result.outcomes.translation).toBe(0);
+      expect(admitAiProcessingMock).toHaveBeenCalledTimes(1); // full AI listing, as before V16
+    });
   });
 
   it("reserves quota before generating, settles the measured cost and never releases it on success", async () => {
@@ -359,6 +480,28 @@ describe("ai-generate-worker handler", () => {
       needsHumanReview: true,
       reviewNotes: [],
     };
+
+    it("V15: holds an automatic listing until its price is proven profitable", async () => {
+      getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+      generateEbayListingMock.mockResolvedValue(cleanDraft);
+      getProfitPolicyMock.mockResolvedValue(null);
+      await handler();
+      expect(enqueueMock).not.toHaveBeenCalled();
+      expect(recordAuditLogMock).toHaveBeenCalledWith(
+        fakeDb,
+        expect.objectContaining({ action: "ebay_auto_publish_held", after: { reasons: ["profit_policy_missing"] } }),
+      );
+
+      enqueueMock.mockClear();
+      getProfitPolicyMock.mockResolvedValue(PROFIT_POLICY);
+      loadGuardProductMock.mockResolvedValue({ priceJpy: 3000, costJpy: null, intlShipping: null, domesticShippingJpy: null });
+      await handler();
+      expect(enqueueMock).not.toHaveBeenCalled();
+      expect(recordAuditLogMock).toHaveBeenCalledWith(
+        fakeDb,
+        expect.objectContaining({ action: "ebay_auto_publish_held", after: { reasons: ["shipping_unknown", "cost_unknown"] } }),
+      );
+    });
 
     it("does nothing (no publish, no audit noise) while the merchant hasn't opted in", async () => {
       generateEbayListingMock.mockResolvedValue(cleanDraft);

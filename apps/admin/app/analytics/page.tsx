@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { Topbar } from "@/components/Topbar";
@@ -16,13 +16,10 @@ import { TurnoverHeatmap } from "@/components/analytics/TurnoverHeatmap";
 import { InsightsPanel } from "@/components/analytics/InsightsPanel";
 import { FunnelChartView } from "@/components/analytics/FunnelChart";
 import { ProductRankingTable } from "@/components/analytics/ProductRankingTable";
+import { LocalRevenueTools } from "@/components/analytics/LocalRevenueTools";
 import type { AnalyticsSummary, RankedProduct } from "@/components/analytics/types";
 
 const DONUT_COLORS = ["--donut-a", "--donut-b", "--donut-c", "--donut-d", "--donut-e", "--donut-f", "--donut-g", "--donut-h"];
-
-function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
 
 function jpy(n: number): string {
   return `¥${n.toLocaleString()}`;
@@ -37,8 +34,7 @@ export default function AnalyticsPage() {
   const { ready } = useRequireAuth();
   const { notify } = useToast();
 
-  const [from, setFrom] = useState(() => isoDate(new Date(Date.now() - 29 * 24 * 60 * 60 * 1000)));
-  const [to, setTo] = useState(() => isoDate(new Date()));
+  const [days, setDays] = useState(30);
   const [granularity, setGranularity] = useState<"daily" | "weekly" | "monthly">("daily");
 
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
@@ -48,29 +44,34 @@ export default function AnalyticsPage() {
   const [rankingLoading, setRankingLoading] = useState(true);
   const [rankingSort, setRankingSort] = useState<"revenue" | "profit" | "orders" | "turnover">("revenue");
 
-  const days = Math.max(7, Math.round((new Date(to).getTime() - new Date(from).getTime()) / (24 * 60 * 60 * 1000)) + 1);
+  const summaryRequest = useRef(0);
+  const rankingRequest = useRef(0);
 
   const loadSummary = useCallback(async () => {
+    const request = ++summaryRequest.current;
     setSummaryLoading(true);
+    setSummary(null);
     try {
       const res = await apiGet<AnalyticsSummary>(`/admin/analytics/summary?days=${days}&granularity=${granularity}`);
-      setSummary(res);
+      if (request === summaryRequest.current) setSummary(res);
     } catch (err) {
-      notify(`分析データの取得に失敗しました: ${(err as Error).message}`);
+      if (request === summaryRequest.current) notify(`分析データの取得に失敗しました: ${(err as Error).message}`);
     } finally {
-      setSummaryLoading(false);
+      if (request === summaryRequest.current) setSummaryLoading(false);
     }
   }, [days, granularity, notify]);
 
   const loadRanking = useCallback(async () => {
+    const request = ++rankingRequest.current;
     setRankingLoading(true);
+    setRanking([]);
     try {
       const res = await apiGet<{ products: RankedProduct[] }>(`/admin/analytics/products?days=${days}&sort=${rankingSort}&limit=10`);
-      setRanking(res.products);
+      if (request === rankingRequest.current) setRanking(res.products);
     } catch (err) {
-      notify(`商品ランキングの取得に失敗しました: ${(err as Error).message}`);
+      if (request === rankingRequest.current) notify(`商品ランキングの取得に失敗しました: ${(err as Error).message}`);
     } finally {
-      setRankingLoading(false);
+      if (request === rankingRequest.current) setRankingLoading(false);
     }
   }, [days, rankingSort, notify]);
 
@@ -100,8 +101,9 @@ export default function AnalyticsPage() {
           lead="売上・商品パフォーマンス・同期品質・運用のインサイトを一目で把握し、よりよい意思決定をサポートします。"
           actions={
             <div className="draft-date-range">
-              <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} max={to} />〜
-              <input type="date" value={to} onChange={(e) => setTo(e.target.value)} min={from} max={isoDate(new Date())} />
+              <label>集計期間 <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
+                {[7, 14, 30, 60, 90].map((n) => <option key={n} value={n}>直近{n}日</option>)}
+              </select></label>
               <button type="button" className="secondary" onClick={() => void Promise.all([loadSummary(), loadRanking()])} disabled={summaryLoading}>
                 <RefreshIcon /> 更新
               </button>
@@ -161,6 +163,8 @@ export default function AnalyticsPage() {
             {summary && <FunnelChartView funnel={summary.funnel} />}
           </div>
         </div>
+
+        <LocalRevenueTools summary={summary?.days === days && summary.granularity === granularity ? summary : null} loading={summaryLoading} formatJpy={jpy} onError={(message) => notify(message)} />
 
         <ProductRankingTable products={ranking} loading={rankingLoading} sort={rankingSort} onSortChange={setRankingSort} formatJpy={jpy} />
       </div>

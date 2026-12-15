@@ -76,6 +76,11 @@ export class FakeWorld {
     const url = new URL(req.url);
     if (url.hostname === "api.thebase.in") return this.base(req, url);
     if (url.hostname === "api.ebay.com") return this.ebayApi(req, url);
+    if (url.hostname === "api.frankfurter.app") {
+      // V15 FX refresh (ECB reference rate), at most once per 6 hours across all tenants.
+      this.count("fx");
+      return json({ base: "JPY", date: new Date(this.now()).toISOString().slice(0, 10), rates: { USD: 0.0066 } });
+    }
     this.count(`other:${url.hostname}`);
     return json({}, 404);
   }

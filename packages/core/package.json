@@ -17,6 +17,10 @@
     "./auto-publish": {
       "types": "./dist/auto-publish.d.ts",
       "default": "./dist/auto-publish.js"
+    },
+    "./profit-parity": {
+      "types": "./dist/profit-parity.d.ts",
+      "default": "./dist/profit-parity.js"
     }
   },
   "scripts": {

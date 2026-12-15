@@ -77,8 +77,10 @@ export async function buildRuleDraft(
   tenantId: string,
   source: RuleSourceProduct,
   deps: { taxonomy: TaxonomyClient | null; learned: (tenantId: string) => Promise<Map<string, { ebayCategoryId: string; label: string }>>; stats: RuleRunStats },
+  /** V16: the built-in glossary plus validated phrase translations, when there are any. */
+  glossary?: Readonly<Record<string, string>>,
 ): Promise<RuleListingResult> {
-  const analysis = analyzeProduct(source);
+  const analysis = glossary ? analyzeProduct(source, glossary) : analyzeProduct(source);
   let category: { ebayCategoryId: string; label: string } | null = null;
   let aspects: string[] | null = null;
   // Only worth an eBay lookup when nothing else already rules the product out.

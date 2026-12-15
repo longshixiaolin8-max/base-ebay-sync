@@ -12,7 +12,12 @@ vi.mock("@ai-ec/db", () => ({
   applyBaseStockReport: (...args: unknown[]) => applyBaseStockReportMock(...args),
   getTenantBillingStatus: (...args: unknown[]) => getTenantBillingStatusMock(...args),
   countManagedProducts: (...args: unknown[]) => countManagedProductsMock(...args),
+  getImportSelection: (...args: unknown[]) => getImportSelectionMock(...args),
+  recordProductCandidates: (...args: unknown[]) => recordProductCandidatesMock(...args),
+  removeProductCandidates: async () => undefined,
 }));
+const getImportSelectionMock = vi.fn(async (..._args: unknown[]) => ({ selective: false, pinned: new Set<string>() }));
+const recordProductCandidatesMock = vi.fn(async (..._args: unknown[]) => undefined);
 
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
@@ -498,6 +503,35 @@ describe("upsertProduct", () => {
       db,
       expect.objectContaining({ tenantId: TENANT_ID, errorCode: "product_quota_exceeded" }),
     );
+  });
+
+  it("V17 selection mode: a product the merchant did not pick is kept as a candidate, not imported, and is not an error", async () => {
+    countManagedProductsMock.mockResolvedValue(0);
+    getImportSelectionMock.mockResolvedValueOnce({ selective: true, pinned: new Set(["base-other"]) });
+    const jobsStore: FakeJobRow[] = [];
+    const db = createFakeDb({ existingProduct: null, jobsStore });
+
+    await upsertProduct(db, TENANT_ID, item, true);
+
+    expect(jobsStore).toHaveLength(0);
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
+    expect(recordProductCandidatesMock).toHaveBeenCalledWith(
+      expect.anything(),
+      TENANT_ID,
+      [expect.objectContaining({ sku: `base-${item.externalId}`, title: item.title, priceJpy: item.priceJpy })],
+    );
+  });
+
+  it("V17 selection mode: a picked product is imported when a slot is free", async () => {
+    countManagedProductsMock.mockResolvedValue(0);
+    getImportSelectionMock.mockResolvedValueOnce({ selective: true, pinned: new Set([`base-${item.externalId}`]) });
+    const jobsStore: FakeJobRow[] = [];
+    const db = createFakeDb({ existingProduct: null, jobsStore });
+
+    await upsertProduct(db, TENANT_ID, item, true);
+
+    expect(jobsStore).toHaveLength(1);
+    expect(recordProductCandidatesMock).toHaveBeenLastCalledWith(expect.anything(), TENANT_ID, []);
   });
 
   it("still allows creating a new product just under the plan's product limit", async () => {
