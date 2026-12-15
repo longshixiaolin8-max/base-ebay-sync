@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeProfitParityPrice, type ProfitParityInput } from "./profit-parity.js";
+import { computeProfitParityPrice, planProtectedPrice, type ProfitParityInput } from "./profit-parity.js";
 
 const baseline: ProfitParityInput = {
   baseItemPriceJpy: 10000,
@@ -54,6 +54,38 @@ describe("computeProfitParityPrice", () => {
           expect(r.estimatedEbayNetJpy).toBeGreaterThanOrEqual(r.baseNetJpy);
         }
       }
+    }
+  });
+});
+
+describe("planProtectedPrice", () => {
+  const policy = { acquisitionCostJpy: 5000, minimumProfitJpy: 1000, currentItemPriceUsdCents: 8000, maximumItemPriceUsdCents: 15000, maximumIncreaseBps: 2000 };
+  it("raises a below-parity price within merchant bounds", () => {
+    const r = planProtectedPrice(baseline, policy);
+    expect(r).toMatchObject({ action: "raise_candidate", reason: "below_floor", currentNetJpy: 7890, currentProfitJpy: 2890, requiredNetJpy: 8800, shortfallJpy: 910, suggestedItemPriceUsdCents: 8716, suggestedProfitJpy: 3802 });
+  });
+  it("never lowers a healthy price", () => {
+    expect(planProtectedPrice(baseline, { ...policy, currentItemPriceUsdCents: 10000 })).toMatchObject({ action: "keep", suggestedItemPriceUsdCents: 10000, shortfallJpy: 0 });
+  });
+  it("honors a minimum profit above BASE parity", () => {
+    const r = planProtectedPrice(baseline, { ...policy, minimumProfitJpy: 5000, maximumIncreaseBps: 5000 });
+    expect(r.requiredNetJpy).toBe(10000);
+    expect(r.suggestedProfitJpy).toBeGreaterThanOrEqual(5000);
+    expect(r.action).toBe("raise_candidate");
+  });
+  it("stops automatic candidates above the ceiling or allowed increase", () => {
+    expect(planProtectedPrice(baseline, { ...policy, maximumItemPriceUsdCents: 8500 })).toMatchObject({ action: "review", reason: "price_cap" });
+    expect(planProtectedPrice(baseline, { ...policy, maximumIncreaseBps: 500 })).toMatchObject({ action: "review", reason: "increase_cap" });
+    expect(planProtectedPrice(baseline, { ...policy, currentItemPriceUsdCents: 10000, maximumItemPriceUsdCents: 9500 })).toMatchObject({ action: "review", reason: "price_cap", suggestedItemPriceUsdCents: 10000 });
+  });
+  it("rounds losses down and never mistakes a loss for zero", () => {
+    const r = planProtectedPrice({ ...baseline, payoutJpyPerUsdMicros: 149_123_456 }, { ...policy, currentItemPriceUsdCents: 1 });
+    expect(r.currentNetJpy).toBe(-2297);
+    expect(r.action).toBe("review");
+  });
+  it("rejects invalid or unknown policy inputs", () => {
+    for (const patch of [{ acquisitionCostJpy: NaN }, { minimumProfitJpy: -1 }, { currentItemPriceUsdCents: 0 }, { maximumItemPriceUsdCents: 0 }, { maximumIncreaseBps: 10001 }]) {
+      expect(() => planProtectedPrice(baseline, { ...policy, ...patch })).toThrow();
     }
   });
 });
