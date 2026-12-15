@@ -8,6 +8,9 @@ type Db = Database;
 /** eBay's category tree changes a few times a year; a month-old answer is still current. */
 export const TAXONOMY_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
+/** Cache key of eBay's aspect details (ItemAspectSpec[]) for one category. */
+export const aspectSpecsCacheKey = (categoryId: string) => `aspectspec:v1:${categoryId}`;
+
 /** A cached eBay Taxonomy answer, or undefined when there is none younger than maxAgeMs. */
 export async function readTaxonomyCache<T>(db: Db, key: string, now = new Date(), maxAgeMs = TAXONOMY_CACHE_MAX_AGE_MS): Promise<T | undefined> {
   const [row] = await db.select().from(ebayTaxonomyCache).where(eq(ebayTaxonomyCache.key, key)).limit(1);
@@ -54,10 +57,25 @@ export type ListingHoldReason = "needs_merchant" | "ai_unavailable" | "ai_failed
 
 export async function upsertListingHold(
   db: Db,
-  hold: { tenantId: string; productId: string; contentHash: string; gaps: RuleGap[]; missingAspects: string[]; reason: ListingHoldReason },
+  hold: {
+    tenantId: string;
+    productId: string;
+    contentHash: string;
+    gaps: RuleGap[];
+    missingAspects: string[];
+    reason: ListingHoldReason;
+    ebayCategoryId?: string | null;
+  },
   now = new Date(),
 ): Promise<void> {
-  const values = { gaps: hold.gaps, missingAspects: hold.missingAspects, reason: hold.reason, contentHash: hold.contentHash, updatedAt: now };
+  const values = {
+    gaps: hold.gaps,
+    missingAspects: hold.missingAspects,
+    ebayCategoryId: hold.ebayCategoryId ?? null,
+    reason: hold.reason,
+    contentHash: hold.contentHash,
+    updatedAt: now,
+  };
   await db
     .insert(listingHolds)
     .values({ productId: hold.productId, tenantId: hold.tenantId, createdAt: now, ...values })
@@ -77,6 +95,8 @@ export async function listListingHolds(db: Db, tenantId: string, limit = 200) {
       title: productMaster.title,
       gaps: listingHolds.gaps,
       missingAspects: listingHolds.missingAspects,
+      ebayCategoryId: listingHolds.ebayCategoryId,
+      merchantAspects: productMaster.merchantAspects,
       reason: listingHolds.reason,
       updatedAt: listingHolds.updatedAt,
     })
@@ -85,4 +105,34 @@ export async function listListingHolds(db: Db, tenantId: string, limit = 200) {
     .where(eq(listingHolds.tenantId, tenantId))
     .orderBy(desc(listingHolds.updatedAt))
     .limit(limit);
+}
+
+/**
+ * Saves the merchant's item specifics for one product (merged with earlier entries; an empty
+ * value removes that aspect). Returns the stored map, or null when the product is not this
+ * tenant's. Never touches anything the BASE import writes.
+ */
+export async function setMerchantAspects(
+  db: Db,
+  tenantId: string,
+  productId: string,
+  aspects: Readonly<Record<string, string>>,
+  now = new Date(),
+): Promise<Record<string, string> | null> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ merchantAspects: productMaster.merchantAspects })
+      .from(productMaster)
+      .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)))
+      .for("update")
+      .limit(1);
+    if (!row) return null;
+    const next: Record<string, string> = { ...(row.merchantAspects ?? {}) };
+    for (const [name, value] of Object.entries(aspects)) {
+      if (value) next[name] = value;
+      else delete next[name];
+    }
+    await tx.update(productMaster).set({ merchantAspects: next, updatedAt: now }).where(eq(productMaster.id, productId));
+    return next;
+  });
 }

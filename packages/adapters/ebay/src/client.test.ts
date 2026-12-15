@@ -237,6 +237,31 @@ describe("EbayAdapter", () => {
     );
   });
 
+  it("getItemAspectSpecs returns eBay's mode, cardinality and values per aspect", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      jsonResponse({
+        aspects: [
+          {
+            localizedAspectName: "Type",
+            aspectConstraint: { aspectRequired: true, aspectMode: "SELECTION_ONLY", itemToAspectCardinality: "SINGLE" },
+            aspectValues: [{ localizedValue: "Bangle" }, { localizedValue: "Beaded" }],
+          },
+          { localizedAspectName: "Main Stone", aspectConstraint: { aspectRequired: true, aspectMode: "FREE_TEXT", itemToAspectCardinality: "MULTI" } },
+          { localizedAspectName: "Color" },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const specs = await new EbayAdapter(config).getItemAspectSpecs("app-token", "261988");
+
+    expect(specs).toEqual([
+      { name: "Type", required: true, selectionOnly: true, multi: false, values: ["Bangle", "Beaded"] },
+      { name: "Main Stone", required: true, selectionOnly: false, multi: true, values: [] },
+      { name: "Color", required: false, selectionOnly: false, multi: false, values: [] },
+    ]);
+  });
+
   it("getRequiredItemAspects survives a transient 500 via fetchWithRetry instead of failing the whole publish preflight", async () => {
     // Called before every publish/update (see ebay-sync-worker's publish()) -- before this
     // was routed through fetchWithRetry, one transient 500 here failed the entire attempt

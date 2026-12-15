@@ -1,0 +1,2 @@
+ALTER TABLE "listing_holds" ADD COLUMN IF NOT EXISTS "ebay_category_id" text;--> statement-breakpoint
+ALTER TABLE "product_master" ADD COLUMN IF NOT EXISTS "merchant_aspects" jsonb DEFAULT '{}'::jsonb NOT NULL;

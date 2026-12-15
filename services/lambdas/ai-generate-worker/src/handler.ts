@@ -5,6 +5,7 @@ import {
   BUILTIN_GLOSSARY,
   buildIdempotencyKey,
   isTranslationOnly,
+  mergeMerchantAspects,
   rulesCompleteOnceTranslated,
   type RuleSourceProduct,
   withPendingPhrases,
@@ -290,15 +291,16 @@ async function holdForReview(
   gaps: RuleGap[],
   missingAspects: string[],
   reason: ListingHoldReason,
+  ebayCategoryId: string | null = null,
 ): Promise<void> {
-  await upsertListingHold(db, { tenantId, productId: product.id, contentHash: product.contentHash, gaps, missingAspects, reason });
+  await upsertListingHold(db, { tenantId, productId: product.id, contentHash: product.contentHash, gaps, missingAspects, reason, ebayCategoryId });
   await recordAuditLog(db, {
     tenantId,
     actor: "system:rule-listing",
     action: "listing_held_for_review",
     entityType: "product",
     entityId: product.id,
-    after: { gaps, missingAspects, reason },
+    after: { gaps, missingAspects, reason, ebayCategoryId },
   });
 }
 
@@ -400,6 +402,7 @@ async function generateOne(
     sizeLabel: product.sizeLabel,
     priceJpy: product.priceJpy,
     imageCount: product.images.length,
+    merchantAspects: product.merchantAspects,
   };
   const deps = { taxonomy: await ctx.taxonomy(), learned: ctx.learned, stats: ctx.stats };
   let rules = await buildRuleDraft(db, message.tenantId, source, deps);
@@ -432,12 +435,12 @@ async function generateOne(
 
   if (!rules.gaps.every((g) => AI_RESOLVABLE_GAPS.has(g))) {
     // A fact only the merchant can give (the item's condition, photos): AI would only guess.
-    await holdForReview(db, message.tenantId, product, rules.gaps, rules.missingAspects, "needs_merchant");
+    await holdForReview(db, message.tenantId, product, rules.gaps, rules.missingAspects, "needs_merchant", rules.categoryId);
     return "held";
   }
   const model = ctx.model();
   if (!model) {
-    await holdForReview(db, message.tenantId, product, rules.gaps, rules.missingAspects, "ai_unavailable");
+    await holdForReview(db, message.tenantId, product, rules.gaps, rules.missingAspects, "ai_unavailable", rules.categoryId);
     return "held";
   }
   if (!ctx.aiAllowed) throw new AiPausedError();
@@ -455,6 +458,8 @@ async function generateOne(
   let firstDraft: boolean;
   try {
     listing = await generateEbayListing(metered.client, source);
+    // What the merchant entered for this product beats anything the model wrote.
+    listing = { ...listing, itemSpecifics: mergeMerchantAspects(listing.itemSpecifics, product.merchantAspects) };
     ({ firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, listing, "ai"));
     await settleAiCalls(db, admission.reservation, metered.calls, process.env);
   } catch (err) {
