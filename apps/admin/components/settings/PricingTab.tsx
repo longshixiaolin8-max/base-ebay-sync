@@ -5,6 +5,7 @@ import { apiGet, apiPatch } from "@/lib/api-client";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import type { PricingDefaults } from "./types";
+import { ProfitParitySimulator } from "./ProfitParitySimulator";
 
 interface FormState {
   domestic: string;
@@ -125,9 +126,10 @@ export default function PricingTab() {
         <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.5rem" }}>為替レート</h2>
         <p style={{ fontSize: "0.85rem", margin: 0 }}>USD/JPYの為替レートは外部APIから自動取得され、価格計算に反映されます。</p>
         <p className="settings-disabled-note">
-          現在は自動取得モードのみ提供しています。手動レート設定・固定レートモードは未提供です。
+          実際の出品価格は自動取得モードです。下の価格試算で入力した為替は、実際の出品設定に反映されません。
         </p>
       </Card>
+      <ProfitParitySimulator />
     </div>
   );
 }
