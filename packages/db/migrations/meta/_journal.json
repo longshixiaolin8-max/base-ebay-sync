@@ -232,6 +232,13 @@
       "when": 1797325773708,
       "tag": "0032_nifty_next_avengers",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797328703194,
+      "tag": "0033_woozy_stingray",
+      "breakpoints": true
     }
   ]
 }

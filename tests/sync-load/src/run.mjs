@@ -255,12 +255,18 @@ async function measure() {
   }
   // Stock: of the products sold on BASE, is the platform's and eBay's stock right?
   let stockOk = 0;
+  const stockMismatches = [];
   let ebayOk = 0;
   for (const [key, item] of generated.soldItems) {
     const [tenantId, sku] = key.split("|");
     const [row] = await rows(sql`SELECT im.quantity FROM inventory_master im JOIN product_master p ON p.id = im.product_id WHERE p.tenant_id = ${tenantId} AND p.sku = ${sku}`);
     if (row && Number(row.quantity) === item.stock) stockOk += 1;
     if ((world.ebay.get(sku) ?? 10) === item.stock) ebayOk += 1;
+    if (!row || Number(row.quantity) !== item.stock || (world.ebay.get(sku) ?? 10) !== item.stock) {
+      const events = await rows(sql`SELECT e.event_type, e.channel, e.quantity_delta, e.absolute_quantity, e.applied, e.skipped_reason, e.external_event_id, e.sequence_at FROM inventory_events e JOIN product_master p ON p.id = e.product_id WHERE p.tenant_id = ${tenantId} AND p.sku = ${sku} ORDER BY e.created_at`);
+      const jobs = await rows(sql`SELECT type, status, attempts, last_error, available_at, payload FROM jobs WHERE payload::text LIKE ${"%" + sku + "%"} ORDER BY created_at`);
+      stockMismatches.push({ tenantId, sku, expected: item.stock, platform: row ? Number(row.quantity) : null, ebay: world.ebay.get(sku) ?? 10, events, jobs: jobs.slice(-10) });
+    }
   }
 
   const sorted = [...stats.wallMs].sort((a, b) => a - b);
@@ -299,6 +305,7 @@ async function measure() {
       soldEbayStockRight: ebayOk,
       soldItems: generated.soldItems.size,
     },
+    stockMismatches,
   };
   const out = JSON.stringify(result, null, 2);
   if (args.out) (await import("node:fs")).writeFileSync(args.out, out);

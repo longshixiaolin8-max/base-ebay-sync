@@ -8,6 +8,8 @@ export interface DraftListItem {
   confidenceScore: number;
   needsHumanReview: boolean;
   sourceMismatch: boolean;
+  /** V14.4: "rules" = written by the rule engine without AI. */
+  generationSource?: "rules" | "ai";
   createdAt: string;
 }
 

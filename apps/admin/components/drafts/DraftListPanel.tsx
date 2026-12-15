@@ -34,6 +34,7 @@ export function DraftListPanel({ drafts, selectedProductId, onSelect }: DraftLis
               <div className="draft-list-title">{d.title}</div>
               <div className="draft-list-badges">
                 <Badge tone={confidenceTone(d.confidenceScore)}>{d.confidenceScore}%</Badge>
+                <Badge tone="neutral">{d.generationSource === "rules" ? "ルール作成" : "AI作成"}</Badge>
                 {d.needsHumanReview && <Badge tone="warn">要確認</Badge>}
                 {d.sourceMismatch && <Badge tone="error">ソース内容不一致</Badge>}
               </div>

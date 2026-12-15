@@ -188,7 +188,14 @@ describe("EbayAdapter", () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       jsonResponse({
         categorySuggestions: [
-          { category: { categoryId: "10364", categoryName: "Bracelets" } },
+          {
+            category: { categoryId: "10364", categoryName: "Bracelets" },
+            categoryTreeNodeAncestors: [
+              { categoryName: "Fine Jewelry", categoryTreeNodeLevel: 2 },
+              { categoryName: "Jewelry & Watches", categoryTreeNodeLevel: 1 },
+            ],
+          },
+          { category: { categoryId: "1", categoryName: "Other" } },
         ],
       }),
     );
@@ -197,7 +204,10 @@ describe("EbayAdapter", () => {
     const adapter = new EbayAdapter(config);
     const suggestions = await adapter.suggestCategories("app-token", "silver bracelet");
 
-    expect(suggestions).toEqual([{ ebayCategoryId: "10364", label: "Bracelets" }]);
+    expect(suggestions).toEqual([
+      { ebayCategoryId: "10364", label: "Bracelets", path: "Jewelry & Watches > Fine Jewelry" },
+      { ebayCategoryId: "1", label: "Other", path: "" },
+    ]);
     expect(fetchMock).toHaveBeenCalledWith(
       expect.stringContaining("/commerce/taxonomy/v1/category_tree/0/get_category_suggestions?q=silver"),
       expect.objectContaining({ headers: { Authorization: "Bearer app-token" } }),

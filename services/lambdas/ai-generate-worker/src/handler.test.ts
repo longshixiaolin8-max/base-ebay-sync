@@ -2,8 +2,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { IdempotencyStore } from "@ai-ec/core";
 
 const generateEbayListingMock = vi.fn();
+const createAIModelClientMock = vi.fn(() => ({}));
 vi.mock("@ai-ec/ai", () => ({
-  createAIModelClient: vi.fn(() => ({})),
+  createAIModelClient: () => createAIModelClientMock(),
   generateEbayListing: (...args: unknown[]) => generateEbayListingMock(...args),
   meterModelClient: (client: unknown) => ({ client, calls: [{ model: "gemini-2.5-flash", usage: { inputTokens: 2500, outputTokens: 1200 } }] }),
 }));
@@ -14,7 +15,16 @@ const admitAiProcessingMock = vi.fn().mockResolvedValue({ ok: true, reservation:
 const releaseAiProcessingMock = vi.fn().mockResolvedValue(undefined);
 const settleAiCallsMock = vi.fn().mockResolvedValue(600);
 const deferJobMock = vi.fn().mockResolvedValue(undefined);
-const deferTenantJobsMock = vi.fn().mockResolvedValue(42);
+const upsertListingHoldMock = vi.fn().mockResolvedValue(undefined);
+const clearListingHoldMock = vi.fn().mockResolvedValue(undefined);
+// Default: the rules cannot translate the title, so the AI path below runs as before V14.4.
+const buildRuleDraftMock = vi.fn();
+vi.mock("./rule-draft.js", () => ({
+  buildRuleDraft: (...args: unknown[]) => buildRuleDraftMock(...args),
+  createTaxonomyClient: async () => null,
+  memoizedLearned: () => async () => new Map(),
+  newRuleRunStats: () => ({ taxonomyCalls: 0, taxonomyCacheHits: 0, learnedHits: 0 }),
+}));
 const OFF_POLICY = { enabled: false, acknowledgedListingFees: false, minPriceJpy: null, maxPriceJpy: null, maxPerDay: 50, allowSellerStatedBrands: false };
 const ON_POLICY = { ...OFF_POLICY, enabled: true, acknowledgedListingFees: true };
 const getAutoPublishPolicyMock = vi.fn().mockResolvedValue(OFF_POLICY);
@@ -30,6 +40,8 @@ vi.mock("@ai-ec/db", () => ({
   channelListings: { productId: "productId", channel: "channel" },
   productMaster: { id: "id" },
   getTenantBillingStatus: (...args: unknown[]) => getTenantBillingStatusMock(...args),
+  upsertListingHold: (...args: unknown[]) => upsertListingHoldMock(...args),
+  clearListingHold: (...args: unknown[]) => clearListingHoldMock(...args),
 }));
 
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
@@ -55,7 +67,6 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   completeJob: (...args: unknown[]) => completeJobMock(...args),
   failJob: (...args: unknown[]) => failJobMock(...args),
   deferJob: (...args: unknown[]) => deferJobMock(...args),
-  deferTenantJobs: (...args: unknown[]) => deferTenantJobsMock(...args),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
   getQueueUrls: () => ({ ebaySync: "ebay_sync" }),
   admitAiProcessing: (...args: unknown[]) => admitAiProcessingMock(...args),
@@ -102,6 +113,19 @@ function createFakeDb() {
   };
 }
 
+const RULE_LISTING = {
+  titleEn: "Ball Bead Bracelet",
+  descriptionHtmlEn: "<h2>Ball Bead Bracelet</h2>",
+  categoryCandidates: [{ ebayCategoryId: "123", label: "Bracelets" }],
+  itemSpecifics: { Brand: "Unbranded", Metal: "Sterling Silver" },
+  condition: "USED_VERY_GOOD",
+  seoKeywords: [],
+  suggestedPriceUsd: null,
+  confidenceFlags: { brand: "unknown", material: "unknown", size: "unknown", authenticity: "uncertain", condition: "confirmed" },
+  needsHumanReview: true,
+  reviewNotes: [],
+};
+
 const { handler } = await import("./handler.js");
 
 function job(tenantId: string, productId: string, id = "job-1") {
@@ -128,7 +152,10 @@ describe("ai-generate-worker handler", () => {
     releaseAiProcessingMock.mockClear();
     settleAiCallsMock.mockClear();
     deferJobMock.mockClear();
-    deferTenantJobsMock.mockClear();
+    upsertListingHoldMock.mockClear();
+    clearListingHoldMock.mockClear();
+    createAIModelClientMock.mockClear().mockImplementation(() => ({}));
+    buildRuleDraftMock.mockReset().mockResolvedValue({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
     getAutoPublishPolicyMock.mockClear().mockResolvedValue(OFF_POLICY);
     tryReserveAutoPublishSlotMock.mockClear().mockResolvedValue(true);
     enqueueMock.mockClear();
@@ -153,7 +180,7 @@ describe("ai-generate-worker handler", () => {
     expect(releaseAiProcessingMock).not.toHaveBeenCalled();
     expect(completeJobMock).toHaveBeenCalledWith(fakeDb, "job-1");
     expect(failJobMock).not.toHaveBeenCalled();
-    expect(result).toEqual({ processed: 1, failed: 0 });
+    expect(result).toMatchObject({ processed: 1, failed: 0, outcomes: { rules: 0, ai: 1, held: 0 } });
   });
 
   it.each([
@@ -171,23 +198,105 @@ describe("ai-generate-worker handler", () => {
       expect.objectContaining({
         tenantId: "tenant-a",
         errorCode: "ai_quota_exceeded",
-        payload: expect.objectContaining({ reason, resumeAt, alsoDeferred: 42 }),
+        payload: expect.objectContaining({ reason, resumeAt }),
       }),
     );
+    // Only this job waits: since V14.4 the rest of the tenant's backlog lists by rules.
     expect(deferJobMock).toHaveBeenCalledWith(fakeDb, "job-1", new Date(resumeAt), `ai ${reason}`);
-    // The tenant's whole waiting backlog moves with it, in one statement.
-    expect(deferTenantJobsMock).toHaveBeenCalledWith(fakeDb, "ai_generate", "tenant-a", new Date(resumeAt), `ai ${reason}`);
+    expect(deferJobMock).toHaveBeenCalledTimes(1);
     expect(completeJobMock).not.toHaveBeenCalled();
     expect(failJobMock).not.toHaveBeenCalled();
-    expect(result).toEqual({ processed: 0, failed: 0 });
+    expect(result).toMatchObject({ processed: 0, failed: 0 });
   });
 
-  it("in protect mode (V14.1) claims nothing, so queued jobs wait untouched", async () => {
-    getServiceStateMock.mockResolvedValueOnce({ serviceMode: "protect", signupsOpen: false, reason: "funds" });
-    claimJobsMock.mockClear();
-    expect(await handler()).toEqual({ processed: 0, failed: 0 });
-    expect(claimJobsMock).not.toHaveBeenCalled();
+  it("in protect mode (V14.1) still lists by rules but defers products that need AI", async () => {
+    getServiceStateMock.mockResolvedValue({ serviceMode: "protect", signupsOpen: false, reason: "funds" });
+    claimJobsMock.mockResolvedValue([job("tenant-a", "product-1", "job-1"), job("tenant-a", "product-1", "job-2")]);
+    buildRuleDraftMock.mockResolvedValueOnce({ ok: true, listing: RULE_LISTING }).mockResolvedValueOnce({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
+    const result = await handler();
+    getServiceStateMock.mockResolvedValue({ serviceMode: "normal", signupsOpen: true, reason: null });
+    expect(result).toMatchObject({ processed: 1, failed: 0, outcomes: { rules: 1, ai: 0, held: 0 } });
     expect(generateEbayListingMock).not.toHaveBeenCalled();
+    expect(admitAiProcessingMock).not.toHaveBeenCalled();
+    expect(deferJobMock).toHaveBeenCalledWith(fakeDb, "job-2", expect.any(Date), "ai protect mode");
+  });
+
+  describe("rules first (V14.4)", () => {
+    it("lists by rules with no AI call, no AI allowance used and no key needed", async () => {
+      createAIModelClientMock.mockImplementation(() => {
+        throw new Error("GEMINI_API_KEY is required");
+      });
+      const insertValuesMock = vi.fn(() => ({ onConflictDoNothing: async () => undefined }));
+      fakeDb.insert = vi.fn(() => ({ values: insertValuesMock }));
+      buildRuleDraftMock.mockResolvedValue({ ok: true, listing: RULE_LISTING });
+
+      const result = await handler();
+
+      expect(result).toMatchObject({ processed: 1, failed: 0, outcomes: { rules: 1, ai: 0, held: 0 } });
+      expect(generateEbayListingMock).not.toHaveBeenCalled();
+      expect(admitAiProcessingMock).not.toHaveBeenCalled();
+      expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({ titleEn: "Ball Bead Bracelet", generationSource: "rules", promptVersion: "rules-v1" }));
+      expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({ channel: "ebay", status: "pending_approval" }));
+      expect(clearListingHoldMock).toHaveBeenCalledWith(fakeDb, "product-1");
+    });
+
+    it("auto-publishes a rule draft under the merchant's pre-approved conditions", async () => {
+      getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+      buildRuleDraftMock.mockResolvedValue({ ok: true, listing: RULE_LISTING });
+      await handler();
+      expect(enqueueMock).toHaveBeenCalledWith("ebay_sync", { type: "ebay_publish", tenantId: "tenant-a", productId: "product-1" }, "tenant-a:ebay-publish:product-1");
+    });
+
+    it("holds for the merchant, without asking AI, when a fact only they can give is missing", async () => {
+      buildRuleDraftMock.mockResolvedValue({ ok: false, gaps: ["condition_not_stated", "untranslated_title"], missingAspects: [] });
+      const result = await handler();
+      expect(result).toMatchObject({ processed: 1, outcomes: { held: 1 } });
+      expect(generateEbayListingMock).not.toHaveBeenCalled();
+      expect(upsertListingHoldMock).toHaveBeenCalledWith(
+        fakeDb,
+        expect.objectContaining({ productId: "product-1", gaps: ["condition_not_stated", "untranslated_title"], reason: "needs_merchant" }),
+      );
+      expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "listing_held_for_review" }));
+    });
+
+    it("holds as ai_unavailable when AI could help but no key is configured", async () => {
+      createAIModelClientMock.mockImplementation(() => {
+        throw new Error("GEMINI_API_KEY is required");
+      });
+      buildRuleDraftMock.mockResolvedValue({ ok: false, gaps: ["missing_required_aspects"], missingAspects: ["Type"] });
+      const result = await handler();
+      expect(result).toMatchObject({ processed: 1, failed: 0, outcomes: { held: 1 } });
+      expect(upsertListingHoldMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ missingAspects: ["Type"], reason: "ai_unavailable" }));
+    });
+
+    function sequencedSelect(results: unknown[][]) {
+      let i = 0;
+      return () => ({ from: () => ({ where: () => ({ limit: async () => results[i++] ?? [] }) }) });
+    }
+
+    it("never overwrites a listing the merchant linked by hand with the first draft", async () => {
+      buildRuleDraftMock.mockResolvedValue({ ok: true, listing: RULE_LISTING });
+      // product, no previous draft, live eBay listing
+      fakeDb.select = sequencedSelect([[PRODUCT], [], [{ status: "published", externalId: "base-1" }]]) as never;
+      await handler();
+      expect(enqueueMock).not.toHaveBeenCalled();
+      expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "ebay_update_held_linked_listing" }));
+    });
+
+    it("updates a live listing this platform drafted before when the content changed", async () => {
+      buildRuleDraftMock.mockResolvedValue({ ok: true, listing: RULE_LISTING });
+      fakeDb.select = sequencedSelect([[PRODUCT], [{ id: "old-draft" }], [{ status: "published", externalId: "base-1" }]]) as never;
+      await handler();
+      expect(enqueueMock).toHaveBeenCalledWith("ebay_sync", { type: "ebay_update", tenantId: "tenant-a", productId: "product-1" }, "tenant-a:ebay-update:product-1:hash-1");
+    });
+
+    it("retries an eBay outage instead of parking the product", async () => {
+      buildRuleDraftMock.mockRejectedValue(new Error("eBay taxonomy 503"));
+      const result = await handler();
+      expect(result).toMatchObject({ processed: 0, failed: 1 });
+      expect(failJobMock).toHaveBeenCalledWith(fakeDb, "job-1", "eBay taxonomy 503");
+      expect(upsertListingHoldMock).not.toHaveBeenCalled();
+    });
   });
 
   it("uses the tenant's own plan for the admission", async () => {
@@ -232,7 +341,7 @@ describe("ai-generate-worker handler", () => {
     // A genuine failure (not a quota block) should be retried.
     expect(failJobMock).toHaveBeenCalledWith(fakeDb, "job-1", "model provider timed out");
     expect(completeJobMock).not.toHaveBeenCalled();
-    expect(result).toEqual({ processed: 0, failed: 1 });
+    expect(result).toMatchObject({ processed: 0, failed: 1 });
   });
 
   describe("auto-publish (V14)", () => {
@@ -294,7 +403,7 @@ describe("ai-generate-worker handler", () => {
       getAutoPublishPolicyMock.mockRejectedValue(new Error("db blip"));
       generateEbayListingMock.mockResolvedValue(cleanDraft);
       const result = await handler();
-      expect(result).toEqual({ processed: 1, failed: 0 });
+      expect(result).toMatchObject({ processed: 1, failed: 0 });
       expect(releaseAiProcessingMock).not.toHaveBeenCalled();
       expect(recordSyncErrorMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ errorCode: "auto_publish_failed" }));
     });

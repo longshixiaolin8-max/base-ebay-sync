@@ -67,6 +67,27 @@ export async function applySale(
       throw new Error(`inventory_master row missing for product ${productId}`);
     }
 
+    // A BASE sale at or before the last BASE stock report already applied is counted in that
+    // report: BASE lowers its own stock when the order is placed and stamps the item's
+    // `modified` with the same second, so product-fetch can read the post-sale stock before
+    // sales-poller hands this sale over. Subtracting it again sold the unit twice (found by
+    // the V14.2 load test: 3 of 26 sold items ended one short on both channels). Recorded,
+    // not applied; the other channel is still told the current stock.
+    if (channel === "base" && current.lastBaseSeq && sequenceAt.getTime() <= current.lastBaseSeq.getTime()) {
+      await db.insert(inventoryEvents).values({
+        tenantId,
+        productId,
+        channel,
+        eventType: "sale",
+        sequenceAt,
+        quantityDelta: quantitySold,
+        externalEventId: externalEventId ?? null,
+        applied: false,
+        skippedReason: "covered_by_stock_report",
+      });
+      return { quantity: current.quantity, soldOut: current.soldOut || current.quantity <= 0, alreadyZero: false };
+    }
+
     if (current.soldOut || current.quantity <= 0) {
       return { quantity: 0, soldOut: true, alreadyZero: true };
     }

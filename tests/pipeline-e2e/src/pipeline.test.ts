@@ -1,5 +1,10 @@
 /**
- * BASE -> AI -> auto-publish -> eBay, end to end, on a real Postgres.
+ * BASE -> rules / AI -> auto-publish -> eBay, end to end, on a real Postgres.
+ *
+ * V14.4: the rules run first. The synthetic catalog's titles are outside the built-in
+ * glossary, so they still need the AI -- except products whose condition is not stated: the
+ * AI cannot know it either, so they go to the merchant's review queue without an AI call.
+ * A separate case lists a product the rules fully cover, with no AI call at all.
  *
  * Every database statement is the production code path: product-fetch's upsertProduct and
  * outbox dispatcher, the jobs-table queue, ai-generate-worker's admission/settle and
@@ -72,6 +77,8 @@ const updatedPrices = new Map<string, number>();
 const fakeEbay = {
   getApplicationAccessToken: async () => "app-token",
   getRequiredItemAspects: async () => ["Brand"],
+  suggestCategories: async (_token: string, query: string) =>
+    query === "plate" ? [{ ebayCategoryId: "262998", label: "Plates", path: "Pottery & Glass > Pottery & China > Plates" }] : [],
   createListing: async (_token: string, input: { sku: string }) => {
     created.push(input.sku);
     return { externalId: input.sku };
@@ -178,7 +185,7 @@ async function deleteTenant(db: Db, tenantId: string) {
   await db.execute(sql`DELETE FROM tenants WHERE id = ${tenantId}`);
 }
 
-describe.skipIf(!DATABASE_URL)(`BASE -> AI -> eBay pipeline, ${N} products (real Postgres, fake AI and eBay)`, () => {
+describe.skipIf(!DATABASE_URL)(`BASE -> rules/AI -> eBay pipeline, ${N} products (real Postgres, fake AI and eBay)`, () => {
   let db: Db;
   let tenantId: string;
   const timings: Record<string, number> = {};
@@ -219,7 +226,10 @@ describe.skipIf(!DATABASE_URL)(`BASE -> AI -> eBay pipeline, ${N} products (real
   it("imports, generates, gates and publishes every eligible product exactly once, within the plan's AI limits", async () => {
     const queues = getQueueUrls();
     const limits = getPlanLimits("business");
-    const admitted = Math.min(N, limits.maxAiGenerationsPerDay);
+    // No stated condition: held for the merchant before any AI call (V14.4), never AI-metered.
+    const noCondition = Array.from({ length: N }, (_, i) => kindOf(i)).filter((k) => k === "no_condition").length;
+    const aiNeeded = N - noCondition;
+    const admitted = Math.min(aiNeeded, limits.maxAiGenerationsPerDay);
 
     const imported = await timed(async () => {
       // Pages of 100, like BASE's items/search (product-fetch upserts one page at a time).
@@ -236,14 +246,19 @@ describe.skipIf(!DATABASE_URL)(`BASE -> AI -> eBay pipeline, ${N} products (real
     const ai = await timed(() => drain(aiWorker.handler));
     timings.ai = ai.ms;
     expect({ ...ai.result, errors: ai.result.failed ? await recentErrors(db, tenantId) : [] }).toEqual({
-      processed: admitted,
+      processed: admitted + noCondition,
       failed: 0,
       errors: [],
     });
     expect(aiCalls).toBe(admitted);
+    const held = await db.execute<{ gaps: string[]; reason: string }>(sql`
+      SELECT gaps, reason FROM listing_holds WHERE tenant_id = ${tenantId}`);
+    expect(held).toHaveLength(noCondition);
+    // The title is outside the glossary too, but the AI is not called for a product it could not finish.
+    for (const h of held) expect(h).toEqual({ gaps: expect.arrayContaining(["condition_not_stated"]), reason: "needs_merchant" });
 
     // Over the plan's JST-day AI limit: deferred to the next day, never dropped or failed.
-    const deferred = N - admitted;
+    const deferred = aiNeeded - admitted;
     expect(
       await count(db, sql`SELECT count(*) AS n FROM jobs WHERE payload->>'tenantId' = ${tenantId} AND type = 'ai_generate' AND status = 'pending' AND available_at > now()`),
     ).toBe(deferred);
@@ -282,7 +297,7 @@ describe.skipIf(!DATABASE_URL)(`BASE -> AI -> eBay pipeline, ${N} products (real
     expect(holds).toHaveLength(admitted - expectedPublished);
     const reasonCounts = holds.flatMap((h) => h.reasons).reduce<Record<string, number>>((acc, r) => ({ ...acc, [r]: (acc[r] ?? 0) + 1 }), {});
     expect(reasonCounts.restricted_keyword ?? 0).toBe(ofKind("restricted"));
-    expect(reasonCounts.condition_not_stated ?? 0).toBe(ofKind("no_condition"));
+    expect(ofKind("no_condition")).toBe(0);
 
     // Metering: one processing per draft, cost settled to the measured tokens (no reservation left over).
     const usage = await db.execute<{ metric: string; n: string }>(sql`
@@ -303,6 +318,28 @@ describe.skipIf(!DATABASE_URL)(`BASE -> AI -> eBay pipeline, ${N} products (real
     expect(await drain(aiWorker.handler)).toEqual({ processed: 0, failed: 0 });
     expect(await drain(ebayWorker.handler)).toEqual({ processed: 0, failed: 0 });
     expect({ ai: aiCalls, created: created.length }).toEqual(before);
+  }, 5 * 60_000);
+
+  it("a product the rules fully cover is drafted and auto-published with no AI call (V14.4)", async () => {
+    const before = { ai: aiCalls, created: created.length };
+    const item = { ...baseItem(900_000, "有田焼 小皿"), descriptionHtml: "<p>未使用品です。</p>" };
+    await upsertProduct(db, tenantId, item, true);
+    await dispatchPendingOutboxJobs(db, getQueueUrls(), tenantId);
+    // Other products may be waiting for tomorrow's AI quota; only this one is due now.
+    expect(await drain(aiWorker.handler)).toEqual({ processed: 1, failed: 0 });
+    expect(aiCalls).toBe(before.ai);
+
+    const [draft] = await db.execute<{ generation_source: string; title_en: string; category: string }>(sql`
+      SELECT d.generation_source, d.title_en, d.category_candidates->0->>'ebayCategoryId' AS category
+      FROM ai_listing_draft d JOIN product_master pm ON pm.id = d.product_id
+      WHERE pm.tenant_id = ${tenantId} AND pm.sku = 'base-e2e-900000'`);
+    expect(draft).toEqual({ generation_source: "rules", title_en: "Arita Ware Small Plate", category: "262998" });
+
+    expect(await drain(ebayWorker.handler)).toEqual({ processed: 1, failed: 0 });
+    expect(created.slice(before.created)).toEqual(["base-e2e-900000"]);
+    const usage = await db.execute<{ n: string }>(sql`
+      SELECT coalesce(sum("count"), 0)::text AS n FROM usage_counters WHERE tenant_id = ${tenantId} AND metric = 'ai_generation_daily'`);
+    expect(Number(usage[0]!.n)).toBe(before.ai);
   }, 5 * 60_000);
 
   it("an edit on BASE to an already-published product reaches eBay as an update, never a second listing", async () => {
@@ -344,10 +381,11 @@ describe.skipIf(!DATABASE_URL)(`BASE -> AI -> eBay pipeline, ${N} products (real
   }, 5 * 60_000);
 
   it("a price-only edit on BASE reaches eBay at once, repriced, with no AI regeneration", async () => {
-    // A live listing other than the one the previous test edited.
+    // A live listing of the synthetic catalog other than the one the previous test edited.
     const [live] = await db.execute<{ sku: string }>(sql`
       SELECT pm.sku FROM channel_listings cl JOIN product_master pm ON pm.id = cl.product_id
-      WHERE cl.tenant_id = ${tenantId} AND cl.channel = 'ebay' AND cl.status = 'published' ORDER BY pm.sku DESC LIMIT 1`);
+      WHERE cl.tenant_id = ${tenantId} AND cl.channel = 'ebay' AND cl.status = 'published' AND pm.sku <> 'base-e2e-900000'
+      ORDER BY pm.sku DESC LIMIT 1`);
     const i = Number(live!.sku.replace("base-e2e-", ""));
     const before = baseItem(i);
     const aiBefore = aiCalls;

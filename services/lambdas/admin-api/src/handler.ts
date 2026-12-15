@@ -28,9 +28,12 @@ import {
   upgradeOptions,
   type ProductIdentityCandidate,
   ProductStatus,
+  RULE_GAP_LABELS,
+  type RuleGap,
 } from "@ai-ec/core";
 import {
   aiListingDraft,
+  listListingHolds,
   applyReconstructedInventory,
   auditLog,
   getAutoPublishPolicy,
@@ -1216,6 +1219,40 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // active/sold_out and drops out of this queue, matching the page's own purpose ("レビュ
     // ー待ちの下書きを確認・承認する"), not a general history of every draft ever generated
     // (that's what 監査ログ is for). ---
+    // V14.4 review queue ("確認待ち"): products the rule engine could not list from the
+    // merchant's own data and AI did not complete, each with the reasons in Japanese.
+    if (method === "GET" && path === "/admin/listing-holds") {
+      const holds = await listListingHolds(db, tenantId);
+      return json(200, {
+        holds: holds.map((h) => ({
+          productId: h.productId,
+          sku: h.sku,
+          title: h.title,
+          gaps: h.gaps,
+          gapLabels: h.gaps.map((g) => RULE_GAP_LABELS[g as RuleGap] ?? g),
+          missingAspects: h.missingAspects,
+          reason: h.reason,
+          updatedAt: h.updatedAt.toISOString(),
+        })),
+      });
+    }
+
+    // Evaluate a held product again (after the merchant fixed BASE, added an AI key, or the
+    // AI allowance reset). The retry token makes it a new evaluation, not a cached replay.
+    if (method === "POST" && /^\/admin\/listing-holds\/[^/]+\/retry$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const [product] = await db
+        .select({ id: productMaster.id })
+        .from(productMaster)
+        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
+        .limit(1);
+      if (!product) return json(404, { error: "product_not_found" });
+      const retry = new Date().toISOString();
+      await enqueue(getQueueUrls().aiGenerate, { type: "ai_generate", tenantId, productId: id, retry }, `${tenantId}:ai-generate:${id}:retry:${retry}`);
+      await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "listing_hold_retry_requested", entityType: "product", entityId: id });
+      return json(202, { status: "queued" });
+    }
+
     if (method === "GET" && path === "/admin/drafts") {
       const needsReviewOnly = event.queryStringParameters?.status === "needs_review";
       const sortAsc = event.queryStringParameters?.sort === "created_asc";
@@ -1298,6 +1335,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           confidenceScore: draftConfidenceScore(draft.confidenceFlags),
           needsHumanReview: draft.needsHumanReview,
           sourceMismatch: draftFreshness(draft, product) === "stale",
+          // V14.4: "rules" (no AI used) or "ai"; null for drafts from before V14.4 (AI).
+          generationSource: draft.generationSource ?? "ai",
           createdAt: draft.createdAt.toISOString(),
         })),
         kpi: {

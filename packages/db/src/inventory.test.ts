@@ -153,6 +153,26 @@ describe("applySale", () => {
     expect(result).toEqual({ quantity: 0, soldOut: true, alreadyZero: false });
   });
 
+  it("does not subtract a BASE sale the last BASE stock report already counted", async () => {
+    // BASE stamps the item's `modified` with the order's second, so a stock report read after
+    // the order carries the same timestamp as the sale and already reflects it.
+    const row = new FakeInventoryRow(9);
+    row.lastBaseSeq = new Date("2027-01-04T00:15:00Z");
+    const db = fakeDb(row);
+    const result = await applySale(asDatabase(db), "tenant-a", "product-1", 1, { channel: "base", sequenceAt: new Date("2027-01-04T00:15:00Z") });
+
+    expect(result).toEqual({ quantity: 9, soldOut: false, alreadyZero: false });
+    expect(row.version).toBe(0);
+    expect(db.events).toEqual([expect.objectContaining({ eventType: "sale", applied: false, skippedReason: "covered_by_stock_report" })]);
+  });
+
+  it("still subtracts a BASE sale newer than the last stock report, and every eBay sale", async () => {
+    const row = new FakeInventoryRow(9);
+    row.lastBaseSeq = new Date("2027-01-04T00:15:00Z");
+    expect(await applySale(asDatabase(fakeDb(row)), "t", "p", 1, { channel: "base", sequenceAt: new Date("2027-01-04T00:15:01Z") })).toMatchObject({ quantity: 8 });
+    expect(await applySale(asDatabase(fakeDb(row)), "t", "p", 1, { channel: "ebay", sequenceAt: new Date("2027-01-04T00:10:00Z") })).toMatchObject({ quantity: 7 });
+  });
+
   it("is a no-op once the product is already sold out — this is the double-sell guard", async () => {
     const row = new FakeInventoryRow(0);
     const result = await applySale(asDatabase(fakeDb(row)), "tenant-a", "product-1", 1, { channel: "base" });

@@ -1,15 +1,28 @@
-import { createAIModelClient, generateEbayListing, meterModelClient } from "@ai-ec/ai";
-import { type AIGeneratedListing, buildIdempotencyKey, type ChannelType, evaluateAutoPublish, otherChannels, withIdempotency } from "@ai-ec/core";
+import { type AIModelClient, createAIModelClient, generateEbayListing, meterModelClient } from "@ai-ec/ai";
+import {
+  type AIGeneratedListing,
+  AI_RESOLVABLE_GAPS,
+  buildIdempotencyKey,
+  type ChannelType,
+  evaluateAutoPublish,
+  otherChannels,
+  RULE_ENGINE_VERSION,
+  type RuleGap,
+  withIdempotency,
+} from "@ai-ec/core";
 import {
   type AiAdmissionRefusal,
   aiListingDraft,
   channelListings,
+  clearListingHold,
   getAutoPublishPolicy,
   getServiceState,
   getTenantBillingStatus,
+  type ListingHoldReason,
   nextAiAdmissionTime,
   productMaster,
   tryReserveAutoPublishSlot,
+  upsertListingHold,
 } from "@ai-ec/db";
 import {
   admitAiProcessing,
@@ -17,7 +30,6 @@ import {
   claimJobs,
   completeJob,
   deferJob,
-  deferTenantJobs,
   enqueue,
   failJob,
   getDb,
@@ -29,11 +41,16 @@ import {
   settleAiCalls,
 } from "@ai-ec/lambda-shared";
 import { and, eq } from "drizzle-orm";
+import { buildRuleDraft, createTaxonomyClient, memoizedLearned, newRuleRunStats, type RuleRunStats, type TaxonomyClient } from "./rule-draft.js";
 
 interface AiGenerateMessage {
   type: "ai_generate";
   tenantId: string;
   productId: string;
+  /** Set by the merchant's "retry" on a review-queue item: evaluates the same content again
+   *  (new AI key, AI allowance reset, newly learned category) instead of replaying the
+   *  cached outcome of the last evaluation. */
+  retry?: string;
 }
 
 // Mirrors the old SQS event source's batchSize (5) -- see infra/lib/lambda-stack.ts.
@@ -48,6 +65,16 @@ class AiQuotaExceededError extends Error {
     this.name = "AiQuotaExceededError";
   }
 }
+
+/** Protect mode (V14.1): no paid AI work. Rule-based drafts cost nothing and still run;
+ *  a product that needs AI waits this long before it is looked at again. */
+class AiPausedError extends Error {
+  constructor() {
+    super("AI paused (protect mode)");
+    this.name = "AiPausedError";
+  }
+}
+const PROTECT_MODE_RECHECK_MS = 60 * 60_000;
 
 type Db = ReturnType<typeof getDb>;
 
@@ -124,22 +151,219 @@ async function isLiveOnEbay(db: Db, productId: string): Promise<boolean> {
   return Boolean(row?.externalId) && row?.status !== "delisted";
 }
 
+type ProductRow = typeof productMaster.$inferSelect;
+type DraftSource = "rules" | "ai";
+
 /**
- * Claims and processes a batch of pending ai_generate jobs -- what used to arrive as an
- * SQSEvent's Records for a batch-sized Lambda invocation. Whatever triggers this (a Vercel
- * Cron hit, a Supabase database webhook on INSERT) doesn't matter to this function: it just
- * drains whatever's currently claimable, same as the old SQS consumer did per invocation.
+ * Saves a draft (rules or AI) and moves the product forward: one pending_approval row per
+ * other implemented channel, the first draft moves the product to "ai_generated", and the
+ * eBay side gets an update (already live) or the merchant's auto-publish decision.
  */
-export async function handler(): Promise<{ processed: number; failed: number }> {
+async function saveDraftAndAdvance(db: Db, tenantId: string, product: ProductRow, listing: AIGeneratedListing, source: DraftSource): Promise<{ firstDraft: boolean }> {
+  const [previous] = await db.select({ id: aiListingDraft.id }).from(aiListingDraft).where(eq(aiListingDraft.productId, product.id)).limit(1);
+  await db.insert(aiListingDraft).values({
+    tenantId,
+    productId: product.id,
+    sourceContentHash: product.contentHash,
+    sourcePriceJpy: product.priceJpy,
+    titleEn: listing.titleEn,
+    descriptionHtmlEn: listing.descriptionHtmlEn,
+    categoryCandidates: listing.categoryCandidates,
+    itemSpecifics: listing.itemSpecifics,
+    condition: listing.condition,
+    seoKeywords: listing.seoKeywords,
+    suggestedPriceUsd: listing.suggestedPriceUsd ? Math.round(listing.suggestedPriceUsd * 100) : null,
+    confidenceFlags: listing.confidenceFlags,
+    needsHumanReview: listing.needsHumanReview,
+    reviewNotes: listing.reviewNotes,
+    generationSource: source,
+    promptVersion: source === "rules" ? RULE_ENGINE_VERSION : null,
+  });
+  await clearListingHold(db, product.id);
+
+  // One pending_approval row per other implemented channel this draft could be published
+  // to -- not hardcoded to "ebay" (see docs/adding-a-channel.md and otherChannels()).
+  for (const channel of otherChannels(product.sourceChannel as ChannelType)) {
+    await db
+      .insert(channelListings)
+      .values({ tenantId, productId: product.id, channel, status: "pending_approval" })
+      .onConflictDoNothing({ target: [channelListings.productId, channelListings.channel] });
+  }
+
+  // Only a first draft moves the product forward. A regeneration (the BASE content
+  // changed) must not pull an already-listed "active" product back to "ai_generated".
+  await db
+    .update(productMaster)
+    .set({ status: "ai_generated", updatedAt: new Date() })
+    .where(and(eq(productMaster.id, product.id), eq(productMaster.status, "draft")));
+
+  await recordAuditLog(db, {
+    tenantId,
+    actor: source === "rules" ? "system:rule-listing" : "system:ai-generate-worker",
+    action: "ai_listing_generated",
+    entityType: "product",
+    entityId: product.id,
+    after: { needsHumanReview: listing.needsHumanReview, titleEn: listing.titleEn, source },
+  });
+  return { firstDraft: !previous };
+}
+
+/** Publishes or updates on eBay after a draft is saved (see autoPublishIfApproved). */
+async function afterDraft(db: Db, tenantId: string, product: ProductRow, listing: AIGeneratedListing, firstDraft: boolean): Promise<void> {
+  if (!otherChannels(product.sourceChannel as ChannelType).includes("ebay")) return;
+  if (await isLiveOnEbay(db, product.id)) {
+    if (firstDraft) {
+      // Live on eBay before this platform ever drafted it: a listing the merchant linked by
+      // hand, whose eBay text the merchant wrote. The first draft never overwrites it
+      // unasked; the merchant can apply it from the drafts screen. Stock and price sync
+      // are separate and keep running.
+      await recordAuditLog(db, {
+        tenantId,
+        actor: "system:rule-listing",
+        action: "ebay_update_held_linked_listing",
+        entityType: "product",
+        entityId: product.id,
+        after: { titleEn: listing.titleEn },
+      });
+      return;
+    }
+    // A regeneration for a listing that is already on eBay: the fresh draft goes out as an
+    // update, never as a second publish (which would create the listing again).
+    await enqueue(
+      getQueueUrls().ebaySync,
+      { type: "ebay_update", tenantId, productId: product.id },
+      `${tenantId}:ebay-update:${product.id}:${product.contentHash}`,
+    );
+  } else {
+    await autoPublishIfApproved(db, tenantId, product, listing);
+  }
+}
+
+async function holdForReview(
+  db: Db,
+  tenantId: string,
+  product: ProductRow,
+  gaps: RuleGap[],
+  missingAspects: string[],
+  reason: ListingHoldReason,
+): Promise<void> {
+  await upsertListingHold(db, { tenantId, productId: product.id, contentHash: product.contentHash, gaps, missingAspects, reason });
+  await recordAuditLog(db, {
+    tenantId,
+    actor: "system:rule-listing",
+    action: "listing_held_for_review",
+    entityType: "product",
+    entityId: product.id,
+    after: { gaps, missingAspects, reason },
+  });
+}
+
+export type GenerationOutcome = "rules" | "ai" | "held";
+
+/**
+ * V14.4: one product, rules first.
+ *  1. The rule engine builds the draft from the merchant's own data (no AI call).
+ *  2. Only if a gap remains that AI can legitimately close (translation, an unclear item
+ *     type, unfilled eBay aspects) -- and an AI key and the plan's AI allowance exist --
+ *     does AI write the draft, exactly as before V14.4.
+ *  3. Otherwise the product waits in the merchant's review queue with every gap named.
+ *     Nothing is guessed to make it publishable.
+ */
+async function generateOne(
+  db: Db,
+  message: AiGenerateMessage,
+  product: ProductRow,
+  ctx: {
+    aiAllowed: boolean;
+    model: () => AIModelClient | null;
+    taxonomy: () => Promise<TaxonomyClient | null>;
+    learned: ReturnType<typeof memoizedLearned>;
+    stats: RuleRunStats;
+  },
+): Promise<GenerationOutcome> {
+  const source = {
+    titleJa: product.title,
+    descriptionJa: product.descriptionJa,
+    brand: product.brand,
+    material: product.material,
+    sizeLabel: product.sizeLabel,
+    priceJpy: product.priceJpy,
+    imageCount: product.images.length,
+  };
+  const rules = await buildRuleDraft(db, message.tenantId, source, { taxonomy: await ctx.taxonomy(), learned: ctx.learned, stats: ctx.stats });
+  if (rules.ok) {
+    const { firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, rules.listing, "rules");
+    await afterDraft(db, message.tenantId, product, rules.listing, firstDraft);
+    return "rules";
+  }
+
+  if (!rules.gaps.every((g) => AI_RESOLVABLE_GAPS.has(g))) {
+    // A fact only the merchant can give (the item's condition, photos): AI would only guess.
+    await holdForReview(db, message.tenantId, product, rules.gaps, rules.missingAspects, "needs_merchant");
+    return "held";
+  }
+  const model = ctx.model();
+  if (!model) {
+    await holdForReview(db, message.tenantId, product, rules.gaps, rules.missingAspects, "ai_unavailable");
+    return "held";
+  }
+  if (!ctx.aiAllowed) throw new AiPausedError();
+
+  // AI path (unchanged from before V14.4): the reservation covers the monthly count, the
+  // JST-day count and the worst-case cost against the plan's AI budget, all or nothing, and
+  // is settled to the measured token cost after (V12).
+  const billing = await getTenantBillingStatus(db, message.tenantId);
+  const plan = billing?.plan ?? "standard";
+  const admission = await admitAiProcessing(db, message.tenantId, plan, process.env);
+  if (!admission.ok) throw new AiQuotaExceededError(admission.reason);
+
+  const metered = meterModelClient(model);
+  let listing: AIGeneratedListing;
+  let firstDraft: boolean;
+  try {
+    listing = await generateEbayListing(metered.client, source);
+    ({ firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, listing, "ai"));
+    await settleAiCalls(db, admission.reservation, metered.calls, process.env);
+  } catch (err) {
+    // Refund the whole reservation so a failed attempt (LLM error, guardrail rejection, DB
+    // write failure) isn't charged against the tenant's limits.
+    await releaseAiProcessing(db, admission.reservation);
+    throw err;
+  }
+  await afterDraft(db, message.tenantId, product, listing, firstDraft);
+  return "ai";
+}
+
+/**
+ * Claims and processes a batch of pending ai_generate jobs. Despite the queue's name, since
+ * V14.4 most products never reach AI: see generateOne.
+ */
+export async function handler(): Promise<{ processed: number; failed: number; outcomes: Record<GenerationOutcome, number> }> {
   const db = getDb();
-  // V14.1 protect mode (funds short): paid AI work waits -- jobs stay queued, untouched --
-  // while inventory and order sync, which never read this, keep running.
-  if ((await getServiceState(db)).serviceMode === "protect") return { processed: 0, failed: 0 };
-  const modelClient = createAIModelClient(process.env);
+  // V14.1 protect mode (funds short): paid AI work waits; rule-based drafts, which cost
+  // nothing, keep going, as do inventory and order sync.
+  const aiAllowed = (await getServiceState(db)).serviceMode !== "protect";
   const batch = await claimJobs<AiGenerateMessage>("ai_generate", BATCH_SIZE);
+
+  let modelClient: AIModelClient | null | undefined;
+  const model = () => {
+    if (modelClient === undefined) {
+      try {
+        modelClient = createAIModelClient(process.env);
+      } catch {
+        modelClient = null; // no AI key configured: rules only
+      }
+    }
+    return modelClient;
+  };
+  let taxonomyClient: Promise<TaxonomyClient | null> | undefined;
+  const taxonomy = () => (taxonomyClient ??= createTaxonomyClient());
+  const learned = memoizedLearned(db);
+  const stats = newRuleRunStats();
 
   let processed = 0;
   let failed = 0;
+  const outcomes: Record<GenerationOutcome, number> = { rules: 0, ai: 0, held: 0 };
 
   for (const job of batch) {
     const message = job.payload;
@@ -153,135 +377,33 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         .limit(1);
       if (!product) throw new Error(`product_master row not found for id ${message.productId}`);
 
-      // Phase 3 of the SaaS conversion ("plan quota enforcement"). The reservation lives
-      // *inside* the idempotency-guarded callback (right before the OpenAI call, so a
-      // quota-blocked attempt never incurs the AI spend), not before withIdempotency is
-      // called at all -- a genuine SQS redelivery of an already-completed generation
-      // returns the cached result without ever re-running this callback, so keeping the
-      // reservation here (as the old plain increment already did) avoids charging quota a
-      // second time for the same logical generation. What changed is that the old
-      // check-then-increment was two separate round-trips: two overlapping invocations for
-      // *different* products of the same tenant could both read the same pre-increment
-      // count and both proceed, breaching the monthly limit.
-      // tryReserveMonthlyAiGeneration closes that race in one atomic statement; if the
-      // generation attempt then fails, the reservation is released so a failed attempt
-      // never permanently consumes quota.
-      // V12: the reservation now covers the monthly count, the JST-day count and the
-      // worst-case cost of the configured model against the plan's AI budget, all or
-      // nothing (tryReserveAiProcessing); it is settled to the measured token cost after.
-      const billing = await getTenantBillingStatus(db, message.tenantId);
-      const plan = billing?.plan ?? "standard";
-      const key = buildIdempotencyKey(message.tenantId, ["ai_generate", product.id, product.contentHash]);
-
-      await withIdempotency(idempotencyStore, key, async () => {
-        const admission = await admitAiProcessing(db, message.tenantId, plan, process.env);
-        if (!admission.ok) {
-          throw new AiQuotaExceededError(admission.reason);
-        }
-
-        const metered = meterModelClient(modelClient);
-        try {
-          const listing = await generateEbayListing(metered.client, {
-            titleJa: product.title,
-            descriptionJa: product.descriptionJa,
-            brand: product.brand,
-            material: product.material,
-            sizeLabel: product.sizeLabel,
-            priceJpy: product.priceJpy,
-            imageCount: product.images.length,
-          });
-
-          await db.insert(aiListingDraft).values({
-            tenantId: message.tenantId,
-            productId: product.id,
-            sourceContentHash: product.contentHash,
-            sourcePriceJpy: product.priceJpy,
-            titleEn: listing.titleEn,
-            descriptionHtmlEn: listing.descriptionHtmlEn,
-            categoryCandidates: listing.categoryCandidates,
-            itemSpecifics: listing.itemSpecifics,
-            condition: listing.condition,
-            seoKeywords: listing.seoKeywords,
-            suggestedPriceUsd: listing.suggestedPriceUsd ? Math.round(listing.suggestedPriceUsd * 100) : null,
-            confidenceFlags: listing.confidenceFlags,
-            needsHumanReview: listing.needsHumanReview,
-            reviewNotes: listing.reviewNotes,
-          });
-
-          // One pending_approval row per other implemented channel this draft could be
-          // published to -- not hardcoded to "ebay" any more. The same AI draft (English
-          // title/description/condition) is reused across every destination channel; nothing
-          // here is eBay-specific. See docs/adding-a-channel.md and otherChannels()'s own doc
-          // comment: this is already N-channel-safe, same fix applied to the sale-application
-          // outbox (applySaleWithOutbox).
-          for (const channel of otherChannels(product.sourceChannel as ChannelType)) {
-            await db
-              .insert(channelListings)
-              .values({ tenantId: message.tenantId, productId: product.id, channel, status: "pending_approval" })
-              .onConflictDoNothing({ target: [channelListings.productId, channelListings.channel] });
-          }
-
-          // Only a first draft moves the product forward. A regeneration (the BASE content
-          // changed) must not pull an already-listed "active" product back to "ai_generated".
-          await db
-            .update(productMaster)
-            .set({ status: "ai_generated", updatedAt: new Date() })
-            .where(and(eq(productMaster.id, product.id), eq(productMaster.status, "draft")));
-
-          await recordAuditLog(db, {
-            tenantId: message.tenantId,
-            actor: "system:ai-generate-worker",
-            action: "ai_listing_generated",
-            entityType: "product",
-            entityId: product.id,
-            after: { needsHumanReview: listing.needsHumanReview, titleEn: listing.titleEn },
-          });
-
-          await settleAiCalls(db, admission.reservation, metered.calls, process.env);
-          if (otherChannels(product.sourceChannel as ChannelType).includes("ebay")) {
-            if (await isLiveOnEbay(db, product.id)) {
-              // A regeneration for a listing that is already on eBay: the fresh draft goes out
-              // as an update, never as a second publish (which would create the listing again).
-              await enqueue(
-                getQueueUrls().ebaySync,
-                { type: "ebay_update", tenantId: message.tenantId, productId: product.id },
-                `${message.tenantId}:ebay-update:${product.id}:${product.contentHash}`,
-              );
-            } else {
-              await autoPublishIfApproved(db, message.tenantId, product, listing);
-            }
-          }
-          return listing;
-        } catch (err) {
-          // Refund the whole reservation so a failed attempt (LLM error, guardrail
-          // rejection, DB write failure) isn't charged against the tenant's limits. Tokens a
-          // failed call did burn are a platform cost, tracked in the provider's own billing.
-          await releaseAiProcessing(db, admission.reservation);
-          throw err;
-        }
-      });
+      // A genuine redelivery of an already-evaluated product returns the cached outcome
+      // without re-running anything (no second AI charge, no second draft).
+      const key = buildIdempotencyKey(message.tenantId, ["ai_generate", product.id, product.contentHash, ...(message.retry ? [message.retry] : [])]);
+      const outcome = await withIdempotency(idempotencyStore, key, () => generateOne(db, message, product, { aiAllowed, model, taxonomy, learned, stats }));
+      if (outcome === "rules" || outcome === "ai" || outcome === "held") outcomes[outcome]++;
       await completeJob(db, job.id);
       processed++;
     } catch (err) {
       const error = err as Error;
       if (error instanceof AiQuotaExceededError) {
-        // V12 §8: wait, don't drop. The job goes back to the queue, due when the limit that
-        // refused it resets (next JST day, or next month), without spending a retry attempt.
-        // Inventory and order sync are separate job types and keep running meanwhile.
-        // The refusal is about the tenant, not this product, so the tenant's whole waiting
-        // backlog moves with it in one statement: no claim-refuse-defer churn (and no error
-        // row per product) for every invocation until the reset.
+        // V12 §8: wait, don't drop. This job goes back to the queue, due when the limit that
+        // refused it resets, without spending a retry attempt. Since V14.4 the rest of the
+        // tenant's backlog is NOT deferred with it: most of it lists by rules, with no AI.
         const resumeAt = nextAiAdmissionTime(error.reason, new Date());
         await deferJob(db, job.id, resumeAt, `ai ${error.reason}`);
-        const alsoDeferred = await deferTenantJobs(db, "ai_generate", message.tenantId, resumeAt, `ai ${error.reason}`);
         await recordSyncError(db, {
           tenantId: message.tenantId,
           channel: "ebay",
           productId: message.productId,
           errorCode: "ai_quota_exceeded",
           errorMessage: error.message,
-          payload: { jobId: job.id, reason: error.reason, resumeAt: resumeAt.toISOString(), alsoDeferred },
+          payload: { jobId: job.id, reason: error.reason, resumeAt: resumeAt.toISOString() },
         });
+        continue;
+      }
+      if (error instanceof AiPausedError) {
+        await deferJob(db, job.id, new Date(Date.now() + PROTECT_MODE_RECHECK_MS), "ai protect mode");
         continue;
       }
       if (error.name !== "IdempotencyInProgressError") {
@@ -299,5 +421,6 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
     }
   }
 
-  return { processed, failed };
+  if (batch.length > 0) console.log(JSON.stringify({ event: "listing_generation", ...outcomes, ...stats }));
+  return { processed, failed, outcomes };
 }

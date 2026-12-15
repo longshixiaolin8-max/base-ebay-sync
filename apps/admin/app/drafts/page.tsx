@@ -17,6 +17,7 @@ import { DraftEditorPanel } from "@/components/drafts/DraftEditorPanel";
 import { DraftComparisonPanel } from "@/components/drafts/DraftComparisonPanel";
 import { DraftHistoryPanel } from "@/components/drafts/DraftHistoryPanel";
 import { SeoKeywordsEditor } from "@/components/drafts/SeoKeywordsEditor";
+import { ListingHoldsPanel } from "@/components/drafts/ListingHoldsPanel";
 import type {
   AiListingDraftRow,
   ChannelListingRow,
@@ -204,8 +205,8 @@ export default function DraftsPage() {
       <Topbar searchPlaceholder="商品・注文・SKUなどを検索..." />
       <div className="page page-wide">
         <PageHeader
-          title="AI出品下書き"
-          lead="AIが生成したeBayの出品内容を確認・編集し、承認して公開できます。"
+          title="出品下書き"
+          lead="BASEの商品情報からルールで自動作成した（必要な場合のみAIで補った）eBayの出品内容を確認・編集し、承認して公開できます。"
           actions={
             <div className="draft-date-range">
               <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="開始日" />
@@ -226,6 +227,8 @@ export default function DraftsPage() {
                 <KpiCard icon={CheckIcon} color="green" value={kpi.publishedToday} label="今日公開" />
                 <KpiCard icon={SyncIcon} color="purple" value={`${kpi.avgConfidence}%`} label="平均信頼度" />
               </div>
+
+              <ListingHoldsPanel onNotify={notify} />
 
               <div className="drafts-layout">
                 <Card className="drafts-list-card">

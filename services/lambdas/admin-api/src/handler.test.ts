@@ -125,6 +125,7 @@ vi.mock("@ai-ec/db", () => ({
   getAutoPublishPolicy: (...args: unknown[]) => getAutoPublishPolicyMock(...args),
   setAutoPublishPolicy: (...args: unknown[]) => setAutoPublishPolicyMock(...args),
   getAutoPublishedToday: (...args: unknown[]) => getAutoPublishedTodayMock(...args),
+  listListingHolds: (...args: unknown[]) => listListingHoldsMock(...args),
   productMaster: {},
   channelListings: { productId: "productId" },
   tenants: { id: "id", status: "status", contactEmail: "contactEmail", ebayFulfillmentPolicyId: "ebayFulfillmentPolicyId", ebayPaymentPolicyId: "ebayPaymentPolicyId", ebayReturnPolicyId: "ebayReturnPolicyId" },
@@ -212,6 +213,7 @@ vi.mock("@ai-ec/ai", () => ({
 }));
 
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
+const listListingHoldsMock = vi.fn().mockResolvedValue([]);
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const getQueueUrlsMock = vi.fn(() => ({
   aiGenerate: "ai-generate-url",
@@ -898,6 +900,41 @@ describe("admin-api handler", () => {
     const res = await callHandler(makeEvent("GET", "/admin/products/p1"));
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body!).draft).toEqual({ ...draft, freshness: "price_changed" });
+  });
+
+  it("lists the V14.4 review queue with each gap explained in Japanese", async () => {
+    fakeDb = createFakeDb([]);
+    listListingHoldsMock.mockResolvedValueOnce([
+      { productId: "p1", sku: "base-1", title: "SEKIRO", gaps: ["condition_not_stated"], missingAspects: [], reason: "needs_merchant", updatedAt: new Date("2026-12-15T00:00:00Z") },
+    ]);
+    const res = await callHandler(makeEvent("GET", "/admin/listing-holds"));
+    expect(res.statusCode).toBe(200);
+    expect(listListingHoldsMock).toHaveBeenCalledWith(fakeDb, TENANT_A);
+    expect(JSON.parse(res.body!).holds[0]).toMatchObject({
+      sku: "base-1",
+      gaps: ["condition_not_stated"],
+      gapLabels: ["商品の状態（新品・中古など）が商品説明に書かれていません"],
+      reason: "needs_merchant",
+    });
+  });
+
+  it("re-evaluates a held product as a new evaluation, not a cached replay", async () => {
+    fakeDb = createFakeDb([[{ id: "p1" }]]);
+    const res = await callHandler(makeEvent("POST", "/admin/listing-holds/p1/retry"));
+    expect(res.statusCode).toBe(202);
+    expect(enqueueMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ type: "ai_generate", tenantId: TENANT_A, productId: "p1", retry: expect.any(String) }),
+      expect.stringContaining(`${TENANT_A}:ai-generate:p1:retry:`),
+    );
+    expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "listing_hold_retry_requested" }));
+  });
+
+  it("refuses to retry another tenant's product", async () => {
+    fakeDb = createFakeDb([[]]);
+    const res = await callHandler(makeEvent("POST", "/admin/listing-holds/p-other/retry"));
+    expect(res.statusCode).toBe(404);
+    expect(enqueueMock).not.toHaveBeenCalled();
   });
 
   it("approve-ebay-listing returns 404 when there is no eBay draft yet", async () => {
