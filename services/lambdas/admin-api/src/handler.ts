@@ -30,9 +30,18 @@ import {
   ProductStatus,
   RULE_GAP_LABELS,
   type RuleGap,
+  computePriceBands,
+  isFxQuoteFresh,
+  PRICE_HOLD_LABELS,
+  profitAtPrice,
+  ProfitPolicy,
 } from "@ai-ec/core";
 import {
   clearAutoReprice,
+  getProfitPolicy,
+  getRepricesToday,
+  loadGuardProduct,
+  setProfitPolicy,
   aiListingDraft,
   listListingHolds,
   applyReconstructedInventory,
@@ -108,6 +117,7 @@ import {
   deleteTenantUser,
   enqueue,
   fetchFxRate,
+  getFxQuote,
   getAppCredentials,
   getDb,
   getDeadJobCount,
@@ -748,6 +758,81 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (!updated) return json(404, { error: "not_found" });
       await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "pricing_defaults_updated", entityType: "tenant", entityId: tenantId, after: patch });
       return json(200, updated);
+    }
+
+    // V15 利益保護: the merchant's own fee schedule, minimum profit and repricing rules.
+    // Nothing here has a default: fees and FX are never guessed (no policy = the legacy
+    // price path, and automatic publishing stays off).
+    if (method === "GET" && path === "/admin/tenant/profit-policy") {
+      const [policy, fx, repricesToday] = await Promise.all([getProfitPolicy(db, tenantId), getFxQuote(db), getRepricesToday(db, tenantId)]);
+      return json(200, {
+        policy,
+        fx: fx ? { usdPerJpy: fx.usdPerJpy, rateDate: fx.rateDate, fetchedAt: fx.fetchedAt.toISOString(), fresh: isFxQuoteFresh(fx) } : null,
+        repricesToday,
+      });
+    }
+
+    // PATCH with the whole policy (the admin proxy has no PUT); it replaces the stored one.
+    if (method === "PATCH" && path === "/admin/tenant/profit-policy") {
+      const body = JSON.parse(event.body ?? "{}") as Record<string, unknown> | null;
+      const before = await getProfitPolicy(db, tenantId);
+      if (body === null || (typeof body === "object" && body.clear === true)) {
+        await setProfitPolicy(db, tenantId, null);
+        await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "profit_policy_cleared", entityType: "tenant", entityId: tenantId, before });
+        return json(200, { policy: null });
+      }
+      // confirmedAt is the server's record of when the merchant confirmed these values.
+      const parsed = ProfitPolicy.safeParse({ ...body, confirmedAt: new Date().toISOString() });
+      if (!parsed.success) {
+        return json(400, { error: "invalid_profit_policy", issues: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) });
+      }
+      await setProfitPolicy(db, tenantId, parsed.data);
+      await recordAuditLog(db, {
+        tenantId,
+        actor: actorFromEvent(event),
+        action: "profit_policy_updated",
+        entityType: "tenant",
+        entityId: tenantId,
+        before,
+        after: parsed.data,
+      });
+      return json(200, { policy: parsed.data });
+    }
+
+    // V15: floor/target price and profit for one product with today's inputs -- the same
+    // numbers ebay-sync-worker and price-guard use, shown before anything is sent.
+    if (method === "GET" && /^\/admin\/products\/[^/]+\/profit-preview$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const [product] = await db
+        .select({ priceJpy: productMaster.priceJpy, costJpy: productMaster.costJpy, shippingCostUsdCents: productMaster.shippingCostUsdCents })
+        .from(productMaster)
+        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
+        .limit(1);
+      if (!product) return json(404, { error: "not_found" });
+      const [listing] = await db
+        .select({
+          lastSyncedPriceUsdCents: channelListings.lastSyncedPriceUsdCents,
+          repricedUsdCents: channelListings.repricedUsdCents,
+          pausedReason: channelListings.pausedReason,
+        })
+        .from(channelListings)
+        .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, id), eq(channelListings.channel, "ebay")))
+        .limit(1);
+      const [policy, fx, guardProduct] = await Promise.all([getProfitPolicy(db, tenantId), getFxQuote(db), loadGuardProduct(db, tenantId, product)]);
+      const r = computePriceBands(policy, guardProduct, fx, new Date());
+      if (!r.ok) return json(200, { ok: false, reasons: r.reasons, messages: r.reasons.map((x) => PRICE_HOLD_LABELS[x]) });
+      const current = listing?.repricedUsdCents ?? listing?.lastSyncedPriceUsdCents ?? null;
+      return json(200, {
+        ok: true,
+        floorUsdCents: r.bands.floorUsdCents,
+        targetUsdCents: r.bands.targetUsdCents,
+        basisJpy: r.bands.basisJpy,
+        atFloor: profitAtPrice(r.bands, r.bands.floorUsdCents),
+        atTarget: profitAtPrice(r.bands, r.bands.targetUsdCents),
+        current: current === null ? null : profitAtPrice(r.bands, current),
+        pausedReason: listing?.pausedReason ?? null,
+        fxRateDate: fx?.rateDate ?? null,
+      });
     }
 
     // Phase 3 of the SaaS conversion ("plan quota enforcement"). Informational only --

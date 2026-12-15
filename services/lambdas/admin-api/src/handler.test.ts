@@ -119,6 +119,15 @@ const setScalingPolicyMock = vi.fn();
 const getScalingHistoryMock = vi.fn().mockResolvedValue([]);
 vi.mock("@ai-ec/db", () => ({
   clearAutoReprice: async () => undefined,
+  getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
+  setProfitPolicy: (...args: unknown[]) => setProfitPolicyMock(...args),
+  getRepricesToday: async () => 0,
+  loadGuardProduct: async (_db: unknown, _t: string, p: { priceJpy: number; costJpy: number | null }) => ({
+    priceJpy: p.priceJpy,
+    costJpy: p.costJpy,
+    intlShipping: { jpy: 2000 },
+    domesticShippingJpy: 600,
+  }),
   getServiceState: (...args: unknown[]) => getServiceStateMock(...args),
   getScalingPolicy: (...args: unknown[]) => getScalingPolicyMock(...args),
   setScalingPolicy: (...args: unknown[]) => setScalingPolicyMock(...args),
@@ -294,6 +303,9 @@ const normalizeShopDomainMock = vi.fn((raw: string) => {
   return stripped;
 });
 
+const getProfitPolicyMock = vi.fn().mockResolvedValue(null);
+const setProfitPolicyMock = vi.fn().mockResolvedValue(undefined);
+const getFxQuoteMock = vi.fn().mockResolvedValue(null);
 const fetchFxRateMock = vi.fn().mockResolvedValue({ fxRateUsdPerJpy: 0.0067, source: "test", fetchedAt: new Date() });
 const getDeadJobCountMock = vi.fn().mockResolvedValue(0);
 const signStateMock = vi.fn().mockReturnValue("signed-state");
@@ -326,6 +338,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   createShopifyAdapter: (...args: unknown[]) => createShopifyAdapterMock(...args),
   normalizeShopDomain: (...args: [string]) => normalizeShopDomainMock(...args),
   fetchFxRate: (...args: unknown[]) => fetchFxRateMock(...args),
+  getFxQuote: (...args: unknown[]) => getFxQuoteMock(...args),
   getDeadJobCount: (...args: unknown[]) => getDeadJobCountMock(...args),
   signState: (...args: unknown[]) => signStateMock(...args),
   signWebhookDestinationToken: (...args: unknown[]) => signWebhookDestinationTokenMock(...args),
@@ -1051,6 +1064,68 @@ describe("admin-api handler", () => {
     fakeDb = createFakeDb([[]]);
     const res = await callHandler(makeEvent("POST", "/admin/products/p1/draft-price", {}, { suggestedPriceUsd: 24.99 }));
     expect(res.statusCode).toBe(404);
+  });
+
+  describe("V15 profit policy", () => {
+    const body = {
+      ebayFees: [{ label: "落札手数料", rateBps: 1325, fixedUsdCents: 40 }],
+      payoutFxSpreadBps: 200,
+      costBasis: "product_cost",
+      baseFeeRateBps: 0,
+      baseFeeFixedJpy: 0,
+      minimumProfitJpy: 1000,
+      targetMarkupBps: 3000,
+      repricing: {
+        enabled: false,
+        maxIncreaseBps: 1000,
+        maxDecreaseBps: 0,
+        driftThresholdBps: 300,
+        markdown: { enabled: false, afterDays: 30, stepBps: 500, everyDays: 14 },
+        maxChangesPerDay: 50,
+        onLoss: "hold",
+      },
+    };
+
+    it("PATCH validates, stamps confirmedAt on the server and audits the change", async () => {
+      fakeDb = createFakeDb([]);
+      const res = await callHandler(makeEvent("PATCH", "/admin/tenant/profit-policy", {}, { ...body, confirmedAt: "2000-01-01T00:00:00Z" }));
+      expect(res.statusCode).toBe(200);
+      const saved = setProfitPolicyMock.mock.calls.at(-1)![2] as { confirmedAt: string };
+      expect(saved.confirmedAt).not.toBe("2000-01-01T00:00:00Z");
+      expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "profit_policy_updated" }));
+    });
+
+    it("PATCH rejects fees that are missing or add up to 100% or more", async () => {
+      fakeDb = createFakeDb([]);
+      const noFees = await callHandler(makeEvent("PATCH", "/admin/tenant/profit-policy", {}, { ...body, ebayFees: [] }));
+      expect(noFees.statusCode).toBe(400);
+      const tooHigh = await callHandler(
+        makeEvent("PATCH", "/admin/tenant/profit-policy", {}, { ...body, ebayFees: [{ label: "a", rateBps: 5000, fixedUsdCents: 0 }, { label: "b", rateBps: 5000, fixedUsdCents: 0 }] }),
+      );
+      expect(tooHigh.statusCode).toBe(400);
+    });
+
+    it("GET profit-preview holds (with Japanese reasons) when the policy or FX is unknown, never guessing", async () => {
+      fakeDb = createFakeDb([[{ priceJpy: 9800, costJpy: 5000, shippingCostUsdCents: null }], []]);
+      const res = await callHandler(makeEvent("GET", "/admin/products/p1/profit-preview"));
+      expect(res.statusCode).toBe(200);
+      const out = JSON.parse(res.body!);
+      expect(out.ok).toBe(false);
+      expect(out.reasons).toEqual(expect.arrayContaining(["profit_policy_missing"]));
+    });
+
+    it("GET profit-preview returns the floor and target with the profit at each", async () => {
+      getProfitPolicyMock.mockResolvedValueOnce({ ...body, confirmedAt: "2026-12-14T00:00:00.000Z" });
+      getFxQuoteMock.mockResolvedValueOnce({ usdPerJpy: 1 / 150, rateDate: new Date().toISOString().slice(0, 10), fetchedAt: new Date() });
+      fakeDb = createFakeDb([[{ priceJpy: 9800, costJpy: 5000, shippingCostUsdCents: null }], [{ lastSyncedPriceUsdCents: 7000, repricedUsdCents: null, pausedReason: null }]]);
+      const res = await callHandler(makeEvent("GET", "/admin/products/p1/profit-preview"));
+      const out = JSON.parse(res.body!);
+      expect(out.ok).toBe(true);
+      expect(out.atFloor.profitJpy).toBeGreaterThanOrEqual(1000);
+      expect(out.atTarget.profitJpy).toBeGreaterThanOrEqual(1500);
+      expect(out.floorUsdCents).toBeLessThan(out.targetUsdCents);
+      expect(out.current.priceUsdCents).toBe(7000);
+    });
   });
 
   it("POST /admin/products/{id}/draft-price stores the price in cents and records an audit log entry", async () => {
