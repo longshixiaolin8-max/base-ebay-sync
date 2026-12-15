@@ -11,6 +11,7 @@ import { SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { ChevronIcon } from "@/components/icons";
+import { ReplenishmentPlanner } from "@/components/inventory/ReplenishmentPlanner";
 
 interface ProductMasterRow {
   id: string;
@@ -27,14 +28,6 @@ interface ProductMasterRow {
   purchasedAt: string | null;
   shippingCostUsdCents: number | null;
   targetMarginBasisPoints: number | null;
-}
-
-interface StockoutRisk {
-  daysUntilStockout: number | null;
-  highRisk: boolean;
-  salesPerDay: number;
-  currentQuantity: number;
-  windowDays: number;
 }
 
 interface SafetyStockRecommendation {
@@ -156,7 +149,6 @@ function ProductDetailInner() {
   const [orders, setOrders] = useState<OrderSummary[] | null>(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnosticsLoaded, setDiagnosticsLoaded] = useState(false);
-  const [stockoutRisk, setStockoutRisk] = useState<StockoutRisk | null>(null);
   const [safetyStock, setSafetyStock] = useState<SafetyStockRecommendation | null>(null);
   const [syncTrace, setSyncTrace] = useState<SyncTraceEntry[] | null>(null);
   const [reconstructPreview, setReconstructPreview] = useState<ReconstructPreview | null>(null);
@@ -282,12 +274,10 @@ function ProductDetailInner() {
   async function loadDiagnostics() {
     if (!id || diagnosticsLoaded) return;
     setDiagnosticsLoaded(true);
-    const [risk, safety, trace] = await Promise.all([
-      apiGet<StockoutRisk>(`/admin/products/${id}/stockout-risk`).catch(() => null),
+    const [safety, trace] = await Promise.all([
       apiGet<SafetyStockRecommendation>(`/admin/products/${id}/dynamic-safety-stock?channel=ebay`).catch(() => null),
       apiGet<{ entries: SyncTraceEntry[] }>(`/admin/products/${id}/sync-trace?limit=20`).catch(() => null),
     ]);
-    setStockoutRisk(risk);
     setSafetyStock(safety);
     setSyncTrace(trace?.entries ?? null);
   }
@@ -383,7 +373,7 @@ function ProductDetailInner() {
               再試行
             </button>
           </EmptyStateBlock>
-        ) : !product ? (
+        ) : !product || product.id !== id ? (
           <EmptyStateBlock>商品が見つかりませんでした。</EmptyStateBlock>
         ) : (
           <div className="detail-doc">
@@ -500,6 +490,8 @@ function ProductDetailInner() {
                 </div>
               </section>
             )}
+
+            <ReplenishmentPlanner key={product.id} productId={product.id} available={inventory?.available ?? null} archived={product.status === "archived"} />
 
             {!draft ? (
               <EmptyStateBlock>この商品はまだAIによる出品ドラフトが生成されていません。</EmptyStateBlock>
@@ -631,12 +623,6 @@ function ProductDetailInner() {
                       ) : (
                         <>
                           <div className="detail-metric-grid">
-                            <div className="detail-metric">
-                              <div className="detail-metric-value" style={{ color: stockoutRisk?.highRisk ? "var(--danger)" : undefined }}>
-                                {stockoutRisk?.daysUntilStockout != null ? `${stockoutRisk.daysUntilStockout.toFixed(1)}日` : "—"}
-                              </div>
-                              <div className="detail-metric-label">売り切れまでの予測日数</div>
-                            </div>
                             <div className="detail-metric">
                               <div className="detail-metric-value">{safetyStock?.recommendedBuffer ?? "—"}</div>
                               <div className="detail-metric-label">推奨安全在庫バッファ(eBay)</div>
