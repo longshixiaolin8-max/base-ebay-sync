@@ -60,7 +60,16 @@ function csvCell(value: string | number): string {
     if (!Number.isSafeInteger(value)) throw new Error("invalid revenue");
     return String(value);
   }
-  const safe = /^[\s\u0000-\u001f\u007f]*[=+\-@]/.test(value) || /^[\t\r\n]/.test(value) ? "'" + value : value;
+  // Strip leading whitespace/control characters for detection only; preserve
+  // the original cell contents. Avoid a control-character regex (ESLint).
+  let start = 0;
+  while (start < value.length) {
+    const c = value.charCodeAt(start);
+    if (c > 31 && c !== 127 && !/\s/.test(value.charAt(start))) break;
+    start++;
+  }
+  const dangerous = /^[=+\-@]/.test(value.slice(start)) || /^[\t\r\n]/.test(value);
+  const safe = dangerous ? "'" + value : value;
   return '"' + safe.replace(/"/g, '""') + '"';
 }
 
