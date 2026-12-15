@@ -209,6 +209,7 @@ describe("ai-generate-worker handler", () => {
       createAIModelClientMock.mockImplementation(() => m);
       buildRuleDraftMock
         .mockResolvedValueOnce({ ok: false, gaps: ["untranslated_title"], missingAspects: [] })
+        .mockResolvedValueOnce({ ok: true, listing: RULE_LISTING }) // pre-check, words pending
         .mockResolvedValueOnce({ ok: true, listing: RULE_LISTING });
 
       const result = await handler();
@@ -219,7 +220,8 @@ describe("ai-generate-worker handler", () => {
       expect(generateEbayListingMock).not.toHaveBeenCalled();
       // 急須 is already in the built-in glossary: only the unknown word is sent.
       expect(JSON.parse(m.generateJson.mock.calls[0]![0].user)).toEqual({ phrases: ["南部鉄器"] });
-      const glossary = buildRuleDraftMock.mock.calls[1]![4] as Record<string, string>;
+      expect((buildRuleDraftMock.mock.calls[1]![4] as Record<string, string>)["南部鉄器"]).not.toBe("Nambu Cast Iron");
+      const glossary = buildRuleDraftMock.mock.calls[2]![4] as Record<string, string>;
       expect(glossary["南部鉄器"]).toBe("Nambu Cast Iron");
       expect(settleAiTranslationMock).toHaveBeenCalledTimes(1);
       expect([...translationCache.keys()]).toEqual(["tr:v1:tenant-a:南部鉄器"]);
@@ -239,6 +241,22 @@ describe("ai-generate-worker handler", () => {
       expect(admitAiProcessingMock).toHaveBeenCalledTimes(1);
     });
 
+    it("does not pay for a translation when the eBay category step would still fail with the words pending", async () => {
+      fakeDb = createFakeDb(JA);
+      const m = model({ translations: { 南部鉄器: "Nambu Cast Iron" } });
+      createAIModelClientMock.mockImplementation(() => m);
+      buildRuleDraftMock.mockResolvedValue({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
+      buildRuleDraftMock.mockResolvedValueOnce({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
+      buildRuleDraftMock.mockResolvedValueOnce({ ok: false, gaps: ["category_unverified"], missingAspects: [] });
+
+      const result = await handler();
+
+      expect(m.generateJson).not.toHaveBeenCalled();
+      expect(admitAiTranslationMock).not.toHaveBeenCalled();
+      expect(admitAiProcessingMock).toHaveBeenCalledTimes(1);
+      expect(result.outcomes.translation).toBe(0);
+    });
+
     it("uses cached words without any AI call", async () => {
       fakeDb = createFakeDb(JA);
       translationCache.set("tr:v1:tenant-a:南部鉄器", "Nambu Cast Iron");
@@ -255,7 +273,10 @@ describe("ai-generate-worker handler", () => {
     it("an unusable answer is not used (audited) and the product continues on the pre-V16 path", async () => {
       fakeDb = createFakeDb(JA);
       createAIModelClientMock.mockImplementation(() => model({ translations: { 南部鉄器: "Brand New Nambu", 急須: "Teapot" } }));
-      buildRuleDraftMock.mockResolvedValue({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
+      buildRuleDraftMock
+        .mockResolvedValueOnce({ ok: false, gaps: ["untranslated_title"], missingAspects: [] })
+        .mockResolvedValueOnce({ ok: true, listing: RULE_LISTING }) // pre-check passes
+        .mockResolvedValue({ ok: false, gaps: ["untranslated_title"], missingAspects: [] });
 
       const result = await handler();
 

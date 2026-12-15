@@ -124,6 +124,13 @@ describe.skipIf(!DATABASE_URL)("price-guard (real Postgres)", () => {
     // 3 price changes + 1 pause, each one eBay update; the daily counter holds the 3 changes.
     expect(await updateJobs()).toBe(4);
     expect(await getRepricesToday(db, tenantId, NOW)).toBe(3);
+    // Every change on record, in one audit row for the page.
+    const audits = await db.execute<{ after: { changes: Array<{ productId: string; reason: string; toUsdCents: number }> } }>(sql`
+      SELECT "after" FROM audit_log WHERE tenant_id = ${tenantId} AND action = 'prices_auto_changed'`);
+    expect(audits).toHaveLength(1);
+    expect(audits[0]!.after.changes.map((c) => [c.productId, c.reason]).sort()).toEqual(
+      [[belowFloor, "below_floor"], [unsold, "markdown"], [legacy, "baseline"]].sort(),
+    );
 
     // Checked once a day: a second run the same hour touches nothing.
     const again = await handler({ now: new Date(NOW.getTime() + 3_600_000) });

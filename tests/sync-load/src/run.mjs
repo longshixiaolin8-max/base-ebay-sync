@@ -102,6 +102,7 @@ async function callRoute(name) {
     r.invocations += 1;
     const scope = { fetches: 0 };
     const t0 = performance.now();
+    const cpu0 = process.cpuUsage();
     const slept0 = sleptMs;
     let result;
     try {
@@ -112,6 +113,12 @@ async function callRoute(name) {
     }
     // Wall time as Workers would see it: real time plus the back-off it slept.
     const ms = performance.now() - t0 + (sleptMs - slept0);
+    // CPU of this process during the invocation (the handler, the DB driver and the fake APIs;
+    // not Postgres). An upper bound for the Worker's CPU time, which excludes I/O waits.
+    const cpu = process.cpuUsage(cpu0);
+    const cpuMs = (cpu.user + cpu.system) / 1000;
+    r.maxCpuMs = Math.max(r.maxCpuMs ?? 0, Math.round(cpuMs * 10) / 10);
+    (r.cpuMs ??= []).push(cpuMs);
     stats.wallMs.push(ms);
     r.wallMs += ms;
     r.maxWallMs = Math.max(r.maxWallMs, ms);
@@ -305,7 +312,13 @@ async function measure() {
     scenario: { free: FREE, standard: STANDARD, minutes: MINUTES },
     workerRequests: stats.requests,
     scheduledEvents: stats.scheduled,
-    byRoute: Object.fromEntries(Object.entries(stats.byRoute).map(([k, v]) => [k, { ...v, wallMs: Math.round(v.wallMs), maxWallMs: Math.round(v.maxWallMs) }])),
+    byRoute: Object.fromEntries(
+      Object.entries(stats.byRoute).map(([k, { cpuMs = [], ...v }]) => {
+        const c = [...cpuMs].sort((a, b) => a - b);
+        const cpuP95Ms = Math.round((c[Math.min(c.length - 1, Math.floor(0.95 * c.length))] ?? 0) * 10) / 10;
+        return [k, { ...v, wallMs: Math.round(v.wallMs), maxWallMs: Math.round(v.maxWallMs), cpuP95Ms }];
+      }),
+    ),
     routeErrors: stats.routeErrors,
     fetches: world.metrics.fetches,
     fetchesByKind: world.metrics.byKind,

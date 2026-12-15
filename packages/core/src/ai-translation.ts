@@ -26,15 +26,23 @@ const PENDING_WORD = "Zzq";
  * words already known? The category is matched on the English title, so a phrase that is
  * itself the category word cannot be judged in advance; such a product goes straight to a
  * full AI draft (the pre-V16 path) instead of spending a translation call and then a full
- * call -- two AI counts -- on it.
+ * call -- two AI counts -- on it. This is the rule analysis only; ai-generate-worker also runs
+ * the eBay category step (cached) with withPendingPhrases before paying for a translation.
  */
 export function rulesCompleteOnceTranslated(
   source: RuleSourceProduct,
   pending: readonly string[],
   glossary: Readonly<Record<string, string>> = BUILTIN_GLOSSARY,
 ): boolean {
-  const withPending = { ...glossary, ...Object.fromEntries(pending.map((p) => [p, PENDING_WORD])) };
-  return analyzeProduct(source, withPending).gaps.length === 0;
+  return analyzeProduct(source, withPendingPhrases(pending, glossary)).gaps.length === 0;
+}
+
+/** The glossary with each not-yet-translated phrase standing in as PENDING_WORD. */
+export function withPendingPhrases(
+  pending: readonly string[],
+  glossary: Readonly<Record<string, string>> = BUILTIN_GLOSSARY,
+): Record<string, string> {
+  return { ...glossary, ...Object.fromEntries(pending.map((p) => [p, PENDING_WORD])) };
 }
 
 /** Worst case for one translation call (system + up to MAX_PHRASES short phrases). */

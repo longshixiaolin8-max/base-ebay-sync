@@ -68,7 +68,8 @@ function newStats(): RepriceStats {
 /** Each listing is evaluated about once a day. */
 export const CHECK_INTERVAL_MS = 20 * 3_600_000;
 export const PAGE = 100;
-export const MAX_LISTINGS_PER_RUN = 500;
+/** Per invocation: keeps each run's CPU in line with the other cron routes (load test). */
+export const MAX_LISTINGS_PER_RUN = 200;
 const DAY_MS = 86_400_000;
 
 async function runAll(db: Db, after: string | undefined, now: Date, stats: RepriceStats): Promise<{ next?: string }> {
@@ -104,6 +105,7 @@ async function repriceTenant(
   let capLeft = Math.max(0, policy.repricing.maxChangesPerDay - (await getRepricesToday(db, tenantId, now)));
   let checked = 0;
   const dueBefore = new Date(now.getTime() - CHECK_INTERVAL_MS);
+  const changes: Array<{ productId: string; fromUsdCents: number | null; toUsdCents: number; reason: RepriceReason | "baseline"; floorUsdCents: number }> = [];
 
   for (;;) {
     if (checked >= budget) return { checked, more: true };
@@ -194,20 +196,12 @@ async function repriceTenant(
         await enqueueUpdate(tenantId, r.productId, now);
         stats.changed[decision.reason]++;
         if (r.pausedReason) stats.unpaused++;
-        await recordAuditLog(db, {
-          tenantId,
-          actor: "system:price-guard",
-          action: "price_auto_changed",
-          entityType: "product",
-          entityId: r.productId,
-          before: { priceUsdCents: current },
-          after: {
-            priceUsdCents: decision.newUsdCents,
-            reason: decision.reason,
-            floorUsdCents: bands.bands.floorUsdCents,
-            targetUsdCents: bands.bands.targetUsdCents,
-            fxRateDate: fx?.rateDate ?? null,
-          },
+        changes.push({
+          productId: r.productId,
+          fromUsdCents: current,
+          toUsdCents: decision.newUsdCents,
+          reason: decision.reason,
+          floorUsdCents: bands.bands.floorUsdCents,
         });
         continue;
       }
@@ -233,6 +227,20 @@ async function repriceTenant(
       .update(channelListings)
       .set({ priceCheckedAt: now })
       .where(inArray(channelListings.id, rows.map((r) => r.listingId)));
+    // One audit row per page of changes (at most PAGE), not one per listing: every change
+    // stays on record at a fraction of the rows. The listing row itself also holds its
+    // latest automatic price, reason and time.
+    if (changes.length > 0) {
+      await recordAuditLog(db, {
+        tenantId,
+        actor: "system:price-guard",
+        action: "prices_auto_changed",
+        entityType: "tenant",
+        entityId: tenantId,
+        after: { fxRateDate: fx?.rateDate ?? null, changes },
+      });
+      changes.length = 0;
+    }
   }
 }
 

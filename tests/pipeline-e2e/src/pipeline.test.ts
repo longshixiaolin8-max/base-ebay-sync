@@ -32,6 +32,12 @@ function fakeListing(rawPrompt: unknown) {
   aiCalls++;
   // Read only the source facts, never the instructions around them.
   const user = (rawPrompt as { user: string }).user;
+  // V16 phrase translation: literal words only, like the real model is asked to.
+  if (/translate Japanese product-name words/.test((rawPrompt as { system: string }).system)) {
+    const { phrases } = JSON.parse(user) as { phrases: string[] };
+    const words: Record<string, string> = { 象牙: "Ivory", 手作り: "Handmade", 陶器: "Pottery", カップ: "Cup" };
+    return { translations: Object.fromEntries(phrases.map((p) => [p, words[p] ?? "Item"])) };
+  }
   const title = /- Title: (.*)/.exec(user)?.[1] ?? "";
   const description = /- Description: (.*)/.exec(user)?.[1] ?? "";
   const conditionStated = /新品|中古/.test(description);

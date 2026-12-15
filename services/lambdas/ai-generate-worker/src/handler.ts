@@ -7,6 +7,7 @@ import {
   isTranslationOnly,
   rulesCompleteOnceTranslated,
   type RuleSourceProduct,
+  withPendingPhrases,
   translateJa,
   translationPhrases,
   translationPrompt,
@@ -317,6 +318,8 @@ async function translateMissingWords(
   tenantId: string,
   source: RuleSourceProduct,
   ctx: { aiAllowed: boolean; model: () => AIModelClient | null },
+  /** Would the rules (eBay category step included) finish with this glossary? */
+  wouldComplete: (glossary: Record<string, string>) => Promise<boolean>,
 ): Promise<{ glossary: Record<string, string>; aiCalled: boolean; phrases: string[] } | null> {
   const untranslated = [...translateJa(source.titleJa).untranslated];
   const brand = source.brand?.normalize("NFKC").trim();
@@ -332,8 +335,10 @@ async function translateMissingWords(
     else missing.push(phrase);
   }
   if (missing.length === 0) return { glossary: { ...BUILTIN_GLOSSARY, ...known }, aiCalled: false, phrases };
-  // Only pay for a translation that can finish the draft by itself.
-  if (!rulesCompleteOnceTranslated(source, missing, { ...BUILTIN_GLOSSARY, ...known })) return null;
+  // Only pay for a translation that can finish the draft by itself: the rules, the eBay
+  // category and its required aspects must all work out with the missing words pending.
+  const pending = withPendingPhrases(missing, { ...BUILTIN_GLOSSARY, ...known });
+  if (!rulesCompleteOnceTranslated(source, missing, { ...BUILTIN_GLOSSARY, ...known }) || !(await wouldComplete(pending))) return null;
 
   const model = ctx.model();
   if (!model) return null;
@@ -407,7 +412,9 @@ async function generateOne(
   // V16: only a few words could not be translated -- translate just those, let the rules
   // do everything else.
   if (isTranslationOnly(rules.gaps)) {
-    const t = await translateMissingWords(db, message.tenantId, source, ctx);
+    const t = await translateMissingWords(db, message.tenantId, source, ctx, async (glossary) =>
+      (await buildRuleDraft(db, message.tenantId, source, deps, glossary)).ok,
+    );
     if (t) {
       const again = await buildRuleDraft(db, message.tenantId, source, deps, t.glossary);
       if (again.ok) {
