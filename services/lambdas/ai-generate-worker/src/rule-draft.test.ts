@@ -33,6 +33,7 @@ function taxonomy() {
     aspectSpecs: vi.fn(async () => [
       { name: "Brand", required: true, selectionOnly: false, multi: false, values: [] },
       { name: "Metal", required: true, selectionOnly: false, multi: false, values: ["Sterling Silver", "Silver"] },
+      { name: "Color", required: false, selectionOnly: false, multi: false, values: ["Red", "Blue"] },
     ]),
   };
 }
@@ -54,6 +55,8 @@ describe("buildRuleDraft", () => {
     expect(t.suggest).toHaveBeenCalledTimes(1);
     expect(t.aspectSpecs).toHaveBeenCalledTimes(1);
     expect(stats).toEqual({ taxonomyCalls: 2, taxonomyCacheHits: 2, learnedHits: 0 });
+    // Only the required aspects are cached (a full jewelry list is too large a row).
+    expect((cache.get("aspectspec:v1:900") as Array<{ name: string }>).map((a) => a.name)).toEqual(["Brand", "Metal"]);
   });
 
   it("prefers the category the merchant already published this item type under", async () => {

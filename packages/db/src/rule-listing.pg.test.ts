@@ -11,6 +11,7 @@ import {
   writeTaxonomyCache,
 } from "./rule-listing.js";
 import { aiListingDraft, channelListings, productMaster } from "./schema.js";
+import { getTodaySummary } from "./today.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const NAME = "rule-listing-test";
@@ -92,6 +93,26 @@ describe.skipIf(!DATABASE_URL)("rule-based listing storage (real Postgres)", () 
     expect(holds[0]).toMatchObject({ sku: "rl-hold", gaps: ["no_category_rule"], reason: "ai_unavailable" });
     await clearListingHold(db, p);
     expect(await listListingHolds(db, tenantId)).toHaveLength(0);
+  });
+
+  it("leaves products already live on eBay out of the review queue and its count", async () => {
+    const live = await product("rl-live", "ボールビーズブレスレット");
+    const waiting = await product("rl-wait", "SEKIRO");
+    for (const p of [live, waiting]) {
+      await upsertListingHold(db, { tenantId, productId: p, contentHash: "h", gaps: ["missing_required_aspects"], missingAspects: ["Main Stone"], reason: "ai_unavailable" });
+    }
+    await db.insert(channelListings).values({ tenantId, productId: live, channel: "ebay", status: "published", externalId: "linked-1" });
+    expect((await listListingHolds(db, tenantId)).map((h) => h.sku)).toEqual(["rl-wait"]);
+    expect((await getTodaySummary(db, tenantId)).listingHolds).toBe(1);
+    await clearListingHold(db, live);
+    await clearListingHold(db, waiting);
+  });
+
+  it("writes a large cached value once per statement and overwrites it", async () => {
+    const big = Array.from({ length: 6 }, (_, i) => ({ name: `A${i}`, required: true, selectionOnly: true, multi: false, values: Array.from({ length: 300 }, (_, j) => `Value ${i}-${j}`) }));
+    await writeTaxonomyCache(db, "test:aspectspec:big", big);
+    await writeTaxonomyCache(db, "test:aspectspec:big", big.slice(0, 1));
+    expect(await readTaxonomyCache(db, "test:aspectspec:big")).toEqual(big.slice(0, 1));
   });
 
   it("keeps the merchant's item specifics per product, merged, and the hold's eBay category", async () => {
