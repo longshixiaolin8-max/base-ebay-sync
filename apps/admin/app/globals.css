@@ -5189,3 +5189,22 @@ a.home-stat:hover {
   font-size: 0.85rem;
   color: var(--fg-muted);
 }
+
+/* 確認待ち: 必須項目を自動で選ぶ案内 */
+.holds-estimate-callout {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  background: var(--accent-soft);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.85rem 1rem;
+  margin-bottom: 0.9rem;
+}
+.holds-estimate-callout p {
+  margin: 0.25rem 0 0;
+  font-size: 0.82rem;
+  color: var(--fg-muted);
+}

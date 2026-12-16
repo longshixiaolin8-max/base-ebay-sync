@@ -3550,6 +3550,16 @@ describe("admin-api handler", () => {
       );
     });
 
+    it("PATCH /admin/tenant/auto-publish turns on aspect estimates alone, keeping everything else", async () => {
+      getAutoPublishPolicyMock.mockResolvedValueOnce(AP_OFF);
+      setAutoPublishPolicyMock.mockClear();
+      const res = await callHandler(makeEvent("PATCH", "/admin/tenant/auto-publish", {}, { estimateRequiredAspects: true }));
+      expect(res.statusCode).toBe(200);
+      expect(setAutoPublishPolicyMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, { ...AP_OFF, estimateRequiredAspects: true });
+      const bad = await callHandler(makeEvent("PATCH", "/admin/tenant/auto-publish", {}, { estimateRequiredAspects: "yes" }));
+      expect(bad.statusCode).toBe(400);
+    });
+
     it("GET /admin/tenant/pricing-defaults returns the tenant's stored defaults", async () => {
       fakeDb = createFakeDb([[{ defaultShippingCostJpyDomestic: 800, defaultShippingCostJpyIntl: 2000, defaultTargetMarginBasisPoints: 2000 }]]);
       const res = await callHandler(makeEvent("GET", "/admin/tenant/pricing-defaults"));

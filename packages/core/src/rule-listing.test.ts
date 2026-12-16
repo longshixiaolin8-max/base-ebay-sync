@@ -155,6 +155,33 @@ describe("analyzeProduct + assembleRuleListing", () => {
     expect(r).toMatchObject({ ok: false, gaps: ["missing_required_aspects"], missingAspects: ["Type", "Main Stone"] });
   });
 
+  it("fills the rest from the BASE text only when the merchant opted in to estimates", () => {
+    const real: RuleSourceProduct = {
+      ...bracelet,
+      descriptionJa:
+        bracelet.descriptionJa +
+        "\n⚫︎ comment\nシルバービーズにブラックのアクセントが映える、落ち着いた表情のヴィンテージブレスレット。クロスチャームがさりげない存在感を添えます。\n" +
+        "Mexico / Taxco / vintage / ITALY / バングル / チェーン / 天然石 / ターコイズ / etc",
+    };
+    // Illustrative lists in eBay's shape (the live ones come from the Taxonomy API).
+    const specs = [
+      { name: "Type", required: true, selectionOnly: true, multi: false, values: ["Bangle", "Beaded", "Chain", "Charm", "Cuff"] },
+      { name: "Main Stone", required: true, selectionOnly: false, multi: false, values: ["Amethyst", "Turquoise", "No Stone"] },
+      { name: "Style", required: true, selectionOnly: false, multi: false, values: ["Beaded", "Boho", "Statement"] },
+    ];
+    const a = analyzeProduct(real);
+    const cat = { ebayCategoryId: "261988", label: "Bracelets & Charms" };
+    const off = assembleRuleListing(real, a, cat, ["Brand", "Type", "Main Stone", "Style"], { specs });
+    expect(off).toMatchObject({ ok: false, missingAspects: ["Main Stone"] });
+
+    const on = assembleRuleListing({ ...real, estimateAspects: true }, a, cat, ["Brand", "Type", "Main Stone", "Style"], { specs });
+    expect(on.ok).toBe(true);
+    if (!on.ok) return;
+    // The keyword line ("ターコイズ", "バングル") is not read as a statement about the item.
+    expect(on.listing.itemSpecifics).toMatchObject({ Type: "Beaded", Style: "Beaded", "Main Stone": "No Stone" });
+    expect(on.listing.reviewNotes.join(" ")).toContain("estimated from the BASE text");
+  });
+
   it("keeps an untranslatable title or brand out of eBay", () => {
     const a = analyzeProduct({ ...bracelet, titleJa: "くすみカラーのブレスレット", brand: "ヨシノヤ工房" });
     expect(a.gaps).toEqual(expect.arrayContaining(["untranslated_title", "untranslated_brand"]));

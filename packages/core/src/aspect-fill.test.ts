@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fillAspectsFromText, type ItemAspectSpec, mergeMerchantAspects, validateMerchantAspects } from "./aspect-fill.js";
+import { estimateAspectsFromText, fillAspectsFromText, type ItemAspectSpec, mergeMerchantAspects, validateMerchantAspects } from "./aspect-fill.js";
 
 const spec = (name: string, values: string[], o: Partial<ItemAspectSpec> = {}): ItemAspectSpec => ({
   name,
@@ -48,5 +48,41 @@ describe("required aspects from the merchant's own words", () => {
     expect(validateMerchantAspects({ Type: "x".repeat(66) }, null)).toMatchObject({ ok: false });
     expect(validateMerchantAspects(["Type"], null)).toMatchObject({ ok: false });
     expect(validateMerchantAspects({ Type: 3 }, null)).toMatchObject({ ok: false });
+  });
+});
+
+describe("estimated aspects (merchant opted in)", () => {
+  const SPECS = [
+    spec("Type", ["Bangle", "Beaded", "Chain", "Charm", "Cuff"], { selectionOnly: true }),
+    spec("Main Stone", ["Amethyst", "Onyx", "Turquoise", "No Stone", "Other"]),
+    spec("Style", ["Ball Chain", "Boho", "Statement"]),
+    spec("Theme", ["Animals", "Cross", "Love"], { selectionOnly: true }),
+    spec("Setting Style", []),
+    spec("Era", ["Art Deco", "Victorian"], { selectionOnly: true }),
+    spec("Brand", []),
+  ];
+  const texts = (primary: string, secondary = "") => ({ primary: [primary], secondary: [secondary] });
+
+  it("uses the list's 'none' value when the BASE text names nothing", () => {
+    expect(estimateAspectsFromText(SPECS, {}, texts("Ball Bead Bracelet"))["Main Stone"]).toBe("No Stone");
+  });
+
+  it("prefers what the title names over the description, and full names over partial ones", () => {
+    const e = estimateAspectsFromText(SPECS, {}, texts("Ball Bead Bracelet", "Silver beads with a black accent and a cross charm. Onyx"));
+    expect(e["Main Stone"]).toBe("Onyx");
+    expect(e.Style).toBe("Ball Chain"); // "ball" from the title, partly
+    expect(e.Theme).toBe("Cross"); // named in the description only
+    expect(estimateAspectsFromText(SPECS, {}, texts("Charm Bracelet", "bangle")).Type).toBe("Charm");
+  });
+
+  it("fills free-text aspects with Does Not Apply, but leaves selection-only ones with no match and Brand alone", () => {
+    const e = estimateAspectsFromText(SPECS, {}, texts("Bracelet"));
+    expect(e["Setting Style"]).toBe("Does Not Apply");
+    expect(e).not.toHaveProperty("Era");
+    expect(e).not.toHaveProperty("Brand");
+  });
+
+  it("never replaces a known value", () => {
+    expect(estimateAspectsFromText(SPECS, { "Main Stone": "Amethyst" }, texts("Onyx Bracelet"))).not.toHaveProperty("Main Stone");
   });
 });

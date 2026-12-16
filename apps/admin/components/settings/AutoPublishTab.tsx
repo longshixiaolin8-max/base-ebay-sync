@@ -103,6 +103,13 @@ export default function AutoPublishTab() {
             onChange={(next) => save({ allowSellerStatedBrands: next })}
           />
         </div>
+        <div style={{ marginTop: "0.6rem" }}>
+          <Checkbox
+            label="eBayの必須項目が商品情報に書かれていないときは、BASEの情報から一番近い選択肢を自動で選ぶ(書かれていない項目は「なし」。例: 石の記載がなければ「No Stone」。AIは使いません)"
+            checked={policy.estimateRequiredAspects === true}
+            onChange={(next) => save({ estimateRequiredAspects: next })}
+          />
+        </div>
         <label className="settings-field">
           価格の下限(円・空欄で制限なし)
           <input type="number" min={0} value={form.min} onChange={(e) => setForm({ ...form, min: e.target.value })} />

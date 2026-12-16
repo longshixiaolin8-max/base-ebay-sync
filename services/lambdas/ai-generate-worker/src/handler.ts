@@ -403,6 +403,8 @@ async function generateOne(
     priceJpy: product.priceJpy,
     imageCount: product.images.length,
     merchantAspects: product.merchantAspects,
+    // Unreadable policy = no estimates: the product waits for the merchant instead.
+    estimateAspects: (await getAutoPublishPolicy(db, message.tenantId).catch(() => null))?.estimateRequiredAspects === true,
   };
   const deps = { taxonomy: await ctx.taxonomy(), learned: ctx.learned, stats: ctx.stats };
   let rules = await buildRuleDraft(db, message.tenantId, source, deps);

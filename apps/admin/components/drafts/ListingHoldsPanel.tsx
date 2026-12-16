@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { Card } from "@/components/ui/Card";
 
 /** One product the V14.4 rule engine could not list and AI did not complete. */
@@ -29,18 +29,26 @@ export interface AspectOption {
 
 const REASON_LABELS: Record<string, string> = {
   needs_merchant: "BASEの商品情報の追記が必要です",
-  ai_unavailable: "AIで補える内容ですが、AIキーが未設定です",
+  ai_unavailable: "商品情報だけでは決まらない項目があります",
   ai_failed: "AIでも補えませんでした",
 };
 
+/** Holds whose only problem is eBay's required item specifics. */
+export function aspectOnlyHolds(holds: readonly ListingHold[]): ListingHold[] {
+  return holds.filter((h) => h.gaps.length > 0 && h.gaps.every((g) => g === "missing_required_aspects"));
+}
+
 /**
- * 確認待ち: products not listed because a required fact is missing. Nothing here is ever
- * published by guesswork -- the merchant fixes BASE (the next import re-evaluates it) or
- * asks for a re-evaluation once the cause is gone.
+ * 確認待ち: products not listed because a required fact is missing. Nothing is filled by
+ * guesswork unless the merchant turned on "BASEの情報から推定して埋める" (auto-publish policy
+ * `estimateRequiredAspects`, rules only) -- otherwise the merchant fixes BASE (the next
+ * import re-evaluates it), enters the item specifics here, or asks for a re-evaluation.
  */
 export function ListingHoldsPanel({ onNotify }: { onNotify: (message: string) => void }) {
   const [holds, setHolds] = useState<ListingHold[]>([]);
   const [retrying, setRetrying] = useState<string | null>(null);
+  const [estimateOn, setEstimateOn] = useState<boolean | null>(null);
+  const [enabling, setEnabling] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -52,7 +60,25 @@ export function ListingHoldsPanel({ onNotify }: { onNotify: (message: string) =>
 
   useEffect(() => {
     void load();
+    apiGet<{ policy: { estimateRequiredAspects?: boolean } }>("/admin/tenant/auto-publish")
+      .then((r) => setEstimateOn(r.policy.estimateRequiredAspects === true))
+      .catch(() => setEstimateOn(null));
   }, [load]);
+
+  /** One click: allow estimates, then re-evaluate every product waiting only on item specifics. */
+  async function enableEstimates(targets: ListingHold[]) {
+    setEnabling(true);
+    try {
+      await apiPatch("/admin/tenant/auto-publish", { estimateRequiredAspects: true });
+      setEstimateOn(true);
+      await Promise.all(targets.map((h) => apiPost(`/admin/listing-holds/${h.productId}/retry`, {})));
+      onNotify(`BASEの情報から埋める設定にして、${targets.length}件を再判定しました。数分で結果が反映されます。`);
+    } catch (err) {
+      onNotify(`設定に失敗しました: ${(err as Error).message}`);
+    } finally {
+      setEnabling(false);
+    }
+  }
 
   async function retry(productId: string) {
     setRetrying(productId);
@@ -80,12 +106,26 @@ export function ListingHoldsPanel({ onNotify }: { onNotify: (message: string) =>
   }
 
   if (holds.length === 0) return null;
+  const aspectHolds = aspectOnlyHolds(holds);
   return (
     <Card>
       <div className="section-eyebrow">確認待ち({holds.length}件)</div>
       <p style={{ fontSize: "0.85rem", marginBottom: "0.75rem" }}>
-        必要な情報が揃っていないため出品していない商品です。推測では補いません。BASEの商品情報を修正すると自動で再判定されます。
+        必要な情報が揃っていないため出品していない商品です。BASEの商品情報を修正すると自動で再判定されます。
       </p>
+      {estimateOn === false && aspectHolds.length > 0 ? (
+        <div className="holds-estimate-callout">
+          <div>
+            <strong>eBayの必須項目を、BASEの商品情報から自動で選べます</strong>
+            <p>
+              商品名と説明文に一番近いeBayの選択肢を選びます。書かれていない項目は「なし」を選びます（例: 石の記載がなければ「No Stone」）。AIは使いません。あとから設定でオフにできます。
+            </p>
+          </div>
+          <button type="button" disabled={enabling} onClick={() => void enableEstimates(aspectHolds)}>
+            {enabling ? "設定中..." : `自動で選んで再判定（${aspectHolds.length}件）`}
+          </button>
+        </div>
+      ) : null}
       <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: "0.75rem" }}>
         {holds.map((h) => (
           <li key={h.productId} style={{ borderTop: "1px solid var(--border, #e5e7eb)", paddingTop: "0.75rem" }}>
@@ -134,7 +174,7 @@ function AspectForm({ hold, busy, onSave }: { hold: ListingHold; busy: boolean; 
         onSave(Object.fromEntries(options.map((o) => [o.name, (values[o.name] ?? "").trim()]).filter(([, v]) => v !== "")));
       }}
     >
-      <div style={{ opacity: 0.75 }}>eBayの必須項目です。分かる項目を入力してください(英語・eBayの選択肢から)。</div>
+      <div style={{ opacity: 0.75 }}>eBayの必須項目です。自分で選ぶ場合はこちらから(英語・eBayの選択肢から)。</div>
       {options.map((o) => {
         const id = `aspect-${hold.productId}-${o.name}`;
         const listId = `${id}-list`;

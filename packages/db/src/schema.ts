@@ -126,6 +126,7 @@ export const tenants = pgTable("tenants", {
     maxPriceJpy: number | null;
     maxPerDay: number;
     allowSellerStatedBrands: boolean;
+    estimateRequiredAspects?: boolean;
   }>(),
 
   /**
