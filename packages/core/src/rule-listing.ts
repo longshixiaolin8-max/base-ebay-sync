@@ -1,6 +1,6 @@
 import type { AIGeneratedListing, ItemCondition } from "./ai.js";
 import { applyStandardAspectFallbacks, findMissingRequiredAspects } from "./ai.js";
-import { fillAspectsFromText, type ItemAspectSpec, mergeMerchantAspects } from "./aspect-fill.js";
+import { estimateAspectsFromText, fillAspectsFromText, type ItemAspectSpec, mergeMerchantAspects } from "./aspect-fill.js";
 import { BUILTIN_GLOSSARY, TITLE_SEPARATORS } from "./listing-glossary.js";
 
 /**
@@ -30,6 +30,21 @@ export interface RuleSourceProduct {
   imageCount: number;
   /** eBay item specifics the merchant entered for this product (aspect name -> value). */
   merchantAspects?: Readonly<Record<string, string>> | null;
+  /** The merchant opted in to estimating still-empty required aspects from the BASE text
+   *  (auto-publish policy `estimateRequiredAspects`); off = only values the text names. */
+  estimateAspects?: boolean;
+}
+
+/** A description line listing search keywords ("Mexico / Taxco / vintage / ..."), not facts. */
+const KEYWORD_LIST_LINE = /(?:[/／|｜].*){3,}/u;
+
+/** English words of the description, line by line, without keyword-list lines. */
+export function descriptionWordsForEstimate(descriptionJa: string, glossary: Readonly<Record<string, string>> = BUILTIN_GLOSSARY): string[] {
+  return descriptionJa
+    .split(/\r?\n/)
+    .filter((line) => line.trim() && !KEYWORD_LIST_LINE.test(line))
+    .map((line) => translateJa(line, glossary).words.join(" "))
+    .filter(Boolean);
 }
 
 export type RuleGap =
@@ -606,6 +621,16 @@ export function assembleRuleListing(
       if (Object.keys(fromText).length > 0) {
         itemSpecifics = { ...itemSpecifics, ...fromText };
         aspectNotes.push(`Item specifics from eBay's value list named in the title: ${Object.entries(fromText).map(([k, v]) => `${k}=${v}`).join(", ")}.`);
+      }
+      if (p.estimateAspects) {
+        const estimated = estimateAspectsFromText(aspectInputs.specs, itemSpecifics, {
+          primary: texts,
+          secondary: descriptionWordsForEstimate(p.descriptionJa),
+        });
+        if (Object.keys(estimated).length > 0) {
+          itemSpecifics = { ...itemSpecifics, ...estimated };
+          aspectNotes.push(`Item specifics estimated from the BASE text (seller opted in): ${Object.entries(estimated).map(([k, v]) => `${k}=${v}`).join(", ")}.`);
+        }
       }
     }
     itemSpecifics = applyStandardAspectFallbacks(itemSpecifics, requiredAspects);

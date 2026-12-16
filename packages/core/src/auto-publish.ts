@@ -41,6 +41,10 @@ export const AutoPublishPolicy = z
     maxPerDay: z.number().int().min(1).max(10_000),
     /** Publish items whose brand the merchant stated in BASE (merchant vouches for it). */
     allowSellerStatedBrands: z.boolean(),
+    /** Fill required eBay item specifics the BASE text does not name with the closest
+     *  listed value (or the list's "none" value), by rules only. Off = leave them for the
+     *  merchant. Absent in policies saved before this option = off. */
+    estimateRequiredAspects: z.boolean().optional(),
   })
   .refine((p) => p.minPriceJpy === null || p.maxPriceJpy === null || p.minPriceJpy <= p.maxPriceJpy, {
     message: "minPriceJpy must not exceed maxPriceJpy",
@@ -56,6 +60,7 @@ export const DEFAULT_AUTO_PUBLISH_POLICY: AutoPublishPolicy = {
   maxPriceJpy: null,
   maxPerDay: 50,
   allowSellerStatedBrands: false,
+  estimateRequiredAspects: false,
 };
 
 export type AutoPublishHoldReason =

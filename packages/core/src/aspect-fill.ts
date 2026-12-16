@@ -86,6 +86,63 @@ export function fillAspectsFromText(
   return filled;
 }
 
+/** Values that say "this item has none" ("No Stone", "None", "Does Not Apply"). */
+const ABSENT_VALUE = /^(no\s+\S.*|none|not applicable|does not apply)$/i;
+/** Words too common to count as naming a value on their own. */
+const WEAK_WORDS = new Set(["and", "with", "the", "for", "of", "in", "on", "style", "type", "other", "mixed", "multi"]);
+
+export interface AspectEstimateTexts {
+  /** What the item is: the title (translated and original) and the structured fields. */
+  primary: readonly string[];
+  /** The translated description, without keyword-list lines. Weaker evidence. */
+  secondary: readonly string[];
+}
+
+/**
+ * Opt-in estimate (the merchant chose "fill from the BASE information"): for each required
+ * aspect still empty, the eBay value the BASE text points to most. A value named in the
+ * title beats one named in the description; a value whose words only partly appear scores
+ * lower; ties go to eBay's own order. When nothing is named, the list's "none" value
+ * ("No Stone") is used -- the BASE text describes the item and does not mention one. Free-
+ * text aspects with nothing to go on get "Does Not Apply". Rules only, no AI.
+ */
+export function estimateAspectsFromText(
+  specs: readonly ItemAspectSpec[],
+  itemSpecifics: Readonly<Record<string, string | null>>,
+  texts: AspectEstimateTexts,
+): Record<string, string> {
+  const primary = tokens(texts.primary.join(" "));
+  const secondary = tokens(texts.secondary.join(" "));
+  const primarySet = new Set(primary);
+  const secondarySet = new Set(secondary);
+  const estimated: Record<string, string> = {};
+  for (const spec of specs) {
+    if (!spec.required || itemSpecifics[spec.name]) continue;
+    let best: { value: string; score: number } | null = null;
+    for (const value of spec.values) {
+      if (value.length < 3 || PLACEHOLDER_VALUE.test(value.trim()) || ABSENT_VALUE.test(value.trim())) continue;
+      const seq = tokens(value);
+      if (seq.length === 0) continue;
+      let score = 0;
+      if (containsSequence(primary, seq)) score = 100 + seq.length;
+      else if (containsSequence(secondary, seq)) score = 20 + seq.length;
+      else {
+        const strong = seq.filter((w) => w.length >= 4 && !WEAK_WORDS.has(w));
+        score = strong.filter((w) => primarySet.has(w)).length * 5 + strong.filter((w) => secondarySet.has(w)).length;
+      }
+      if (score > 0 && (!best || score > best.score)) best = { value, score };
+    }
+    if (best) {
+      estimated[spec.name] = best.value;
+      continue;
+    }
+    const absent = spec.values.find((v) => ABSENT_VALUE.test(v.trim()));
+    if (absent) estimated[spec.name] = absent;
+    else if (!spec.selectionOnly && spec.name.toLowerCase() !== "brand") estimated[spec.name] = "Does Not Apply";
+  }
+  return estimated;
+}
+
 /** Merchant-entered values win over anything derived; empty values are ignored. */
 export function mergeMerchantAspects(
   itemSpecifics: Readonly<Record<string, string | null>>,
