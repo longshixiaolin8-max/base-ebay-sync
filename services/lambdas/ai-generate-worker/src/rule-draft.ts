@@ -102,7 +102,9 @@ export async function buildRuleDraft(
     if (category && deps.taxonomy) {
       const taxonomy = deps.taxonomy;
       const id = category.ebayCategoryId;
-      specs = await cached(db, aspectSpecsCacheKey(id), deps.stats, () => taxonomy.aspectSpecs(id));
+      // Only the required aspects are kept: nothing reads the others, and a jewelry category's
+      // full list (about 40 aspects x up to 300 values) is too large a row to write reliably.
+      specs = await cached(db, aspectSpecsCacheKey(id), deps.stats, async () => (await taxonomy.aspectSpecs(id)).filter((a) => a.required));
     }
   }
   const required = specs ? specs.filter((a) => a.required).map((a) => a.name) : null;

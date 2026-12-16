@@ -1,5 +1,5 @@
 import { categoryKey, matchCategory, type RuleGap } from "@ai-ec/core";
-import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, not, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { aiListingDraft, channelListings, ebayTaxonomyCache, listingHolds, productMaster } from "./schema.js";
 
@@ -19,10 +19,20 @@ export async function readTaxonomyCache<T>(db: Db, key: string, now = new Date()
 }
 
 export async function writeTaxonomyCache(db: Db, key: string, value: unknown, now = new Date()): Promise<void> {
+  // The value is sent once (the update reuses the inserted row's), keeping the message small.
   await db
     .insert(ebayTaxonomyCache)
     .values({ key, value, fetchedAt: now })
-    .onConflictDoUpdate({ target: ebayTaxonomyCache.key, set: { value, fetchedAt: now } });
+    .onConflictDoUpdate({ target: ebayTaxonomyCache.key, set: { value: sql`excluded.value`, fetchedAt: sql`excluded.fetched_at` } });
+}
+
+/**
+ * The product already has a live eBay listing (published by this platform or linked from the
+ * merchant's existing listing): it is not waiting for a new listing, so it is not in the
+ * merchant's review queue.
+ */
+export function liveOnEbay(productId: typeof listingHolds.productId) {
+  return sql`exists (select 1 from ${channelListings} cl where cl.product_id = ${productId} and cl.channel = 'ebay' and cl.status = 'published')`;
 }
 
 /**
@@ -102,7 +112,7 @@ export async function listListingHolds(db: Db, tenantId: string, limit = 200) {
     })
     .from(listingHolds)
     .innerJoin(productMaster, eq(productMaster.id, listingHolds.productId))
-    .where(eq(listingHolds.tenantId, tenantId))
+    .where(and(eq(listingHolds.tenantId, tenantId), not(liveOnEbay(listingHolds.productId))))
     .orderBy(desc(listingHolds.updatedAt))
     .limit(limit);
 }
