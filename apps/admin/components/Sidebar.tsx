@@ -1,37 +1,19 @@
 "use client";
 
-import type { SyncError } from "@ai-ec/core";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { apiGet } from "@/lib/api-client";
+import { detailsOpenFor, isNavActive, NAV_DETAILS, NAV_MAIN, NAV_OPERATOR, NAV_SETTINGS, type NavLink } from "@/lib/nav";
+import { useNavCounts } from "@/lib/use-nav-counts";
 import { planLabel } from "@/lib/format";
 import { isOperatorEmail } from "@/lib/operator";
 import { getCurrentUser } from "@/lib/supabase-client";
 import { useSignOut } from "@/lib/use-sign-out";
 import { useMobileNav } from "@/components/MobileNav";
 import { ThemeToggle } from "@/components/ThemeToggle";
-import { ActivityIcon, AlertIcon, BoxIcon, CartIcon, ChartIcon, CoinIcon, DashboardIcon, DatabaseIcon, FileIcon, PlugIcon, ShieldIcon, SparkleIcon, SyncIcon } from "@/components/icons";
+import { NavIcon } from "@/components/NavIcon";
 import { PlanUsageWidget } from "@/components/dashboard/PlanUsageWidget";
-
-const LINKS = [
-  { href: "/dashboard", label: "ダッシュボード", icon: DashboardIcon },
-  { href: "/onboarding", label: "導入設定", icon: PlugIcon },
-  { href: "/auto-publish-setup", label: "自動出品をはじめる", icon: SparkleIcon },
-  { href: "/products", label: "商品マスター", icon: BoxIcon },
-  { href: "/drafts", label: "AI出品下書き", icon: SparkleIcon },
-  { href: "/channel-sync", label: "チャネル同期", icon: SyncIcon },
-  { href: "/inventory", label: "在庫監視", icon: ShieldIcon },
-  { href: "/commerce", label: "コマース統合", icon: SyncIcon },
-  { href: "/orders", label: "注文管理", icon: CartIcon },
-  { href: "/analytics", label: "分析", icon: ChartIcon },
-  { href: "/sync-errors", label: "同期エラー", icon: AlertIcon },
-  { href: "/system-health", label: "システム状態", icon: ActivityIcon },
-  { href: "/audit-log", label: "監査ログ", icon: FileIcon },
-  { href: "/billing", label: "請求・設定", icon: CoinIcon },
-];
-
-const OPERATOR_LINK = { href: "/ops", label: "運営ダッシュボード", icon: DatabaseIcon };
 
 interface ChannelState {
   state: "HEALTHY" | "DEGRADED" | "ISOLATED" | "RECOVERING" | "RECONCILING";
@@ -48,8 +30,6 @@ export function Sidebar() {
   const { open, close } = useMobileNav();
   const { signingOut, handleSignOut } = useSignOut();
   const [email, setEmail] = useState<string | null>(null);
-  const [errorCount, setErrorCount] = useState(0);
-  const [reviewPendingCount, setReviewPendingCount] = useState(0);
   const [baseState, setBaseState] = useState<ChannelState | null>(null);
   const [ebayState, setEbayState] = useState<ChannelState | null>(null);
   const [usage, setUsage] = useState<{ products: { used: number; limit: number } } | null>(null);
@@ -82,12 +62,6 @@ export function Sidebar() {
     getCurrentUser()
       .then((user) => setEmail(user?.email ?? null))
       .catch(() => setEmail(null));
-    apiGet<{ syncErrors: SyncError[] }>("/admin/sync-errors?resolved=false")
-      .then((res) => setErrorCount(res.syncErrors.length))
-      .catch(() => {});
-    apiGet<{ kpi: { reviewPending: number } }>("/admin/drafts")
-      .then((res) => setReviewPendingCount(res.kpi.reviewPending))
-      .catch(() => {});
     apiGet<ChannelState>("/admin/sync/state?channel=base")
       .then(setBaseState)
       .catch(() => {});
@@ -102,7 +76,24 @@ export function Sidebar() {
       .catch(() => {});
   }, [isPublicPage]);
 
+  const counts = useNavCounts(!isPublicPage);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  useEffect(() => {
+    if (detailsOpenFor(pathname)) setDetailsOpen(true);
+  }, [pathname]);
+
   if (isPublicPage) return null;
+
+  const renderLink = (link: NavLink) => {
+    const badge = link.badge ? counts.badges[link.badge] : 0;
+    return (
+      <Link key={link.href} href={link.href} data-active={isNavActive(pathname, link.href) || undefined}>
+        <NavIcon name={link.icon} />
+        {link.label}
+        {badge > 0 && <span className={`sidebar-nav-badge${link.badge === "errors" ? " muted" : ""}`}>{badge}</span>}
+      </Link>
+    );
+  };
 
   // The public GET /oauth/ebay/authorize route was removed (round 12 hardening --
   // "public OAuth authorize routeを廃止"): OAuth connect now always starts from this
@@ -127,24 +118,18 @@ export function Sidebar() {
         <span className="app-brand-mark">AI</span>
         BASE <span className="app-brand-ebay">eBay</span> Sync
       </Link>
-      <nav className="sidebar-nav">
-        {(isOperatorEmail(email) ? [...LINKS, OPERATOR_LINK] : LINKS).map((link) => {
-          const Icon = link.icon;
-          const active = pathname?.startsWith(link.href) || undefined;
-          const badge =
-            link.href === "/sync-errors" || link.href === "/channel-sync"
-              ? errorCount
-              : link.href === "/drafts"
-                ? reviewPendingCount
-                : 0;
-          return (
-            <Link key={link.href} href={link.href} data-active={active}>
-              <Icon />
-              {link.label}
-              {badge > 0 && <span className="sidebar-nav-badge">{badge}</span>}
-            </Link>
-          );
-        })}
+      <nav className="sidebar-nav" aria-label="メニュー">
+        {NAV_MAIN.map(renderLink)}
+        <div className="sidebar-nav-heading">設定</div>
+        {NAV_SETTINGS.map(renderLink)}
+        <details className="sidebar-nav-details" open={detailsOpen} onToggle={(e) => setDetailsOpen((e.target as HTMLDetailsElement).open)}>
+          <summary>
+            くわしい画面
+            {!detailsOpen && counts.badges.errors > 0 && <span className="sidebar-nav-dot" aria-label="同期エラーがあります" />}
+          </summary>
+          {NAV_DETAILS.map(renderLink)}
+          {isOperatorEmail(email) && renderLink(NAV_OPERATOR)}
+        </details>
       </nav>
 
       <div className="sidebar-spacer" />

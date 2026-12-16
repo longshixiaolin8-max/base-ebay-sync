@@ -9,9 +9,7 @@ import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Card } from "@/components/ui/Card";
-import { KpiCard } from "@/components/ui/KpiCard";
 import { Select } from "@/components/ui/Select";
-import { AlertIcon, CheckIcon, FileIcon, SyncIcon } from "@/components/icons";
 import { DraftListPanel } from "@/components/drafts/DraftListPanel";
 import { DraftEditorPanel } from "@/components/drafts/DraftEditorPanel";
 import { DraftComparisonPanel } from "@/components/drafts/DraftComparisonPanel";
@@ -199,21 +197,16 @@ export default function DraftsPage() {
   }
 
   const ebayListing = detail?.listings.find((l) => l.channel === "ebay");
+  // フィルタ中は0件でも一覧を出す（フィルタを戻せるように）。
+  const showDraftTools = drafts.length > 0 || Boolean(statusFilter || query || from || to);
 
   return (
     <>
       <Topbar searchPlaceholder="商品・注文・SKUなどを検索..." />
       <div className="page page-wide">
         <PageHeader
-          title="出品下書き"
-          lead="BASEの商品情報からルールで自動作成した（必要な場合のみAIで補った）eBayの出品内容を確認・編集し、承認して公開できます。"
-          actions={
-            <div className="draft-date-range">
-              <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="開始日" />
-              <span>〜</span>
-              <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label="終了日" />
-            </div>
-          }
+          title="確認待ち"
+          lead="eBayに出す前に、あなたの確認や入力が必要な商品です。入力すると自動でもう一度判定します。"
         />
 
         {!ready || (listLoading && !kpi) ? (
@@ -221,15 +214,30 @@ export default function DraftsPage() {
         ) : (
           kpi && (
             <>
-              <div className="kpi-grid">
-                <KpiCard icon={FileIcon} color="blue" value={kpi.reviewPending} label="レビュー待ち" />
-                <KpiCard icon={AlertIcon} color={kpi.needsFix > 0 ? "red" : "green"} value={kpi.needsFix} label="要修正" />
-                <KpiCard icon={CheckIcon} color="green" value={kpi.publishedToday} label="今日公開" />
-                <KpiCard icon={SyncIcon} color="purple" value={`${kpi.avgConfidence}%`} label="平均信頼度" />
-              </div>
-
               <ListingHoldsPanel onNotify={notify} />
 
+              <div className="drafts-section-head">
+                <div>
+                  <h2 className="drafts-section-title">AIが作った出品文の確認（{kpi.reviewPending}件）</h2>
+                  <p className="drafts-section-lead">
+                    自動で作った英語の出品文のうち、念のため目で確認してほしいものです。
+                    {kpi.publishedToday > 0 ? `今日は${kpi.publishedToday}件をeBayに出品しました。` : ""}
+                  </p>
+                </div>
+                {showDraftTools && (
+                  <div className="draft-date-range">
+                    <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="開始日" />
+                    <span>〜</span>
+                    <input type="date" value={to} onChange={(e) => setTo(e.target.value)} aria-label="終了日" />
+                  </div>
+                )}
+              </div>
+
+              {!showDraftTools ? (
+                <Card>
+                  <EmptyState>いま確認が必要な出品文はありません。</EmptyState>
+                </Card>
+              ) : (
               <div className="drafts-layout">
                 <Card className="drafts-list-card">
                   <div className="drafts-list-filters">
@@ -310,6 +318,7 @@ export default function DraftsPage() {
                   )}
                 </div>
               </div>
+              )}
             </>
           )
         )}
