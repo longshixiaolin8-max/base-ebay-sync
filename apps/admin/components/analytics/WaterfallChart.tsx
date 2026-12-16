@@ -36,7 +36,7 @@ export function WaterfallChartView({ data, formatJpy }: { data: ProfitWaterfall;
         {bars.map((b) => {
           const heightPct = ((b.end - b.start) / maxValue) * 100;
           const bottomPct = (b.start / maxValue) * 100;
-          const color = b.kind === "total" ? (b.label === "営業利益" ? "var(--success)" : "#7c5cff") : "var(--danger)";
+          const color = b.kind === "total" ? (b.label === "営業利益" ? "var(--success)" : "var(--accent)") : "var(--danger)";
           return (
             <div key={b.label} className="waterfall-col">
               <div className="waterfall-value" style={{ color }}>

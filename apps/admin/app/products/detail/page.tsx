@@ -505,7 +505,7 @@ function ProductDetailInner() {
             />
 
             {!draft ? (
-              <EmptyStateBlock>この商品はまだAIによる出品ドラフトが生成されていません。</EmptyStateBlock>
+              <EmptyStateBlock>この商品の英語の出品文は、まだ作成されていません。</EmptyStateBlock>
             ) : (
               <>
                 {/* 3. 英語タイトル・説明(AI生成) */}

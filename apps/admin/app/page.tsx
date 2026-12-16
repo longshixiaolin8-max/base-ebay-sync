@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { BoxIcon, CoinIcon, MenuIcon, SyncIcon, TrendUpIcon } from "@/components/icons";
 import { publicApiGet } from "@/lib/api-client";
 import { formatStripeAmount } from "@/lib/format";
+import { BrandMark } from "@/components/BrandMark";
 
 interface PublicPricing {
   unitAmount: number;
@@ -31,8 +32,8 @@ const PAIN_POINTS = [
 const FEATURES = [
   {
     icon: BoxIcon,
-    title: "AIによる自動出品ドラフト作成",
-    body: "BASEの商品情報から、英語タイトル・説明文・eBayカテゴリ/item specificsをAIが自動生成。内容を確認して承認するまでeBayへ公開しません。",
+    title: "英語の出品文を自動で作成",
+    body: "BASEの商品情報から、英語のタイトル・説明文・eBayのカテゴリと必須項目を作ります。辞書と決まったルールで作り、足りないときだけAIを使います。自動出品をオンにするまでは、承認したものだけをeBayに公開します。",
   },
   {
     icon: SyncIcon,
@@ -54,7 +55,7 @@ const FEATURES = [
 const STEPS = [
   "無料アカウントを作成し、メールアドレスを確認",
   "Stripeでお支払い方法を登録し、BASE / eBayをOAuth接続",
-  "AI下書きを確認・承認してeBayへ出品。在庫・注文は自動同期",
+  "出品内容を確認してeBayへ出品（慣れたら自動出品も可能）。在庫・注文は自動で同期",
 ];
 
 function priceLabel(pricing: PublicPricing | null): string {
@@ -81,7 +82,7 @@ export default function LandingPage() {
     <div className="landing">
       <header className="landing-topbar">
         <Link href="/" className="app-brand landing-brand">
-          <span className="app-brand-mark">AI</span>
+          <BrandMark />
           BASE <span className="app-brand-ebay">eBay</span> Sync
         </Link>
         <div className="landing-topbar-actions">
@@ -111,7 +112,7 @@ export default function LandingPage() {
       <section className="landing-hero">
         <h1>BASEの商品を、eBayへ。在庫と利益も、ひとつに。</h1>
         <p className="landing-hero-lead">
-          AIがeBay向け出品ドラフトを作成。人が確認・承認して公開し、BASEとeBayの在庫・注文・利益管理までひとつの画面で運用できます。
+          BASEの商品から英語の出品文を作り、eBayに出品。BASEとeBayの在庫・注文・利益を、ひとつの画面で管理できます。
         </p>
         <div className="landing-hero-cta">
           <Link href="/signup" className="landing-cta-primary" aria-disabled={!signupReady}>

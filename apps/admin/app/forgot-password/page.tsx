@@ -5,11 +5,12 @@ import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import { ApiError, publicApiPost } from "@/lib/api-client";
 import { OtpInput } from "@/components/OtpInput";
+import { BrandMark } from "@/components/BrandMark";
 
 function Brand() {
   return (
     <div className="auth-brand">
-      <span className="app-brand-mark">AI</span>
+      <BrandMark />
       <strong>
         BASE <span className="app-brand-ebay">eBay</span> Sync
       </strong>

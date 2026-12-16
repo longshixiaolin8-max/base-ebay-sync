@@ -232,7 +232,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
             {tab === "ai" && (
               <dl className="kv-list">
                 <div>
-                  <dt>AI下書き</dt>
+                  <dt>出品文</dt>
                   <dd>{draft ? draft.titleEn : "未生成"}</dd>
                 </div>
                 {draft && (
