@@ -1,48 +1,47 @@
 /*
- * Design tokens are defined on bare :root (light values). A viewer with no explicit
- * preference (no data-theme attribute) follows the OS via prefers-color-scheme; the
- * sidebar's dark-mode toggle sets data-theme="light"/"dark" on <html> (persisted to
- * localStorage by ThemeToggle) to override that, in either direction.
+ * Design tokens. The admin is light-only on purpose: a bright, calm white reads as a
+ * trustworthy business tool, and the OS dark setting no longer turns it black
+ * (decision 48 in docs/commerce-os/STATE.md).
  */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
 
-  --bg: #f6f8fc;
+  --bg: #f7f7f5;
   --surface: #ffffff;
-  --surface-hover: #f1f3f5;
-  --border: #e2e5ea;
-  --border-strong: #cbd1d9;
+  --surface-hover: #f4f3f0;
+  --border: #e8e6e1;
+  --border-strong: #d6d3cc;
 
-  --fg: #172033;
-  --fg-muted: #5c6370;
-  --fg-subtle: #8a919e;
+  --fg: #1f2328;
+  --fg-muted: #5f6368;
+  --fg-subtle: #8b8f94;
 
-  --accent: #315ef5;
-  --accent-hover: #2748c9;
+  --accent: #1e3a5f;
+  --accent-hover: #15304f;
   --accent-fg: #ffffff;
-  --accent-soft: #e8edfd;
+  --accent-soft: #edf1f6;
 
-  --danger: #dc2626;
-  --danger-soft: #fdecec;
-  --warn: #b45309;
-  --warn-soft: #fef3c7;
-  --success: #15803d;
-  --success-soft: #dcfce7;
-  --neutral-soft: #eef0f3;
+  --danger: #b42318;
+  --danger-soft: #fdf0ee;
+  --warn: #a15c07;
+  --warn-soft: #fdf6e7;
+  --success: #2f7a4b;
+  --success-soft: #ecf6ef;
+  --neutral-soft: #f1f0ec;
 
-  --icon-blue: #315ef5;
-  --icon-blue-soft: #e8edfd;
-  --icon-orange: #d97706;
-  --icon-orange-soft: #fef3c7;
-  --icon-green: #16a34a;
-  --icon-green-soft: #dcfce7;
-  --icon-purple: #7c3aed;
-  --icon-purple-soft: #f1e9fe;
-  --icon-red: #dc2626;
-  --icon-red-soft: #fdecec;
+  --icon-blue: #2e5a88;
+  --icon-blue-soft: #edf1f6;
+  --icon-orange: #b26a1e;
+  --icon-orange-soft: #faf1e4;
+  --icon-green: #2f7a4b;
+  --icon-green-soft: #ecf6ef;
+  --icon-purple: #5b6472;
+  --icon-purple-soft: #f0f1f3;
+  --icon-red: #b42318;
+  --icon-red-soft: #fdf0ee;
 
-  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
-  --shadow-md: 0 4px 12px rgba(16, 24, 40, 0.08);
+  --shadow-sm: 0 1px 2px rgba(31, 35, 40, 0.04);
+  --shadow-md: 0 6px 16px rgba(31, 35, 40, 0.06);
 
   --radius-sm: 8px;
   --radius-md: 10px;
@@ -50,82 +49,6 @@
 
   --header-h: 60px;
   --sidebar-w: 232px;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --bg: #101216;
-    --surface: #17191f;
-    --surface-hover: #1e2129;
-    --border: #2a2e37;
-    --border-strong: #3a3f4b;
-
-    --fg: #edeef0;
-    --fg-muted: #a2a8b4;
-    --fg-subtle: #767c88;
-
-    --accent: #5b8def;
-    --accent-hover: #7ba3f2;
-    --accent-fg: #0a1424;
-    --accent-soft: #182640;
-
-    --danger: #f87171;
-    --danger-soft: #3a1a1a;
-    --warn: #f2b53d;
-    --warn-soft: #3a2c0e;
-    --success: #4ade80;
-    --success-soft: #133b21;
-    --neutral-soft: #23262e;
-
-    --icon-blue-soft: #182640;
-    --icon-orange-soft: #3a2c0e;
-    --icon-green-soft: #133b21;
-    --icon-purple-soft: #2a1f45;
-    --icon-red-soft: #3a1a1a;
-
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-    --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.4);
-  }
-}
-
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #101216;
-  --surface: #17191f;
-  --surface-hover: #1e2129;
-  --border: #2a2e37;
-  --border-strong: #3a3f4b;
-
-  --fg: #edeef0;
-  --fg-muted: #a2a8b4;
-  --fg-subtle: #767c88;
-
-  --accent: #5b8def;
-  --accent-hover: #7ba3f2;
-  --accent-fg: #0a1424;
-  --accent-soft: #182640;
-
-  --danger: #f87171;
-  --danger-soft: #3a1a1a;
-  --warn: #f2b53d;
-  --warn-soft: #3a2c0e;
-  --success: #4ade80;
-  --success-soft: #133b21;
-  --neutral-soft: #23262e;
-
-  --icon-blue-soft: #182640;
-  --icon-orange-soft: #3a2c0e;
-  --icon-green-soft: #133b21;
-  --icon-purple-soft: #2a1f45;
-  --icon-red-soft: #3a1a1a;
-
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.4);
-}
-
-:root[data-theme="light"] {
-  color-scheme: light;
 }
 
 * {
@@ -211,7 +134,7 @@ h2 {
 }
 
 .app-brand-ebay {
-  color: var(--accent);
+  color: inherit;
 }
 
 .app-brand-mark {
@@ -1510,12 +1433,6 @@ tbody tr:hover {
   animation: skeleton-shimmer 1.4s infinite;
 }
 
-@media (prefers-color-scheme: dark) {
-  .skeleton::after {
-    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent);
-  }
-}
-
 @keyframes skeleton-shimmer {
   100% {
     transform: translateX(100%);
@@ -2176,7 +2093,8 @@ input.otp-digit {
 }
 
 .landing-pain-list li {
-  background: var(--danger-soft);
+  background: var(--surface);
+  border: 1px solid var(--border);
   color: var(--fg);
   border-radius: var(--radius-md);
   padding: 0.85rem 1rem;

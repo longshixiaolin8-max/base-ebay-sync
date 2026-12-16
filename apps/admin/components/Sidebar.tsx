@@ -11,9 +11,9 @@ import { isOperatorEmail } from "@/lib/operator";
 import { getCurrentUser } from "@/lib/supabase-client";
 import { useSignOut } from "@/lib/use-sign-out";
 import { useMobileNav } from "@/components/MobileNav";
-import { ThemeToggle } from "@/components/ThemeToggle";
 import { NavIcon } from "@/components/NavIcon";
 import { PlanUsageWidget } from "@/components/dashboard/PlanUsageWidget";
+import { BrandMark } from "@/components/BrandMark";
 
 interface ChannelState {
   state: "HEALTHY" | "DEGRADED" | "ISOLATED" | "RECOVERING" | "RECONCILING";
@@ -115,7 +115,7 @@ export function Sidebar() {
   return (
     <aside className="sidebar" data-open={open}>
       <Link href="/dashboard" className="app-brand sidebar-brand">
-        <span className="app-brand-mark">AI</span>
+        <BrandMark />
         BASE <span className="app-brand-ebay">eBay</span> Sync
       </Link>
       <nav className="sidebar-nav" aria-label="メニュー">
@@ -152,7 +152,6 @@ export function Sidebar() {
 
       {usage && plan && <PlanUsageWidget planLabel={planLabel(plan)} productsUsed={usage.products.used} productsLimit={usage.products.limit} />}
 
-      <ThemeToggle />
 
       <div className="sidebar-user">
         <span className="avatar">{initial}</span>

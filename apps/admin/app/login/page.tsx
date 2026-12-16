@@ -8,6 +8,7 @@ import { getSupabaseClient } from "@/lib/supabase-client";
 import { supabaseErrorMessage } from "@/lib/supabase-error-copy";
 import { OtpInput } from "@/components/OtpInput";
 import { EyeIcon, EyeOffIcon, ShieldIcon } from "@/components/icons";
+import { BrandMark } from "@/components/BrandMark";
 
 type Stage =
   | { step: "credentials" }
@@ -17,7 +18,7 @@ type Stage =
 function Brand() {
   return (
     <div className="auth-brand">
-      <span className="app-brand-mark">AI</span>
+      <BrandMark />
       <strong>
         BASE <span className="app-brand-ebay">eBay</span> Sync
       </strong>

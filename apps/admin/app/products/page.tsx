@@ -289,7 +289,7 @@ function ProductsPageInner() {
                         <th>原価</th>
                         <th>在庫</th>
                         <th>eBay公開状況</th>
-                        <th>AI下書き</th>
+                        <th>出品文</th>
                         <th>最終更新</th>
                         <th aria-label="アクション" />
                       </tr>

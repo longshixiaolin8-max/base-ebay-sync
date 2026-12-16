@@ -1,6 +1,5 @@
-/** Generic on/off switch -- same visual language as ThemeToggle's `.theme-switch`, but that
- *  component is theme-specific, so this reuses the same look under a neutral class name for
- *  any other boolean setting (currently: 通知設定 tab's 5 toggles). */
+/** Generic on/off switch (styled by `.theme-switch`, a name kept from the removed dark-mode
+ *  toggle) for boolean settings (currently: 通知設定 tab's 5 toggles). */
 export function Switch({
   checked,
   onChange,

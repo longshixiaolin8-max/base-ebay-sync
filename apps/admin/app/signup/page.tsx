@@ -6,6 +6,7 @@ import { ApiError, publicApiGet, publicApiPost } from "@/lib/api-client";
 import { formatStripeAmount } from "@/lib/format";
 import { EyeIcon, EyeOffIcon } from "@/components/icons";
 import { OtpInput } from "@/components/OtpInput";
+import { BrandMark } from "@/components/BrandMark";
 
 interface PublicPricing {
   unitAmount: number;
@@ -20,7 +21,7 @@ type Stage = "account" | "verify";
 function Brand() {
   return (
     <div className="auth-brand">
-      <span className="app-brand-mark">AI</span>
+      <BrandMark />
       <strong>
         BASE <span className="app-brand-ebay">eBay</span> Sync
       </strong>

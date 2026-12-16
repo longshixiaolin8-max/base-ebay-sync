@@ -50,14 +50,6 @@ export function TrendChart({ data, formatValue }: TrendChartProps) {
           --grid-line: var(--border);
           --axis-text: var(--fg-subtle);
         }
-        :root:not([data-theme="light"]) .viz-root {
-          --series-base: #3987e5;
-          --series-ebay: #d95926;
-        }
-        :root[data-theme="dark"] .viz-root {
-          --series-base: #3987e5;
-          --series-ebay: #d95926;
-        }
       `}</style>
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
