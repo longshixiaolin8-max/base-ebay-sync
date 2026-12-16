@@ -97,7 +97,7 @@ export default function AnalyticsPage() {
       <Topbar />
       <div className="page">
         <PageHeader
-          title="分析"
+          title="売上・分析"
           lead="売上・商品パフォーマンス・同期品質・運用のインサイトを一目で把握し、よりよい意思決定をサポートします。"
           actions={
             <div className="draft-date-range">

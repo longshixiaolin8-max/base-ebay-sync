@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest";
+import type { Readiness } from "@ai-ec/core";
+import type { TodaySummary } from "../components/dashboard/today-tasks";
+import { homeStatus, homeTodo, yenFromUsdCents } from "./home";
+
+const step = (key: string, ok: boolean, href: string | null = "/auto-publish-setup/") =>
+  ({ key, ok, label: key, hint: `${key}のヒント`, href }) as Readiness["steps"][number];
+
+const today: TodaySummary = {
+  unshipped: { count: 0, oldestPlacedAt: null, overdueCount: 0, oldest: [] },
+  trackingNotSynced: 0,
+  listingHolds: 2,
+  priceHolds: 0,
+  pausedForLoss: 0,
+  syncErrors: 2,
+  profitPolicySet: true,
+};
+const healthy = { base: "HEALTHY", ebay: "HEALTHY", baseReasons: [], ebayReasons: [] };
+
+describe("homeStatus", () => {
+  it("says auto-publish runs, with today's count", () => {
+    const s = homeStatus({ ready: true, steps: [step("a", true)], next: null, autoPublish: { maxPerDay: 2, publishedToday: 1 } } as never);
+    expect(s.tone).toBe("ok");
+    expect(s.title).toBe("自動出品は動いています");
+    expect(s.sub).toContain("1 / 2 件");
+  });
+
+  it("counts the steps left and points at the next one", () => {
+    const steps = [step("a", true), step("b", false, "/onboarding/"), step("c", false)];
+    const s = homeStatus({ ready: false, steps, next: steps[1], autoPublish: { maxPerDay: 2, publishedToday: 0 } } as never);
+    expect(s).toMatchObject({ tone: "todo", remaining: 2, title: "あと2つで自動出品が始まります", action: { href: "/onboarding/" } });
+    expect(s.sub).toBe("次: b。bのヒント");
+  });
+
+  it("shows no button for a step the app does itself (the exchange rate)", () => {
+    const steps = [step("fx_rate", false, null)];
+    const s = homeStatus({ ready: false, steps, next: steps[0], autoPublish: { maxPerDay: 2, publishedToday: 0 } } as never);
+    expect(s.action).toBeNull();
+  });
+});
+
+describe("homeTodo", () => {
+  it("gives each task a button label", () => {
+    const t = homeTodo(today, healthy);
+    expect(t.map((x) => [x.key, x.action])).toEqual([
+      ["holds", "確認する"],
+      ["errors", "内容を見る"],
+    ]);
+  });
+
+  it("puts a broken connection first, as a reconnect button", () => {
+    const t = homeTodo(today, { ...healthy, ebay: "ISOLATED", ebayReasons: ["an authentication failure was recorded at ..."] });
+    expect(t[0]).toMatchObject({ key: "reconnect-ebay", urgent: true, reconnect: "ebay", action: "再接続する" });
+  });
+
+  it("lists nothing while today's summary is loading, unless a connection is broken", () => {
+    expect(homeTodo(null, healthy)).toEqual([]);
+  });
+});
+
+describe("yenFromUsdCents", () => {
+  it("converts with the day's rate and keeps dollars when there is none", () => {
+    expect(yenFromUsdCents(10_000, 0.0062)).toEqual({ usd: 100, yen: 100 / 0.0062 });
+    expect(yenFromUsdCents(10_000, null)).toEqual({ usd: 100, yen: null });
+  });
+});

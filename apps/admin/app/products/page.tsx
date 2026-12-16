@@ -186,15 +186,15 @@ function ProductsPageInner() {
       <Topbar searchPlaceholder="商品名・SKU・説明文で検索..." />
       <div className="page page-wide">
         <PageHeader
-          title="商品マスター"
-          lead="BASEとeBayの商品を一元管理し、AIでの商品最適化・多チャネル展開を効率化します。"
+          title="商品"
+          lead="BASEから取り込んだ商品と、eBayへの出品状況です。"
           actions={
             <>
               <Link href="/products/select/" className="button secondary">
                 取り込む商品を選ぶ
               </Link>
               <Link href="/products/link-existing" className="button">
-                既存eBay出品を紐付ける
+                eBayの出品と結びつける
               </Link>
             </>
           }

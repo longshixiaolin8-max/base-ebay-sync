@@ -1,0 +1,42 @@
+import type { SVGProps } from "react";
+import type { NavIconKey } from "@/lib/nav";
+import {
+  ActivityIcon,
+  AlertIcon,
+  BoxIcon,
+  CartIcon,
+  ChartIcon,
+  ClockIcon,
+  CoinIcon,
+  DashboardIcon,
+  DatabaseIcon,
+  FileIcon,
+  PlugIcon,
+  ShieldIcon,
+  SparkleIcon,
+  StoreIcon,
+  SyncIcon,
+} from "@/components/icons";
+
+const ICONS: Record<NavIconKey, (p: SVGProps<SVGSVGElement>) => React.JSX.Element> = {
+  home: DashboardIcon,
+  review: ClockIcon,
+  products: BoxIcon,
+  orders: CartIcon,
+  analytics: ChartIcon,
+  autoPublish: SparkleIcon,
+  connect: PlugIcon,
+  billing: CoinIcon,
+  sync: SyncIcon,
+  inventory: ShieldIcon,
+  commerce: StoreIcon,
+  errors: AlertIcon,
+  health: ActivityIcon,
+  audit: FileIcon,
+  ops: DatabaseIcon,
+};
+
+export function NavIcon({ name, ...props }: { name: NavIconKey } & SVGProps<SVGSVGElement>) {
+  const Icon = ICONS[name];
+  return <Icon {...props} />;
+}

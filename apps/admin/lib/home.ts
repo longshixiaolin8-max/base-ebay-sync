@@ -1,0 +1,108 @@
+import type { Readiness } from "@ai-ec/core";
+import { todayTasks, type TodaySummary } from "../components/dashboard/today-tasks";
+
+const AUTO_PUBLISH_SETUP_HREF = "/auto-publish-setup/";
+
+/** ホーム: the pure parts (what the status card and 「やること」 say), kept here so they are tested. */
+
+export interface HomeStatus {
+  tone: "ok" | "todo";
+  /** Steps left before auto-publish runs (0 when it runs). */
+  remaining: number;
+  title: string;
+  sub: string;
+  action: { label: string; href: string } | null;
+}
+
+export function homeStatus(r: Readiness & { autoPublish: { maxPerDay: number; publishedToday: number } }): HomeStatus {
+  if (r.ready) {
+    return {
+      tone: "ok",
+      remaining: 0,
+      title: "自動出品は動いています",
+      sub: `今日は ${r.autoPublish.publishedToday} / ${r.autoPublish.maxPerDay} 件を出品しました。BASEに商品を登録すると、条件を満たすものから自動でeBayに出品されます。`,
+      action: { label: "設定を見る", href: AUTO_PUBLISH_SETUP_HREF },
+    };
+  }
+  const left = r.steps.filter((s) => !s.ok);
+  const next = r.next ?? left[0] ?? null;
+  return {
+    tone: "todo",
+    remaining: left.length,
+    title: `あと${left.length}つで自動出品が始まります`,
+    sub: next ? `次: ${next.label}。${next.hint}` : "",
+    // A step with no screen (the exchange rate) is done by the app itself: no button.
+    action: next?.href ? { label: "設定を続ける", href: next.href } : null,
+  };
+}
+
+export interface HomeTodo {
+  key: string;
+  label: string;
+  hint?: string;
+  urgent: boolean;
+  href: string;
+  action: string;
+  /** Set for a broken connection: the button starts the reconnect instead of a link. */
+  reconnect?: "base" | "ebay";
+}
+
+const ACTION_LABEL: Record<string, string> = {
+  unshipped: "注文を見る",
+  tracking: "追跡番号を送る",
+  paused: "価格を見直す",
+  policy: "設定する",
+  priceHolds: "確認する",
+  holds: "確認する",
+  errors: "内容を見る",
+};
+
+const AUTH_FAILURE_HINT = "an authentication failure was recorded";
+
+export interface ChannelHealth {
+  base: string | null;
+  ebay: string | null;
+  baseReasons: string[];
+  ebayReasons: string[];
+}
+
+/** A broken BASE/eBay connection first (nothing else works without it), then today's tasks. */
+export function homeTodo(today: TodaySummary | null, ch: ChannelHealth): HomeTodo[] {
+  const out: HomeTodo[] = [];
+  for (const [channel, name, state, reasons] of [
+    ["base", "BASE", ch.base, ch.baseReasons],
+    ["ebay", "eBay", ch.ebay, ch.ebayReasons],
+  ] as const) {
+    if (!state || state === "HEALTHY") continue;
+    if (reasons.some((r) => r.includes(AUTH_FAILURE_HINT))) {
+      out.push({
+        key: `reconnect-${channel}`,
+        label: `${name}との接続が切れています`,
+        hint: "もう一度接続すると、同期が再開します。",
+        urgent: true,
+        href: "/onboarding/",
+        action: "再接続する",
+        reconnect: channel,
+      });
+    }
+  }
+  if (today) {
+    for (const t of todayTasks(today)) {
+      out.push({
+        key: t.key,
+        label: t.label,
+        ...(t.hint ? { hint: t.hint } : {}),
+        urgent: t.urgent,
+        href: t.href,
+        action: ACTION_LABEL[t.key] ?? "開く",
+      });
+    }
+  }
+  return out;
+}
+
+/** Sales are recorded in US cents; shown in yen when the day's rate is known. */
+export function yenFromUsdCents(cents: number, usdPerJpy: number | null): { usd: number; yen: number | null } {
+  const usd = Math.round(cents) / 100;
+  return { usd, yen: usdPerJpy && usdPerJpy > 0 ? usd / usdPerJpy : null };
+}

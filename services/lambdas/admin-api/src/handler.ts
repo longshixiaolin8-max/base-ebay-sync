@@ -1802,6 +1802,26 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(202, { status: "retry_queued" });
     }
 
+    // The merchant marks an error as dealt with (e.g. an old failure that no longer
+    // happens): it leaves the to-do list and the badge. Nothing is retried or changed.
+    if (method === "POST" && /^\/admin\/sync-errors\/[^/]+\/resolve$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const updated = await db
+        .update(syncErrors)
+        .set({ resolved: true })
+        .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.id, id), eq(syncErrors.resolved, false)))
+        .returning({ id: syncErrors.id });
+      if (updated.length === 0) return json(404, { error: "not_found" });
+      await recordAuditLog(db, {
+        tenantId,
+        actor: actorFromEvent(event),
+        action: "sync_error_resolved",
+        entityType: "sync_error",
+        entityId: id,
+      });
+      return json(200, { status: "resolved" });
+    }
+
     // Ops diagnostic, no frontend UI: when a SKU fails to publish with an opaque eBay error,
     // this surfaces the raw inventory_item/offer lookups createListing() itself makes, so
     // which specific call is failing (and eBay's exact response) is visible without guessing

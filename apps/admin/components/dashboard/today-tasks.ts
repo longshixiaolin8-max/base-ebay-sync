@@ -95,7 +95,13 @@ export function todayTasks(s: TodaySummary): TodayTask[] {
     out.push({ key: "holds", label: `入力待ちの出品 ${s.listingHolds}件`, href: "/drafts/", urgent: false, hint: "カテゴリ・状態・必須項目の確認" });
   }
   if (s.syncErrors > 0) {
-    out.push({ key: "errors", label: `未解決の同期エラー ${s.syncErrors}件`, href: "/sync-errors/", urgent: false });
+    out.push({
+      key: "errors",
+      label: `同期エラー ${s.syncErrors}件`,
+      href: "/sync-errors/",
+      urgent: false,
+      hint: "内容を確認し、もう起きていないものは「解決済み」にすると消えます",
+    });
   }
   return out.sort((a, b) => Number(b.urgent) - Number(a.urgent));
 }

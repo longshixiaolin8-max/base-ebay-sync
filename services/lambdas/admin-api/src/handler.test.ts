@@ -1113,6 +1113,26 @@ describe("admin-api handler", () => {
     );
   });
 
+  it("sync-errors resolve marks the tenant's own unresolved error resolved and records it", async () => {
+    const db = createFakeDb([[{ id: "e1" }]]);
+    fakeDb = db;
+    const res = await callHandler(makeEvent("POST", "/admin/sync-errors/e1/resolve"));
+    expect(res.statusCode).toBe(200);
+    expect(db.update).toHaveBeenCalledTimes(1);
+    expect(recordAuditLogMock).toHaveBeenCalledWith(
+      fakeDb,
+      expect.objectContaining({ tenantId: TENANT_A, action: "sync_error_resolved", entityType: "sync_error", entityId: "e1" }),
+    );
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it("sync-errors resolve returns 404 for an error that is not this tenant's, or already resolved", async () => {
+    fakeDb = createFakeDb([[]]);
+    const res = await callHandler(makeEvent("POST", "/admin/sync-errors/other/resolve"));
+    expect(res.statusCode).toBe(404);
+    expect(recordAuditLogMock).not.toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "sync_error_resolved" }));
+  });
+
   it("sync-errors retry returns 400 when the error has no retryable job", async () => {
     fakeDb = createFakeDb([[{ id: "e1", jobId: null }]]);
     const res = await callHandler(makeEvent("POST", "/admin/sync-errors/e1/retry"));

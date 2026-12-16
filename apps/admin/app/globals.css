@@ -4944,3 +4944,330 @@ tr[data-active="true"] {
 .connection-card-shop input {
   width: 100%;
 }
+
+/* ---- Navigation groups (lib/nav.ts) ---- */
+.sidebar-nav-heading {
+  margin: 0.9rem 0 0.2rem;
+  padding: 0 0.6rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--fg-subtle);
+}
+.sidebar-nav-details {
+  margin-top: 0.6rem;
+}
+.sidebar-nav-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  height: 36px;
+  padding: 0 0.6rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--fg-subtle);
+  cursor: pointer;
+  list-style: none;
+}
+.sidebar-nav-details > summary::-webkit-details-marker {
+  display: none;
+}
+.sidebar-nav-details > summary::after {
+  content: "▸";
+  margin-left: auto;
+  transition: transform 0.15s ease;
+}
+.sidebar-nav-details[open] > summary::after {
+  transform: rotate(90deg);
+}
+.sidebar-nav-details > summary:hover {
+  background: var(--surface-hover);
+}
+.sidebar-nav-details a {
+  height: 38px;
+  font-size: 0.8rem;
+}
+.sidebar-nav-badge.muted {
+  background: var(--border);
+  color: var(--fg-muted);
+}
+.sidebar-nav-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warn);
+}
+.mobile-bottom-nav-item {
+  position: relative;
+}
+.mobile-bottom-nav-badge {
+  position: absolute;
+  top: 2px;
+  right: calc(50% - 20px);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+
+/* ---- Home (app/dashboard) ---- */
+.home {
+  display: grid;
+  gap: 1rem;
+  max-width: 1080px;
+}
+.home-status {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding: 1.1rem 1.25rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+.home-status[data-tone="ok"] {
+  border-color: color-mix(in srgb, var(--success) 35%, var(--border));
+  background: color-mix(in srgb, var(--success) 6%, var(--surface));
+}
+.home-status[data-tone="todo"] {
+  border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+}
+.home-status-mark {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: #fff;
+  background: var(--accent);
+}
+.home-status[data-tone="ok"] .home-status-mark {
+  background: var(--success);
+}
+.home-status-text {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.home-status-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+.home-status-sub {
+  margin: 0.15rem 0 0;
+  font-size: 0.85rem;
+  color: var(--fg-muted);
+}
+.home-card {
+  padding: 1rem 1.25rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  min-width: 0;
+}
+.home-card h2 {
+  margin: 0 0 0.6rem;
+  font-size: 0.95rem;
+}
+.home-todo {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+.home-todo li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 0;
+  border-top: 1px solid var(--border);
+}
+.home-todo li:first-child {
+  border-top: 0;
+}
+.home-todo-text {
+  flex: 1;
+  min-width: 0;
+}
+.home-todo-label {
+  font-weight: 600;
+}
+.home-todo-hint {
+  display: block;
+  font-size: 0.8rem;
+  color: var(--fg-subtle);
+}
+.home-todo-urgent {
+  display: inline-block;
+  margin-left: 0.4rem;
+  padding: 0 0.4rem;
+  border-radius: 4px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: #fff;
+  background: var(--danger);
+  vertical-align: 1px;
+}
+.home-todo .button-link {
+  flex: none;
+}
+.home-empty {
+  margin: 0;
+  color: var(--fg-muted);
+}
+.home-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+.home-stat {
+  display: block;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: inherit;
+  text-decoration: none;
+  min-width: 0;
+}
+a.home-stat:hover {
+  border-color: var(--accent);
+}
+.home-stat-label {
+  font-size: 0.78rem;
+  color: var(--fg-muted);
+}
+.home-stat-value {
+  margin-top: 0.2rem;
+  font-size: 1.5rem;
+  font-weight: 800;
+  line-height: 1.2;
+}
+.home-stat-sub {
+  font-size: 0.72rem;
+  color: var(--fg-subtle);
+}
+.home-two {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 1rem;
+}
+.button-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 0.9rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.button-link:hover {
+  background: var(--accent-hover);
+}
+.button-link.secondary {
+  background: var(--surface);
+  color: var(--accent);
+  border: 1px solid var(--border);
+}
+@media (max-width: 860px) {
+  .home-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .home-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 520px) {
+  .home-todo li {
+    flex-wrap: wrap;
+  }
+  .home-todo .button-link {
+    width: 100%;
+  }
+}
+
+/* ---- Compact number cards: one row of small cards instead of two rows of tall ones ---- */
+.kpi-grid {
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.6rem;
+}
+.kpi-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: 0.7rem;
+  align-items: center;
+  padding: 0.75rem 0.9rem;
+}
+.kpi-card .stat-card-icon {
+  grid-row: span 2;
+  margin: 0;
+}
+.kpi-card .kpi-value {
+  font-size: 1.35rem;
+}
+.kpi-card .kpi-label {
+  margin: 0;
+  font-size: 0.78rem;
+}
+.kpi-card .kpi-sub {
+  grid-column: 1 / -1;
+  margin-top: 0.3rem;
+}
+
+@media (max-width: 600px) {
+  /* スマホでは数字だけを3列に。アイコンは省いて最初の画面に収める */
+  .kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.45rem;
+  }
+  .kpi-card {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 0.55rem 0.65rem;
+  }
+  .kpi-card .stat-card-icon {
+    display: none;
+  }
+  .kpi-card .kpi-value {
+    font-size: 1.15rem;
+  }
+  .kpi-card .kpi-label {
+    font-size: 0.72rem;
+  }
+}
+
+/* 確認待ち: AI出品文セクション見出し */
+.drafts-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 24px 0 12px;
+}
+.drafts-section-title {
+  font-size: 1rem;
+  font-weight: 700;
+  margin: 0;
+}
+.drafts-section-lead {
+  margin: 4px 0 0;
+  font-size: 0.85rem;
+  color: var(--fg-muted);
+}

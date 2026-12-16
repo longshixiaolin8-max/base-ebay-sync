@@ -50,6 +50,19 @@ export default function SyncErrorsPage() {
     }
   }
 
+  async function resolve(id: string) {
+    setBusyId(id);
+    try {
+      await apiPost(`/admin/sync-errors/${id}/resolve`);
+      notify("解決済みにしました。", "success");
+      await load();
+    } catch (err) {
+      notify(`解決済みにできませんでした: ${(err as Error).message}`);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   return (
     <>
       <Topbar />
@@ -58,7 +71,8 @@ export default function SyncErrorsPage() {
           <div>
             <h1>同期エラー</h1>
             <p className="page-lead">
-              BASE/eBayとの連携で失敗した処理を表示します。カードを開くと原因と対応方法を確認できます。
+              BASE・eBayとのやりとりで失敗した処理です。カードを開くと原因と対応方法が分かります。
+              もう起きていない古いものは「解決済みにする」で一覧から消せます。
             </p>
           </div>
         </div>
@@ -93,11 +107,16 @@ export default function SyncErrorsPage() {
                       {relativeTime(e.createdAt)} ・ {new Date(e.createdAt).toLocaleString("ja-JP")}
                     </div>
                   </Link>
-                  {e.jobId && (
-                    <button type="button" className="secondary" onClick={() => retry(e.id)} disabled={busyId === e.id}>
-                      {busyId === e.id ? "処理中..." : "再試行"}
+                  <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
+                    {e.jobId && (
+                      <button type="button" className="secondary" onClick={() => retry(e.id)} disabled={busyId === e.id}>
+                        {busyId === e.id ? "処理中..." : "もう一度試す"}
+                      </button>
+                    )}
+                    <button type="button" className="secondary" onClick={() => resolve(e.id)} disabled={busyId === e.id}>
+                      {busyId === e.id ? "処理中..." : "解決済みにする"}
                     </button>
-                  )}
+                  </div>
                 </div>
               );
             })}

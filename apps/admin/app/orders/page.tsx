@@ -248,7 +248,7 @@ export default function OrdersPage() {
       <Topbar />
       <div className="page">
         <PageHeader
-          title="注文管理"
+          title="注文"
           lead="BASE・eBayの注文履歴、発送状況、利益を一元管理します。"
           actions={
             <div className="draft-date-range">

@@ -3,14 +3,10 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useMobileNav } from "@/components/MobileNav";
-import { BoxIcon, CartIcon, DashboardIcon, MoreIcon, ShieldIcon } from "@/components/icons";
-
-const PRIMARY_LINKS = [
-  { href: "/dashboard", label: "ホーム", icon: DashboardIcon },
-  { href: "/products", label: "商品", icon: BoxIcon },
-  { href: "/inventory", label: "在庫", icon: ShieldIcon },
-  { href: "/orders", label: "注文", icon: CartIcon },
-] as const;
+import { MoreIcon } from "@/components/icons";
+import { NavIcon } from "@/components/NavIcon";
+import { isNavActive, NAV_MOBILE } from "@/lib/nav";
+import { useNavCounts } from "@/lib/use-nav-counts";
 
 const PUBLIC_PATHS = new Set(["", "/login", "/signup", "/forgot-password", "/terms", "/privacy", "/legal", "/support"]);
 
@@ -23,18 +19,20 @@ export function MobileBottomNav() {
   const pathname = usePathname();
   const { toggle } = useMobileNav();
   const normalizedPath = pathname?.replace(/\/$/, "") ?? "";
+  const isPublic = PUBLIC_PATHS.has(normalizedPath);
+  const counts = useNavCounts(!isPublic);
 
-  if (PUBLIC_PATHS.has(normalizedPath)) return null;
+  if (isPublic) return null;
 
   return (
     <nav className="mobile-bottom-nav" aria-label="主要ナビゲーション">
-      {PRIMARY_LINKS.map((item) => {
-        const Icon = item.icon;
-        const active = normalizedPath === item.href || normalizedPath.startsWith(`${item.href}/`);
+      {NAV_MOBILE.map((item) => {
+        const badge = item.badge && item.badge !== "errors" ? counts.badges[item.badge] : 0;
         return (
-          <Link key={item.href} href={item.href} className="mobile-bottom-nav-item" data-active={active || undefined}>
-            <Icon aria-hidden="true" />
+          <Link key={item.href} href={item.href} className="mobile-bottom-nav-item" data-active={isNavActive(pathname, item.href) || undefined}>
+            <NavIcon name={item.icon} aria-hidden="true" />
             <span>{item.label}</span>
+            {badge > 0 && <span className="mobile-bottom-nav-badge">{badge}</span>}
           </Link>
         );
       })}
