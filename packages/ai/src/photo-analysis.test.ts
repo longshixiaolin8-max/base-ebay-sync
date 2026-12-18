@@ -1,0 +1,113 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { analyzeProductPhotos, buildPhotoAnalysisPrompt, checkPhotoAnalysis, PHOTO_ANALYSIS_MAX_IMAGES, PhotoAnalysisValidationError } from "./photo-analysis.js";
+
+const photo = (name: string) =>
+  new Uint8Array(readFileSync(join(__dirname, "..", "..", "core", "src", "__fixtures__", "images", name)));
+
+const fact = (value: string | null, evidence: "label" | "seller" | "appearance" | "none") => ({ value, evidence, source: null });
+
+function answer(over: Record<string, unknown> = {}) {
+  return {
+    facts: {
+      itemType: fact("ブレスレット", "appearance"),
+      brand: fact("Tiffany", "appearance"),
+      model: fact(null, "none"),
+      color: fact("シルバー", "appearance"),
+      material: fact("Silver", "appearance"),
+      size: fact(null, "none"),
+      condition: { grade: "used_good", evidence: "appearance", visibleFlaws: ["小さな擦れ"] },
+    },
+    observationsJa: ["銀色のチェーン"],
+    baseTitleJa: "Tiffany シルバー ブレスレット",
+    baseDescriptionJa: "Tiffany のブレスレットです。",
+    ebayTitleEn: "Tiffany Silver Chain Bracelet",
+    ebayDescriptionEn: "A Tiffany bracelet in silver tone.",
+    questionsJa: [],
+    ...over,
+  };
+}
+
+describe("buildPhotoAnalysisPrompt", () => {
+  it("strips location data before a photo goes into the prompt", () => {
+    const { prompt, skippedPhotos } = buildPhotoAnalysisPrompt({ photos: [photo("meta-gps-orient6.jpg")] });
+    expect(skippedPhotos).toBe(0);
+    expect(prompt.images).toHaveLength(1);
+    expect(Buffer.from(prompt.images[0]!.data).includes(Buffer.from("TestCam"))).toBe(false);
+    expect(prompt.images[0]!.mimeType).toBe("image/jpeg");
+  });
+
+  it("skips photos it cannot clean and caps the number sent", () => {
+    const many = Array.from({ length: PHOTO_ANALYSIS_MAX_IMAGES + 2 }, () => photo("photo-480x360.jpg"));
+    const r = buildPhotoAnalysisPrompt({ photos: [new Uint8Array([1, 2, 3]), ...many] });
+    expect(r.skippedPhotos).toBe(1);
+    expect(r.prompt.images).toHaveLength(PHOTO_ANALYSIS_MAX_IMAGES);
+    expect(r.overLimit).toBe(2);
+  });
+});
+
+describe("checkPhotoAnalysis", () => {
+  it("removes a brand guessed from appearance, from the facts and from every text, and asks", () => {
+    const d = checkPhotoAnalysis(answer(), {});
+    expect(d.facts.brand).toEqual({ value: null, evidence: "appearance", known: false });
+    for (const text of [d.baseTitleJa, d.baseDescriptionJa, d.ebayTitleEn, d.ebayDescriptionEn]) expect(text).not.toMatch(/tiffany/i);
+    expect(d.ebayTitleEn).toBe("Silver Chain Bracelet");
+    const fields = d.questions.map((q) => q.field);
+    expect(fields).toEqual(expect.arrayContaining(["brand", "size", "material", "condition"]));
+    expect(fields).not.toContain("authenticity");
+    expect(d.corrections.join(" ")).toMatch(/brand/);
+  });
+
+  it("keeps a brand read from a label, and then asks how the seller knows it is genuine", () => {
+    const d = checkPhotoAnalysis(answer({ facts: { ...answer().facts, brand: fact("Tiffany", "label") } }), {});
+    expect(d.facts.brand.known).toBe(true);
+    expect(d.ebayTitleEn).toContain("Tiffany");
+    expect(d.questions.map((q) => q.field)).toContain("authenticity");
+  });
+
+  it('does not accept "seller" evidence when the seller wrote nothing', () => {
+    const raw = answer({ facts: { ...answer().facts, size: fact("16cm", "seller") } });
+    expect(checkPhotoAnalysis(raw, {}).facts.size.known).toBe(false);
+    expect(checkPhotoAnalysis(raw, { sellerNotes: "内周16cm" }).facts.size).toEqual({ value: "16cm", evidence: "seller", known: true });
+  });
+
+  it('clears "new" that only the model judged, and always asks about unseen flaws', () => {
+    const d = checkPhotoAnalysis(answer({ facts: { ...answer().facts, condition: { grade: "new", evidence: "appearance", visibleFlaws: [] } } }), {});
+    expect(d.condition.grade).toBeNull();
+    expect(d.questions.map((q) => q.field)).toContain("condition");
+  });
+
+  it("keeps the model's own question wording and shortens an over-long eBay title at a word break", () => {
+    const d = checkPhotoAnalysis(
+      answer({
+        facts: { ...answer().facts, brand: fact(null, "none") },
+        ebayTitleEn: "Silver Chain Bracelet Vintage Handmade Japan Sterling Look Women Men Gift Jewelry Accessory Rare",
+        questionsJa: [{ field: "size", question: "腕周りの長さを教えてください。" }],
+      }),
+      {},
+    );
+    expect(d.ebayTitleEn.length).toBeLessThanOrEqual(80);
+    expect(d.ebayTitleEn.endsWith(" ")).toBe(false);
+    expect(d.questions.find((q) => q.field === "size")!.question).toBe("腕周りの長さを教えてください。");
+  });
+
+  it("rejects an answer in the wrong shape", () => {
+    expect(() => checkPhotoAnalysis({ titleEn: "x" }, {})).toThrow(PhotoAnalysisValidationError);
+  });
+});
+
+describe("analyzeProductPhotos", () => {
+  it("never calls the model when no photo could be cleaned", async () => {
+    const client = { generateJson: vi.fn() };
+    await expect(analyzeProductPhotos(client, { photos: [new Uint8Array([0])] })).rejects.toThrow(/No photo/);
+    expect(client.generateJson).not.toHaveBeenCalled();
+  });
+
+  it("sends the cleaned photos and returns the checked draft", async () => {
+    const client = { generateJson: vi.fn().mockResolvedValue(answer()) };
+    const r = await analyzeProductPhotos(client, { photos: [photo("photo-480x360.jpg")], sellerNotes: "  " });
+    expect(client.generateJson.mock.calls[0]![0].images).toHaveLength(1);
+    expect(r.draft.facts.brand.value).toBeNull();
+  });
+});

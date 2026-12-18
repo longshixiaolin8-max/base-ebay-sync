@@ -2,13 +2,26 @@
  *  configured backend is OpenAI or Google Gemini. */
 import type { TokenUsage } from "@ai-ec/core";
 
+/** A photo sent with a prompt (bytes as read, metadata already removed by the caller). */
+export interface PromptImage {
+  mimeType: "image/jpeg" | "image/png" | "image/gif" | "image/webp";
+  data: Uint8Array;
+}
+
+/** System and user text, plus photos for a model that can read them. */
+export interface ModelPrompt {
+  system: string;
+  user: string;
+  images?: PromptImage[];
+}
+
 export interface AIModelClient {
   /** Sends system+user prompts, returns the raw parsed JSON the model produced. */
-  generateJson(prompt: { system: string; user: string }): Promise<unknown>;
+  generateJson(prompt: ModelPrompt): Promise<unknown>;
   /** Same call, also reporting which model answered and the tokens it billed (null when the
    *  provider's response omitted usage). Implemented by the built-in clients; optional so a
    *  test double only needs generateJson. */
-  generateJsonMetered?(prompt: { system: string; user: string }): Promise<MeteredResult>;
+  generateJsonMetered?(prompt: ModelPrompt): Promise<MeteredResult>;
 }
 
 export interface MeteredResult {
@@ -83,11 +96,16 @@ export class OpenAIModelClient implements AIModelClient {
     return this.config.model ?? "gpt-4o-mini";
   }
 
-  async generateJson(prompt: { system: string; user: string }): Promise<unknown> {
+  async generateJson(prompt: ModelPrompt): Promise<unknown> {
     return (await this.generateJsonMetered(prompt)).data;
   }
 
-  async generateJsonMetered(prompt: { system: string; user: string }): Promise<MeteredResult> {
+  async generateJsonMetered(prompt: ModelPrompt): Promise<MeteredResult> {
+    // Photo analysis is built on Gemini only; refuse rather than silently drop the
+    // photos and let the model guess from text alone.
+    if (prompt.images && prompt.images.length > 0) {
+      throw new Error("OpenAIModelClient does not support image prompts; use AI_PROVIDER=gemini");
+    }
     const res = await fetch(`${this.config.baseUrl ?? "https://api.openai.com"}/v1/chat/completions`, {
       method: "POST",
       headers: {
@@ -140,20 +158,27 @@ export class GeminiModelClient implements AIModelClient {
     return this.config.model ?? "gemini-2.5-flash";
   }
 
-  async generateJson(prompt: { system: string; user: string }): Promise<unknown> {
+  async generateJson(prompt: ModelPrompt): Promise<unknown> {
     return (await this.generateJsonMetered(prompt)).data;
   }
 
-  async generateJsonMetered(prompt: { system: string; user: string }): Promise<MeteredResult> {
+  async generateJsonMetered(prompt: ModelPrompt): Promise<MeteredResult> {
     const model = this.model;
+    // Images go first so the instruction text that follows can refer to them.
+    const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+      ...(prompt.images ?? []).map((img) => ({ inlineData: { mimeType: img.mimeType, data: toBase64(img.data) } })),
+      { text: prompt.user },
+    ];
     const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${this.config.apiKey}`,
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        // The key travels in a header, not the URL, so it never lands in access logs
+        // or error messages that echo the request URL.
+        headers: { "Content-Type": "application/json", "x-goog-api-key": this.config.apiKey },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: prompt.system }] },
-          contents: [{ role: "user", parts: [{ text: prompt.user }] }],
+          contents: [{ role: "user", parts }],
           generationConfig: { responseMimeType: "application/json", temperature: 0.2, maxOutputTokens: MAX_OUTPUT_TOKENS },
         }),
       },
@@ -164,10 +189,15 @@ export class GeminiModelClient implements AIModelClient {
       throw new Error(`Gemini API error ${res.status}`);
     }
     const json = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
     };
-    const text = json.candidates?.[0]?.content?.parts?.[0]?.text;
+    // A reply can arrive split over several parts, and thought summaries (when a
+    // model includes them) are separate parts that must not be parsed as the answer.
+    const text = (json.candidates?.[0]?.content?.parts ?? [])
+      .filter((p) => !p.thought && typeof p.text === "string")
+      .map((p) => p.text)
+      .join("");
     if (!text) throw new Error("Gemini response contained no text content");
     const u = json.usageMetadata;
     // Thinking tokens are billed as output on 2.5 models, so they count toward the cost.
@@ -177,6 +207,16 @@ export class GeminiModelClient implements AIModelClient {
         : null;
     return { data: parseModelJson(text), model, usage };
   }
+}
+
+/** Base64 without Node's Buffer, so it runs unchanged on Cloudflare Workers. */
+export function toBase64(bytes: Uint8Array): string {
+  let binary = "";
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  }
+  return btoa(binary);
 }
 
 export type AIProvider = "openai" | "gemini";
