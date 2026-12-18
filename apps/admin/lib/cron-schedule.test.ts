@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  catchUpCandidates,
   dispatchedRoutes,
   dueRoutes,
   dueScheduledRoutes,
@@ -154,5 +155,20 @@ describe("waking only routes with work", () => {
     expect(dispatchedRoutes("not json", due)).toBeUndefined();
     expect(dispatchedRoutes(JSON.stringify({ ok: false, error: "db down" }), due)).toBeUndefined();
     expect(dispatchedRoutes(JSON.stringify({ result: { call: [1] } }), due)).toBeUndefined();
+  });
+
+  it("adds a catch-up route the dispatcher named, but no other route that is not due", () => {
+    const due = ["/api/cron/sales-poller"];
+    const body = JSON.stringify({ ok: true, result: { call: ["/api/cron/sales-poller", "/api/cron/capacity-governor", "/api/cron/product-fetch"] } });
+    expect(dispatchedRoutes(body, due)).toEqual(["/api/cron/sales-poller", "/api/cron/capacity-governor"]);
+    // Due and named once: called once.
+    expect(dispatchedRoutes(JSON.stringify({ ok: true, result: { call: ["/api/cron/capacity-governor"] } }), ["/api/cron/capacity-governor"])).toEqual([
+      "/api/cron/capacity-governor",
+    ]);
+  });
+
+  it("offers only the daily governor for catch-up, and not in the minute it is due", () => {
+    expect(catchUpCandidates(at("2026-12-18T09:40:00Z"))).toEqual([{ route: "/api/cron/capacity-governor", staleAfterMinutes: 1500 }]);
+    expect(catchUpCandidates(at("2026-12-19T00:17:00Z"))).toEqual([]);
   });
 });

@@ -14,6 +14,12 @@ export interface ScheduledRoute {
    * them. Routes without this run whenever they are due.
    */
   onlyWhen?: { jobType: string } | { deadJobTypes: readonly string[] };
+  /**
+   * Run it at the next tick when it missed its slot: no success for longer than its
+   * schedule allows plus CATCH_UP_GRACE_MINUTES (a failed or skipped day, or a fix deployed
+   * after the day's run). The dispatcher decides (catchUpCandidates, claimCatchUpRuns).
+   */
+  catchUp?: boolean;
 }
 
 const everyMinute = () => true;
@@ -44,8 +50,13 @@ export const SCHEDULED_ROUTES: ScheduledRoute[] = [
   // V15: automatic repricing, hourly at :23 (DB only; one FX refresh at most every 6h).
   { path: "/api/cron/price-guard", due: (minute) => minute === 23 },
   // V14.1: once a day at 09:17 JST.
-  { path: "/api/cron/capacity-governor", due: (minute, hour) => minute === 17 && hour === 0 },
+  // Caught up when a day is missed: without it a failed run leaves capacity unmeasured
+  // (and old rate counters and finished jobs unpruned) for another 24 hours.
+  { path: "/api/cron/capacity-governor", due: (minute, hour) => minute === 17 && hour === 0, catchUp: true },
 ];
+
+/** How late past its schedule a catch-up route may be before it is run out of turn. */
+export const CATCH_UP_GRACE_MINUTES = 60;
 
 export function dueRoutes(scheduledTime: number): string[] {
   return dueScheduledRoutes(scheduledTime).map((r) => r.path);
@@ -56,9 +67,24 @@ export function dueScheduledRoutes(scheduledTime: number): ScheduledRoute[] {
   return SCHEDULED_ROUTES.filter((r) => r.due(at.getUTCMinutes(), at.getUTCHours()));
 }
 
-/** Whether any route due at this time waits on its queue, so the dispatcher is worth asking. */
+/**
+ * Whether the dispatcher is worth asking: a route due at this time waits on its queue, or
+ * a catch-up route is not due now (the dispatcher checks whether it missed its run).
+ */
 export function needsDispatch(scheduledTime: number): boolean {
-  return dueScheduledRoutes(scheduledTime).some((r) => r.onlyWhen);
+  return dueScheduledRoutes(scheduledTime).some((r) => r.onlyWhen) || catchUpCandidates(scheduledTime).length > 0;
+}
+
+/**
+ * The catch-up routes not due at this time, each with how old its last success may be
+ * before it counts as missed. A route due now is left to its own run.
+ */
+export function catchUpCandidates(scheduledTime: number): Array<{ route: string; staleAfterMinutes: number }> {
+  const due = new Set(dueRoutes(scheduledTime));
+  return SCHEDULED_ROUTES.filter((r) => r.catchUp && !due.has(r.path)).map((r) => ({
+    route: r.path,
+    staleAfterMinutes: maxGapMinutes(r) + CATCH_UP_GRACE_MINUTES,
+  }));
 }
 
 /** Every job type the due routes' conditions look at (the dispatcher's one query). */
@@ -98,14 +124,16 @@ export function planDispatch(
 }
 
 /**
- * The routes to wake from the dispatcher's answer (`{ ok, result: { call } }`), kept to the
- * due ones. Undefined when the answer is unusable -- the caller then wakes every due route.
+ * The routes to wake from the dispatcher's answer (`{ ok, result: { call } }`): the due
+ * ones it named, then any catch-up route it named. Undefined when the answer is unusable
+ * -- the caller then wakes every due route.
  */
 export function dispatchedRoutes(body: string, due: readonly string[]): string[] | undefined {
   try {
     const call = (JSON.parse(body) as { result?: { call?: unknown } }).result?.call;
     if (!Array.isArray(call) || !call.every((p) => typeof p === "string")) return undefined;
-    return due.filter((p) => call.includes(p));
+    const catchUp = SCHEDULED_ROUTES.filter((r) => r.catchUp && !due.includes(r.path) && call.includes(r.path)).map((r) => r.path);
+    return [...due.filter((p) => call.includes(p)), ...catchUp];
   } catch {
     return undefined;
   }
