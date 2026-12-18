@@ -86,6 +86,14 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
     expect(late.decision.alerts.map((a) => a.kind)).toContain("payout_delay");
   });
 
+  it("a Stripe read that never answers times out, and the day's decision is still recorded", async () => {
+    const hanging = vi.fn(() => new Promise<never>(() => {}));
+    const r = await governCapacity(db, { readStripe: hanging, notify, measureAdmission: roomy, stripeTimeoutMs: 50 }, NOW);
+    expect(r.stripe).toBe("error");
+    expect(r.takenOn).toBe("2027-03-10");
+    expect(await getScalingHistory(db, 30)).toHaveLength(1);
+  });
+
   it("the forecast uses the recorded history of earlier days", async () => {
     for (let d = 1; d <= 3; d++) await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy }, new Date(Date.UTC(2027, 2, d, 1)));
     const r = await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy }, new Date(Date.UTC(2027, 2, 4, 1)));

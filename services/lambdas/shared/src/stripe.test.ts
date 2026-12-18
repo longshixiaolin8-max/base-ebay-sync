@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { pricingConfigMismatches, resolvePlanFromPriceId, resolvePlanPriceIds, type StripeAppCredentials } from "./stripe.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createStripeClient, pricingConfigMismatches, resolvePlanFromPriceId, resolvePlanPriceIds, type StripeAppCredentials } from "./stripe.js";
 
 const baseCreds: StripeAppCredentials = {
   secretKey: "sk_test_123",
@@ -76,5 +76,23 @@ describe("pricingConfigMismatches", () => {
 
   it("skips test-mode configs, whose price ids differ by design", () => {
     expect(pricingConfigMismatches(baseCreds)).toEqual([]);
+  });
+});
+
+describe("createStripeClient", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("talks to Stripe through fetch (Node's https transport never settles in the Workers runtime)", async () => {
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ object: "balance", available: [{ amount: 500, currency: "jpy" }], pending: [] }), {
+        status: 200,
+        headers: { "content-type": "application/json", "request-id": "req_1" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const balance = await createStripeClient(baseCreds).balance.retrieve();
+    expect(balance.available[0]!.amount).toBe(500);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String((fetchMock.mock.calls[0] as unknown[])[0])).toBe("https://api.stripe.com/v1/balance");
   });
 });

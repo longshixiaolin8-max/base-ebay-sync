@@ -329,6 +329,12 @@ V14.4 から、これらは**プログラム(ルール・辞書・対応表・�
     - 受付制御: DB の90日分の見積もりで、ジョブの記録は最大31日分(30日 + 次の削除まで1日)として計算する(`tenantDbGrowthBytes`、packages/core/src/admission.ts)。ジョブの記録の量は CAPACITY-WORKERS.md §5 の見積もり(1件 300 B、フリー 1日12件、スタンダード200件、プロ1,000件)。
     - 今の本番の値(DB 12 MB、スタンダード1社)で計算した受付の残り枠: フリー 646 → 1,079社、スタンダード 22 → 28社(どちらも DB で決まる。Workers だけで見るとフリー 約1,298社)。1年の履歴はフリー 約1.67 MB → 約0.47 MB(推定)。
     - 本番には今、終わったジョブが4件(12/16)しかないため、最初に消えるのは 2027-01-15 以降。
+58. **Stripe の通信を fetch に変える(Workers で Node の https 経由の通信が返ってこない)。毎日の容量チェックは、整理を先に行い、Stripe の読み取りに時間制限を付ける。**
+    - 事実(本番、`pg_stat_statements` 2026-12-08〜18): capacity-governor(毎日 09:17 JST)は一度も最後まで動いていない。scheduled_runs に記録が1件もなく、scaling_snapshots は0件、API 回数カウンターの整理も一度も実行されていない(12/14 の古い枠が残っている)。設定と使用量の読み取り(9回)の次の、Stripe 読み取りの後の問い合わせ(テナントのプラン別集計)は0回。
+    - 原因の確認(手元の wrangler dev、2026-12-18): Worker に入る Stripe SDK は Node 版で、標準の通信は Node の `https`。届くホスト(api.github.com)に向けても、Node の通信は25秒たっても返らず、fetch の通信は 0.13 秒で返った。本番で同じことが起きているかは直接は見られないが、上の事実と合う。決済画面・プラン変更など管理画面からの Stripe 呼び出しも同じ作りだったので、本番では返ってこなかった可能性が高い(未確認)。
+    - 対策: `createStripeClient` は `Stripe.createFetchHttpClient()` を使い、1回の要求は20秒まで(Stripe が Cloudflare Workers 向けに示している方法)。capacity-governor は、作業の記録の整理(決定 57)と API 回数カウンターの整理を最初に行い、Stripe の読み取りは30秒で打ち切って、運営者の入力値だけで判断を続ける(従来の「Stripe 失敗」と同じ扱い)。
+    - 手元の確認(wrangler dev、アプリ全体): capacity-governor を呼ぶと 1.3 秒で終わり、Stripe は接続エラー(この環境からは Stripe に届かない)、その日の記録と実行記録が保存され、45日前の作業の記録が削除された。本物の Stripe との通信はこの環境からは確認できない。本番での確認は次の 09:17 JST の実行後(scheduled_runs と scaling_snapshots)。
+    - 手元の CPU(Node、Stripe を除く): 1回目 48ms、温まった後 6〜17ms。無料プランの 10ms を超えることがあるので、本番で途中で止まる可能性は残る。整理は最初に行うので、そこまでは進む。
 
 ## Pricing Registry
 
