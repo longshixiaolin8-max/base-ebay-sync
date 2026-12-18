@@ -313,6 +313,7 @@ V14.4 から、これらは**プログラム(ルール・辞書・対応表・�
     - ホームの集計: 在庫の合計と在庫が少ない商品の数を、商品ごとの `getInventoryBreakdown`(最大100商品 × 4回)から `getInventoryTotals` の1回に変えた。商品は最近の注文の表示に使う ID・名前・SKU だけを読む。
     - 実 Postgres のテスト: `getInventoryTotals` が `getInventoryBreakdown` を足し合わせた値と一致すること、`productIds`・`soldOutOnly` の絞り込み、新しい項目を確認(product-catalog.pg.test.ts は5件)。
     - 手元の計測(Node の `process.cpuUsage`、20商品、温まった後の5回): ホームの集計 33〜80ms → 4.7〜12ms、在庫監視の一覧 31〜48ms → 5.7〜12ms(同じ時の請求状態は 2〜12ms)。変更前と変更後は約20分ずれた別の回の計測。手元の Workers 実行環境(wrangler dev、TLS なしの接続)でホームと在庫監視の画面が表示されることを確認。本番での時間は未計測。
+    - 本番の結果(2026-12-18、Cloudflare の版 574d1140、PR #112): 運営者がホームと在庫監視の画面の表示を確認。`pg_stat_statements` では、在庫の合計(`getInventoryTotals`)が1回、ホームの集計の最後の問い合わせが 5 → 6 回、在庫監視の一覧の新しい SQL が1回(1.38ms)で、どれも最後まで完了している。期間内の注文の問い合わせは 15 → 17 回に増えたが、同じ形の問い合わせは他の4つの API でも使うため、ホームが途中で止まった回があるかは区別できない。本番での CPU 時間は未計測。
 
 ## Pricing Registry
 
