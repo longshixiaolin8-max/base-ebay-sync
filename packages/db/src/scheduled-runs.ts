@@ -40,6 +40,30 @@ export async function recordScheduledRun(db: Database, outcome: ScheduledRunOutc
           consecutive_failures = scheduled_runs.consecutive_failures + 1, updated_at = now()`);
 }
 
+/**
+ * Records a success for several routes at once, with the same "at most every
+ * SCHEDULED_RUN_OK_REFRESH_MINUTES" rule as recordScheduledRun. The cron dispatcher uses it
+ * for the routes it did not wake because their queue was empty: checking the queue and
+ * finding nothing to do is that minute's run, so the route does not look late.
+ */
+export async function recordScheduledRunsOk(db: Database, routes: readonly string[], durationMs: number): Promise<void> {
+  // One row per route: a repeated route would make ON CONFLICT update the same row twice (an error).
+  const unique = [...new Set(routes)];
+  if (unique.length === 0) return;
+  const ms = Math.max(0, Math.min(2_147_483_647, Math.round(durationMs)));
+  await db.execute(sql`
+    INSERT INTO scheduled_runs (route, last_ok_at, last_duration_ms, consecutive_failures, updated_at)
+    VALUES ${sql.join(
+      unique.map((route) => sql`(${route}, now(), ${ms}, 0, now())`),
+      sql`, `,
+    )}
+    ON CONFLICT (route) DO UPDATE
+      SET last_ok_at = now(), last_duration_ms = excluded.last_duration_ms, consecutive_failures = 0, updated_at = now()
+      WHERE scheduled_runs.consecutive_failures > 0
+         OR scheduled_runs.last_ok_at IS NULL
+         OR scheduled_runs.last_ok_at < now() - make_interval(mins => ${SCHEDULED_RUN_OK_REFRESH_MINUTES})`);
+}
+
 export type ScheduledRunRow = typeof scheduledRuns.$inferSelect;
 
 export async function listScheduledRuns(db: Database): Promise<ScheduledRunRow[]> {

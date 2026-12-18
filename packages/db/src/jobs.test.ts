@@ -9,6 +9,7 @@ import {
   deferTenantJobs,
   enqueueJob,
   failJob,
+  jobWorkSignals,
   reclaimStaleJobs,
   redriveDeadJobs,
 } from "./jobs.js";
@@ -303,6 +304,39 @@ describe.skipIf(!DATABASE_URL)("jobs (real Postgres)", () => {
         { id: stuck, status: "dead", attempts: 5 },
         { id: running, status: "processing", attempts: 0 },
       ]);
+    });
+  });
+
+  describe("jobWorkSignals (the cron dispatcher's check)", () => {
+    const TYPES = ["ai_generate", "ebay_sync", "inventory_sync", "shopify_sync"] as const;
+
+    it("reports nothing to do for empty queues, and no types for no types", async () => {
+      const signals = await jobWorkSignals(db, TYPES);
+      for (const type of TYPES) expect(signals.get(type)).toEqual({ ready: false, dead: false });
+      expect((await jobWorkSignals(db, [])).size).toBe(0);
+    });
+
+    it("is ready exactly when claimPendingJobs would act: a due pending job or a stale processing one", async () => {
+      await db.execute(sql`
+        INSERT INTO jobs (type, payload, status, available_at, updated_at) VALUES
+          ('ai_generate', '{}', 'pending', now() - interval '1 second', now()),
+          ('ebay_sync', '{}', 'pending', now() + interval '10 minutes', now()),
+          ('inventory_sync', '{}', 'processing', now(), now() - interval '31 minutes'),
+          ('shopify_sync', '{}', 'processing', now(), now() - interval '5 minutes'),
+          ('shopify_sync', '{}', 'completed', now(), now()),
+          ('ebay_sync', '{}', 'dead', now(), now())
+      `);
+      const signals = await jobWorkSignals(db, TYPES);
+      expect(signals.get("ai_generate")).toEqual({ ready: true, dead: false });
+      expect(signals.get("ebay_sync")).toEqual({ ready: false, dead: true }); // deferred, not due yet
+      expect(signals.get("inventory_sync")).toEqual({ ready: true, dead: false }); // abandoned: reclaimable
+      expect(signals.get("shopify_sync")).toEqual({ ready: false, dead: false }); // still being worked on
+
+      // The same answer the workers themselves reach.
+      expect(await claimPendingJobs(db, "ebay_sync", 5)).toHaveLength(0);
+      expect(await claimPendingJobs(db, "shopify_sync", 5)).toHaveLength(0);
+      expect(await claimPendingJobs(db, "ai_generate", 5)).toHaveLength(1);
+      expect(await claimPendingJobs(db, "inventory_sync", 5)).toHaveLength(1);
     });
   });
 });

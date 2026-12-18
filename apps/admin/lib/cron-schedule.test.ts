@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { dueRoutes, maxGapMinutes, runHealth, SCHEDULED_ROUTES, type ScheduledRunRecord } from "./cron-schedule";
+import {
+  dispatchedRoutes,
+  dueRoutes,
+  dueScheduledRoutes,
+  gatedJobTypes,
+  maxGapMinutes,
+  needsDispatch,
+  planDispatch,
+  runHealth,
+  SCHEDULED_ROUTES,
+  type QueueSignal,
+  type ScheduledRunRecord,
+} from "./cron-schedule";
 
 const at = (iso: string) => Date.parse(iso);
 
@@ -80,5 +92,67 @@ describe("run health", () => {
     expect(runHealth(daily, record({ lastOkAt: ago(25 * 60) }), now)).toBe("late");
     expect(runHealth(daily, record({ consecutiveFailures: 2 }), now)).toBe("failing");
     expect(runHealth(daily, undefined, now)).toBe("never");
+  });
+});
+
+describe("waking only routes with work", () => {
+  const empty = (types: string[]) => new Map<string, QueueSignal>(types.map((t) => [t, { ready: false, dead: false }]));
+
+  it("gates every queue route on the job type its worker claims, and dlq-redrive on dead jobs", () => {
+    const gates = Object.fromEntries(SCHEDULED_ROUTES.filter((r) => r.onlyWhen).map((r) => [r.path, r.onlyWhen]));
+    expect(gates).toEqual({
+      "/api/jobs/ai-generate": { jobType: "ai_generate" },
+      "/api/jobs/ebay-sync": { jobType: "ebay_sync" },
+      "/api/jobs/shopify-sync": { jobType: "shopify_sync" },
+      "/api/jobs/inventory-sync": { jobType: "inventory_sync" },
+      "/api/jobs/ebay-platform-notification-poll": { jobType: "ebay_platform_notification_poll" },
+      "/api/cron/dlq-redrive": { deadJobTypes: ["ai_generate", "inventory_sync", "ebay_sync"] },
+    });
+  });
+
+  it("on an idle ordinary minute wakes only the sales poller", () => {
+    const due = dueScheduledRoutes(at("2026-12-08T03:07:00Z"));
+    const types = gatedJobTypes(due);
+    expect(types).toEqual(["ai_generate", "ebay_platform_notification_poll", "ebay_sync", "inventory_sync", "shopify_sync"]);
+    const plan = planDispatch(due, empty(types));
+    expect(plan.call).toEqual(["/api/cron/sales-poller"]);
+    expect(plan.idle).toHaveLength(5);
+  });
+
+  it("wakes a queue route when its queue is ready, and dlq-redrive when any of its types has a dead job", () => {
+    const due = dueScheduledRoutes(at("2026-12-08T06:00:00Z"));
+    const signals = empty(gatedJobTypes(due));
+    signals.set("inventory_sync", { ready: true, dead: false });
+    signals.set("ebay_sync", { ready: false, dead: true });
+    const plan = planDispatch(due, signals);
+    expect(plan.call).toEqual([
+      "/api/jobs/inventory-sync",
+      "/api/cron/sales-poller",
+      "/api/cron/product-fetch",
+      "/api/cron/dlq-redrive",
+      "/api/cron/tenant-offboarding",
+      "/api/cron/inventory-diff-check",
+    ]);
+    expect(plan.idle).toEqual(["/api/jobs/ai-generate", "/api/jobs/ebay-sync", "/api/jobs/shopify-sync", "/api/jobs/ebay-platform-notification-poll"]);
+  });
+
+  it("wakes a route whose job type is missing from the answer (when in doubt, wake)", () => {
+    const due = dueScheduledRoutes(at("2026-12-08T03:30:00Z"));
+    expect(planDispatch(due, new Map()).call).toEqual(due.map((r) => r.path));
+  });
+
+  it("asks the dispatcher every minute (every minute has queue routes due)", () => {
+    for (let m = 0; m < 60; m++) expect(needsDispatch(at("2026-12-08T03:00:00Z") + m * 60_000)).toBe(true);
+  });
+
+  it("reads the dispatcher's answer, keeping only due routes, and rejects an unusable one", () => {
+    const due = ["/api/jobs/ai-generate", "/api/cron/sales-poller"];
+    expect(dispatchedRoutes(JSON.stringify({ ok: true, result: { call: ["/api/cron/sales-poller", "/api/elsewhere"] } }), due)).toEqual([
+      "/api/cron/sales-poller",
+    ]);
+    expect(dispatchedRoutes(JSON.stringify({ ok: true, result: { call: [] } }), due)).toEqual([]);
+    expect(dispatchedRoutes("not json", due)).toBeUndefined();
+    expect(dispatchedRoutes(JSON.stringify({ ok: false, error: "db down" }), due)).toBeUndefined();
+    expect(dispatchedRoutes(JSON.stringify({ result: { call: [1] } }), due)).toBeUndefined();
   });
 });

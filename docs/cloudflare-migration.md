@@ -9,7 +9,7 @@
 |---|---|---|
 | アプリの実行 | Next.js(Vercel Functions) | 同じ Next.js を OpenNext で Worker 化(`apps/admin/worker.ts`) |
 | 静的ページ | Vercel CDN | Workers Static Assets(Worker を通らない) |
-| 定期実行 | pg_cron + pg_net を想定(**本番では未設定で、何も動いていない**) | Worker の Cron Trigger(毎分1本)。期限が来たルートを Worker 自身へのサービスバインディングで呼ぶ(`lib/cron-schedule.ts`)。**Supabase で pg_cron を有効にする必要はなくなる** |
+| 定期実行 | pg_cron + pg_net を想定(**本番では未設定で、何も動いていない**) | Worker の Cron Trigger(毎分1本)。期限が来たルートを Worker 自身へのサービスバインディングで呼ぶ(`lib/cron-schedule.ts`)。キューを処理するだけのルートは、先に `/api/cron/dispatch` が1回の問い合わせで仕事の有無を調べ、仕事があるときだけ呼ぶ。**Supabase で pg_cron を有効にする必要はなくなる** |
 | DB 接続 | 関数インスタンスごとに使い回し | リクエストごとに接続し、終了時に閉じる(Workers はリクエストをまたいだ接続の再利用を許さない。`lambda-shared/src/request-scope.ts`) |
 | 秘密情報 | Vercel の環境変数 | Workers Secrets(`wrangler secret put`) |
 | 変わらないもの | Supabase(DB・Auth)、Stripe、Resend、Gemini、全ルートの URL パス、`CRON_SECRET` による認証 |

@@ -117,6 +117,45 @@ export async function reclaimStaleJobs(db: Database, type: string, staleAfterMin
   return rows.length;
 }
 
+/** What a job type's queue holds right now, as far as a scheduled route cares (jobWorkSignals). */
+export interface JobWorkSignal {
+  /** A worker would claim something: a pending job that is due, or a stale 'processing' one to hand back. */
+  ready: boolean;
+  /** At least one job is 'dead' (what dlq-redrive looks at). */
+  dead: boolean;
+}
+
+/**
+ * For each job type, whether its queue has anything a worker or dlq-redrive would act on --
+ * one statement of index probes (jobs_type_status_available_at_idx), no rows read. The
+ * Cloudflare cron dispatcher (apps/admin /api/cron/dispatch) asks this once a minute and
+ * wakes only the routes that have work: almost every minute every queue is empty, and
+ * waking a route anyway cost one Worker invocation and one database connection each.
+ * "ready" covers the same rows claimPendingJobs would act on: pending and due, or
+ * processing for longer than staleAfterMinutes (reclaimStaleJobs).
+ */
+export async function jobWorkSignals(
+  db: Database,
+  types: readonly string[],
+  staleAfterMinutes = STALE_PROCESSING_MINUTES,
+): Promise<Map<string, JobWorkSignal>> {
+  const signals = new Map<string, JobWorkSignal>();
+  if (types.length === 0) return signals;
+  const rows = await db.execute<{ type: string; ready: boolean; dead: boolean }>(sql`
+    SELECT t.type,
+      (EXISTS (SELECT 1 FROM jobs j WHERE j.type = t.type AND j.status = 'pending' AND j.available_at <= now())
+        OR EXISTS (SELECT 1 FROM jobs j WHERE j.type = t.type AND j.status = 'processing'
+                     AND j.updated_at < now() - make_interval(mins => ${staleAfterMinutes}))) AS ready,
+      EXISTS (SELECT 1 FROM jobs j WHERE j.type = t.type AND j.status = 'dead') AS dead
+    FROM (VALUES ${sql.join(
+      types.map((type) => sql`(${type})`),
+      sql`, `,
+    )}) AS t(type)
+  `);
+  for (const row of rows) signals.set(row.type, { ready: row.ready === true, dead: row.dead === true });
+  return signals;
+}
+
 /**
  * Atomically claims up to `limit` due jobs of this type, moving them to 'processing', and
  * shares the claim fairly between tenants (planFairClaim): one tenant's 10,000-product

@@ -313,6 +313,14 @@ V14.4 から、これらは**プログラム(ルール・辞書・対応表・�
     - ホームの集計: 在庫の合計と在庫が少ない商品の数を、商品ごとの `getInventoryBreakdown`(最大100商品 × 4回)から `getInventoryTotals` の1回に変えた。商品は最近の注文の表示に使う ID・名前・SKU だけを読む。
     - 実 Postgres のテスト: `getInventoryTotals` が `getInventoryBreakdown` を足し合わせた値と一致すること、`productIds`・`soldOutOnly` の絞り込み、新しい項目を確認(product-catalog.pg.test.ts は5件)。
     - 手元の計測(Node の `process.cpuUsage`、20商品、温まった後の5回): ホームの集計 33〜80ms → 4.7〜12ms、在庫監視の一覧 31〜48ms → 5.7〜12ms(同じ時の請求状態は 2〜12ms)。変更前と変更後は約20分ずれた別の回の計測。手元の Workers 実行環境(wrangler dev、TLS なしの接続)でホームと在庫監視の画面が表示されることを確認。本番での時間は未計測。
+    - 本番の結果(2026-12-18、Cloudflare の版 574d1140、PR #112): 運営者がホームと在庫監視の画面の表示を確認。`pg_stat_statements` では、在庫の合計(`getInventoryTotals`)が1回、ホームの集計の最後の問い合わせが 5 → 6 回、在庫監視の一覧の新しい SQL が1回(1.38ms)で、どれも最後まで完了している。期間内の注文の問い合わせは 15 → 17 回に増えたが、同じ形の問い合わせは他の4つの API でも使うため、ホームが途中で止まった回があるかは区別できない。本番での CPU 時間は未計測。
+56. **無駄な起動を減らす(定期処理の振り分けと、画面の重複リクエスト)。**
+    - 事実(Supabase、2026-12-08〜18): キューを通ったジョブは全部で4件(ai_generate のみ)。それでもジョブ5本(ai-generate・ebay-sync・shopify-sync・inventory-sync・ebay-platform-notification-poll)を毎分起動し、そのたびに DB へ接続していた(`pgbouncer.get_auth` 47,469 回、ジョブの取り出し 37,548 回)。Workers の固定量は実測 10,253 リクエスト/日(CAPACITY-WORKERS.md)。
+    - 定期処理: `worker.ts` は毎分、先に `/api/cron/dispatch` を呼ぶ。振り分けは1回の SQL(`jobWorkSignals`、索引だけを見る)で、各ジョブ種別に「期限が来た pending」か「30分以上止まった processing」があるかを調べ、あるルートだけを返す。dlq-redrive(30分ごと)は、対象種別に dead があるときだけ呼ぶ。呼ばなかったルートは scheduled_runs に成功として記録する(5分に1回まで、1回の SQL)。sales-poller・product-fetch など、外部を見に行くルートは従来どおり。
+    - 安全側: 振り分けが答えられないとき(DB 停止など)や答えが読めないときは、従来どおり期限の来たルートをすべて呼ぶ。答えにない種別は「仕事あり」とみなす。仕事が入ってから処理されるまでの時間は従来と同じ(次の分)。
+    - 手元の確認(wrangler dev の定期実行、`/__scheduled`、Workers の記録で起動されたルートを数えた): キューが空の分は「振り分け + sales-poller」の2本だけ(従来は6本)。shopify_sync に1件入れると shopify-sync も起動。Postgres を止めると6本すべてを起動(安全側に戻る)。
+    - 計算(本番では未計測): キューが空のときの固定量は約 4,469 リクエスト/日(10,253 から約 5,800 減)、DB 接続は毎分6回 → 2回。受け付けの判断の `MEASURED_FIXED_REQUESTS_PER_DAY` は、本番で測り直すまで 10,253 のまま。
+    - 画面: (1) メニューの「確認待ち」の数を `/admin/today` に含め、画面を開くたびに出していた `/admin/drafts`(一覧全体)を呼ばない。(2) 同じ GET を同時に、または2秒以内に頼んだときは1回にまとめる(`apiGet`)。書き込み(`apiPost`・`apiPatch`)のたびにまとめた結果は捨てるので、変更後の読み直しは必ず新しい。手元のブラウザで数えた結果: ホームを開いたときの API 呼び出し 13 → 9 回、「商品」7 → 6 回。
 
 ## Pricing Registry
 

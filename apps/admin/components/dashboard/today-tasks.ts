@@ -22,6 +22,8 @@ export interface TodaySummary {
   pausedForLoss: number;
   syncErrors: number;
   profitPolicySet: boolean;
+  /** Drafts waiting for review (the menu badge); absent from an older API. */
+  reviewPending?: number;
   setup?: SetupState;
 }
 
