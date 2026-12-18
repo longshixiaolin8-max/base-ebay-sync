@@ -87,6 +87,8 @@ export interface GovernorDeps {
   notify: (subject: string, body: string) => Promise<void>;
   /** Remaining-capacity measure (V14.2); measureCapacityAdmission unless replaced in tests. */
   measureAdmission?: typeof measureCapacityAdmission;
+  /** STRIPE_READ_TIMEOUT_MS unless replaced in tests. */
+  stripeTimeoutMs?: number;
 }
 
 export interface GovernorResult {
@@ -233,15 +235,33 @@ function historyOf(snapshots: Array<{ takenOn: string; readings: unknown }>, res
 
 const actionKey = (d: ScalingDecision) => `${d.action.kind}|${d.serviceMode}|${d.signupsOpen}`;
 
+/** The day's decision goes on without Stripe's numbers if they have not come by then. */
+export const STRIPE_READ_TIMEOUT_MS = 30_000;
+
+function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${what}: no answer within ${ms} ms`)), ms);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
 export async function governCapacity(db: Database, deps: GovernorDeps, now: Date = new Date()): Promise<GovernorResult> {
   const takenOn = jstDay(now);
+  // Housekeeping first, so it never waits on anything below (STATE.md 58: until 2026-12-18
+  // every production run stopped at the Stripe read and never reached the end).
+  // Work records nobody reads again: API rate windows older than the day window, and jobs
+  // finished more than 30 days ago (orders, dead jobs and the audit log are kept).
+  await pruneApiRateCounters(db, now);
+  const prunedJobs = await pruneCompletedJobs(db);
+
   const policy = await getScalingPolicy(db);
   const usage = await measurePlatformUsage(db, now);
 
   let stripe: StripeMoney | null = null;
   let stripeStatus: GovernorResult["stripe"] = "ok";
   try {
-    stripe = await deps.readStripe(now);
+    stripe = await withTimeout(deps.readStripe(now), deps.stripeTimeoutMs ?? STRIPE_READ_TIMEOUT_MS, "Stripe read");
     if (!stripe) stripeStatus = "unavailable";
   } catch (err) {
     stripeStatus = "error";
@@ -332,10 +352,6 @@ export async function governCapacity(db: Database, deps: GovernorDeps, now: Date
   }
   const freeTenants = await alertOnFreeTenants(db, deps.notify, now);
   const capacity = await alertOnLowCapacity(db, deps.notify, now, deps.measureAdmission);
-  // Work records nobody reads again: API rate windows older than the day window, and jobs
-  // finished more than 30 days ago (orders, dead jobs and the audit log are kept).
-  await pruneApiRateCounters(db, now);
-  const prunedJobs = await pruneCompletedJobs(db);
   return { takenOn, decision, changed, stripe: stripeStatus, freeTenants, capacity, prunedJobs };
 }
 

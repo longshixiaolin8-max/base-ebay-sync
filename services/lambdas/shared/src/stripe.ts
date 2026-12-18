@@ -17,9 +17,21 @@ export interface StripeAppCredentials {
   webhookSigningSecret: string;
 }
 
-/** Builds a Stripe SDK client from the stored test-mode credentials (see getAppCredentials("stripe")). */
+/** A Stripe request that has not answered by then fails, instead of waiting the SDK's 80 s. */
+export const STRIPE_TIMEOUT_MS = 20_000;
+
+/**
+ * Builds a Stripe SDK client from the stored credentials (see getAppCredentials("stripe")).
+ *
+ * Uses the SDK's fetch transport. The admin app's Worker bundle carries the SDK's Node build,
+ * whose default transport is Node's `https` module, and in the Workers runtime a request
+ * made that way never settles: checked locally in wrangler dev (2026-12-18) against a
+ * reachable host, fetch answered in 0.13 s and the Node transport not within 25 s. In
+ * production the daily capacity-governor never got past its Stripe read (STATE.md 58).
+ * fetch is also what Stripe documents for Cloudflare Workers, and Node has it too.
+ */
 export function createStripeClient(creds: StripeAppCredentials): Stripe {
-  return new Stripe(creds.secretKey);
+  return new Stripe(creds.secretKey, { httpClient: Stripe.createFetchHttpClient(), timeout: STRIPE_TIMEOUT_MS });
 }
 
 /** Every plan name this account currently has a real Stripe Price for, each mapped to that
