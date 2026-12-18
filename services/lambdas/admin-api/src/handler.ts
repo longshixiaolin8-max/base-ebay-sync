@@ -21,6 +21,8 @@ import {
   DEFAULT_SHIPPING_USD,
   DEFAULT_TARGET_MARGIN_RATIO,
   draftConfidenceScore,
+  ebayImagePlan,
+  ebayImagePlanNote,
   findMissingRequiredAspects,
   getPlanLimits,
   ItemCondition,
@@ -2141,7 +2143,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && /^\/admin\/products\/[^/]+\/ebay-page$/.test(path)) {
       const id = path.split("/")[3]!;
       const [product] = await db
-        .select({ images: productMaster.images })
+        .select({ images: productMaster.images, imageSizes: productMaster.imageSizes })
         .from(productMaster)
         .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
         .limit(1);
@@ -2166,6 +2168,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         return json(502, { error: "ebay_unavailable" });
       }
       const baseImages = product.images ?? [];
+      // The photos the sync sends: BASE's, less any eBay may refuse (ebayImagePlan).
+      const plan = ebayImagePlan(baseImages, product.imageSizes);
       return json(200, {
         linked: true,
         sku: listing.externalId,
@@ -2175,7 +2179,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         offerStatus: snap.offerStatus,
         ebayImageCount: snap.imageUrls.length,
         baseImageCount: baseImages.length,
-        photosMatchBase: snap.imageUrls.length === baseImages.length && snap.imageUrls.every((u, i) => u === baseImages[i]),
+        photosMatchBase: snap.imageUrls.length === plan.use.length && snap.imageUrls.every((u, i) => u === plan.use[i]),
+        skippedImageCount: plan.tooSmall.length + plan.overLimit.length,
+        skippedImagesNote: ebayImagePlanNote(plan) ?? null,
       });
     }
 

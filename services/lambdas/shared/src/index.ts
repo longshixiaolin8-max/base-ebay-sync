@@ -20,3 +20,4 @@ export * from "./oauth-result.js";
 export * from "./ai-admission.js";
 export * from "./api-quota.js";
 export * from "./resumable-job.js";
+export * from "./image-size.js";

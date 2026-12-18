@@ -335,6 +335,13 @@ V14.4 から、これらは**プログラム(ルール・辞書・対応表・�
     - 対策: `createStripeClient` は `Stripe.createFetchHttpClient()` を使い、1回の要求は20秒まで(Stripe が Cloudflare Workers 向けに示している方法)。capacity-governor は、作業の記録の整理(決定 57)と API 回数カウンターの整理を最初に行い、Stripe の読み取りは30秒で打ち切って、運営者の入力値だけで判断を続ける(従来の「Stripe 失敗」と同じ扱い)。
     - 手元の確認(wrangler dev、アプリ全体): capacity-governor を呼ぶと 1.3 秒で終わり、Stripe は接続エラー(この環境からは Stripe に届かない)、その日の記録と実行記録が保存され、45日前の作業の記録が削除された。本物の Stripe との通信はこの環境からは確認できない。本番での確認は次の 09:17 JST の実行後(scheduled_runs と scaling_snapshots)。
     - 手元の CPU(Node、Stripe を除く): 1回目 48ms、温まった後 6〜17ms。無料プランの 10ms を超えることがあるので、本番で途中で止まる可能性は残る。整理は最初に行うので、そこまでは進む。
+60. **BASE の写真(最大20枚)は、eBay が受け付けるものをすべて eBay に送る。長い辺が500ピクセル未満の写真だけは、出品が止められないよう eBay に送らず、その理由を商品ページに出す。**(決定 59 は PR #116 で提案中)
+    - BASE の条件(運営者が BASE 公式ヘルプで確認、2026-12-18): 1商品最大20枚、1枚10MB以下、推奨1280×1280px、JPG・PNG・GIF。
+    - eBay の条件(developer.ebay.com で確認、2026-12-18): Inventory API `Product.imageUrls`「In almost any category at no cost, sellers can include up to 24 pictures in one listing」(複数バリエーションは1商品12枚。この仕組みは作らない)、「URLs must use the "HTTPS" protocol」。Trading API `PictureDetailsType`「all images must be at least 500 pixels on its longest side. If the image does not satisfy the 500 pixels requirement, the listing may be blocked」、PictureURL の合計は3,975文字まで。画像の受け入れ方の説明では GIF・PNG・JPG は形式のまま保存される。ファイルサイズ(12MB)・縦横合計(15,000px)は「例えば」と書かれた例示で、確定値ではない。
+    - 照らし合わせ(本番の2商品の写真、2026-12-18): すべて https・JPG、URL は1枚86文字(20枚でも約1,720文字)。枚数(20 ≤ 24)・形式・https・URL の長さは条件を満たす。満たさない可能性があるのは大きさだけ(BASE は小さい写真も登録できる)で、これまで確かめていなかった。
+    - 対策: ebay-sync-worker が出品・更新の前に、まだ測っていない写真の大きさを1枚1回だけ測り(先頭の最大256KBだけを読む。Range で頼み、応じないサーバーは読み終えたところで切る)、`product_master.image_sizes`(移行 0037)に保存する。長い辺が500px未満の写真は送らない。全部が小さい新規出品は eBay に何も送らず、「承認待ち」に戻して日本語の理由を出す(再試行しない)。公開中の出品で全部が小さいときは、写真を送らず eBay にある写真のままにする。読めなかった写真は送って eBay の判断に任せる。測る分の fetch が足りないときは1分後にやり直す(試行回数は使わない)。在庫・価格だけの更新では保存済みの大きさを使い、fetch しない。
+    - 商品ページの「eBay の写真」: 送らなかった写真を除いて BASE と比べ、「BASE 6枚のうち5枚を表示しています。写真1枚は小さすぎるため…BASEで大きい写真(推奨1280×1280)に差し替えると、次の同期で載ります」と出す。
+    - 確認: 実際の JPEG(30KB の EXIF 付き・プログレッシブ)・PNG・GIF・WebP の大きさの読み取り、ストリームの途中で読むのをやめること、404・画像でないもの・失敗・時間切れで null になること、出品・更新・一覧の振る舞い(単体テスト)。手元の HTTP サーバーで 6MB の写真を測ると、Range に応じるサーバーでは 256KB、応じないサーバーでも途中で切って大きさを読めた。本番の BASE の画像サーバー(base-ec2.akamaized.net)にはこの環境から届かないため、Range に応じるかは未確認。
 
 ## Pricing Registry
 

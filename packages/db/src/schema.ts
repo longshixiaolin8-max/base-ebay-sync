@@ -211,6 +211,13 @@ export const productMaster = pgTable(
   sizeLabel: text("size_label"),
   priceJpy: integer("price_jpy").notNull(),
   images: jsonb("images").notNull().$type<string[]>().default([]),
+  /**
+   * Measured photo sizes by URL ([width, height], or null when unreadable), so the eBay sync
+   * can leave off photos eBay may refuse (under 500px on the longest side) without measuring
+   * them again on every stock or price update. Filled by ebay-sync-worker for the current
+   * photos only; a BASE photo URL names one file, so a size never goes stale.
+   */
+  imageSizes: jsonb("image_sizes").$type<Record<string, [number, number] | null>>(),
   status: text("status").notNull().default("draft"),
   contentHash: text("content_hash").notNull(),
   /**

@@ -42,4 +42,17 @@ describe("describeEbayPage", () => {
     });
     expect(describeEbayPage({ ...base, pageUrl: null, listingId: null, offerStatus: null }).state).toContain("見つかりません");
   });
+
+  it("says which BASE photos are left off eBay as too small, and what to do", () => {
+    const v = describeEbayPage({
+      ...base,
+      ebayImageCount: 5,
+      baseImageCount: 6,
+      photosMatchBase: true,
+      skippedImageCount: 1,
+      skippedImagesNote: "写真1枚は小さすぎるため(長い辺が500ピクセル未満)eBayに載せていません。",
+    });
+    expect(v.photos).toBe("写真: BASE 6枚のうち5枚を表示しています。写真1枚は小さすぎるため(長い辺が500ピクセル未満)eBayに載せていません。");
+    expect(v.photosNeedAttention).toBe(true);
+  });
 });

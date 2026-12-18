@@ -1733,7 +1733,25 @@ describe("admin-api handler", () => {
       ebayImageCount: 1,
       baseImageCount: 2,
       photosMatchBase: false,
+      skippedImageCount: 0,
+      skippedImagesNote: null,
     });
+  });
+
+  it("GET /admin/products/{id}/ebay-page counts a photo left off as too small as matching, and says so", async () => {
+    const photos = ["https://b/1.jpg", "https://b/small.jpg", "https://b/3.jpg"];
+    const imageSizes = { "https://b/1.jpg": [1280, 1280], "https://b/small.jpg": [400, 300], "https://b/3.jpg": [900, 600] };
+    fakeDb = createFakeDb([[{ images: photos, imageSizes }], [{ externalId: "base-1", status: "published" }]]);
+    getListingSnapshotMock.mockResolvedValueOnce({
+      listingId: "1",
+      pageUrl: "https://www.ebay.com/itm/1",
+      offerStatus: "PUBLISHED",
+      imageUrls: ["https://b/1.jpg", "https://b/3.jpg"],
+    });
+    const res = await callHandler(makeEvent("GET", "/admin/products/product-1/ebay-page"));
+    const body = JSON.parse(res.body!) as Record<string, unknown>;
+    expect(body).toMatchObject({ photosMatchBase: true, ebayImageCount: 2, baseImageCount: 3, skippedImageCount: 1 });
+    expect(body.skippedImagesNote).toContain("写真1枚は小さすぎるため");
   });
 
   it("GET /admin/products/{id}/ebay-page says photosMatchBase when eBay has exactly the BASE photos", async () => {
