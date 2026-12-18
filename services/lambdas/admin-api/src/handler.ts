@@ -83,6 +83,7 @@ import {
   finalizeOrderProfit,
   findStaleProducts,
   getInventoryBreakdown,
+  getInventoryBreakdowns,
   getLatestSyncedAt,
   getLiveOrderProfit,
   getAiUsage,
@@ -1033,6 +1034,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // below), so this can't be a plain `eq()` -- it narrows to a precomputed id list instead.
       const diffStatusRaw = event.queryStringParameters?.diffStatus;
       const diffStatus = (["attention", "possible_double_sale", "sold_out"] as const).find((s) => s === diffStatusRaw);
+      // view=catalog (the 商品 page): rows + the catalog KPI only. The 在庫監視 aggregates
+      // below (sync confidence, health buckets, 7-day trend) are ~10 more queries it never shows.
+      const catalogOnly = event.queryStringParameters?.view === "catalog";
 
       // Whole-tenant, independent of the current page/filter -- feeds both the diffStatus
       // filter above and the inventoryKpi/inventoryHealthByChannel aggregates below, same
@@ -1126,13 +1130,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         countProductsByStatus(db, tenantId, "sold_out"),
         countChannelListingsByStatus(db, tenantId, "ebay", "error"),
         countProducts(db, tenantId),
-        computeSyncConfidence(db, tenantId, "base"),
-        computeSyncConfidence(db, tenantId, "ebay"),
+        catalogOnly ? null : computeSyncConfidence(db, tenantId, "base"),
+        catalogOnly ? null : computeSyncConfidence(db, tenantId, "ebay"),
       ]);
 
       const productIds = rows.map((r) => r.product.id);
       const [inventories, draftCountRows] = await Promise.all([
-        Promise.all(rows.map((r) => getInventoryBreakdown(db, tenantId, r.product.id))),
+        getInventoryBreakdowns(db, tenantId, productIds).then((byId) => rows.map((r) => byId.get(r.product.id) ?? null)),
         productIds.length
           ? db
               .select({ productId: aiListingDraft.productId, count: sql<number>`count(*)::int` })
@@ -1170,6 +1174,29 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         return { normal, safetyStock, drift, possibleDoubleSale: doubleSale, soldOut, total: catalogTotal };
       }
 
+      const rowsOut = rows.map((r, i) => ({
+        id: r.product.id,
+        sku: r.product.sku,
+        title: r.product.title,
+        sourceChannel: r.product.sourceChannel,
+        status: r.product.status,
+        images: r.product.images,
+        priceJpy: r.product.priceJpy,
+        costJpy: r.product.costJpy,
+        ebayListingStatus: r.ebayListing?.status ?? null,
+        ebayListingError: r.ebayListing?.lastError ?? null,
+        inventory: inventories[i],
+        safetyStockBuffer: r.inventoryRow?.safetyStockBuffer ?? 0,
+        diffStatus: diffStatusForProduct(r.product.id),
+        lastSyncedAt: r.ebayListing?.lastSyncedAt?.toISOString() ?? null,
+        aiDraftCount: draftCountByProduct[r.product.id] ?? 0,
+        updatedAt: r.product.updatedAt.toISOString(),
+      }));
+      const catalogKpi = { total: catalogTotal, published, draft, soldOut, needsAttention };
+      if (catalogOnly || !baseConfidence || !ebayConfidence) {
+        return json(200, { products: rowsOut, total: totalRows[0]?.count ?? 0, kpi: catalogKpi });
+      }
+
       const trendSince = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
       const trendRows = await db
         .select({ errorCode: syncErrors.errorCode, createdAt: syncErrors.createdAt })
@@ -1196,26 +1223,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       });
 
       return json(200, {
-        products: rows.map((r, i) => ({
-          id: r.product.id,
-          sku: r.product.sku,
-          title: r.product.title,
-          sourceChannel: r.product.sourceChannel,
-          status: r.product.status,
-          images: r.product.images,
-          priceJpy: r.product.priceJpy,
-          costJpy: r.product.costJpy,
-          ebayListingStatus: r.ebayListing?.status ?? null,
-          ebayListingError: r.ebayListing?.lastError ?? null,
-          inventory: inventories[i],
-          safetyStockBuffer: r.inventoryRow?.safetyStockBuffer ?? 0,
-          diffStatus: diffStatusForProduct(r.product.id),
-          lastSyncedAt: r.ebayListing?.lastSyncedAt?.toISOString() ?? null,
-          aiDraftCount: draftCountByProduct[r.product.id] ?? 0,
-          updatedAt: r.product.updatedAt.toISOString(),
-        })),
+        products: rowsOut,
         total: totalRows[0]?.count ?? 0,
-        kpi: { total: catalogTotal, published, draft, soldOut, needsAttention },
+        kpi: catalogKpi,
         // Additive, 在庫監視-page-specific aggregates -- independent of `kpi` above, which the
         // existing /products page already relies on and must keep meaning exactly what it did.
         inventoryKpi: {
@@ -4273,14 +4283,15 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(limit);
       const usdPerJpy = await currentFxRate();
 
+      const breakdownById = await getInventoryBreakdowns(db, tenantId, products.map((p) => p.id));
       const rows = await Promise.all(
         products.map(async (product) => {
-          const [listings, breakdown, productOrders, sns] = await Promise.all([
+          const breakdown = breakdownById.get(product.id) ?? null;
+          const [listings, productOrders, sns] = await Promise.all([
             db
               .select()
               .from(channelListings)
               .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, product.id))),
-            getInventoryBreakdown(db, tenantId, product.id),
             listOrdersForProduct(db, tenantId, product.id),
             getSnsContent(db, tenantId, product.id),
           ]);
@@ -4462,7 +4473,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           };
         });
 
-      const breakdowns = await Promise.all(products.map((p) => getInventoryBreakdown(db, tenantId, p.id)));
+      const breakdowns = [...(await getInventoryBreakdowns(db, tenantId, products.map((p) => p.id))).values()];
       let totalAvailable = 0;
       let lowStockCount = 0;
       for (const b of breakdowns) {
