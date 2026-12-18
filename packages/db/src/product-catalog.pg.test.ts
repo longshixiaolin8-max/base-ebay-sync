@@ -1,0 +1,132 @@
+import { sql } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { countChannelListingsByStatus } from "./channel-listings.js";
+import { createDbClient, type Database } from "./client.js";
+import { getInventoryBreakdown } from "./inventory-breakdown.js";
+import { listCatalogProducts } from "./product-catalog.js";
+import { aiListingDraft, channelListings, inventoryMaster, orders, productMaster } from "./schema.js";
+import { countProducts, countProductsByStatus } from "./usage.js";
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const NAME = "product-catalog-test";
+
+describe.skipIf(!DATABASE_URL)("listCatalogProducts (real Postgres)", () => {
+  let db: Database;
+  let tenantId: string;
+  let otherTenantId: string;
+  const ids: Record<string, string> = {};
+
+  async function product(t: string, sku: string, opts: { status?: string; quantity?: number | null; buffer?: number; minutesAgo: number }): Promise<string> {
+    const [p] = await db
+      .insert(productMaster)
+      .values({
+        tenantId: t,
+        sku,
+        sourceChannel: "base",
+        title: `title ${sku}`,
+        priceJpy: 1200,
+        contentHash: `h-${sku}`,
+        status: opts.status ?? "draft",
+        images: [`https://img.example/${sku}-1.jpg`, `https://img.example/${sku}-2.jpg`],
+        updatedAt: new Date(Date.now() - opts.minutesAgo * 60_000),
+      })
+      .returning({ id: productMaster.id });
+    if (opts.quantity !== null) {
+      await db.insert(inventoryMaster).values({ productId: p!.id, tenantId: t, quantity: opts.quantity ?? 1, safetyStockBuffer: opts.buffer ?? 0 });
+    }
+    return p!.id;
+  }
+
+  beforeAll(async () => {
+    db = createDbClient({ connectionString: DATABASE_URL! });
+    const [a] = await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES (${NAME}) RETURNING id`);
+    const [b] = await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES (${NAME}) RETURNING id`);
+    tenantId = a!.id;
+    otherTenantId = b!.id;
+    ids.listed = await product(tenantId, "pc-listed", { quantity: 5, buffer: 2, minutesAgo: 1 });
+    ids.error = await product(tenantId, "pc-error", { status: "ai_generated", quantity: 0, minutesAgo: 2 });
+    ids.noInventory = await product(tenantId, "pc-noinv", { quantity: null, minutesAgo: 3 });
+    ids.soldOut = await product(tenantId, "pc-soldout", { status: "sold_out", quantity: 0, minutesAgo: 4 });
+    ids.foreign = await product(otherTenantId, "pc-foreign", { quantity: 9, minutesAgo: 0 });
+    await db.insert(channelListings).values([
+      { tenantId, productId: ids.listed!, channel: "base", status: "published" },
+      { tenantId, productId: ids.listed!, channel: "ebay", status: "published" },
+      { tenantId, productId: ids.error!, channel: "ebay", status: "error", lastError: "missing aspect" },
+      { tenantId: otherTenantId, productId: ids.foreign!, channel: "ebay", status: "published" },
+    ]);
+    const order = (productId: string, n: number, status: string, ext: string) => ({
+      tenantId,
+      productId,
+      channel: "ebay",
+      externalOrderId: ext,
+      quantity: n,
+      status,
+      placedAt: new Date(),
+    });
+    await db.insert(orders).values([order(ids.listed!, 1, "PAID", "pc-o1"), order(ids.listed!, 2, "ALLOCATED", "pc-o2"), order(ids.listed!, 4, "SHIPPED", "pc-o3")]);
+    await db.insert(aiListingDraft).values([
+      { tenantId, productId: ids.error!, sourceContentHash: "h", titleEn: "t", descriptionHtmlEn: "d", categoryCandidates: [], itemSpecifics: {}, condition: "USED_EXCELLENT", confidenceFlags: {} },
+      { tenantId, productId: ids.error!, sourceContentHash: "h", titleEn: "t2", descriptionHtmlEn: "d2", categoryCandidates: [], itemSpecifics: {}, condition: "USED_EXCELLENT", confidenceFlags: {} },
+    ]);
+  });
+
+  afterAll(async () => {
+    if (!db) return;
+    for (const table of ["ai_listing_draft", "orders", "channel_listings", "inventory_master", "product_master"]) {
+      await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
+    }
+    await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
+    await db.$client.end();
+  });
+
+  it("returns the tenant's rows newest first, with the same inventory and KPIs as the general list", async () => {
+    const page = await listCatalogProducts(db, tenantId, { limit: 10, offset: 0 });
+    expect(page.products.map((p) => p.sku)).toEqual(["pc-listed", "pc-error", "pc-noinv", "pc-soldout"]);
+    expect(page.total).toBe(4);
+    expect(page.kpi).toEqual({
+      total: await countProducts(db, tenantId),
+      published: await countChannelListingsByStatus(db, tenantId, "ebay", "published"),
+      draft: await countProductsByStatus(db, tenantId, "ai_generated"),
+      soldOut: await countProductsByStatus(db, tenantId, "sold_out"),
+      needsAttention: await countChannelListingsByStatus(db, tenantId, "ebay", "error"),
+    });
+    expect(page.kpi).toEqual({ total: 4, published: 1, draft: 1, soldOut: 1, needsAttention: 1 });
+    for (const row of page.products) {
+      const { ...expected } = (await getInventoryBreakdown(db, tenantId, row.id)) ?? {};
+      expect(row.inventory ?? {}).toEqual(expected);
+    }
+    const listed = page.products[0]!;
+    expect(listed).toMatchObject({
+      images: ["https://img.example/pc-listed-1.jpg", "https://img.example/pc-listed-2.jpg"],
+      priceJpy: 1200,
+      costJpy: null,
+      ebayListingStatus: "published",
+      inventory: { onHand: 5, reserved: 3, available: 5, safetyBuffer: 2, sellableByChannel: { base: 5, ebay: 3 } },
+      aiDraftCount: 0,
+    });
+    expect(Number.isNaN(Date.parse(listed.updatedAt))).toBe(false);
+    expect(page.products[1]).toMatchObject({ ebayListingStatus: "error", ebayListingError: "missing aspect", aiDraftCount: 2 });
+    expect(page.products[2]!.inventory).toBeNull();
+  });
+
+  it("filters, pages, and still reports the KPIs on an empty page", async () => {
+    const second = await listCatalogProducts(db, tenantId, { limit: 2, offset: 2 });
+    expect(second.products.map((p) => p.sku)).toEqual(["pc-noinv", "pc-soldout"]);
+    expect(second.total).toBe(4);
+
+    expect((await listCatalogProducts(db, tenantId, { limit: 10, offset: 0, ebaySyncStatus: "error" })).products.map((p) => p.sku)).toEqual(["pc-error"]);
+    expect((await listCatalogProducts(db, tenantId, { limit: 10, offset: 0, status: "sold_out" })).products.map((p) => p.sku)).toEqual(["pc-soldout"]);
+    expect((await listCatalogProducts(db, tenantId, { limit: 10, offset: 0, q: "NOINV" })).products.map((p) => p.sku)).toEqual(["pc-noinv"]);
+
+    const none = await listCatalogProducts(db, tenantId, { limit: 10, offset: 0, q: "nothing-matches" });
+    expect(none).toMatchObject({ products: [], total: 0, kpi: { total: 4 } });
+    const past = await listCatalogProducts(db, tenantId, { limit: 10, offset: 20 });
+    expect(past).toMatchObject({ products: [], total: 4, kpi: { total: 4 } });
+  });
+
+  it("never shows another tenant's products or counts", async () => {
+    const page = await listCatalogProducts(db, otherTenantId, { limit: 10, offset: 0 });
+    expect(page.products.map((p) => p.sku)).toEqual(["pc-foreign"]);
+    expect(page.kpi).toEqual({ total: 1, published: 1, draft: 0, soldOut: 0, needsAttention: 0 });
+  });
+});
