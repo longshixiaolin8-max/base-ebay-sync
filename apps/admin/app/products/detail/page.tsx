@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ProductSlotActions } from "@/components/products/ProductSlotActions";
 import { EbayPageLink } from "@/components/products/EbayPageLink";
+import { ProductPhotos } from "@/components/products/ProductPhotos";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { CONFIDENCE_LABEL, FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
@@ -397,11 +398,7 @@ function ProductDetailInner() {
 
             {/* 1. 商品写真 */}
             <section className="card card-pad">
-              {product.images[0] ? (
-                <img src={product.images[0]} alt={product.title} className="detail-thumb" style={{ maxWidth: 240 }} />
-              ) : (
-                <div className="detail-thumb" style={{ maxWidth: 240 }} />
-              )}
+              <ProductPhotos images={product.images} title={product.title} />
             </section>
 
             {/* 2. 元の商品情報 */}

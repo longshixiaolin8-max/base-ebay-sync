@@ -4,9 +4,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { apiGet } from "./api-client";
 import { getSupabaseClient } from "./supabase-client";
+import { decideGate, readGatePass, writeGatePass, type BillingStatus } from "./auth-gate";
 
-interface BillingStatus {
-  status: "trialing" | "trial_expired" | "pending_payment" | "active" | "past_due" | "canceled_grace" | "canceled";
+interface BillingStatusResponse {
+  status: BillingStatus;
 }
 
 interface OAuthStatus {
@@ -40,6 +41,10 @@ interface OAuthStatus {
  * winding down rather than getting started), and only gates BASE/eBay connection itself --
  * the onboarding wizard's later steps (business policies, linking existing listings) are
  * optional/lower-urgency and don't force a redirect away from other pages.
+ *
+ * Speed: the billing and connection checks run together, and a pass from the last minute
+ * opens the page without asking again (see lib/auth-gate.ts; the server still enforces
+ * billing on every request).
  */
 export function useRequireAuth(): { ready: boolean } {
   const router = useRouter();
@@ -66,32 +71,30 @@ export function useRequireAuth(): { ready: boolean } {
         setReady(true);
         return;
       }
-      let confirmedActive = false;
-      try {
-        const billing = await apiGet<BillingStatus>("/admin/billing/status");
-        // A running card-free trial ("trialing") is as usable as "active"; once it ends the
-        // server reports "trial_expired", which lands on /billing like any unpaid state.
-        const usable = billing.status === "active" || billing.status === "trialing";
-        if (!usable && billing.status !== "canceled_grace") {
-          router.replace("/billing");
-          return;
-        }
-        confirmedActive = usable;
-      } catch {
-        // fail open -- see doc comment above.
+
+      const storage = typeof window !== "undefined" ? window.sessionStorage : undefined;
+      const userId = sessionData.session.user.id;
+      // Both checks at once (they used to run one after the other before every page).
+      const check = async () => {
+        const [billing, oauth] = await Promise.all([
+          apiGet<BillingStatusResponse>("/admin/billing/status").then((b) => b.status).catch(() => null),
+          apiGet<OAuthStatus>("/admin/oauth/status").catch(() => null),
+        ]);
+        const { decision, cacheable } = decideGate(billing, oauth, { onOnboardingPage });
+        writeGatePass(storage, userId, Date.now(), cacheable);
+        if (decision === "billing") router.replace("/billing");
+        else if (decision === "onboarding") router.replace("/onboarding");
+        return decision;
+      };
+
+      const remembered = readGatePass(storage, userId, Date.now());
+      if (remembered !== "none") {
+        // Passed a moment ago: open the page now. A stale pass is re-checked meanwhile.
+        setReady(true);
+        if (remembered === "stale") void check();
+        return;
       }
-      if (confirmedActive && !onOnboardingPage) {
-        try {
-          const oauth = await apiGet<OAuthStatus>("/admin/oauth/status");
-          if (!oauth.base || !oauth.ebay) {
-            router.replace("/onboarding");
-            return;
-          }
-        } catch {
-          // fail open -- same reasoning as the billing check above.
-        }
-      }
-      setReady(true);
+      if ((await check()) === "ok") setReady(true);
     })().catch(() => router.replace("/login"));
   }, [router, onBillingPage, onOnboardingPage]);
 
