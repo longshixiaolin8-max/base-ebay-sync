@@ -1051,4 +1051,55 @@ describe("EbayAdapter", () => {
       expect(error.actionUrl).toBeUndefined();
     });
   });
+  describe("getListingSnapshot", () => {
+    function byUrl(routes: Record<string, ReturnType<typeof jsonResponse>>) {
+      return vi.fn(async (url: string, init?: RequestInit) => {
+        expect(init?.method ?? "GET").toBe("GET"); // read-only: never writes to eBay
+        const hit = Object.entries(routes).find(([k]) => url.includes(k));
+        return hit ? hit[1] : jsonResponse({ errors: [{ errorId: 25713 }] }, 404);
+      });
+    }
+
+    it("returns the public page and eBay's own photos for a published SKU", async () => {
+      vi.stubGlobal(
+        "fetch",
+        byUrl({
+          "/offer?sku=base-1": jsonResponse({ offers: [{ offerId: "o1", sku: "base-1", status: "PUBLISHED", listing: { listingId: "1234567890" } }] }),
+          "/inventory_item/base-1": jsonResponse({ sku: "base-1", product: { title: "t", description: "d", imageUrls: ["https://a/1.jpg", "https://a/2.jpg"] } }),
+        }),
+      );
+      const snap = await new EbayAdapter(config).getListingSnapshot("token", "base-1");
+      expect(snap).toEqual({
+        listingId: "1234567890",
+        pageUrl: "https://www.ebay.com/itm/1234567890",
+        offerStatus: "PUBLISHED",
+        imageUrls: ["https://a/1.jpg", "https://a/2.jpg"],
+      });
+    });
+
+    it("links to the sandbox site when the adapter talks to Sandbox", async () => {
+      vi.stubGlobal(
+        "fetch",
+        byUrl({ "/offer?sku=s": jsonResponse({ offers: [{ offerId: "o", sku: "s", status: "PUBLISHED", listing: { listingId: "11" } }] }) }),
+      );
+      const snap = await new EbayAdapter({ ...config, apiBaseUrl: "https://api.sandbox.ebay.com" }).getListingSnapshot("token", "s");
+      expect(snap.pageUrl).toBe("https://sandbox.ebay.com/itm/11");
+      expect(snap.imageUrls).toEqual([]); // inventory_item 404 = no photos, not an error
+    });
+
+    it("has no page while the offer is unpublished, and treats a missing offer as none", async () => {
+      vi.stubGlobal("fetch", byUrl({ "/offer?sku=u": jsonResponse({ offers: [{ offerId: "o", sku: "u", status: "UNPUBLISHED" }] }) }));
+      const unpublished = await new EbayAdapter(config).getListingSnapshot("token", "u");
+      expect(unpublished).toMatchObject({ listingId: null, pageUrl: null, offerStatus: "UNPUBLISHED" });
+
+      vi.stubGlobal("fetch", byUrl({}));
+      const none = await new EbayAdapter(config).getListingSnapshot("token", "gone");
+      expect(none).toEqual({ listingId: null, pageUrl: null, offerStatus: null, imageUrls: [] });
+    });
+
+    it("still throws on a real eBay error (e.g. an expired token)", async () => {
+      vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ errors: [{ errorId: 1001 }] }, 401)));
+      await expect(new EbayAdapter(config).getListingSnapshot("token", "x")).rejects.toBeInstanceOf(EbayApiError);
+    });
+  });
 });

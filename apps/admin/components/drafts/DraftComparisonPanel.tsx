@@ -1,4 +1,5 @@
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
+import { EbayPageLink } from "@/components/products/EbayPageLink";
 import type { AiListingDraftRow, ChannelListingRow, ProductDetailRow } from "./types";
 
 function formatJpy(value: number): string {
@@ -20,7 +21,6 @@ interface DraftComparisonPanelProps {
  *  content), no fabricated fields. "商品ページを開く" (a link to the BASE listing itself)
  *  is intentionally omitted: product_master has no stored BASE item URL to link to. */
 export function DraftComparisonPanel({ product, draft, ebayListing }: DraftComparisonPanelProps) {
-  const ebayPreviewUrl = ebayListing?.externalId ? `https://www.ebay.com/itm/${ebayListing.externalId}` : null;
   return (
     <div className="draft-compare-grid">
       <div className="draft-compare-col">
@@ -66,11 +66,8 @@ export function DraftComparisonPanel({ product, draft, ebayListing }: DraftCompa
             <dd dangerouslySetInnerHTML={{ __html: sanitizeDraftHtml(draft.descriptionHtmlEn) }} />
           </div>
         </dl>
-        {ebayPreviewUrl && (
-          <a href={ebayPreviewUrl} target="_blank" rel="noopener noreferrer" className="secondary draft-compare-preview-link">
-            eBayプレビューで確認
-          </a>
-        )}
+        {/* externalId is our SKU, not eBay's item number: the page URL has to come from eBay. */}
+        {ebayListing?.externalId && <EbayPageLink productId={product.id} />}
       </div>
     </div>
   );

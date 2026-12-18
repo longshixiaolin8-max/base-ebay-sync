@@ -298,6 +298,7 @@ const listProductsMock = vi.fn().mockResolvedValue({ items: [], nextCursor: unde
 const getRequiredItemAspectsMock = vi.fn().mockResolvedValue([]);
 const getAuthorizationUrlMock = vi.fn().mockReturnValue("https://ebay.example/oauth?state=signed-state");
 const createShippingFulfillmentMock = vi.fn().mockResolvedValue(undefined);
+const getListingSnapshotMock = vi.fn();
 const createEbayAdapterMock = vi.fn((..._args: unknown[]) => ({
   createInventoryLocation: createInventoryLocationMock,
   listInventoryLocations: listInventoryLocationsMock,
@@ -315,6 +316,7 @@ const createEbayAdapterMock = vi.fn((..._args: unknown[]) => ({
   listProducts: listProductsMock,
   getRequiredItemAspects: getRequiredItemAspectsMock,
   createShippingFulfillment: createShippingFulfillmentMock,
+  getListingSnapshot: getListingSnapshotMock,
 }));
 
 const getAuthorizationUrlShopifyMock = vi.fn().mockReturnValue("https://my-store.myshopify.com/oauth?state=signed-state");
@@ -1668,6 +1670,61 @@ describe("admin-api handler", () => {
     });
     expect(unmanagedListings[0]).not.toHaveProperty("priceJpy");
     expect(unmanagedListings[0]).not.toHaveProperty("price");
+  });
+
+  it("GET /admin/products/{id}/ebay-page returns eBay's real page and compares its photos with BASE", async () => {
+    fakeDb = createFakeDb([[{ images: ["https://b/1.jpg", "https://b/2.jpg"] }], [{ externalId: "base-1", status: "published" }]]);
+    getListingSnapshotMock.mockResolvedValueOnce({
+      listingId: "1234567890",
+      pageUrl: "https://www.ebay.com/itm/1234567890",
+      offerStatus: "PUBLISHED",
+      imageUrls: ["https://other/1.jpg"],
+    });
+    const res = await callHandler(makeEvent("GET", "/admin/products/product-1/ebay-page"));
+    expect(res.statusCode).toBe(200);
+    expect(getListingSnapshotMock).toHaveBeenCalledWith(expect.anything(), "base-1");
+    expect(JSON.parse(res.body!)).toEqual({
+      linked: true,
+      sku: "base-1",
+      status: "published",
+      listingId: "1234567890",
+      pageUrl: "https://www.ebay.com/itm/1234567890",
+      offerStatus: "PUBLISHED",
+      ebayImageCount: 1,
+      baseImageCount: 2,
+      photosMatchBase: false,
+    });
+  });
+
+  it("GET /admin/products/{id}/ebay-page says photosMatchBase when eBay has exactly the BASE photos", async () => {
+    const photos = ["https://b/1.jpg", "https://b/2.jpg"];
+    fakeDb = createFakeDb([[{ images: photos }], [{ externalId: "base-1", status: "published" }]]);
+    getListingSnapshotMock.mockResolvedValueOnce({ listingId: "1", pageUrl: "https://www.ebay.com/itm/1", offerStatus: "PUBLISHED", imageUrls: photos });
+    const res = await callHandler(makeEvent("GET", "/admin/products/product-1/ebay-page"));
+    expect(JSON.parse(res.body!)).toMatchObject({ photosMatchBase: true, ebayImageCount: 2, baseImageCount: 2 });
+  });
+
+  it("GET /admin/products/{id}/ebay-page reports not linked without calling eBay", async () => {
+    getListingSnapshotMock.mockClear();
+    fakeDb = createFakeDb([[{ images: [] }], []]);
+    const res = await callHandler(makeEvent("GET", "/admin/products/product-1/ebay-page"));
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body!)).toEqual({ linked: false });
+    expect(getListingSnapshotMock).not.toHaveBeenCalled();
+  });
+
+  it("GET /admin/products/{id}/ebay-page returns 502 (no eBay detail leaked) when eBay fails", async () => {
+    fakeDb = createFakeDb([[{ images: [] }], [{ externalId: "base-1", status: "published" }]]);
+    getListingSnapshotMock.mockRejectedValueOnce(new Error("eBay API error 401: token secret-ish detail"));
+    const res = await callHandler(makeEvent("GET", "/admin/products/product-1/ebay-page"));
+    expect(res.statusCode).toBe(502);
+    expect(res.body).not.toContain("secret-ish");
+  });
+
+  it("GET /admin/products/{id}/ebay-page returns 404 for another tenant's or unknown product", async () => {
+    fakeDb = createFakeDb([[]]);
+    const res = await callHandler(makeEvent("GET", "/admin/products/missing/ebay-page"));
+    expect(res.statusCode).toBe(404);
   });
 
   it("POST /admin/products/{id}/link-ebay-listing links an unmanaged eBay SKU to a product", async () => {

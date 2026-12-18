@@ -1,0 +1,52 @@
+/** Response of GET /admin/products/{id}/ebay-page. */
+export type EbayPageInfo =
+  | { linked: false }
+  | {
+      linked: true;
+      sku: string;
+      status: string;
+      listingId: string | null;
+      pageUrl: string | null;
+      offerStatus: string | null;
+      ebayImageCount: number;
+      baseImageCount: number;
+      photosMatchBase: boolean;
+    };
+
+export interface EbayPageView {
+  /** One plain sentence about where the listing stands on eBay. */
+  state: string;
+  /** About the photos, or null when there is nothing on eBay to compare. */
+  photos: string | null;
+  /** True when the photo line is worth the merchant's attention. */
+  photosNeedAttention: boolean;
+}
+
+/** What the merchant sees, decided from eBay's own answer -- never from our own records. */
+export function describeEbayPage(info: Extract<EbayPageInfo, { linked: true }>): EbayPageView {
+  if (!info.pageUrl) {
+    return {
+      state:
+        info.offerStatus === null
+          ? "eBayにこの商品の出品が見つかりません（eBay側で削除された可能性があります）。"
+          : "eBayにはまだ公開されていません。",
+      photos: null,
+      photosNeedAttention: false,
+    };
+  }
+  if (info.photosMatchBase) {
+    return { state: "eBayで公開中です。", photos: `写真: BASEと同じ${info.ebayImageCount}枚が表示されています。`, photosNeedAttention: false };
+  }
+  if (info.ebayImageCount === 0) {
+    return {
+      state: "eBayで公開中です。",
+      photos: `写真: eBayに写真がありません（BASEは${info.baseImageCount}枚）。BASEで写真・価格・在庫が変わると、BASEの写真が送られます。`,
+      photosNeedAttention: true,
+    };
+  }
+  return {
+    state: "eBayで公開中です。",
+    photos: `写真: eBay ${info.ebayImageCount}枚 / BASE ${info.baseImageCount}枚で、内容が異なります。BASEで写真・価格・在庫が変わると、eBayの写真はBASEの写真に置き換わります。`,
+    photosNeedAttention: true,
+  };
+}
