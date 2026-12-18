@@ -1,8 +1,9 @@
-import { sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { calculateChannelAvailableQuantity } from "./inventory.js";
 import type { InventoryBreakdown } from "./inventory-breakdown.js";
 import { RESERVED_ORDER_STATUSES } from "./orders.js";
+import { inventoryMaster } from "./schema.js";
 
 export interface CatalogFilter {
   limit: number;
@@ -13,6 +14,10 @@ export interface CatalogFilter {
   sourceChannel?: string;
   /** The eBay listing's status. */
   ebaySyncStatus?: string;
+  /** Only these products (the 在庫監視 page's difference filters); empty matches nothing. */
+  productIds?: string[];
+  /** Only products whose central stock is flagged sold out. */
+  soldOutOnly?: boolean;
 }
 
 export interface CatalogRow {
@@ -27,6 +32,9 @@ export interface CatalogRow {
   ebayListingStatus: string | null;
   ebayListingError: string | null;
   inventory: InventoryBreakdown | null;
+  safetyStockBuffer: number;
+  /** When the eBay listing last synced. */
+  lastSyncedAt: string | null;
   aiDraftCount: number;
   updatedAt: string;
 }
@@ -62,6 +70,7 @@ interface RawCatalogRow extends Record<string, unknown> {
   updated_at: Date | string;
   ebay_status: string | null;
   ebay_error: string | null;
+  ebay_last_synced_at: Date | string | null;
   has_inventory: boolean;
   quantity: number | null;
   safety_stock_buffer: number | null;
@@ -71,13 +80,18 @@ interface RawCatalogRow extends Record<string, unknown> {
   total: number;
 }
 
+function toIso(value: Date | string): string {
+  return (value instanceof Date ? value : new Date(value)).toISOString();
+}
+
 function asStringArray(value: unknown): string[] {
   const parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
   return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
 }
 
 /**
- * The 商品 page's table and KPI cards in ONE database round trip.
+ * The product table and its KPI cards in ONE database round trip (the 商品 page, and the
+ * rows of the 在庫監視 page).
  *
  * The general product list (`/admin/products/list` without `view=catalog`) also builds the
  * 在庫監視 aggregates and reads each row's inventory with four more queries. On the Workers
@@ -93,6 +107,17 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
   if (filter.status) conditions.push(sql`p.status = ${filter.status}`);
   if (filter.sourceChannel) conditions.push(sql`p.source_channel = ${filter.sourceChannel}`);
   if (filter.ebaySyncStatus) conditions.push(sql`l.status = ${filter.ebaySyncStatus}`);
+  if (filter.productIds) {
+    conditions.push(
+      filter.productIds.length > 0
+        ? sql`p.id IN (${sql.join(
+            filter.productIds.map((id) => sql`${id}`),
+            sql`, `,
+          )})`
+        : sql`false`,
+    );
+  }
+  if (filter.soldOutOnly) conditions.push(sql`i.sold_out = true`);
   if (filter.q) {
     const pattern = `%${filter.q}%`;
     conditions.push(sql`(p.title ILIKE ${pattern} OR p.sku ILIKE ${pattern})`);
@@ -117,6 +142,7 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
         p.id, p.sku, p.title, p.source_channel, p.status, p.images, p.price_jpy, p.cost_jpy, p.updated_at,
         l.status AS ebay_status,
         l.last_error AS ebay_error,
+        l.last_synced_at AS ebay_last_synced_at,
         (i.product_id IS NOT NULL) AS has_inventory,
         i.quantity,
         i.safety_stock_buffer,
@@ -169,8 +195,10 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
         inventory: r.has_inventory
           ? { productId: r.id as string, onHand: quantity, reserved: Number(r.reserved), available: quantity, safetyBuffer: buffer, sellableByChannel }
           : null,
+        safetyStockBuffer: buffer,
+        lastSyncedAt: r.ebay_last_synced_at === null ? null : toIso(r.ebay_last_synced_at),
         aiDraftCount: Number(r.draft_count),
-        updatedAt: (r.updated_at instanceof Date ? r.updated_at : new Date(r.updated_at)).toISOString(),
+        updatedAt: toIso(r.updated_at),
       };
     });
 
@@ -180,9 +208,32 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
     const countRows = await db.execute<{ n: number }>(sql`
       SELECT count(*)::int AS n FROM product_master p
       LEFT JOIN channel_listings l ON l.product_id = p.id AND l.channel = 'ebay'
+      LEFT JOIN inventory_master i ON i.product_id = p.id AND i.tenant_id = p.tenant_id
       WHERE ${where}`);
     total = Number([...countRows][0]?.n ?? 0);
   }
 
   return { products, total, kpi };
+}
+
+/**
+ * The home dashboard's stock card: the same totals as summing getInventoryBreakdown over
+ * these products (available = inventory_master.quantity; low stock = available at or below
+ * the safety buffer; a product with no inventory row is skipped), in one query instead of
+ * four per product.
+ */
+export async function getInventoryTotals(
+  db: Database,
+  tenantId: string,
+  productIds: string[],
+): Promise<{ totalAvailable: number; lowStockCount: number }> {
+  if (productIds.length === 0) return { totalAvailable: 0, lowStockCount: 0 };
+  const [row] = await db
+    .select({
+      totalAvailable: sql<number>`coalesce(sum(${inventoryMaster.quantity}), 0)::int`,
+      lowStockCount: sql<number>`(count(*) filter (where ${inventoryMaster.quantity} <= ${inventoryMaster.safetyStockBuffer}))::int`,
+    })
+    .from(inventoryMaster)
+    .where(and(eq(inventoryMaster.tenantId, tenantId), inArray(inventoryMaster.productId, productIds)));
+  return { totalAvailable: Number(row?.totalAvailable ?? 0), lowStockCount: Number(row?.lowStockCount ?? 0) };
 }

@@ -74,7 +74,6 @@ import {
   countChannelListingsByStatus,
   archiveProduct,
   countManagedProducts,
-  countProducts,
   unarchiveProduct,
   countProductsByStatus,
   DEFAULT_NOTIFICATION_PREFERENCES,
@@ -84,6 +83,7 @@ import {
   findStaleProducts,
   getInventoryBreakdown,
   listCatalogProducts,
+  getInventoryTotals,
   getLatestSyncedAt,
   getLiveOrderProfit,
   getAiUsage,
@@ -1099,66 +1099,27 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         else if (row.sourceChannel === "ebay") safetyStockCountByChannel.base! += row.count;
       }
 
-      const conditions = [eq(productMaster.tenantId, tenantId)];
-      if (statusParsed.success) conditions.push(eq(productMaster.status, statusParsed.data));
-      if (channelParsed.success) conditions.push(eq(productMaster.sourceChannel, channelParsed.data));
-      if (q) {
-        const searchCondition = or(ilike(productMaster.title, `%${q}%`), ilike(productMaster.sku, `%${q}%`));
-        if (searchCondition) conditions.push(searchCondition);
-      }
-      // A left join, not inner -- a product with no eBay listing yet must still appear.
-      // Safe against row fan-out: channel_listings has a unique (product_id, channel) index,
-      // so this join can add at most one row per product. Same reasoning for inventoryMaster
-      // (product_id is its own primary key -- a strict 1:1 with product_master).
-      const ebayJoin = and(eq(channelListings.productId, productMaster.id), eq(channelListings.channel, "ebay"));
-      if (syncStatus) conditions.push(eq(channelListings.status, syncStatus));
-      if (diffStatus === "possible_double_sale") {
-        conditions.push(doubleSaleProductIds.size > 0 ? inArray(productMaster.id, [...doubleSaleProductIds]) : sql`false`);
-      } else if (diffStatus === "attention") {
-        const ids = [...driftByProduct.keys()].filter((id) => !doubleSaleProductIds.has(id));
-        conditions.push(ids.length > 0 ? inArray(productMaster.id, ids) : sql`false`);
-      } else if (diffStatus === "sold_out") {
-        conditions.push(eq(inventoryMaster.soldOut, true));
-      }
-      const whereClause = and(...conditions);
-
-      const [rows, totalRows, published, draft, soldOut, needsAttention, catalogTotal, baseConfidence, ebayConfidence] = await Promise.all([
-        db
-          .select({ product: productMaster, ebayListing: channelListings, inventoryRow: inventoryMaster })
-          .from(productMaster)
-          .leftJoin(channelListings, ebayJoin)
-          .leftJoin(inventoryMaster, eq(inventoryMaster.productId, productMaster.id))
-          .where(whereClause)
-          .orderBy(desc(productMaster.updatedAt))
-          .limit(limit)
-          .offset(offset),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(productMaster)
-          .leftJoin(channelListings, ebayJoin)
-          .leftJoin(inventoryMaster, eq(inventoryMaster.productId, productMaster.id))
-          .where(whereClause),
-        countChannelListingsByStatus(db, tenantId, "ebay", "published"),
-        countProductsByStatus(db, tenantId, "ai_generated"),
-        countProductsByStatus(db, tenantId, "sold_out"),
-        countChannelListingsByStatus(db, tenantId, "ebay", "error"),
-        countProducts(db, tenantId),
+      // Rows, total and KPIs from the same one-statement query as the 商品 page (the old ~4
+      // queries per row did not fit the Workers free plan's CPU budget; STATE.md decision 55).
+      let productIds: string[] | undefined;
+      if (diffStatus === "possible_double_sale") productIds = [...doubleSaleProductIds];
+      else if (diffStatus === "attention") productIds = [...driftByProduct.keys()].filter((id) => !doubleSaleProductIds.has(id));
+      const [catalog, baseConfidence, ebayConfidence] = await Promise.all([
+        listCatalogProducts(db, tenantId, {
+          limit,
+          offset,
+          q: q || undefined,
+          status: statusParsed.success ? statusParsed.data : undefined,
+          sourceChannel: channelParsed.success ? channelParsed.data : undefined,
+          ebaySyncStatus: syncStatus,
+          productIds,
+          soldOutOnly: diffStatus === "sold_out",
+        }),
         computeSyncConfidence(db, tenantId, "base"),
         computeSyncConfidence(db, tenantId, "ebay"),
       ]);
-
-      const productIds = rows.map((r) => r.product.id);
-      const [inventories, draftCountRows] = await Promise.all([
-        Promise.all(rows.map((r) => getInventoryBreakdown(db, tenantId, r.product.id))),
-        productIds.length
-          ? db
-              .select({ productId: aiListingDraft.productId, count: sql<number>`count(*)::int` })
-              .from(aiListingDraft)
-              .where(and(eq(aiListingDraft.tenantId, tenantId), inArray(aiListingDraft.productId, productIds)))
-              .groupBy(aiListingDraft.productId)
-          : [],
-      ]);
-      const draftCountByProduct = Object.fromEntries(draftCountRows.map((d) => [d.productId, d.count]));
+      const catalogTotal = catalog.kpi.total;
+      const soldOut = catalog.kpi.soldOut;
 
       function diffStatusForProduct(productId: string): { code: string; diff: number | null } {
         if (doubleSaleProductIds.has(productId)) return { code: "possible_double_sale", diff: null };
@@ -1213,26 +1174,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       });
 
       return json(200, {
-        products: rows.map((r, i) => ({
-          id: r.product.id,
-          sku: r.product.sku,
-          title: r.product.title,
-          sourceChannel: r.product.sourceChannel,
-          status: r.product.status,
-          images: r.product.images,
-          priceJpy: r.product.priceJpy,
-          costJpy: r.product.costJpy,
-          ebayListingStatus: r.ebayListing?.status ?? null,
-          ebayListingError: r.ebayListing?.lastError ?? null,
-          inventory: inventories[i],
-          safetyStockBuffer: r.inventoryRow?.safetyStockBuffer ?? 0,
-          diffStatus: diffStatusForProduct(r.product.id),
-          lastSyncedAt: r.ebayListing?.lastSyncedAt?.toISOString() ?? null,
-          aiDraftCount: draftCountByProduct[r.product.id] ?? 0,
-          updatedAt: r.product.updatedAt.toISOString(),
-        })),
-        total: totalRows[0]?.count ?? 0,
-        kpi: { total: catalogTotal, published, draft, soldOut, needsAttention },
+        products: catalog.products.map((row) => ({ ...row, diffStatus: diffStatusForProduct(row.id) })),
+        total: catalog.total,
+        kpi: catalog.kpi,
         // Additive, 在庫監視-page-specific aggregates -- independent of `kpi` above, which the
         // existing /products page already relies on and must keep meaning exactly what it did.
         inventoryKpi: {
@@ -4386,8 +4330,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .select()
         .from(orders)
         .where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, since)));
+      // Only what the recent-orders list shows (title/SKU): the full rows carry every image
+      // URL and description, which cost CPU to parse for nothing.
       const products = await db
-        .select()
+        .select({ id: productMaster.id, title: productMaster.title, sku: productMaster.sku })
         .from(productMaster)
         .where(eq(productMaster.tenantId, tenantId))
         .limit(productLimit);
@@ -4479,14 +4425,14 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           };
         });
 
-      const breakdowns = await Promise.all(products.map((p) => getInventoryBreakdown(db, tenantId, p.id)));
-      let totalAvailable = 0;
-      let lowStockCount = 0;
-      for (const b of breakdowns) {
-        if (!b) continue;
-        totalAvailable += b.available;
-        if (b.available <= b.safetyBuffer) lowStockCount++;
-      }
+      // Same totals as summing getInventoryBreakdown over these products (available =
+      // inventory_master.quantity; a product with no inventory row is skipped), in one query
+      // instead of four per product (STATE.md decision 55).
+      const { totalAvailable, lowStockCount } = await getInventoryTotals(
+        db,
+        tenantId,
+        products.map((p) => p.id),
+      );
 
       // Dashboard KPI row (UI): a real rolling 24h window, distinct from the calendar-day
       // trend buckets above -- computed from relevantOrders (already covers this range,
