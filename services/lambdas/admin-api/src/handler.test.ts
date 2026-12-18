@@ -178,6 +178,12 @@ vi.mock("@ai-ec/db", () => ({
   finalizeOrderProfit: (...args: unknown[]) => finalizeOrderProfitMock(...args),
   findStaleProducts: (...args: unknown[]) => findStaleProductsMock(...args),
   getInventoryBreakdown: (...args: unknown[]) => getInventoryBreakdownMock(...args),
+  // The batched form answers through the same per-product mock, so every existing
+  // expectation on getInventoryBreakdownMock keeps describing what the handler shows.
+  getInventoryBreakdowns: async (db: unknown, tenantId: string, ids: string[]) => {
+    const all = await Promise.all(ids.map((id) => getInventoryBreakdownMock(db, tenantId, id)));
+    return new Map(ids.map((id, i) => [id, all[i]] as const).filter(([, b]) => b));
+  },
   getLiveOrderProfit: (...args: unknown[]) => getLiveOrderProfitMock(...args),
   getSnsContent: (...args: unknown[]) => getSnsContentMock(...args),
   InvalidOrderTransitionError: InvalidOrderTransitionErrorFake,
@@ -517,6 +523,16 @@ describe("admin-api handler", () => {
       const parsed = JSON.parse(res.body!);
       expect(parsed).toHaveProperty("products");
       expect(parsed).toHaveProperty("kpi");
+    });
+
+    it("view=catalog (the 商品 page) returns rows and the catalog KPI only, skipping the 在庫監視 aggregates", async () => {
+      computeSyncConfidenceMock.mockClear();
+      fakeDb = createFakeDb([[], [], [], [], [{ count: 0 }], []]);
+      const res = await callHandler(makeEvent("GET", "/admin/products/list", { view: "catalog" }));
+      expect(res.statusCode).toBe(200);
+      const parsed = JSON.parse(res.body!);
+      expect(Object.keys(parsed).sort()).toEqual(["kpi", "products", "total"]);
+      expect(computeSyncConfidenceMock).not.toHaveBeenCalled();
     });
 
     it("returns paginated rows joined with their eBay listing status, real inventory, and AI draft counts, plus catalog-wide KPI counts", async () => {

@@ -11,9 +11,9 @@ export type BillingStatus = "trialing" | "trial_expired" | "pending_payment" | "
 export type GateDecision = "ok" | "billing" | "onboarding";
 
 /** Below this age the remembered pass is used without asking again. */
-export const GATE_FRESH_MS = 60_000;
+export const GATE_FRESH_MS = 5 * 60_000;
 /** Below this age the page opens at once and the check runs in the background. */
-export const GATE_STALE_MS = 30 * 60_000;
+export const GATE_STALE_MS = 24 * 60 * 60_000;
 
 const KEY_PREFIX = "gate:v1:";
 
