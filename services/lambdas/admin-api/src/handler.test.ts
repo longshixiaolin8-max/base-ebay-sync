@@ -70,6 +70,7 @@ const traceSyncHistoryMock = vi.fn().mockResolvedValue({ productId: "product-1",
 const finalizeOrderProfitMock = vi.fn();
 const findStaleProductsMock = vi.fn();
 const getInventoryBreakdownMock = vi.fn();
+const listCatalogProductsMock = vi.fn();
 const getLiveOrderProfitMock = vi.fn();
 const getSnsContentMock = vi.fn();
 const listOrdersForProductMock = vi.fn();
@@ -178,6 +179,7 @@ vi.mock("@ai-ec/db", () => ({
   finalizeOrderProfit: (...args: unknown[]) => finalizeOrderProfitMock(...args),
   findStaleProducts: (...args: unknown[]) => findStaleProductsMock(...args),
   getInventoryBreakdown: (...args: unknown[]) => getInventoryBreakdownMock(...args),
+  listCatalogProducts: (...args: unknown[]) => listCatalogProductsMock(...args),
   getLiveOrderProfit: (...args: unknown[]) => getLiveOrderProfitMock(...args),
   getSnsContent: (...args: unknown[]) => getSnsContentMock(...args),
   InvalidOrderTransitionError: InvalidOrderTransitionErrorFake,
@@ -510,6 +512,43 @@ describe("admin-api handler", () => {
   });
 
   describe("GET /admin/products/list", () => {
+    it("view=catalog answers from the one-statement catalog query with the filters passed through, and skips the 在庫監視 aggregates", async () => {
+      const page = { products: [{ id: "p1", sku: "S1" }], total: 1, kpi: { total: 1, published: 0, draft: 0, soldOut: 0, needsAttention: 0 } };
+      listCatalogProductsMock.mockReset();
+      listCatalogProductsMock.mockResolvedValueOnce(page);
+      fakeDb = createFakeDb([]);
+      const res = await callHandler(
+        makeEvent("GET", "/admin/products/list", { view: "catalog", limit: "500", offset: "20", q: " ring ", status: "sold_out", channel: "base", syncStatus: "error" }),
+      );
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body!)).toEqual(page);
+      expect(listCatalogProductsMock).toHaveBeenCalledWith(expect.anything(), expect.any(String), {
+        limit: 100,
+        offset: 20,
+        q: "ring",
+        status: "sold_out",
+        sourceChannel: "base",
+        ebaySyncStatus: "error",
+      });
+      expect(getInventoryBreakdownMock).not.toHaveBeenCalled();
+    });
+
+    it("view=catalog leaves out filters that are not valid values", async () => {
+      listCatalogProductsMock.mockReset();
+      listCatalogProductsMock.mockResolvedValueOnce({ products: [], total: 0, kpi: { total: 0, published: 0, draft: 0, soldOut: 0, needsAttention: 0 } });
+      fakeDb = createFakeDb([]);
+      const res = await callHandler(makeEvent("GET", "/admin/products/list", { view: "catalog", status: "bogus", channel: "x", syncStatus: "nope" }));
+      expect(res.statusCode).toBe(200);
+      expect(listCatalogProductsMock).toHaveBeenCalledWith(expect.anything(), expect.any(String), {
+        limit: 10,
+        offset: 0,
+        q: undefined,
+        status: undefined,
+        sourceChannel: undefined,
+        ebaySyncStatus: undefined,
+      });
+    });
+
     it("is not swallowed by the /admin/products/{id} route (the literal path segment 'list' must not be treated as a product id)", async () => {
       fakeDb = createFakeDb([[], [], [], [], [{ count: 0 }], []]);
       const res = await callHandler(makeEvent("GET", "/admin/products/list"));

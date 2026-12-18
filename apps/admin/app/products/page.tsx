@@ -103,7 +103,7 @@ function ProductsPageInner() {
     setLoading(true);
     setLoadError(false);
     try {
-      const params = new URLSearchParams({ limit: String(pageSize), offset: String((page - 1) * pageSize) });
+      const params = new URLSearchParams({ view: "catalog", limit: String(pageSize), offset: String((page - 1) * pageSize) });
       if (query.trim()) params.set("q", query.trim());
       if (status) params.set("status", status);
       if (channel) params.set("channel", channel);

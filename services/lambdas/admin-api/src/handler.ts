@@ -83,6 +83,7 @@ import {
   finalizeOrderProfit,
   findStaleProducts,
   getInventoryBreakdown,
+  listCatalogProducts,
   getLatestSyncedAt,
   getLiveOrderProfit,
   getAiUsage,
@@ -1033,6 +1034,22 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // below), so this can't be a plain `eq()` -- it narrows to a precomputed id list instead.
       const diffStatusRaw = event.queryStringParameters?.diffStatus;
       const diffStatus = (["attention", "possible_double_sale", "sold_out"] as const).find((s) => s === diffStatusRaw);
+
+      // The 商品 page (view=catalog) only needs the table and its five KPI cards: one SQL
+      // statement (packages/db/src/product-catalog.ts). The general path below also builds the
+      // 在庫監視 aggregates with ~30 query-builder queries, which never finished in production
+      // on the Workers free plan's 10ms CPU budget (STATE.md decision 54).
+      if (event.queryStringParameters?.view === "catalog") {
+        const page = await listCatalogProducts(db, tenantId, {
+          limit,
+          offset,
+          q: q || undefined,
+          status: statusParsed.success ? statusParsed.data : undefined,
+          sourceChannel: channelParsed.success ? channelParsed.data : undefined,
+          ebaySyncStatus: syncStatus,
+        });
+        return json(200, page);
+      }
 
       // Whole-tenant, independent of the current page/filter -- feeds both the diffStatus
       // filter above and the inventoryKpi/inventoryHealthByChannel aggregates below, same
