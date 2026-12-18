@@ -11,6 +11,9 @@ export type EbayPageInfo =
       ebayImageCount: number;
       baseImageCount: number;
       photosMatchBase: boolean;
+      /** BASE photos the sync leaves off eBay (too small, or over eBay's 24). Absent from older servers. */
+      skippedImageCount?: number;
+      skippedImagesNote?: string | null;
     };
 
 export interface EbayPageView {
@@ -32,6 +35,14 @@ export function describeEbayPage(info: Extract<EbayPageInfo, { linked: true }>):
           : "eBayにはまだ公開されていません。",
       photos: null,
       photosNeedAttention: false,
+    };
+  }
+  const skipped = info.skippedImageCount ?? 0;
+  if (info.photosMatchBase && skipped > 0) {
+    return {
+      state: "eBayで公開中です。",
+      photos: `写真: BASE ${info.baseImageCount}枚のうち${info.ebayImageCount}枚を表示しています。${info.skippedImagesNote ?? ""}`.trim(),
+      photosNeedAttention: true,
     };
   }
   if (info.photosMatchBase) {

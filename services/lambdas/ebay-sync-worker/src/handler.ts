@@ -8,6 +8,10 @@ import {
   type DraftFreshness,
   draftFreshness,
   DEFAULT_TARGET_MARGIN_RATIO,
+  EBAY_MIN_IMAGE_LONG_SIDE_PX,
+  ebayImagePlan,
+  type EbayImagePlan,
+  type ImageSizeMap,
   findMissingRequiredAspects,
   finalSafetyCheckForNewListing,
   finalSafetyCheckForUpdate,
@@ -57,7 +61,9 @@ import {
   getIdempotencyStore,
   getQueueUrls,
   getValidAccessToken,
+  hasSubrequestBudget,
   listConnectedAccountIds,
+  measureImageSize,
   recordAuditLog,
   recordSyncError,
   type EbayAppCredentials,
@@ -67,6 +73,65 @@ import { desc, eq, and } from "drizzle-orm";
 
 // Mirrors the old SQS event source's batchSize (5) -- see infra/lib/lambda-stack.ts.
 const BATCH_SIZE = 5;
+
+/** Fetches a publish or update still makes after measuring photos (eBay token, aspects,
+ *  inventory item, offer, publish, FX), kept free so measuring never starves the sync. */
+const EBAY_CALLS_AFTER_MEASURING = 12;
+/** A sync waiting for budget to measure photos is retried this much later. */
+const IMAGE_MEASURE_RETRY_MS = 60_000;
+
+/** Not enough of this invocation's fetch budget left to measure the photos: try next tick. */
+export class ImageMeasureDeferredError extends Error {
+  constructor(readonly count: number) {
+    super(`deferred: ${count} photo(s) to measure need more of this invocation's fetch budget`);
+    this.name = "ImageMeasureDeferredError";
+  }
+}
+
+/** Every photo is too small for eBay: a new listing waits for the merchant (not retried). */
+export class NoUsableImagesError extends Error {
+  constructor(readonly plan: EbayImagePlan) {
+    super(noUsableImagesMessage(plan));
+    this.name = "NoUsableImagesError";
+  }
+}
+
+export function noUsableImagesMessage(plan: EbayImagePlan): string {
+  return (
+    `eBayに載せられる写真がありません。BASEの写真${plan.tooSmall.length}枚がすべて小さすぎます` +
+    `(eBayは長い辺${EBAY_MIN_IMAGE_LONG_SIDE_PX}ピクセル以上が必要)。BASEで大きい写真(推奨1280×1280)に差し替えてから、もう一度承認してください。`
+  );
+}
+
+/**
+ * The photos to send to eBay (ebayImagePlan): every BASE photo except those measured under
+ * eBay's 500px minimum. Photos not measured yet are measured once (one small fetch each, see
+ * measureImageSize) and their sizes saved on the product, so a stock or price update sends
+ * the same photos without fetching any. Unreadable photos are sent; eBay decides.
+ */
+export async function resolveEbayImages(
+  db: ReturnType<typeof getDb>,
+  product: { id: string; tenantId: string; images: string[]; imageSizes: ImageSizeMap | null },
+  measure: (url: string) => Promise<{ width: number; height: number } | null> = (url) => measureImageSize(url),
+): Promise<EbayImagePlan> {
+  const sizes: ImageSizeMap = { ...(product.imageSizes ?? {}) };
+  const missing = [...new Set(product.images.filter((url) => !(url in sizes)))];
+  if (missing.length > 0) {
+    if (!hasSubrequestBudget(missing.length + EBAY_CALLS_AFTER_MEASURING)) throw new ImageMeasureDeferredError(missing.length);
+    const measured = await Promise.all(missing.map((url) => measure(url)));
+    missing.forEach((url, i) => {
+      const size = measured[i];
+      sizes[url] = size ? [size.width, size.height] : null;
+    });
+    // Only the current photos: sizes of photos removed in BASE are dropped.
+    const current: ImageSizeMap = Object.fromEntries(product.images.map((url) => [url, sizes[url] ?? null]));
+    await db
+      .update(productMaster)
+      .set({ imageSizes: current })
+      .where(and(eq(productMaster.tenantId, product.tenantId), eq(productMaster.id, product.id)));
+  }
+  return ebayImagePlan(product.images, sizes);
+}
 
 interface EbaySyncMessage {
   type: "ebay_publish" | "ebay_update" | "ebay_tracking_upload";
@@ -589,6 +654,30 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         }
         continue;
       }
+      if (error instanceof ImageMeasureDeferredError) {
+        // Out of this invocation's fetch budget, not a failure: no attempt spent.
+        await deferJob(db, job.id, new Date(Date.now() + IMAGE_MEASURE_RETRY_MS), error.message);
+        continue;
+      }
+      if (error instanceof NoUsableImagesError) {
+        // Retrying cannot help until the merchant replaces the photos in BASE: the listing
+        // waits for approval again, with the reason shown, as a price hold does.
+        await recordSyncError(db, {
+          tenantId: message.tenantId,
+          channel: "ebay",
+          productId: message.productId,
+          errorCode: "ebay_images_too_small",
+          errorMessage: error.message,
+          payload: { jobId: job.id, tooSmall: error.plan.tooSmall },
+        });
+        await db
+          .update(channelListings)
+          .set({ status: "pending_approval", lastError: error.message, updatedAt: new Date() })
+          .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
+        await completeJob(db, job.id);
+        processed++;
+        continue;
+      }
       if (error instanceof PriceGuardHoldError) {
         // Waiting for the merchant's profit settings (or a fresh FX rate): not a failure, no
         // retry spent. The listing waits for approval again, with the reason shown.
@@ -720,6 +809,10 @@ export async function publish(
 
   const freshness = await enforceContentConsistency(db, tenantId, product, draft);
 
+  // Before any eBay call: a listing whose every photo eBay may refuse is not attempted.
+  const imagePlan = await resolveEbayImages(db, product);
+  if (imagePlan.use.length === 0 && imagePlan.tooSmall.length > 0) throw new NoUsableImagesError(imagePlan);
+
   const [listing] = await db
     .select()
     .from(channelListings)
@@ -767,7 +860,7 @@ export async function publish(
     descriptionHtmlEn: draft.descriptionHtmlEn,
     priceUsd: Math.round(priceUsd * 100) / 100,
     quantity: availableQuantity,
-    images: product.images,
+    images: imagePlan.use,
     categoryId: primaryCategory.ebayCategoryId,
     condition: draft.condition,
   };
@@ -845,6 +938,10 @@ export async function update(
 
   const freshness = await enforceContentConsistency(db, tenantId, product, draft);
 
+  // The live listing keeps the photos it has when every BASE photo is too small (sending
+  // none would be refused, and sending them could get the listing blocked).
+  const imagePlan = await resolveEbayImages(db, product);
+
   const [listing] = await db
     .select()
     .from(channelListings)
@@ -891,7 +988,7 @@ export async function update(
   const updatePayload = {
     titleEn: draft?.titleEn,
     descriptionHtmlEn: draft?.descriptionHtmlEn,
-    images: product.images,
+    images: imagePlan.use.length > 0 ? imagePlan.use : undefined,
     priceUsd: priceUsd === undefined ? undefined : Math.round(priceUsd * 100) / 100,
     quantity: availableQuantity,
     condition: draft?.condition,

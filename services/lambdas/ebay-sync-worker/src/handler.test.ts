@@ -103,6 +103,9 @@ const trackingFulfillmentMock = vi.fn().mockResolvedValue(undefined);
 const createEbayAdapterMock = vi.fn(
   (..._args: unknown[]) => ({ createShippingFulfillment: trackingFulfillmentMock }) as unknown as EbayAdapter,
 );
+const deferJobMock = vi.fn();
+const hasSubrequestBudgetMock = vi.fn((_needed: number) => true);
+const measureImageSizeMock = vi.fn(async (_url: string): Promise<{ width: number; height: number } | null> => ({ width: 1280, height: 1280 }));
 vi.mock("@ai-ec/lambda-shared", () => ({
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
@@ -119,14 +122,32 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   completeJob: (...args: unknown[]) => completeJobMock(...args),
   failJob: (...args: unknown[]) => failJobMock(...args),
   getFxQuote: (...args: unknown[]) => getFxQuoteMock(...args),
+  deferJob: (...args: unknown[]) => deferJobMock(...args),
+  hasSubrequestBudget: (needed: number) => hasSubrequestBudgetMock(needed),
+  measureImageSize: (url: string) => measureImageSizeMock(url),
 }));
 
-const { handler, publish, update, buildEbayUpdateIdempotencyKey, listingPriceState, PriceGuardHoldError, processTrackingUploadRetry } = await import(
-  "./handler.js"
-);
+const {
+  handler,
+  publish,
+  update,
+  buildEbayUpdateIdempotencyKey,
+  listingPriceState,
+  PriceGuardHoldError,
+  processTrackingUploadRetry,
+  resolveEbayImages,
+  ImageMeasureDeferredError,
+  NoUsableImagesError,
+} = await import("./handler.js");
 const core = await import("@ai-ec/core");
 
 const TENANT_ID = "tenant-a";
+
+// Photos measure as large unless a test says otherwise (see resolveEbayImages).
+beforeEach(() => {
+  measureImageSizeMock.mockReset().mockResolvedValue({ width: 1280, height: 1280 });
+  hasSubrequestBudgetMock.mockReset().mockReturnValue(true);
+});
 
 /** A drizzle-style query chain that resolves to `result` no matter which methods are chained. */
 function chain(result: unknown) {
@@ -615,6 +636,64 @@ describe("publish", () => {
 
     expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ priceUsd: 102.94 }));
   });
+
+  describe("photos", () => {
+    const photos = ["https://img.example/a.jpg", "https://img.example/b.jpg", "https://img.example/c.jpg"];
+    const sized = (sizes: Record<string, [number, number]>) => async (url: string) => {
+      const s = sizes[url];
+      return s ? { width: s[0], height: s[1] } : null;
+    };
+    beforeEach(() => {
+      measureImageSizeMock.mockReset().mockResolvedValue({ width: 1280, height: 1280 });
+      hasSubrequestBudgetMock.mockReset().mockReturnValue(true);
+    });
+
+    it("sends every BASE photo that is at least 500px, leaving off a smaller one, and saves the sizes", async () => {
+      measureImageSizeMock.mockImplementation(sized({ [photos[0]!]: [1280, 960], [photos[1]!]: [480, 360], [photos[2]!]: [800, 800] }));
+      const db = createFakeDb([[{ ...product, images: photos }], [draft], [listing], [{ quantity: 5, safetyStockBuffer: 0 }]]);
+      const adapter = ebayAdapter();
+
+      await publish(db, TENANT_ID, adapter, "token", "p1");
+
+      expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ images: [photos[0], photos[2]] }));
+      expect(measureImageSizeMock).toHaveBeenCalledTimes(3);
+      expect(db.setMock).toHaveBeenCalledWith({
+        imageSizes: { [photos[0]!]: [1280, 960], [photos[1]!]: [480, 360], [photos[2]!]: [800, 800] },
+      });
+    });
+
+    it("does not publish, before any eBay call, when every photo is too small", async () => {
+      measureImageSizeMock.mockResolvedValue({ width: 400, height: 300 });
+      const adapter = ebayAdapter();
+
+      const err = await publish(
+        createFakeDb([[{ ...product, images: photos }], [draft], [listing], [{ quantity: 5, safetyStockBuffer: 0 }]]),
+        TENANT_ID,
+        adapter,
+        "token",
+        "p1",
+      ).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(NoUsableImagesError);
+      expect((err as Error).message).toContain("写真3枚がすべて小さすぎます");
+      expect(adapter.createListing).not.toHaveBeenCalled();
+      expect(adapter.getApplicationAccessToken).not.toHaveBeenCalled();
+      expect(tryReserveMonthlyEbaySyncMock).not.toHaveBeenCalled();
+    });
+
+    it("sends a photo it could not read, leaving the call to eBay", async () => {
+      measureImageSizeMock.mockResolvedValue(null);
+      const adapter = ebayAdapter();
+      await publish(
+        createFakeDb([[{ ...product, images: photos }], [draft], [listing], [{ quantity: 5, safetyStockBuffer: 0 }]]),
+        TENANT_ID,
+        adapter,
+        "token",
+        "p1",
+      );
+      expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ images: photos }));
+    });
+  });
 });
 
 describe("update", () => {
@@ -965,6 +1044,61 @@ describe("update", () => {
 
     expect(updateListing).not.toHaveBeenCalled();
   });
+
+  describe("photos", () => {
+    const photos = ["https://img.example/a.jpg", "https://img.example/b.jpg"];
+    function adapterFor(updateListing = vi.fn().mockResolvedValue(undefined)) {
+      return {
+        updateListing,
+        getApplicationAccessToken: vi.fn().mockResolvedValue("app-token"),
+        getRequiredItemAspects: vi.fn().mockResolvedValue([]),
+      } as unknown as EbayAdapter;
+    }
+    beforeEach(() => {
+      measureImageSizeMock.mockReset().mockResolvedValue({ width: 1280, height: 1280 });
+      hasSubrequestBudgetMock.mockReset().mockReturnValue(true);
+    });
+
+    it("uses the saved sizes on a stock or price update: no photo is fetched again", async () => {
+      const withSizes = { ...product, images: photos, imageSizes: { [photos[0]!]: [1280, 1280], [photos[1]!]: [300, 300] } };
+      const updateListing = vi.fn().mockResolvedValue(undefined);
+      const db = createFakeDb([[withSizes], [draft], [listing], [{ quantity: 5, safetyStockBuffer: 0 }]]);
+
+      await update(db, TENANT_ID, adapterFor(updateListing), "token", "p1", "base-1");
+
+      expect(measureImageSizeMock).not.toHaveBeenCalled();
+      expect(db.setMock).not.toHaveBeenCalledWith(expect.objectContaining({ imageSizes: expect.anything() }));
+      expect(updateListing).toHaveBeenCalledWith("token", "base-1", expect.objectContaining({ images: [photos[0]] }));
+    });
+
+    it("measures only a photo added in BASE since the last sync", async () => {
+      const withSizes = { ...product, images: photos, imageSizes: { [photos[0]!]: [1280, 1280] } };
+      await update(
+        createFakeDb([[withSizes], [draft], [listing], [{ quantity: 5, safetyStockBuffer: 0 }]]),
+        TENANT_ID,
+        adapterFor(),
+        "token",
+        "p1",
+        "base-1",
+      );
+      expect(measureImageSizeMock).toHaveBeenCalledTimes(1);
+      expect(measureImageSizeMock).toHaveBeenCalledWith(photos[1]);
+    });
+
+    it("keeps the live listing's photos when every BASE photo is too small", async () => {
+      measureImageSizeMock.mockResolvedValue({ width: 320, height: 240 });
+      const updateListing = vi.fn().mockResolvedValue(undefined);
+      await update(
+        createFakeDb([[{ ...product, images: photos }], [draft], [listing], [{ quantity: 5, safetyStockBuffer: 0 }]]),
+        TENANT_ID,
+        adapterFor(updateListing),
+        "token",
+        "p1",
+        "base-1",
+      );
+      expect(updateListing).toHaveBeenCalledWith("token", "base-1", expect.objectContaining({ images: undefined }));
+    });
+  });
 });
 
 describe("V15 profit guard in publish/update", () => {
@@ -1101,6 +1235,35 @@ describe("V15 profit guard in publish/update", () => {
     const repriced = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: new Date(1), pausedReason: null }));
     const paused = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: new Date(1), pausedReason: "loss_risk" }));
     expect(new Set([base, repriced, paused]).size).toBe(3);
+  });
+});
+
+describe("resolveEbayImages", () => {
+  beforeEach(() => {
+    hasSubrequestBudgetMock.mockReset().mockReturnValue(true);
+  });
+
+  it("defers, without fetching, when the invocation lacks the fetch budget to measure", async () => {
+    hasSubrequestBudgetMock.mockReturnValue(false);
+    const measure = vi.fn();
+    const err = await resolveEbayImages(
+      createFakeDb([]),
+      { id: "p1", tenantId: TENANT_ID, images: ["u1", "u2"], imageSizes: null },
+      measure,
+    ).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ImageMeasureDeferredError);
+    expect(hasSubrequestBudgetMock).toHaveBeenCalledWith(2 + 12);
+    expect(measure).not.toHaveBeenCalled();
+  });
+
+  it("saves sizes for the current photos only, dropping photos removed in BASE", async () => {
+    const db = createFakeDb([]);
+    await resolveEbayImages(
+      db,
+      { id: "p1", tenantId: TENANT_ID, images: ["kept", "new"], imageSizes: { kept: [900, 900], removed: [800, 800] } },
+      async () => ({ width: 640, height: 480 }),
+    );
+    expect(db.setMock).toHaveBeenCalledWith({ imageSizes: { kept: [900, 900], new: [640, 480] } });
   });
 });
 
@@ -1274,5 +1437,34 @@ describe("handler", () => {
     expect(failJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-3", expect.stringContaining("No eBay account connected"));
     expect(completeJobMock).not.toHaveBeenCalled();
     expect(result).toEqual({ processed: 0, failed: 1 });
+  });
+  it("holds an ebay_publish whose photos are all too small for approval again, without a retry", async () => {
+    const plan = { use: [], tooSmall: ["u1", "u2"], overLimit: [], unmeasured: [] };
+    listConnectedAccountIdsMock.mockRejectedValue(new NoUsableImagesError(plan));
+    claimJobsMock.mockResolvedValue([
+      { id: "job-4", type: "ebay_sync", payload: { type: "ebay_publish", tenantId: TENANT_ID, productId: "p1" }, attempts: 0, maxAttempts: 5 },
+    ]);
+
+    const result = await handler();
+
+    expect(recordSyncErrorMock).toHaveBeenCalledWith(handlerFakeDb, expect.objectContaining({ errorCode: "ebay_images_too_small" }));
+    expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-4");
+    expect(failJobMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ processed: 1, failed: 0 });
+  });
+
+  it("defers a sync that ran out of fetch budget for measuring photos, spending no attempt", async () => {
+    deferJobMock.mockClear();
+    listConnectedAccountIdsMock.mockRejectedValue(new ImageMeasureDeferredError(20));
+    claimJobsMock.mockResolvedValue([
+      { id: "job-5", type: "ebay_sync", payload: { type: "ebay_update", tenantId: TENANT_ID, productId: "p1" }, attempts: 0, maxAttempts: 5 },
+    ]);
+
+    const result = await handler();
+
+    expect(deferJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-5", expect.any(Date), expect.stringContaining("deferred"));
+    expect(failJobMock).not.toHaveBeenCalled();
+    expect(completeJobMock).not.toHaveBeenCalled();
+    expect(result).toEqual({ processed: 0, failed: 0 });
   });
 });
