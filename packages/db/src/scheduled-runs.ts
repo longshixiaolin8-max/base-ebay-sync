@@ -69,3 +69,46 @@ export type ScheduledRunRow = typeof scheduledRuns.$inferSelect;
 export async function listScheduledRuns(db: Database): Promise<ScheduledRunRow[]> {
   return db.select().from(scheduledRuns).orderBy(asc(scheduledRuns.route));
 }
+
+/** A missed run is retried at most this often, so a route that keeps failing is not woken every minute. */
+export const CATCH_UP_RETRY_MINUTES = 60;
+
+export interface CatchUpCandidate {
+  route: string;
+  /** The route is behind when its last success is older than this (or it never succeeded). */
+  staleAfterMinutes: number;
+}
+
+/**
+ * Which of `candidates` missed their scheduled run and should run now (the cron
+ * dispatcher's catch-up). A route qualifies when its last success is older than its
+ * staleAfterMinutes, or it has none; it is claimed by stamping a "catch-up:<route>" row in
+ * job_cursors, and a stamp younger than `retryMinutes` blocks it. One statement, so two
+ * ticks racing each other cannot both claim the same route.
+ */
+export async function claimCatchUpRuns(
+  db: Database,
+  candidates: readonly CatchUpCandidate[],
+  retryMinutes: number = CATCH_UP_RETRY_MINUTES,
+): Promise<string[]> {
+  const unique = [...new Map(candidates.map((c) => [c.route, c])).values()];
+  if (unique.length === 0) return [];
+  const rows = await db.execute<{ job: string }>(sql`
+    WITH c(route, stale_after) AS (
+      VALUES ${sql.join(
+        unique.map(
+          (c) => sql`(${c.route}::text, ${Math.max(1, Math.round(c.staleAfterMinutes))}::int)`,
+        ),
+        sql`, `,
+      )}
+    ), behind AS (
+      SELECT c.route FROM c LEFT JOIN scheduled_runs r ON r.route = c.route
+      WHERE r.last_ok_at IS NULL OR r.last_ok_at < now() - make_interval(mins => c.stale_after)
+    )
+    INSERT INTO job_cursors (job, cursor, updated_at)
+    SELECT 'catch-up:' || route, 'attempted', now() FROM behind
+    ON CONFLICT (job) DO UPDATE SET updated_at = now()
+      WHERE job_cursors.updated_at < now() - make_interval(mins => ${Math.max(1, Math.round(retryMinutes))})
+    RETURNING job`);
+  return [...rows].map((r) => r.job.slice("catch-up:".length)).sort();
+}

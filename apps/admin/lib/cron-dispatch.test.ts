@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchRoute, type DispatchDeps } from "./cron-dispatch";
 import type { QueueSignal } from "./cron-schedule";
 
-vi.mock("@ai-ec/db", () => ({ jobWorkSignals: vi.fn(), recordScheduledRunsOk: vi.fn() }));
+vi.mock("@ai-ec/db", () => ({ jobWorkSignals: vi.fn(), recordScheduledRunsOk: vi.fn(), claimCatchUpRuns: vi.fn() }));
 vi.mock("@ai-ec/lambda-shared", () => ({ getDb: vi.fn() }));
 
 const ORDINARY_MINUTE = Date.parse("2026-12-08T03:07:00Z");
@@ -20,6 +20,7 @@ function deps(signals: Map<string, QueueSignal>): DispatchDeps & { recorded: str
     recordIdle: vi.fn(async (routes: string[]) => {
       recorded.push(routes);
     }),
+    claimCatchUp: vi.fn(async () => []),
   };
 }
 
@@ -60,6 +61,41 @@ describe("POST /api/cron/dispatch", () => {
     });
     expect(d.signals).toHaveBeenCalledWith(["ai_generate", "ebay_platform_notification_poll", "ebay_sync", "inventory_sync", "shopify_sync"]);
     expect(d.recorded).toEqual([["/api/jobs/ebay-sync", "/api/jobs/shopify-sync", "/api/jobs/inventory-sync", "/api/jobs/ebay-platform-notification-poll"]]);
+  });
+
+  it("asks about the missed daily governor run, and adds it to the call when claimed", async () => {
+    const d = deps(new Map());
+    d.claimCatchUp = vi.fn(async () => ["/api/cron/capacity-governor"]);
+    const res = await dispatchRoute(request(ORDINARY_MINUTE), d);
+    expect(d.claimCatchUp).toHaveBeenCalledWith([{ route: "/api/cron/capacity-governor", staleAfterMinutes: 24 * 60 + 60 }]);
+    const body = (await res.json()) as { result: { call: string[] } };
+    expect(body.result.call).toContain("/api/cron/capacity-governor");
+  });
+
+  it("leaves the governor to its own run at 00:17 UTC (no catch-up check that minute)", async () => {
+    const d = deps(new Map());
+    const res = await dispatchRoute(request(Date.parse("2026-12-19T00:17:00Z")), d);
+    expect(d.claimCatchUp).not.toHaveBeenCalled();
+    const body = (await res.json()) as { result: { call: string[] } };
+    expect(body.result.call.filter((p) => p === "/api/cron/capacity-governor")).toHaveLength(1);
+  });
+
+  it("still answers, without catch-up, when the catch-up check fails", async () => {
+    const d = deps(new Map());
+    d.claimCatchUp = vi.fn(async () => {
+      throw new Error("connection reset");
+    });
+    const res = await dispatchRoute(request(ORDINARY_MINUTE), d);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { result: { call: string[] } };
+    expect(body.result.call).toEqual([
+      "/api/jobs/ai-generate",
+      "/api/jobs/ebay-sync",
+      "/api/jobs/shopify-sync",
+      "/api/jobs/inventory-sync",
+      "/api/jobs/ebay-platform-notification-poll",
+      "/api/cron/sales-poller",
+    ]);
   });
 
   it("still answers when recording the idle routes fails", async () => {

@@ -335,6 +335,11 @@ V14.4 から、これらは**プログラム(ルール・辞書・対応表・�
     - 対策: `createStripeClient` は `Stripe.createFetchHttpClient()` を使い、1回の要求は20秒まで(Stripe が Cloudflare Workers 向けに示している方法)。capacity-governor は、作業の記録の整理(決定 57)と API 回数カウンターの整理を最初に行い、Stripe の読み取りは30秒で打ち切って、運営者の入力値だけで判断を続ける(従来の「Stripe 失敗」と同じ扱い)。
     - 手元の確認(wrangler dev、アプリ全体): capacity-governor を呼ぶと 1.3 秒で終わり、Stripe は接続エラー(この環境からは Stripe に届かない)、その日の記録と実行記録が保存され、45日前の作業の記録が削除された。本物の Stripe との通信はこの環境からは確認できない。本番での確認は次の 09:17 JST の実行後(scheduled_runs と scaling_snapshots)。
     - 手元の CPU(Node、Stripe を除く): 1回目 48ms、温まった後 6〜17ms。無料プランの 10ms を超えることがあるので、本番で途中で止まる可能性は残る。整理は最初に行うので、そこまでは進む。
+59. **毎日1回のルートは、出番を逃したら次の1分で取り戻す(catch-up)。対象は capacity-governor だけ。**
+    - 事実(本番、2026-12-18 09:34 UTC): #115 の本番反映は 09:21 UTC で、その日の 00:17 UTC の実行より後。修正後の capacity-governor は次の日まで一度も動かず、scaling_snapshots は0件、API 回数カウンターは 12/14 の枠から残ったまま。1日1回のルートは、1回失敗すると次の24時間、容量の記録も整理も止まる。
+    - 対策: 毎分の振り分け(`/api/cron/dispatch`、決定 56)が、`catchUp` の付いたルートについて、最後の成功が「予定の間隔 + 60分」(capacity-governor は 25 時間)より古いか、成功の記録がないときに `call` に加える。判定と予約は1つの SQL(`claimCatchUpRuns`):`job_cursors` に `catch-up:<route>` を書き、60分以内に予約済みなら加えない(失敗し続けても毎分は呼ばない。2つの tick が重なっても1回)。予定の分(00:17 UTC)はふだんどおりの実行に任せる。確認に失敗しても、その分のほかのルートはそのまま動く。
+    - 追加の負荷: 毎分の振り分けに問い合わせが1つ増える(scheduled_runs の1行と job_cursors の1行を見るだけ)。Worker の呼び出し回数は増えない(振り分けはもともと毎分呼んでいる)。
+    - 確認: 単体テスト(振り分け・時刻表)と、実際の Postgres での予約テスト(成功なし・古い成功・60分以内の再予約・成功後)。本番での確認は反映後の最初の1分(scheduled_runs の capacity-governor の行、scaling_snapshots、API 回数カウンターの整理)。
 
 ## Pricing Registry
 
