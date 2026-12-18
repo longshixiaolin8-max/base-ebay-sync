@@ -8,22 +8,37 @@ export interface ScheduledRoute {
   path: string;
   /** True when the route is due in this UTC minute. */
   due: (minute: number, hour: number) => boolean;
+  /**
+   * Wake the route only when its queue has work (planDispatch). `jobType`: a due pending
+   * job or an abandoned processing one of that type. `deadJobTypes`: a dead job of any of
+   * them. Routes without this run whenever they are due.
+   */
+  onlyWhen?: { jobType: string } | { deadJobTypes: readonly string[] };
 }
 
 const everyMinute = () => true;
 const everyNMinutes = (n: number) => (minute: number) => minute % n === 0;
 
 export const SCHEDULED_ROUTES: ScheduledRoute[] = [
-  // Job queues (were SQS event sources).
-  { path: "/api/jobs/ai-generate", due: everyMinute },
-  { path: "/api/jobs/ebay-sync", due: everyMinute },
-  { path: "/api/jobs/shopify-sync", due: everyMinute },
-  { path: "/api/jobs/inventory-sync", due: everyMinute },
-  { path: "/api/jobs/ebay-platform-notification-poll", due: everyMinute },
+  // Job queues (were SQS event sources): checked every minute, woken only with work.
+  { path: "/api/jobs/ai-generate", due: everyMinute, onlyWhen: { jobType: "ai_generate" } },
+  { path: "/api/jobs/ebay-sync", due: everyMinute, onlyWhen: { jobType: "ebay_sync" } },
+  { path: "/api/jobs/shopify-sync", due: everyMinute, onlyWhen: { jobType: "shopify_sync" } },
+  { path: "/api/jobs/inventory-sync", due: everyMinute, onlyWhen: { jobType: "inventory_sync" } },
+  {
+    path: "/api/jobs/ebay-platform-notification-poll",
+    due: everyMinute,
+    onlyWhen: { jobType: "ebay_platform_notification_poll" },
+  },
   // Schedules (were EventBridge rules).
   { path: "/api/cron/sales-poller", due: everyMinute },
   { path: "/api/cron/product-fetch", due: everyNMinutes(15) },
-  { path: "/api/cron/dlq-redrive", due: everyNMinutes(30) },
+  // Only dead jobs of the types it redrives (services/lambdas/dlq-redrive) give it work.
+  {
+    path: "/api/cron/dlq-redrive",
+    due: everyNMinutes(30),
+    onlyWhen: { deadJobTypes: ["ai_generate", "inventory_sync", "ebay_sync"] },
+  },
   { path: "/api/cron/tenant-offboarding", due: (minute) => minute === 0 },
   { path: "/api/cron/inventory-diff-check", due: (minute, hour) => minute === 0 && hour % 6 === 0 },
   // V15: automatic repricing, hourly at :23 (DB only; one FX refresh at most every 6h).
@@ -33,8 +48,67 @@ export const SCHEDULED_ROUTES: ScheduledRoute[] = [
 ];
 
 export function dueRoutes(scheduledTime: number): string[] {
+  return dueScheduledRoutes(scheduledTime).map((r) => r.path);
+}
+
+export function dueScheduledRoutes(scheduledTime: number): ScheduledRoute[] {
   const at = new Date(scheduledTime);
-  return SCHEDULED_ROUTES.filter((r) => r.due(at.getUTCMinutes(), at.getUTCHours())).map((r) => r.path);
+  return SCHEDULED_ROUTES.filter((r) => r.due(at.getUTCMinutes(), at.getUTCHours()));
+}
+
+/** Whether any route due at this time waits on its queue, so the dispatcher is worth asking. */
+export function needsDispatch(scheduledTime: number): boolean {
+  return dueScheduledRoutes(scheduledTime).some((r) => r.onlyWhen);
+}
+
+/** Every job type the due routes' conditions look at (the dispatcher's one query). */
+export function gatedJobTypes(routes: readonly ScheduledRoute[]): string[] {
+  const types = new Set<string>();
+  for (const r of routes) {
+    if (!r.onlyWhen) continue;
+    if ("jobType" in r.onlyWhen) types.add(r.onlyWhen.jobType);
+    else for (const t of r.onlyWhen.deadJobTypes) types.add(t);
+  }
+  return [...types].sort();
+}
+
+export interface QueueSignal {
+  ready: boolean;
+  dead: boolean;
+}
+
+/**
+ * Which due routes to wake (`call`) and which to skip because their queue is empty
+ * (`idle`). A job type missing from `signals` counts as having work: when in doubt, wake.
+ */
+export function planDispatch(
+  routes: readonly ScheduledRoute[],
+  signals: ReadonlyMap<string, QueueSignal>,
+): { call: string[]; idle: string[] } {
+  const call: string[] = [];
+  const idle: string[] = [];
+  for (const r of routes) {
+    const gate = r.onlyWhen;
+    let hasWork = true;
+    if (gate && "jobType" in gate) hasWork = signals.get(gate.jobType)?.ready ?? true;
+    else if (gate) hasWork = gate.deadJobTypes.some((t) => signals.get(t)?.dead ?? true);
+    (hasWork ? call : idle).push(r.path);
+  }
+  return { call, idle };
+}
+
+/**
+ * The routes to wake from the dispatcher's answer (`{ ok, result: { call } }`), kept to the
+ * due ones. Undefined when the answer is unusable -- the caller then wakes every due route.
+ */
+export function dispatchedRoutes(body: string, due: readonly string[]): string[] | undefined {
+  try {
+    const call = (JSON.parse(body) as { result?: { call?: unknown } }).result?.call;
+    if (!Array.isArray(call) || !call.every((p) => typeof p === "string")) return undefined;
+    return due.filter((p) => call.includes(p));
+  } catch {
+    return undefined;
+  }
 }
 
 /** Longest wait, in minutes, between two runs of a route over a day (1 for per-minute routes). */

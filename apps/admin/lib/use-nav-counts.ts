@@ -20,15 +20,14 @@ const EMPTY: NavCounts = { badges: { review: 0, orders: 0, errors: 0 }, todo: 0,
 let inflight: { at: number; promise: Promise<NavCounts> } | null = null;
 const SHARE_MS = 30_000;
 
+// One request: /admin/today carries the review count too (it used to take a second call,
+// to /admin/drafts, which loads the whole review list for one number).
 async function fetchCounts(): Promise<NavCounts> {
-  const [today, drafts] = await Promise.all([
-    apiGet<TodaySummary>("/admin/today").catch(() => null),
-    apiGet<{ kpi: { reviewPending: number } }>("/admin/drafts").catch(() => null),
-  ]);
+  const today = await apiGet<TodaySummary>("/admin/today").catch(() => null);
   if (!today) return EMPTY;
   return {
     badges: {
-      review: today.listingHolds + today.priceHolds + (drafts?.kpi.reviewPending ?? 0),
+      review: today.listingHolds + today.priceHolds + (today.reviewPending ?? 0),
       orders: today.unshipped.count,
       errors: today.syncErrors,
     },

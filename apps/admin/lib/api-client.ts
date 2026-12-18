@@ -57,18 +57,60 @@ async function authorizedFetch(path: string, init?: RequestInit): Promise<Respon
   return res;
 }
 
+/**
+ * Opening a page mounts several parts at once (the menu, the top bar, the access check and
+ * the page itself), and some ask for the same thing: the menu and the home page both read
+ * each channel's sync state, the menu and the access check both read the billing status.
+ * Each request is a server invocation, so an identical GET started while one is in flight,
+ * or within SHARE_GET_MS of its answer, gets that answer instead of a new request. Any
+ * write (apiPost, apiPatch) forgets every shared answer, so data re-read after a change
+ * is always fresh.
+ */
+export const SHARE_GET_MS = 2_000;
+const sharedGets = new Map<string, { at: number | null; promise: Promise<unknown> }>();
+
+export function forgetSharedGets(): void {
+  sharedGets.clear();
+}
+
 export async function apiGet<T>(path: string): Promise<T> {
-  const res = await authorizedFetch(path, { method: "GET" });
-  return res.json() as Promise<T>;
+  const hit = sharedGets.get(path);
+  if (hit && (hit.at === null || Date.now() - hit.at <= SHARE_GET_MS)) return copy((await hit.promise) as T);
+
+  const entry: { at: number | null; promise: Promise<unknown> } = { at: null, promise: Promise.resolve() };
+  entry.promise = authorizedFetch(path, { method: "GET" })
+    .then((res) => res.json() as Promise<unknown>)
+    .then(
+      (value) => {
+        entry.at = Date.now();
+        return value;
+      },
+      (err: unknown) => {
+        // A failure is never shared beyond the callers already waiting on it.
+        if (sharedGets.get(path) === entry) sharedGets.delete(path);
+        throw err;
+      },
+    );
+  sharedGets.set(path, entry);
+  return copy((await entry.promise) as T);
+}
+
+/** Each caller gets its own copy, so one part changing its data cannot change another's. */
+function copy<T>(value: T): T {
+  return typeof structuredClone === "function" ? structuredClone(value) : (JSON.parse(JSON.stringify(value)) as T);
 }
 
 export async function apiPost<T>(path: string, body?: unknown): Promise<T> {
+  forgetSharedGets();
   const res = await authorizedFetch(path, { method: "POST", body: body ? JSON.stringify(body) : undefined });
+  forgetSharedGets();
   return res.json() as Promise<T>;
 }
 
 export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
+  forgetSharedGets();
   const res = await authorizedFetch(path, { method: "PATCH", body: JSON.stringify(body) });
+  forgetSharedGets();
   return res.json() as Promise<T>;
 }
 
