@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { capacityAdmission, capacityHeadroom, newcomerLoad, tenantWorkerRequestsPerDay } from "./admission.js";
+import {
+  capacityAdmission,
+  capacityHeadroom,
+  JOB_RECORD_DAYS,
+  newcomerLoad,
+  tenantDbBytesPerDay,
+  tenantDbGrowthBytes,
+  tenantWorkerRequestsPerDay,
+} from "./admission.js";
 import { stableSlot } from "./stable-slot.js";
 
 const MB = 1_000_000;
@@ -15,8 +23,22 @@ describe("admission from remaining capacity", () => {
   it("admits Standard trials while the projection stays within 70%, and counts the slots left", () => {
     const d = capacityAdmission({ ...base, tenants: [] }, "standard");
     expect(d.admitted).toBe(true);
-    // DB decides: (350 - 12) MB / (1,500 x 6.3 KB + 90 days of history) = ~21.
-    expect(d.slots).toBe(21);
+    // DB decides: (350 - 12) MB / (1,500 x 6.3 KB + 90 days of history, finished jobs
+    // capped at 31 days) = 338 / 12.2 = ~27 (21 while finished jobs were kept forever).
+    expect(d.slots).toBe(27);
+  });
+
+  it("grows kept history all along but finished-job records only up to 31 days' worth", () => {
+    for (const plan of ["free", "standard", "pro"]) {
+      const perDay = tenantDbBytesPerDay({ plan });
+      expect(tenantDbGrowthBytes({ plan }, 10)).toBeCloseTo(perDay * 10, 6); // within retention: everything
+      const at31 = tenantDbGrowthBytes({ plan }, JOB_RECORD_DAYS);
+      const at365 = tenantDbGrowthBytes({ plan }, 365);
+      expect(at365).toBeLessThan(perDay * 365);
+      expect(at365 - at31).toBeGreaterThan(0); // orders and other kept history still grow
+    }
+    // Free: 1.67 MB a year before; about 0.47 MB with 31 days of job records.
+    expect(tenantDbGrowthBytes({ plan: "free" }, 365) / 1e6).toBeCloseTo(0.47, 1);
   });
 
   it("uses each current tenant's actual load, not a head count", () => {

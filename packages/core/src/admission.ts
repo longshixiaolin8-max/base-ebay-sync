@@ -12,7 +12,7 @@ import { getPlanLimits } from "./plan-limits.js";
  * Resources:
  * - Workers Free: 100,000 requests a day (every cron call and continuation is one request).
  * - Supabase Free: 500 MB database. The current size is measured; growth is projected for
- *   GROWTH_HORIZON_DAYS from each tenant's history rate.
+ *   GROWTH_HORIZON_DAYS from each tenant's history rate (finished jobs capped at 31 days).
  */
 
 export const WORKERS_FREE_REQUESTS_PER_DAY = 100_000;
@@ -34,6 +34,20 @@ export const HISTORY_BYTES_PER_YEAR: Record<string, number> = {
 };
 /** How far ahead database growth is reserved for current tenants and the newcomer. */
 export const GROWTH_HORIZON_DAYS = 90;
+/**
+ * The part of HISTORY_BYTES_PER_YEAR that is finished jobs (300 B each; about 12 a day on
+ * Free, 200 on Standard, 1,000 on Pro and Business -- CAPACITY-WORKERS.md §5). Those are
+ * deleted 30 days after they finish, once a day (pruneCompletedJobs in @ai-ec/db, run by
+ * capacity-governor), so at most JOB_RECORD_DAYS of them exist at any time.
+ */
+export const JOB_BYTES_PER_DAY: Record<string, number> = {
+  free: 3_600,
+  standard: 60_000,
+  pro: 300_000,
+  business: 300_000,
+};
+/** 30 days of retention plus up to one day until the next daily prune. */
+export const JOB_RECORD_DAYS = 31;
 
 export interface TenantLoad {
   plan: string;
@@ -69,6 +83,16 @@ export function tenantDbBytesPerDay(t: Pick<TenantLoad, "plan">): number {
   return (HISTORY_BYTES_PER_YEAR[t.plan] ?? HISTORY_BYTES_PER_YEAR.standard!) / 365;
 }
 
+/**
+ * Database bytes one tenant adds over `days`: kept history (orders, events, audit) grows
+ * all along, finished-job records only up to JOB_RECORD_DAYS' worth.
+ */
+export function tenantDbGrowthBytes(t: Pick<TenantLoad, "plan">, days: number): number {
+  const perDay = tenantDbBytesPerDay(t);
+  const jobs = Math.min(JOB_BYTES_PER_DAY[t.plan] ?? JOB_BYTES_PER_DAY.standard!, perDay);
+  return (perDay - jobs) * days + jobs * Math.min(days, JOB_RECORD_DAYS);
+}
+
 /** A newcomer is reserved at its plan's limits: every product imported and listed on eBay. */
 export function newcomerLoad(plan: string): TenantLoad {
   const products = getPlanLimits(plan).maxProducts;
@@ -91,7 +115,7 @@ export interface CapacityHeadroom {
 /** Projected use of each resource with the current tenants, and what is allowed. */
 export function capacityHeadroom(input: AdmissionInput): CapacityHeadroom {
   const requests = (input.fixedRequestsPerDay ?? MEASURED_FIXED_REQUESTS_PER_DAY) + input.tenants.reduce((s, t) => s + tenantWorkerRequestsPerDay(t), 0);
-  const growth = input.tenants.reduce((s, t) => s + tenantDbBytesPerDay(t), 0) * GROWTH_HORIZON_DAYS;
+  const growth = input.tenants.reduce((s, t) => s + tenantDbGrowthBytes(t, GROWTH_HORIZON_DAYS), 0);
   return {
     workerRequests: { projected: requests, allowed: (input.workerRequestsLimit ?? WORKERS_FREE_REQUESTS_PER_DAY) * ADMISSION_FRACTION },
     dbBytes: { projected: input.dbBytesUsed + growth, allowed: input.dbBytesLimit * ADMISSION_FRACTION },
@@ -110,7 +134,7 @@ export function capacityAdmission(input: AdmissionInput, plan: string): Capacity
   const room = capacityHeadroom(input);
   const load = newcomerLoad(plan);
   const perRequests = tenantWorkerRequestsPerDay(load);
-  const perDb = load.products * DB_BYTES_PER_PRODUCT + tenantDbBytesPerDay(load) * GROWTH_HORIZON_DAYS;
+  const perDb = load.products * DB_BYTES_PER_PRODUCT + tenantDbGrowthBytes(load, GROWTH_HORIZON_DAYS);
   const byRequests = Math.floor((room.workerRequests.allowed - room.workerRequests.projected) / perRequests);
   const byDb = Math.floor((room.dbBytes.allowed - room.dbBytes.projected) / perDb);
   const slots = Math.max(0, Math.min(byRequests, byDb));

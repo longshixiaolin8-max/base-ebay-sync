@@ -10,6 +10,7 @@ import {
   enqueueJob,
   failJob,
   jobWorkSignals,
+  pruneCompletedJobs,
   reclaimStaleJobs,
   redriveDeadJobs,
 } from "./jobs.js";
@@ -304,6 +305,32 @@ describe.skipIf(!DATABASE_URL)("jobs (real Postgres)", () => {
         { id: stuck, status: "dead", attempts: 5 },
         { id: running, status: "processing", attempts: 0 },
       ]);
+    });
+  });
+
+  describe("pruneCompletedJobs (work records only)", () => {
+    it("deletes only jobs that finished more than 30 days ago, keeping every other status and recent ones", async () => {
+      await db.execute(sql`
+        INSERT INTO jobs (type, payload, status, updated_at) VALUES
+          ('ebay_sync', '{"keep":"no"}', 'completed', now() - interval '31 days'),
+          ('ai_generate', '{"keep":"no"}', 'completed', now() - interval '90 days'),
+          ('ebay_sync', '{"keep":"recent"}', 'completed', now() - interval '29 days'),
+          ('ebay_sync', '{"keep":"dead"}', 'dead', now() - interval '90 days'),
+          ('inventory_sync', '{"keep":"pending"}', 'pending', now() - interval '90 days'),
+          ('inventory_sync', '{"keep":"processing"}', 'processing', now() - interval '90 days')
+      `);
+      expect(await pruneCompletedJobs(db)).toBe(2);
+      const left = await db.execute<{ keep: string }>(sql`SELECT payload ->> 'keep' AS keep FROM jobs ORDER BY 1`);
+      expect(Array.from(left).map((r) => r.keep)).toEqual(["dead", "pending", "processing", "recent"]);
+      expect(await pruneCompletedJobs(db)).toBe(0);
+    });
+
+    it("works through more than one batch", async () => {
+      await db.execute(sql`
+        INSERT INTO jobs (type, payload, status, updated_at)
+        SELECT 'ebay_sync', '{}'::jsonb, 'completed', now() - interval '40 days' FROM generate_series(1, 5003)
+      `);
+      expect(await pruneCompletedJobs(db)).toBe(5003);
     });
   });
 

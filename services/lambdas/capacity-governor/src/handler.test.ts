@@ -57,6 +57,18 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
     expect(await getServiceState(db, NOW)).toEqual({ serviceMode: "normal", signupsOpen: true, reason: null });
   });
 
+  it("deletes finished jobs older than 30 days in the daily run (work records only)", async () => {
+    const marker = `governor-prune-${Date.now()}`;
+    await db.execute(sql`
+      INSERT INTO jobs (type, payload, status, updated_at)
+      VALUES ('ebay_sync', ${JSON.stringify({ marker })}::jsonb, 'completed', now() - interval '40 days')
+    `);
+    const r = await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy }, NOW);
+    expect(typeof r.prunedJobs).toBe("number");
+    const left = await db.execute(sql`SELECT 1 FROM jobs WHERE payload ->> 'marker' = ${marker}`);
+    expect(left.length).toBe(0);
+  });
+
   it("a funds shortfall puts the platform in protect mode, audits it once and notifies the operator", async () => {
     await setScalingPolicy(db, { ...DEFAULT_SCALING_POLICY, bankBalanceJpy: 1_000, bankBalanceConfirmedOn: "2027-03-09", unpaidBillsJpy: 20_000 }, "op");
     const r = await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy }, NOW);
