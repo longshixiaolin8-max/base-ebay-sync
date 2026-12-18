@@ -14,6 +14,7 @@ import {
 import {
   measureCapacityAdmission,
   pruneApiRateCounters,
+  pruneCompletedJobs,
   type Database,
   auditLog,
   getScalingHistory,
@@ -97,6 +98,8 @@ export interface GovernorResult {
   freeTenants: number;
   /** Tenant slots left at plan limits (V14.2). */
   capacity: { standardSlots: number; freeSlots: number };
+  /** Finished jobs older than 30 days deleted in this run. */
+  prunedJobs: number;
 }
 
 /**
@@ -329,9 +332,11 @@ export async function governCapacity(db: Database, deps: GovernorDeps, now: Date
   }
   const freeTenants = await alertOnFreeTenants(db, deps.notify, now);
   const capacity = await alertOnLowCapacity(db, deps.notify, now, deps.measureAdmission);
-  // API rate windows older than the day window are never read again.
+  // Work records nobody reads again: API rate windows older than the day window, and jobs
+  // finished more than 30 days ago (orders, dead jobs and the audit log are kept).
   await pruneApiRateCounters(db, now);
-  return { takenOn, decision, changed, stripe: stripeStatus, freeTenants, capacity };
+  const prunedJobs = await pruneCompletedJobs(db);
+  return { takenOn, decision, changed, stripe: stripeStatus, freeTenants, capacity, prunedJobs };
 }
 
 export async function handler(): Promise<GovernorResult> {

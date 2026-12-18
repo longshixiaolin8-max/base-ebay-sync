@@ -117,6 +117,40 @@ export async function reclaimStaleJobs(db: Database, type: string, staleAfterMin
   return rows.length;
 }
 
+/** Finished jobs are kept this long, then deleted (pruneCompletedJobs). */
+export const COMPLETED_JOB_RETENTION_DAYS = 30;
+const PRUNE_BATCH = 5_000;
+const PRUNE_MAX_BATCHES = 20;
+
+/**
+ * Deletes jobs that finished ('completed') more than `retentionDays` ago, in batches of
+ * PRUNE_BATCH (at most PRUNE_MAX_BATCHES a call; the rest goes the next day). Returns how
+ * many rows went.
+ *
+ * A finished job is a work record nobody reads again: workers and the safety checks only
+ * look at pending and processing jobs (claimPendingJobs, the sales poller's dedupe, the
+ * product un-import check), dlq-redrive at dead ones, and the scaling snapshot counts
+ * yesterday's jobs. It is also most of the database growth the capacity model expects
+ * (docs/commerce-os/CAPACITY-WORKERS.md §5: one eBay sync job is 300 B, about 200 a day per
+ * Standard tenant). Dead jobs, orders, inventory events and the audit log are kept.
+ */
+export async function pruneCompletedJobs(db: Database, retentionDays = COMPLETED_JOB_RETENTION_DAYS): Promise<number> {
+  let deleted = 0;
+  for (let batch = 0; batch < PRUNE_MAX_BATCHES; batch++) {
+    const rows = await db.execute<{ id: string }>(sql`
+      DELETE FROM jobs WHERE id IN (
+        SELECT id FROM jobs
+         WHERE status = 'completed' AND updated_at < now() - make_interval(days => ${retentionDays})
+         LIMIT ${PRUNE_BATCH}
+      )
+      RETURNING id
+    `);
+    deleted += rows.length;
+    if (rows.length < PRUNE_BATCH) break;
+  }
+  return deleted;
+}
+
 /** What a job type's queue holds right now, as far as a scheduled route cares (jobWorkSignals). */
 export interface JobWorkSignal {
   /** A worker would claim something: a pending job that is due, or a stale 'processing' one to hand back. */
