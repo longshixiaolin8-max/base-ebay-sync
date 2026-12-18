@@ -71,6 +71,7 @@ const finalizeOrderProfitMock = vi.fn();
 const findStaleProductsMock = vi.fn();
 const getInventoryBreakdownMock = vi.fn();
 const listCatalogProductsMock = vi.fn();
+const getInventoryTotalsMock = vi.fn().mockResolvedValue({ totalAvailable: 0, lowStockCount: 0 });
 const getLiveOrderProfitMock = vi.fn();
 const getSnsContentMock = vi.fn();
 const listOrdersForProductMock = vi.fn();
@@ -180,6 +181,7 @@ vi.mock("@ai-ec/db", () => ({
   findStaleProducts: (...args: unknown[]) => findStaleProductsMock(...args),
   getInventoryBreakdown: (...args: unknown[]) => getInventoryBreakdownMock(...args),
   listCatalogProducts: (...args: unknown[]) => listCatalogProductsMock(...args),
+  getInventoryTotals: (...args: unknown[]) => getInventoryTotalsMock(...args),
   getLiveOrderProfit: (...args: unknown[]) => getLiveOrderProfitMock(...args),
   getSnsContent: (...args: unknown[]) => getSnsContentMock(...args),
   InvalidOrderTransitionError: InvalidOrderTransitionErrorFake,
@@ -549,8 +551,30 @@ describe("admin-api handler", () => {
       });
     });
 
+    const emptyCatalog = () => ({ products: [], total: 0, kpi: { total: 0, published: 0, draft: 0, soldOut: 0, needsAttention: 0 } });
+    const catalogRow = (over: Record<string, unknown>) => ({
+      id: "p1",
+      sku: "SKU-1",
+      title: "T1",
+      sourceChannel: "base",
+      status: "active",
+      images: [],
+      priceJpy: 1000,
+      costJpy: 500,
+      ebayListingStatus: null,
+      ebayListingError: null,
+      inventory: null,
+      safetyStockBuffer: 0,
+      lastSyncedAt: null,
+      aiDraftCount: 0,
+      updatedAt: "2024-04-30T13:47:00.000Z",
+      ...over,
+    });
+
     it("is not swallowed by the /admin/products/{id} route (the literal path segment 'list' must not be treated as a product id)", async () => {
-      fakeDb = createFakeDb([[], [], [], [], [{ count: 0 }], []]);
+      listCatalogProductsMock.mockReset();
+      listCatalogProductsMock.mockResolvedValueOnce(emptyCatalog());
+      fakeDb = createFakeDb([[], [], [], []]);
       const res = await callHandler(makeEvent("GET", "/admin/products/list"));
       expect(res.statusCode).toBe(200);
       const parsed = JSON.parse(res.body!);
@@ -558,116 +582,89 @@ describe("admin-api handler", () => {
       expect(parsed).toHaveProperty("kpi");
     });
 
-    it("returns paginated rows joined with their eBay listing status, real inventory, and AI draft counts, plus catalog-wide KPI counts", async () => {
-      const updatedAt = new Date("2024-04-30T13:47:00.000Z");
-      fakeDb = createFakeDb([
-        [], // unresolvedDrift
-        [], // unresolvedDoubleSale
-        [], // safetyStockBySourceChannel
-        [
-          {
-            product: { id: "p1", sku: "SKU-TP-002", title: "スウェットパーカー", sourceChannel: "base", status: "active", images: [], priceJpy: 6980, costJpy: 2500, updatedAt },
-            ebayListing: { channel: "ebay", status: "published", lastSyncedAt: null },
-            inventoryRow: { safetyStockBuffer: 10, soldOut: false },
-          },
-        ], // rows
-        [{ count: 1245 }], // totalRows (matches the current filter, independent of kpi.total)
-        [{ productId: "p1", count: 3 }], // draftCountRows
-        [], // trendRows
-      ]);
-      getInventoryBreakdownMock.mockResolvedValueOnce({ onHand: 120, reserved: 0, available: 120, safetyBuffer: 10, sellableByChannel: {} });
-      countChannelListingsByStatusMock.mockResolvedValueOnce(892).mockResolvedValueOnce(79); // published, needsAttention
-      countProductsByStatusMock.mockResolvedValueOnce(176).mockResolvedValueOnce(98); // draft (ai_generated), soldOut
-      countProductsMock.mockResolvedValueOnce(1245); // catalog-wide total
+    it("answers rows, total and KPIs from the one-statement catalog query, adding each row's diff status", async () => {
+      listCatalogProductsMock.mockReset();
+      const row = catalogRow({
+        sku: "SKU-TP-002",
+        title: "スウェットパーカー",
+        ebayListingStatus: "published",
+        inventory: { productId: "p1", onHand: 120, reserved: 0, available: 120, safetyBuffer: 10, sellableByChannel: {} },
+        safetyStockBuffer: 10,
+        aiDraftCount: 3,
+      });
+      listCatalogProductsMock.mockResolvedValueOnce({
+        products: [row],
+        total: 1245,
+        kpi: { total: 1245, published: 892, draft: 176, soldOut: 98, needsAttention: 79 },
+      });
+      fakeDb = createFakeDb([[], [], [], []]); // drift, double sale, safety stock, trend
 
       const res = await callHandler(makeEvent("GET", "/admin/products/list", { limit: "10", offset: "0" }));
       expect(res.statusCode).toBe(200);
       const parsed = JSON.parse(res.body!);
-      expect(parsed.products).toEqual([
-        expect.objectContaining({
-          id: "p1",
-          sku: "SKU-TP-002",
-          title: "スウェットパーカー",
-          sourceChannel: "base",
-          status: "active",
-          ebayListingStatus: "published",
-          inventory: { onHand: 120, reserved: 0, available: 120, safetyBuffer: 10, sellableByChannel: {} },
-          aiDraftCount: 3,
-        }),
-      ]);
+      expect(parsed.products).toEqual([{ ...row, diffStatus: { code: "normal", diff: 0 } }]);
       expect(parsed.total).toBe(1245);
       expect(parsed.kpi).toEqual({ total: 1245, published: 892, draft: 176, soldOut: 98, needsAttention: 79 });
+      expect(getInventoryBreakdownMock).not.toHaveBeenCalled();
     });
 
-    it("reports the eBay listing's last_error alongside its status, so a failed publish is diagnosable without querying sync_errors directly", async () => {
-      const updatedAt = new Date("2024-04-30T13:47:00.000Z");
-      fakeDb = createFakeDb([
-        [], // unresolvedDrift
-        [], // unresolvedDoubleSale
-        [], // safetyStockBySourceChannel
-        [
-          {
-            product: { id: "p1", sku: "SKU-1", title: "SEKIRO", sourceChannel: "base", status: "ai_generated", images: [], priceJpy: 3000, costJpy: 1000, updatedAt },
-            ebayListing: { channel: "ebay", status: "error", lastSyncedAt: null, lastError: "eBay API error 404: This Offer is not available." },
-            inventoryRow: { safetyStockBuffer: 0, soldOut: false },
-          },
-        ], // rows
-        [{ count: 1 }], // totalRows
-        [], // draftCountRows
-        [], // trendRows
-      ]);
-      getInventoryBreakdownMock.mockResolvedValueOnce({ onHand: 1, reserved: 0, available: 1, safetyBuffer: 0, sellableByChannel: {} });
-      countChannelListingsByStatusMock.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
-      countProductsByStatusMock.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
-      countProductsMock.mockResolvedValueOnce(1);
-
-      const res = await callHandler(makeEvent("GET", "/admin/products/list"));
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.products[0]).toEqual(
-        expect.objectContaining({
-          ebayListingStatus: "error",
-          ebayListingError: "eBay API error 404: This Offer is not available.",
-        }),
-      );
-    });
-
-    it("reports ebayListingStatus null and aiDraftCount 0 for a product with neither, and skips the draft-count query entirely when the page is empty", async () => {
-      fakeDb = createFakeDb([[], [], [], [], [{ count: 0 }], []]);
-      const res = await callHandler(makeEvent("GET", "/admin/products/list"));
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.products).toEqual([]);
-      expect(parsed.total).toBe(0);
-    });
-
-    it("clamps limit to at most 100 and offset to at least 0, rather than trusting client-supplied values directly", async () => {
-      fakeDb = createFakeDb([[], [], [], [], [{ count: 0 }], []]);
-      const res = await callHandler(makeEvent("GET", "/admin/products/list", { limit: "99999", offset: "-5" }));
+    it("clamps limit to at most 100 and offset to at least 0, and passes the filters through", async () => {
+      listCatalogProductsMock.mockReset();
+      listCatalogProductsMock.mockResolvedValueOnce(emptyCatalog());
+      fakeDb = createFakeDb([[], [], [], []]);
+      const res = await callHandler(makeEvent("GET", "/admin/products/list", { limit: "99999", offset: "-5", syncStatus: "error", status: "active" }));
       expect(res.statusCode).toBe(200);
+      expect(listCatalogProductsMock).toHaveBeenCalledWith(expect.anything(), expect.any(String), {
+        limit: 100,
+        offset: 0,
+        q: undefined,
+        status: "active",
+        sourceChannel: undefined,
+        ebaySyncStatus: "error",
+        productIds: undefined,
+        soldOutOnly: false,
+      });
+    });
+
+    it("narrows to the flagged products for diffStatus filters (none flagged matches nothing)", async () => {
+      listCatalogProductsMock.mockReset();
+      listCatalogProductsMock.mockResolvedValue(emptyCatalog());
+      fakeDb = createFakeDb([
+        [{ productId: "p1", channel: "ebay", payload: { liveQuantity: 8, expectedQuantity: 3 } }],
+        [{ productId: "p2", channel: "base" }],
+        [],
+        [],
+      ]);
+      await callHandler(makeEvent("GET", "/admin/products/list", { diffStatus: "attention" }));
+      expect(listCatalogProductsMock.mock.calls[0]![2]).toMatchObject({ productIds: ["p1"], soldOutOnly: false });
+
+      fakeDb = createFakeDb([[], [{ productId: "p2", channel: "base" }], [], []]);
+      await callHandler(makeEvent("GET", "/admin/products/list", { diffStatus: "possible_double_sale" }));
+      expect(listCatalogProductsMock.mock.calls[1]![2]).toMatchObject({ productIds: ["p2"] });
+
+      fakeDb = createFakeDb([[], [], [], []]);
+      await callHandler(makeEvent("GET", "/admin/products/list", { diffStatus: "attention" }));
+      expect(listCatalogProductsMock.mock.calls[2]![2]).toMatchObject({ productIds: [] });
+
+      fakeDb = createFakeDb([[], [], [], []]);
+      await callHandler(makeEvent("GET", "/admin/products/list", { diffStatus: "sold_out" }));
+      expect(listCatalogProductsMock.mock.calls[3]![2]).toMatchObject({ productIds: undefined, soldOutOnly: true });
+      listCatalogProductsMock.mockReset();
     });
 
     it("classifies a product's diff status from unresolved sync_errors and computes catalog-wide inventory health aggregates", async () => {
-      const updatedAt = new Date();
+      listCatalogProductsMock.mockReset();
+      listCatalogProductsMock.mockResolvedValueOnce({
+        products: [catalogRow({ id: "p1", ebayListingStatus: "published" }), catalogRow({ id: "p2", sku: "SKU-2", title: "T2" })],
+        total: 2,
+        kpi: { total: 2, published: 1, draft: 0, soldOut: 0, needsAttention: 0 },
+      });
       fakeDb = createFakeDb([
         [{ productId: "p1", channel: "ebay", payload: { liveQuantity: 8, expectedQuantity: 3 } }], // unresolvedDrift (diff=5 -> attention)
         [{ productId: "p2", channel: "base" }], // unresolvedDoubleSale
         [{ sourceChannel: "base", count: 4 }], // safetyStockBySourceChannel -- applies to ebay (non-source channel)
-        [
-          {
-            product: { id: "p1", sku: "SKU-1", title: "T1", sourceChannel: "base", status: "active", images: [], priceJpy: 1000, costJpy: 500, updatedAt },
-            ebayListing: { channel: "ebay", status: "published", lastSyncedAt: updatedAt },
-            inventoryRow: { safetyStockBuffer: 0, soldOut: false },
-          },
-          {
-            product: { id: "p2", sku: "SKU-2", title: "T2", sourceChannel: "base", status: "active", images: [], priceJpy: 1000, costJpy: 500, updatedAt },
-            ebayListing: null,
-            inventoryRow: { safetyStockBuffer: 0, soldOut: false },
-          },
-        ], // rows
-        [{ count: 2 }], // totalRows
-        [], // draftCountRows
         [], // trendRows
       ]);
-      countProductsMock.mockResolvedValueOnce(2); // catalog-wide total (used by the health-bucket "normal" remainder)
 
       const res = await callHandler(makeEvent("GET", "/admin/products/list"));
       const parsed = JSON.parse(res.body!);
@@ -675,6 +672,7 @@ describe("admin-api handler", () => {
       expect(byId.p1.diffStatus).toEqual({ code: "attention", diff: 5 });
       expect(byId.p2.diffStatus).toEqual({ code: "possible_double_sale", diff: null });
       expect(parsed.inventoryKpi).toMatchObject({
+        monitored: 2,
         diffCount: 2, // p1 (drift) + p2 (double-sale), distinct products
         possibleDoubleSaleCount: 1,
         reconstructPendingCount: 1,
@@ -683,6 +681,7 @@ describe("admin-api handler", () => {
       expect(parsed.inventoryHealthByChannel.ebay.possibleDoubleSale).toBe(0); // p2's double-sale error was recorded on channel "base"
       expect(parsed.inventoryHealthByChannel.base.possibleDoubleSale).toBe(1);
       expect(parsed.inventoryHealthByChannel.central.drift).toBe(1);
+      expect(parsed.inventoryHealthByChannel.central.total).toBe(2);
       expect(parsed.inventoryTrend).toHaveLength(7);
     });
   });
@@ -3128,8 +3127,8 @@ describe("admin-api handler", () => {
         [{ channel: "base", lastSyncedAt: "2024-04-30T14:24:00.000Z" }], // lastSyncedRows
       ]);
       countChannelListingsByStatusMock.mockResolvedValueOnce(5);
+      getInventoryTotalsMock.mockResolvedValueOnce({ totalAvailable: 2, lowStockCount: 1 });
       getLiveOrderProfitMock.mockReturnValueOnce({ revenueUsdCents: 10000, costUsdCents: 6000, netProfitUsdCents: 4000, profitMarginBasisPoints: 4000 });
-      getInventoryBreakdownMock.mockResolvedValueOnce({ productId: "p1", onHand: 5, reserved: 1, available: 2, safetyBuffer: 3, sellableByChannel: {} });
 
       const res = await callHandler(makeEvent("GET", "/admin/dashboard/summary"));
       expect(res.statusCode).toBe(200);
@@ -3145,6 +3144,8 @@ describe("admin-api handler", () => {
         expect.objectContaining({ id: "o1", productTitle: "T1", sku: "sku-1", channel: "ebay", revenueUsdCents: 10000 }),
       ]);
       expect(parsed.inventory).toEqual({ totalAvailable: 2, lowStockCount: 1 });
+      expect(getInventoryBreakdownMock).not.toHaveBeenCalled();
+      expect(getInventoryTotalsMock).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), ["p1"]);
       expect(parsed.trend).toHaveLength(14);
       expect(parsed.ebayPublishedCount).toBe(5);
       expect(parsed.lastSyncedAt).toEqual({ base: "2024-04-30T14:24:00.000Z", ebay: null });
@@ -3165,7 +3166,6 @@ describe("admin-api handler", () => {
       getLiveOrderProfitMock
         .mockReturnValueOnce({ revenueUsdCents: 500, costUsdCents: 100, netProfitUsdCents: 400, profitMarginBasisPoints: 8000 })
         .mockReturnValueOnce({ revenueUsdCents: 900, costUsdCents: 100, netProfitUsdCents: 800, profitMarginBasisPoints: 8888 });
-      getInventoryBreakdownMock.mockResolvedValueOnce(null);
 
       const res = await callHandler(makeEvent("GET", "/admin/dashboard/summary"));
       const parsed = JSON.parse(res.body!);
