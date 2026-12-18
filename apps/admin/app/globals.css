@@ -3361,14 +3361,6 @@ input.otp-digit {
   margin-bottom: 0.5rem;
 }
 
-.draft-compare-preview-link {
-  display: block;
-  text-align: center;
-  margin-top: 0.75rem;
-  font-size: 0.78rem;
-  padding: 0.35rem 0.6rem;
-}
-
 /* Draft history panel */
 
 .draft-history {
@@ -5207,4 +5199,28 @@ a.home-stat:hover {
   margin: 0.25rem 0 0;
   font-size: 0.82rem;
   color: var(--fg-muted);
+}
+
+/* eBay page link + photo check (product detail, draft comparison) */
+.ebay-page-link {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+  font-size: 0.88rem;
+}
+.ebay-page-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.ebay-page-note {
+  margin: 0;
+  color: var(--fg-muted);
+  font-size: 0.85rem;
+}
+.ebay-page-note.warn {
+  color: var(--warn);
 }

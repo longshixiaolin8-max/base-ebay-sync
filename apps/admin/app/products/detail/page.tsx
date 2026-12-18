@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ProductSlotActions } from "@/components/products/ProductSlotActions";
+import { EbayPageLink } from "@/components/products/EbayPageLink";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { CONFIDENCE_LABEL, FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
@@ -609,6 +610,7 @@ function ProductDetailInner() {
                       </span>
                     ))}
                   </div>
+                  {listings.some((l) => l.channel === "ebay" && l.externalId) && <EbayPageLink productId={product.id} />}
                 </section>
 
                 {/* 診断ツール: 在庫・同期の状態を掘り下げて確認する(通常は開く必要なし) */}

@@ -2170,6 +2170,50 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(200, { unmanagedListings: unmanaged });
     }
 
+    // The product's real eBay page and the photos eBay is showing, read live from eBay
+    // (two GETs, nothing written). channel_listings.external_id is the SKU, not the public
+    // item number, so the page URL can only come from eBay's own offer record.
+    if (method === "GET" && /^\/admin\/products\/[^/]+\/ebay-page$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const [product] = await db
+        .select({ images: productMaster.images })
+        .from(productMaster)
+        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
+        .limit(1);
+      if (!product) return json(404, { error: "product_not_found" });
+      const [listing] = await db
+        .select({ externalId: channelListings.externalId, status: channelListings.status })
+        .from(channelListings)
+        .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, id), eq(channelListings.channel, "ebay")))
+        .limit(1);
+      if (!listing?.externalId) return json(200, { linked: false });
+
+      const creds = await getAppCredentials<EbayAppCredentials>("ebay");
+      const adapter = createEbayAdapter(creds);
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+      if (!accountId) return json(409, { error: "no_ebay_account_connected" });
+      let snap;
+      try {
+        const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+        snap = await adapter.getListingSnapshot(accessToken, listing.externalId);
+      } catch (err) {
+        console.error("ebay-page lookup failed", { tenantId, productId: id, error: err instanceof Error ? err.message : String(err) });
+        return json(502, { error: "ebay_unavailable" });
+      }
+      const baseImages = product.images ?? [];
+      return json(200, {
+        linked: true,
+        sku: listing.externalId,
+        status: listing.status,
+        listingId: snap.listingId,
+        pageUrl: snap.pageUrl,
+        offerStatus: snap.offerStatus,
+        ebayImageCount: snap.imageUrls.length,
+        baseImageCount: baseImages.length,
+        photosMatchBase: snap.imageUrls.length === baseImages.length && snap.imageUrls.every((u, i) => u === baseImages[i]),
+      });
+    }
+
     if (method === "POST" && /^\/admin\/products\/[^/]+\/link-ebay-listing$/.test(path)) {
       const id = path.split("/")[3]!;
       const body = JSON.parse(event.body ?? "{}") as { externalId?: string };

@@ -11,6 +11,7 @@ import type {
 import { fetchWithRetry, type ItemAspectSpec } from "@ai-ec/core";
 import {
   EBAY_API_DEFAULT_HOST,
+  EBAY_API_SANDBOX_HOST,
   EBAY_AUTH_DEFAULT_HOST,
   EBAY_IDENTITY_API_DEFAULT_HOST,
   EBAY_OAUTH_SCOPES,
@@ -36,6 +37,20 @@ interface EbayInventoryItem {
 interface EbayOffer {
   offerId: string;
   sku: string;
+  status?: string;
+  listing?: { listingId?: string; listingStatus?: string };
+}
+
+/** What eBay itself currently shows for one SKU: the public page and the photos on it. */
+export interface EbayListingSnapshot {
+  /** eBay's public item number; null while the offer is unpublished (or there is no offer). */
+  listingId: string | null;
+  /** The buyer-facing page, on the sandbox site when the adapter talks to Sandbox. */
+  pageUrl: string | null;
+  /** eBay's offer status (PUBLISHED / UNPUBLISHED), or null when the SKU has no offer. */
+  offerStatus: string | null;
+  /** Photo URLs on the inventory item, in eBay's order; empty when the item is gone. */
+  imageUrls: string[];
 }
 interface EbayOffersResponse {
   offers: EbayOffer[];
@@ -575,6 +590,36 @@ export class EbayAdapter implements ChannelAdapter {
   async getRawOffer(accessToken: string, sku: string): Promise<unknown> {
     const res = await this.authedFetch(accessToken, `/sell/inventory/v1/offer?sku=${sku}`);
     return res.json();
+  }
+
+  /**
+   * The listing as eBay has it right now, read-only: two GETs (offer + inventory_item), no
+   * writes. A 404 on either means "not there" rather than an error, the same way
+   * findOfferId() treats eBay's bare 404 for a SKU that never had an offer.
+   */
+  async getListingSnapshot(accessToken: string, sku: string): Promise<EbayListingSnapshot> {
+    const notFoundAsNull = async <T>(path: string): Promise<T | null> => {
+      try {
+        return (await (await this.authedFetch(accessToken, path)).json()) as T;
+      } catch (err) {
+        if (err instanceof EbayApiError && err.status === 404) return null;
+        throw err;
+      }
+    };
+    const encoded = encodeURIComponent(sku);
+    const [offers, item] = await Promise.all([
+      notFoundAsNull<EbayOffersResponse>(`/sell/inventory/v1/offer?sku=${encoded}`),
+      notFoundAsNull<EbayInventoryItem>(`/sell/inventory/v1/inventory_item/${encoded}`),
+    ]);
+    const offer = offers?.offers?.[0];
+    const listingId = offer?.listing?.listingId ?? null;
+    const site = this.apiBaseUrl === EBAY_API_SANDBOX_HOST ? "https://sandbox.ebay.com" : "https://www.ebay.com";
+    return {
+      listingId,
+      pageUrl: listingId ? `${site}/itm/${encodeURIComponent(listingId)}` : null,
+      offerStatus: offer?.status ?? null,
+      imageUrls: item?.product?.imageUrls ?? [],
+    };
   }
 
   /**
