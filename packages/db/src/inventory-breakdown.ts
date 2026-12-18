@@ -1,8 +1,8 @@
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { calculateChannelAvailableQuantity } from "./inventory.js";
-import { RESERVED_ORDER_STATUSES, listReservedOrdersForProduct } from "./orders.js";
-import { channelListings, inventoryMaster, orders, productMaster } from "./schema.js";
+import { listReservedOrdersForProduct } from "./orders.js";
+import { channelListings, inventoryMaster, productMaster } from "./schema.js";
 
 export interface InventoryBreakdown {
   productId: string;
@@ -63,57 +63,4 @@ export async function getInventoryBreakdown(db: Database, tenantId: string, prod
     safetyBuffer: inv.safetyStockBuffer,
     sellableByChannel,
   };
-}
-
-/**
- * getInventoryBreakdown for many products at once: three queries in total, whatever the
- * number of products (the per-product version is four queries each, which made a 10-row
- * product list cost 40 queries). Same figures; products without inventory are absent.
- */
-export async function getInventoryBreakdowns(db: Database, tenantId: string, productIds: string[]): Promise<Map<string, InventoryBreakdown>> {
-  const result = new Map<string, InventoryBreakdown>();
-  const ids = [...new Set(productIds)];
-  if (ids.length === 0) return result;
-
-  const [stock, reservedRows, listings] = await Promise.all([
-    db
-      .select({
-        productId: productMaster.id,
-        sourceChannel: productMaster.sourceChannel,
-        quantity: inventoryMaster.quantity,
-        safetyStockBuffer: inventoryMaster.safetyStockBuffer,
-      })
-      .from(productMaster)
-      .innerJoin(inventoryMaster, and(eq(inventoryMaster.productId, productMaster.id), eq(inventoryMaster.tenantId, tenantId)))
-      .where(and(eq(productMaster.tenantId, tenantId), inArray(productMaster.id, ids))),
-    db
-      .select({ productId: orders.productId, reserved: sql<number>`coalesce(sum(${orders.quantity}), 0)::int` })
-      .from(orders)
-      .where(and(eq(orders.tenantId, tenantId), inArray(orders.productId, ids), inArray(orders.status, RESERVED_ORDER_STATUSES)))
-      .groupBy(orders.productId),
-    db
-      .select({ productId: channelListings.productId, channel: channelListings.channel })
-      .from(channelListings)
-      .where(and(eq(channelListings.tenantId, tenantId), inArray(channelListings.productId, ids))),
-  ]);
-
-  const reservedBy = new Map(reservedRows.map((r) => [r.productId, r.reserved]));
-  const channelsBy = new Map<string, string[]>();
-  for (const l of listings) channelsBy.set(l.productId, [...(channelsBy.get(l.productId) ?? []), l.channel]);
-
-  for (const row of stock) {
-    const sellableByChannel: Record<string, number> = {};
-    for (const channel of channelsBy.get(row.productId) ?? []) {
-      sellableByChannel[channel] = calculateChannelAvailableQuantity(row.quantity, row.safetyStockBuffer, channel, row.sourceChannel);
-    }
-    result.set(row.productId, {
-      productId: row.productId,
-      onHand: row.quantity,
-      reserved: reservedBy.get(row.productId) ?? 0,
-      available: row.quantity,
-      safetyBuffer: row.safetyStockBuffer,
-      sellableByChannel,
-    });
-  }
-  return result;
 }

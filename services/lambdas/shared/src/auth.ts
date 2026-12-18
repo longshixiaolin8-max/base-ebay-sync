@@ -23,37 +23,24 @@ export interface VerifiedIdentity {
 }
 
 /**
- * Verifies a bearer access token -- what API Gateway's HttpJwtAuthorizer used to do
- * upstream of every Lambda invocation.
- *
- * Checked locally against the project's published signing keys (supabase-js getClaims:
- * signature + expiry; the key set is fetched once and cached). This used to be a round trip
- * to Supabase Auth on every API call (measured 9-340ms in production, Dec 2026), and a page
- * makes several. A token signed with a shared secret (legacy HS256) still falls back to
- * asking the auth server. Trade-off: a signed-out session's access token keeps working until
- * it expires (at most an hour) -- billing/tenant status is still read from the database on
- * every request.
+ * Verifies a bearer access token against Supabase's own auth server -- this replaces
+ * what API Gateway's HttpJwtAuthorizer used to do upstream of every Lambda invocation.
+ * It's a network round-trip per call rather than a local JWT/JWKS check, which costs a
+ * little latency but needs no key material of its own to manage.
  */
 export async function verifyBearerToken(authHeader: string | undefined): Promise<VerifiedIdentity> {
   if (!authHeader?.startsWith("Bearer ")) {
     throw new Error("Missing or malformed Authorization header");
   }
   const token = authHeader.slice("Bearer ".length);
-  const { data, error } = await supabaseAdmin().auth.getClaims(token);
-  if (error || !data?.claims) {
+  const { data, error } = await supabaseAdmin().auth.getUser(token);
+  if (error || !data.user) {
     throw new Error(`Invalid or expired access token${error ? `: ${error.message}` : ""}`);
   }
-  const claims = data.claims as { sub?: unknown; role?: unknown; email?: unknown; app_metadata?: unknown };
-  // Only a signed-in user's token -- never an anon/service-role key that happens to verify.
-  if (claims.role !== "authenticated" || typeof claims.sub !== "string" || claims.sub === "") {
-    throw new Error("Invalid or expired access token: not a user session");
-  }
-  const appMetadata = (claims.app_metadata ?? null) as Record<string, unknown> | null;
-  const tenantId = appMetadata?.["tenant_id"];
   return {
-    userId: claims.sub,
-    email: typeof claims.email === "string" ? claims.email : "",
-    tenantId: typeof tenantId === "string" ? tenantId : undefined,
+    userId: data.user.id,
+    email: data.user.email ?? "",
+    tenantId: (data.user.app_metadata as Record<string, unknown> | null)?.["tenant_id"] as string | undefined,
   };
 }
 

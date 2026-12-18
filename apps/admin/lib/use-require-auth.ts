@@ -42,8 +42,8 @@ interface OAuthStatus {
  * the onboarding wizard's later steps (business policies, linking existing listings) are
  * optional/lower-urgency and don't force a redirect away from other pages.
  *
- * Speed: the billing and connection checks run together, and a recent pass opens the page
- * without waiting for them (see lib/auth-gate.ts; the server still enforces
+ * Speed: the billing and connection checks run together, and a pass from the last minute
+ * opens the page without asking again (see lib/auth-gate.ts; the server still enforces
  * billing on every request).
  */
 export function useRequireAuth(): { ready: boolean } {
@@ -72,8 +72,7 @@ export function useRequireAuth(): { ready: boolean } {
         return;
       }
 
-      // Per browser (not per tab), so a newly opened tab doesn't wait either.
-      const storage = typeof window !== "undefined" ? window.localStorage : undefined;
+      const storage = typeof window !== "undefined" ? window.sessionStorage : undefined;
       const userId = sessionData.session.user.id;
       // Both checks at once (they used to run one after the other before every page).
       const check = async () => {
