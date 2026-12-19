@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ProductSlotActions } from "@/components/products/ProductSlotActions";
 import { EbayPageLink } from "@/components/products/EbayPageLink";
 import { ProductPhotos } from "@/components/products/ProductPhotos";
+import { BaseSaleProfit } from "@/components/products/BaseSaleProfit";
 import { ProductEditPanel } from "@/components/products/ProductEditPanel";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
@@ -468,6 +469,7 @@ function ProductDetailInner() {
                   <input type="text" inputMode="decimal" value={marginPctInput} onChange={(e) => setMarginPctInput(e.target.value)} />
                 </label>
               </div>
+              <BaseSaleProfit productId={product.id} reloadKey={`${product.costJpy ?? ""}:${product.priceJpy}`} />
               {product.purchasedAt && (
                 <p style={{ fontSize: "0.76rem", color: "var(--fg-subtle)", marginTop: "0.4rem" }}>
                   最終記録日: {new Date(product.purchasedAt).toLocaleDateString("ja-JP")}

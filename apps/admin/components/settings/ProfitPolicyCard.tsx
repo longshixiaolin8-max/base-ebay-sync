@@ -167,10 +167,18 @@ export function ProfitPolicyCard() {
             <option value="base_price">BASEで売った場合の手取り</option>
           </select>
         </label>
-        {form.costBasis === "base_price" && (
+        {form.costBasis === "base_price" ? (
           <>
             {text("baseFeePercent", "BASEの手数料率(%)")}
             {text("baseFeeFixedJpy", "BASEの1注文の固定手数料(円)", "なければ0")}
+          </>
+        ) : (
+          <>
+            {text("baseFeePercent", "BASEの手数料率(%)（任意）", "空欄なら表示しません")}
+            {text("baseFeeFixedJpy", "BASEの1注文の固定手数料(円)（任意）", "なければ0")}
+            <p className="inventory-detail-hint">
+              BASEで売れたときの利益を商品ページに出すためだけに使います（eBayの価格には影響しません）。ご自分のBASEの管理画面に出ている手数料を入れてください。
+            </p>
           </>
         )}
         {text("minimumProfitJpy", "最低利益額(円)：これを下回る価格では売りません")}

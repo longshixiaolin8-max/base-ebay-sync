@@ -51,6 +51,8 @@ import {
   ProductStatus,
   RULE_GAP_LABELS,
   type RuleGap,
+  BASE_SALE_REASON_LABELS,
+  baseSaleProfit,
   computePriceBands,
   isFxQuoteFresh,
   PRICE_HOLD_LABELS,
@@ -1087,7 +1089,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       const [policy, fx, guardProduct] = await Promise.all([getProfitPolicy(db, tenantId), getFxQuote(db), loadGuardProduct(db, tenantId, product)]);
       const r = computePriceBands(policy, guardProduct, fx, new Date());
-      if (!r.ok) return json(200, { ok: false, reasons: r.reasons, messages: r.reasons.map((x) => PRICE_HOLD_LABELS[x]) });
+      // V2 9章: what a sale on BASE leaves, from the merchant's own numbers (shown either way).
+      const base = baseSaleProfit(policy, guardProduct);
+      const baseSale = base.ok ? base : { ok: false as const, reasons: base.reasons, messages: base.reasons.map((x) => BASE_SALE_REASON_LABELS[x]) };
+      if (!r.ok) return json(200, { ok: false, reasons: r.reasons, messages: r.reasons.map((x) => PRICE_HOLD_LABELS[x]), baseSale });
       const current = listing?.repricedUsdCents ?? listing?.lastSyncedPriceUsdCents ?? null;
       return json(200, {
         ok: true,
@@ -1099,6 +1104,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         current: current === null ? null : profitAtPrice(r.bands, current),
         pausedReason: listing?.pausedReason ?? null,
         fxRateDate: fx?.rateDate ?? null,
+        baseSale,
       });
     }
 

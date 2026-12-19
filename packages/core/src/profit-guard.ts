@@ -68,6 +68,12 @@ export const ProfitPolicy = z
     /** BASE fees, used by base_price. Not entering them only raises the floor (safe side). */
     baseFeeRateBps: z.number().int().min(0).max(5000),
     baseFeeFixedJpy: z.number().int().min(0).max(100_000),
+    /**
+     * V2 9章: the merchant entered their BASE fees (also on the product_cost basis, where they
+     * are used only to show what a BASE sale leaves). Absent or false: the two numbers above are
+     * not a statement of fees, and no BASE profit is shown (never a guessed fee).
+     */
+    baseFeesSet: z.boolean().optional(),
     minimumProfitJpy: z.number().int().min(0).max(10_000_000),
     /** Normal markup over the basis for the list price (3000 = +30%). */
     targetMarkupBps: z.number().int().min(0).max(50_000),
@@ -146,6 +152,49 @@ export interface PriceBands {
   intlShippingUsdCents: number;
   /** The parity input, for profitAtPrice. */
   model: ProfitParityInput;
+}
+
+export type BaseSaleReason = "profit_policy_missing" | "base_fees_unknown" | "cost_unknown" | "domestic_shipping_unknown";
+
+export const BASE_SALE_REASON_LABELS: Record<BaseSaleReason, string> = {
+  profit_policy_missing: "利益の設定がありません",
+  base_fees_unknown: "BASEの手数料が未入力です",
+  cost_unknown: "仕入価格が未入力です",
+  domestic_shipping_unknown: "国内送料が未入力です",
+};
+
+export type BaseSaleProfit =
+  | { ok: true; priceJpy: number; costJpy: number; feesJpy: number; shippingJpy: number; profitJpy: number; marginBps: number }
+  | { ok: false; reasons: BaseSaleReason[] };
+
+/**
+ * Whether the policy states the merchant's BASE fees. The flag decides when present. A policy
+ * saved before the flag counts only on the base_price basis with a non-zero fee: setup screens
+ * stored a blank BASE fee as 0 (safe for the eBay floor), and that 0 is not a statement of fees.
+ */
+export function baseFeesKnown(policy: ProfitPolicy | null): boolean {
+  if (policy === null) return false;
+  if (policy.baseFeesSet !== undefined) return policy.baseFeesSet;
+  return policy.costBasis === "base_price" && (policy.baseFeeRateBps > 0 || policy.baseFeeFixedJpy > 0);
+}
+
+/**
+ * V2 9章: what one sale of the product on BASE leaves, from the merchant's own numbers only:
+ * BASE price − 仕入価格 − BASE fees (rate rounded up, plus the fixed fee) − the domestic
+ * shipping the merchant pays. Any unknown value is reported, never filled in.
+ */
+export function baseSaleProfit(policy: ProfitPolicy | null, product: Pick<GuardProduct, "priceJpy" | "costJpy" | "domesticShippingJpy">): BaseSaleProfit {
+  const reasons: BaseSaleReason[] = [];
+  if (!policy) reasons.push("profit_policy_missing");
+  else if (!baseFeesKnown(policy)) reasons.push("base_fees_unknown");
+  if (product.costJpy === null) reasons.push("cost_unknown");
+  if (product.domesticShippingJpy === null) reasons.push("domestic_shipping_unknown");
+  if (reasons.length > 0) return { ok: false, reasons };
+  const feesJpy = ceilDiv(product.priceJpy * policy!.baseFeeRateBps, 10_000) + policy!.baseFeeFixedJpy;
+  const shippingJpy = product.domesticShippingJpy!;
+  const profitJpy = product.priceJpy - product.costJpy! - feesJpy - shippingJpy;
+  const marginBps = product.priceJpy > 0 ? Math.trunc((profitJpy * 10_000) / product.priceJpy) : 0;
+  return { ok: true, priceJpy: product.priceJpy, costJpy: product.costJpy!, feesJpy, shippingJpy, profitJpy, marginBps };
 }
 
 export type BandsResult = { ok: true; bands: PriceBands } | { ok: false; reasons: PriceHoldReason[] };
