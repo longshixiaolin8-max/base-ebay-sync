@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { analyzeProductPhotos, buildPhotoAnalysisPrompt, checkPhotoAnalysis, PHOTO_ANALYSIS_MAX_IMAGES, PhotoAnalysisValidationError } from "./photo-analysis.js";
+import { analyzeProductPhotos, buildPhotoAnalysisPrompt, checkPhotoAnalysis, PHOTO_ANALYSIS_MAX_IMAGES, PhotoAnalysisValidationError, publicPhotoImage } from "./photo-analysis.js";
 
 const photo = (name: string) =>
   new Uint8Array(readFileSync(join(__dirname, "..", "..", "core", "src", "__fixtures__", "images", name)));
@@ -34,7 +34,9 @@ describe("buildPhotoAnalysisPrompt", () => {
     const { prompt, skippedPhotos } = buildPhotoAnalysisPrompt({ photos: [photo("meta-gps-orient6.jpg")] });
     expect(skippedPhotos).toBe(0);
     expect(prompt.images).toHaveLength(1);
-    expect(Buffer.from(prompt.images[0]!.data).includes(Buffer.from("TestCam"))).toBe(false);
+    const image = prompt.images[0]!;
+    if (!("data" in image)) throw new Error("expected bytes");
+    expect(Buffer.from(image.data).includes(Buffer.from("TestCam"))).toBe(false);
     expect(prompt.images[0]!.mimeType).toBe("image/jpeg");
   });
 
@@ -44,6 +46,43 @@ describe("buildPhotoAnalysisPrompt", () => {
     expect(r.skippedPhotos).toBe(1);
     expect(r.prompt.images).toHaveLength(PHOTO_ANALYSIS_MAX_IMAGES);
     expect(r.overLimit).toBe(2);
+  });
+});
+
+describe("public photo URLs", () => {
+  const BASE_PHOTO = "https://base-ec2.akamaized.net/images/item/origin/1c4cc2f5e99c77570dc9b684a8a84656.jpg";
+
+  it("passes a BASE photo as its URL, so the original is never downloaded here", () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const { prompt, skippedPhotos } = buildPhotoAnalysisPrompt({ photoUrls: [BASE_PHOTO] });
+    expect(prompt.images).toEqual([{ mimeType: "image/jpeg", url: BASE_PHOTO }]);
+    expect(skippedPhotos).toBe(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fetchSpy.mockRestore();
+  });
+
+  it("accepts only https photos on a known product-photo host with an image extension", () => {
+    expect(publicPhotoImage(BASE_PHOTO.replace(".jpg", ".PNG"))).toMatchObject({ mimeType: "image/png" });
+    for (const bad of [
+      BASE_PHOTO.replace("https:", "http:"),
+      "https://example.com/images/item/origin/a.jpg",
+      "https://base-ec2.akamaized.net.example.com/a.jpg",
+      "https://user:pw@base-ec2.akamaized.net/a.jpg",
+      "https://base-ec2.akamaized.net/images/item/origin/a.heic",
+      "https://base-ec2.akamaized.net/images/item/origin/",
+      "not a url",
+    ]) {
+      expect(publicPhotoImage(bad)).toBeNull();
+    }
+  });
+
+  it("skips URLs that are not public product photos and caps uploads and URLs together", () => {
+    const uploads = Array.from({ length: PHOTO_ANALYSIS_MAX_IMAGES - 1 }, () => photo("photo-480x360.jpg"));
+    const r = buildPhotoAnalysisPrompt({ photos: uploads, photoUrls: ["https://example.com/a.jpg", BASE_PHOTO, BASE_PHOTO] });
+    expect(r.skippedPhotos).toBe(1);
+    expect(r.prompt.images).toHaveLength(PHOTO_ANALYSIS_MAX_IMAGES);
+    expect(r.prompt.images.at(-1)).toEqual({ mimeType: "image/jpeg", url: BASE_PHOTO });
+    expect(r.overLimit).toBe(1);
   });
 });
 
@@ -102,6 +141,13 @@ describe("analyzeProductPhotos", () => {
     const client = { generateJson: vi.fn() };
     await expect(analyzeProductPhotos(client, { photos: [new Uint8Array([0])] })).rejects.toThrow(/No photo/);
     expect(client.generateJson).not.toHaveBeenCalled();
+  });
+
+  it("analyzes a BASE product from its photo URLs alone", async () => {
+    const client = { generateJson: vi.fn().mockResolvedValue(answer()) };
+    const r = await analyzeProductPhotos(client, { photoUrls: ["https://base-ec2.akamaized.net/images/item/origin/a.jpg"] });
+    expect(client.generateJson.mock.calls[0]![0].images).toEqual([{ mimeType: "image/jpeg", url: "https://base-ec2.akamaized.net/images/item/origin/a.jpg" }]);
+    expect(r.draft.facts.brand.value).toBeNull();
   });
 
   it("sends the cleaned photos and returns the checked draft", async () => {

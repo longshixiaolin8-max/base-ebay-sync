@@ -20,6 +20,17 @@ describe("parseModelJson", () => {
     }
   });
 
+  it("drops Gemma's leading <thought> block and unwraps the one object it put in an array", () => {
+    // Shape seen from gemma-4-26b-a4b-it on 2026-12-19.
+    expect(parseModelJson('<thought>Title: "X" {not json}</thought>[{"title": "STREET FIGHTER", "modelNumber": "PLJM 17200"}]')).toEqual({
+      title: "STREET FIGHTER",
+      modelNumber: "PLJM 17200",
+    });
+    expect(parseModelJson('<thought>\nx\n</thought>\n```json\n{"a":1}\n```')).toEqual({ a: 1 });
+    expect(parseModelJson("[1,2]")).toEqual([1, 2]);
+    expect(parseModelJson('[{"a":1},{"a":2}]')).toEqual([{ a: 1 }, { a: 2 }]);
+  });
+
   it("throws a descriptive error for non-JSON output", () => {
     expect(() => parseModelJson("not json at all")).toThrow(/not valid JSON/);
   });
@@ -88,6 +99,19 @@ describe("GeminiModelClient", () => {
 
     const body = JSON.parse((fetchMock.mock.calls[0]![1] as RequestInit).body as string);
     expect(body.contents[0].parts).toEqual([{ inlineData: { mimeType: "image/jpeg", data: "/9j/" } }, { text: "usr" }]);
+  });
+
+  it("refuses photo URLs (they go through the AI pool's client) without calling Google", async () => {
+    const fetchMock = vi.fn();
+    global.fetch = fetchMock as unknown as typeof fetch;
+    await expect(
+      new GeminiModelClient({ apiKey: "g-key" }).generateJson({
+        system: "sys",
+        user: "usr",
+        images: [{ mimeType: "image/jpeg", url: "https://base-ec2.akamaized.net/images/item/origin/a.jpg" }],
+      }),
+    ).rejects.toThrow(/bytes only/);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("joins every non-thought text part of the answer", async () => {

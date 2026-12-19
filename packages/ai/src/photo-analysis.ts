@@ -1,6 +1,6 @@
 import { stripImageMetadata } from "@ai-ec/core";
 import { z } from "zod";
-import type { AIModelClient, PromptImage } from "./model-client.js";
+import type { AIModelClient, PromptImage, PromptImageType } from "./model-client.js";
 
 /**
  * Photo AI listing draft: from the seller's photos (and anything they typed), a draft of
@@ -107,16 +107,48 @@ Rules. Breaking any of them makes the draft unusable:
 8. Questions: short, polite Japanese, one per missing fact that a buyer would care about.
 9. Reply with one JSON object only, exactly the schema given. No markdown.`;
 
+/** Image hosts whose photos are public product photos the sales channel shows to everyone. */
+export const PUBLIC_PHOTO_HOSTS: readonly string[] = ["base-ec2.akamaized.net"];
+
+const PHOTO_URL_TYPES: Record<string, PromptImageType> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+};
+
+/**
+ * A channel's public photo URL as a prompt image, or null when it is not one: https only, a
+ * known product-photo host, and a known image extension. Google fetches it (BASE allows up to
+ * 10 MB a photo; Google accepts up to 15 MB). The file is sent as the channel already serves it
+ * to anyone: the 9 BASE photos checked on 2026-12-19 had no location data.
+ */
+export function publicPhotoImage(rawUrl: string): PromptImage | null {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" || !PUBLIC_PHOTO_HOSTS.includes(url.hostname) || url.username || url.password) return null;
+  const ext = /\.([a-z]+)$/i.exec(url.pathname)?.[1]?.toLowerCase();
+  const mimeType = ext ? PHOTO_URL_TYPES[ext] : undefined;
+  return mimeType ? { mimeType, url: url.toString() } : null;
+}
+
 export interface PhotoAnalysisInput {
   /** Raw photo files as uploaded; metadata is stripped here before anything is sent. */
-  photos: Uint8Array[];
+  photos?: Uint8Array[];
+  /** Public photo URLs of a product already on a sales channel (e.g. BASE). Sent as URLs, never downloaded here. */
+  photoUrls?: string[];
   /** Whatever the seller typed (optional): brand, size, where bought, flaws... */
   sellerNotes?: string | null;
 }
 
 export interface PreparedPhotoPrompt {
   prompt: { system: string; user: string; images: PromptImage[] };
-  /** Photos that could not be cleaned (unknown format or damaged) and were not sent. */
+  /** Photos not sent: an upload that could not be cleaned (unknown format or damaged), or a URL that is not a public product photo. */
   skippedPhotos: number;
   /** Photos beyond PHOTO_ANALYSIS_MAX_IMAGES, not sent. */
   overLimit: number;
@@ -126,7 +158,7 @@ export function buildPhotoAnalysisPrompt(input: PhotoAnalysisInput): PreparedPho
   const images: PromptImage[] = [];
   let skippedPhotos = 0;
   let overLimit = 0;
-  for (const photo of input.photos) {
+  for (const photo of input.photos ?? []) {
     if (images.length >= PHOTO_ANALYSIS_MAX_IMAGES) {
       overLimit++;
       continue;
@@ -137,6 +169,18 @@ export function buildPhotoAnalysisPrompt(input: PhotoAnalysisInput): PreparedPho
       continue;
     }
     images.push({ mimeType: clean.mimeType, data: clean.bytes });
+  }
+  for (const rawUrl of input.photoUrls ?? []) {
+    const image = publicPhotoImage(rawUrl);
+    if (!image) {
+      skippedPhotos++;
+      continue;
+    }
+    if (images.length >= PHOTO_ANALYSIS_MAX_IMAGES) {
+      overLimit++;
+      continue;
+    }
+    images.push(image);
   }
   const notes = input.sellerNotes?.trim();
   const user = `${images.length} photo(s) of one item are attached, numbered 1-${images.length} in order.
@@ -267,7 +311,7 @@ export interface PhotoAnalysisResult {
 /** Throws when no photo could be cleaned: nothing is sent to the model in that case. */
 export async function analyzeProductPhotos(client: AIModelClient, input: PhotoAnalysisInput): Promise<PhotoAnalysisResult> {
   const { prompt, skippedPhotos, overLimit } = buildPhotoAnalysisPrompt(input);
-  if (prompt.images.length === 0) throw new Error("No photo in a supported format (JPEG, PNG, GIF, WebP) to analyze");
+  if (prompt.images.length === 0) throw new Error("No photo in a supported format (JPEG, PNG, GIF, WebP) or public product-photo URL to analyze");
   const raw = await client.generateJson(prompt);
   return { draft: checkPhotoAnalysis(raw, input), skippedPhotos, overLimit };
 }

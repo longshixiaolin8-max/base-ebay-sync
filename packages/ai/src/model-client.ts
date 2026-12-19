@@ -2,11 +2,15 @@
  *  configured backend is OpenAI or Google Gemini. */
 import type { TokenUsage } from "@ai-ec/core";
 
-/** A photo sent with a prompt (bytes as read, metadata already removed by the caller). */
-export interface PromptImage {
-  mimeType: "image/jpeg" | "image/png" | "image/gif" | "image/webp";
-  data: Uint8Array;
-}
+export type PromptImageType = "image/jpeg" | "image/png" | "image/gif" | "image/webp";
+
+/**
+ * A photo sent with a prompt: either bytes (metadata already removed by the caller), or the
+ * public URL of a photo a sales channel already shows to everyone. Google fetches a URL itself
+ * (up to 15 MB) and scales it to its per-image token cap, so a 7 MB original never passes
+ * through the Worker.
+ */
+export type PromptImage = { mimeType: PromptImageType; data: Uint8Array } | { mimeType: PromptImageType; url: string };
 
 /** System and user text, plus photos for a model that can read them. */
 export interface ModelPrompt {
@@ -77,12 +81,28 @@ class ModelResponseParseError extends Error {
 }
 
 export function parseModelJson(raw: string): unknown {
-  const trimmed = raw.trim().replace(/^```(json)?/i, "").replace(/```$/, "");
+  // Gemma, through Google's OpenAI-compatible endpoint, puts its reasoning first as
+  // <thought>...</thought> (seen 2026-12-19, gemma-4-26b-a4b-it).
+  const trimmed = raw
+    .replace(/^\s*<thought>[\s\S]*?<\/thought>/i, "")
+    .trim()
+    .replace(/^```(json)?/i, "")
+    .replace(/```$/, "")
+    .trim();
+  let parsed: unknown;
   try {
-    return JSON.parse(trimmed);
+    parsed = JSON.parse(trimmed);
   } catch {
     throw new ModelResponseParseError();
   }
+  // Gemma also wrapped the one requested object in an array (same day). Every prompt here
+  // asks for a single object.
+  if (Array.isArray(parsed) && parsed.length === 1 && isPlainObject(parsed[0])) return parsed[0];
+  return parsed;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
 export interface OpenAIModelClientConfig {
@@ -173,7 +193,12 @@ export class GeminiModelClient implements AIModelClient {
     const model = this.model;
     // Images go first so the instruction text that follows can refer to them.
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
-      ...(prompt.images ?? []).map((img) => ({ inlineData: { mimeType: img.mimeType, data: toBase64(img.data) } })),
+      ...(prompt.images ?? []).map((img) => {
+        // Photo URLs are sent by GeminiCompatClient (the pool), the path verified against
+        // Google; this client sends bytes only.
+        if ("url" in img) throw new Error("GeminiModelClient sends photos as bytes only; photo URLs go through the AI pool");
+        return { inlineData: { mimeType: img.mimeType, data: toBase64(img.data) } };
+      }),
       { text: prompt.user },
     ];
     const res = await fetch(
@@ -287,7 +312,10 @@ export class GeminiCompatClient implements AIModelClient {
       images.length === 0
         ? prompt.user
         : [
-            ...images.map((img) => ({ type: "image_url", image_url: { url: `data:${img.mimeType};base64,${toBase64(img.data)}` } })),
+            ...images.map((img) => ({
+              type: "image_url",
+              image_url: { url: "url" in img ? img.url : `data:${img.mimeType};base64,${toBase64(img.data)}` },
+            })),
             { type: "text", text: prompt.user },
           ];
     let res: Response;

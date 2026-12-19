@@ -145,6 +145,19 @@ describe("GeminiCompatClient", () => {
     expect(body.response_format).toEqual({ type: "json_object" });
   });
 
+  it("passes a public photo URL through for Google to fetch", async () => {
+    const fetchImpl = vi.fn(async () => new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] }), { status: 200 }));
+    const photoUrl = "https://base-ec2.akamaized.net/images/item/origin/a.jpg";
+    await new GeminiCompatClient({ apiKey: "k", model: "gemini-3.1-flash-lite", billing: "free", fetchImpl: fetchImpl as unknown as typeof fetch }).generateJson({
+      system: "s",
+      user: "u",
+      images: [{ mimeType: "image/jpeg", url: photoUrl }],
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const body = JSON.parse((fetchImpl.mock.calls[0] as unknown as [string, RequestInit])[1].body as string);
+    expect(body.messages[1].content[0]).toEqual({ type: "image_url", image_url: { url: photoUrl } });
+  });
+
   it("turns 429 into a rate-limit error without keeping the body", async () => {
     const fetchImpl = vi.fn(async () => new Response("secret prompt echo ... PerDay ...", { status: 429 }));
     const err = asError(await new GeminiCompatClient({ apiKey: "k", model: "m", billing: "free", fetchImpl: fetchImpl as unknown as typeof fetch }).generateJson(prompt).catch((e: unknown) => e));
