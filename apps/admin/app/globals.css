@@ -5753,3 +5753,14 @@ a.home-stat:hover {
   background: var(--neutral-soft);
   border-radius: var(--radius-sm);
 }
+
+/* V2 履歴・復元: actions under each change in the product's history */
+.product-edit-change-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+.product-edit-change-actions:empty {
+  display: none;
+}

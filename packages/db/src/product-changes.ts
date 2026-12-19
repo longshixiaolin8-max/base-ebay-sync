@@ -93,6 +93,59 @@ export async function recordProductChange(
 }
 
 /**
+ * V2 履歴: a change made on BASE itself (the seller edited the item there), found by the BASE
+ * import. Recorded with what it changed, so the product's history is complete and the change
+ * can be undone from this service like any other. Nothing is sent anywhere: no targets.
+ * Returns null when the text and price did not change (a photo-only change, say).
+ */
+export async function recordChangeFromBase(
+  db: Pick<Db, "insert">,
+  input: {
+    tenantId: string;
+    productId: string;
+    before: { title: string; descriptionJa: string; priceJpy: number };
+    after: { title: string; descriptionJa: string; priceJpy: number };
+    /** The content hash BASE now reports (the product's hash after this change). */
+    baseContentHash: string;
+  },
+): Promise<string | null> {
+  const fields = diffProductEdit(
+    { titleJa: input.before.title, descriptionJa: input.before.descriptionJa, priceJpy: input.before.priceJpy, titleEn: null, descriptionHtmlEn: null },
+    { titleJa: input.after.title, descriptionJa: input.after.descriptionJa, priceJpy: input.after.priceJpy },
+  );
+  if (Object.keys(fields).length === 0) return null;
+  const [row] = await db
+    .insert(productChanges)
+    .values({
+      tenantId: input.tenantId,
+      productId: input.productId,
+      source: "base",
+      actor: "BASE",
+      fields: fields as Record<string, { before: unknown; after: unknown }>,
+      baseContentHash: input.baseContentHash,
+    })
+    .returning({ id: productChanges.id });
+  return row!.id;
+}
+
+/**
+ * What undoing a change would write: each field it changed, back to its value before. Only
+ * fields that are still editable are kept (an English field with no earlier text is left).
+ */
+export function editUndoing(fields: FieldDiff): ProductEdit {
+  const edit: ProductEdit = {};
+  for (const field of [...JAPANESE_FIELDS, ...ENGLISH_FIELDS]) {
+    const before = fields[field]?.before;
+    if (field === "priceJpy") {
+      if (typeof before === "number") edit.priceJpy = before;
+    } else if (typeof before === "string") {
+      edit[field] = before;
+    }
+  }
+  return edit;
+}
+
+/**
  * Settles a target. Only a pending or failed target moves: an applied one never changes again
  * (a late duplicate report can't undo it), and a conflict stays a conflict. Counts the attempt.
  * Returns whether the row moved.

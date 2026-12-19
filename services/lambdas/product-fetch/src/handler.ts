@@ -18,6 +18,7 @@ import {
   recordProductCandidates,
   removeProductCandidates,
   hasPendingChange,
+  recordChangeFromBase,
   baseItemContentHash,
   baseItemsToLeaveAlone,
   insertImportedBaseProduct,
@@ -643,6 +644,7 @@ async function upsertKnownProduct(db: Database, tenantId: string, item: External
     // atomicity is the actual fix here: a DB update succeeding while the follow-up enqueue
     // silently fails used to mean this edit never reached that channel, with no trace that
     // anything was missed.
+    const before = { title: existing.title, descriptionJa: existing.descriptionJa, priceJpy: existing.priceJpy };
     await db.transaction(async (tx) => {
       await tx
         .update(productMaster)
@@ -655,6 +657,16 @@ async function upsertKnownProduct(db: Database, tenantId: string, item: External
           updatedAt: new Date(),
         })
         .where(eq(productMaster.id, existing.id));
+      // V2 履歴: the seller changed the item on BASE. Kept in the product's history (and
+      // undoable from this service); an edit made here never shows up as one, because it
+      // already updated the record to what BASE now reports.
+      await recordChangeFromBase(tx, {
+        tenantId,
+        productId: existing.id,
+        before,
+        after: { title: item.title, descriptionJa: item.descriptionHtml, priceJpy: item.priceJpy },
+        baseContentHash: hash,
+      });
 
       for (const channel of otherChannels("base")) {
         if (!(await isListingPublished(tx, existing.id, channel))) continue;

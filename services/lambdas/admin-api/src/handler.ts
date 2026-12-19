@@ -2,7 +2,7 @@ import { BaseAdapter } from "@ai-ec/adapter-base";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
 import { createAIModelClient, generateSnsScript, meterModelClient, suggestStaleProductImprovement } from "@ai-ec/ai";
 import { boundedDashboardLimit } from "./query-limits.js";
-import { editProduct, ProductEditError, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
+import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
   discardListing,
   NewListingError,
@@ -1383,6 +1383,27 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && /^\/admin\/products\/[^/]+\/changes$/.test(path)) {
       const id = path.split("/")[3]!;
       return json(200, { changes: await listProductChanges(db, tenantId, id) });
+    }
+
+    // V2 履歴・復元: undo one change from the product's history (see restoreProductChange).
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/changes\/[^/]+\/restore$/.test(path)) {
+      const [, , , productId, , changeId] = path.split("/") as string[];
+      const actor = actorFromEvent(event);
+      try {
+        const result = await restoreProductChange(productEditDeps(db, tenantId, actor), productId!, changeId!);
+        await recordAuditLog(db, {
+          tenantId,
+          actor,
+          action: "product_change_restored",
+          entityType: "product",
+          entityId: productId!,
+          after: { restoredChangeId: changeId, changeId: result.changeId, base: result.base?.status, ebay: result.ebay?.status },
+        });
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        throw err;
+      }
     }
 
     if (method === "POST" && /^\/admin\/products\/[^/]+\/changes\/[^/]+\/retry$/.test(path)) {

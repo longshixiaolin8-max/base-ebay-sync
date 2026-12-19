@@ -1,8 +1,8 @@
 import { contentHash, type ExternalProduct } from "@ai-ec/core";
-import { aiListingDraft, channelListings, createDbClient, japaneseBasis, listProductChanges, productMaster, type Database } from "@ai-ec/db";
+import { aiListingDraft, channelListings, createDbClient, japaneseBasis, listProductChanges, productMaster, recordChangeFromBase, type Database } from "@ai-ec/db";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { type BaseItemAccess, editProduct, ProductEditError, retryProductChange, validateProductEdit } from "./product-edit.js";
+import { type BaseItemAccess, editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit } from "./product-edit.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const NAME = "product-edit-test";
@@ -190,6 +190,53 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
       ["base", "applied"],
       ["ebay", "pending"],
     ]);
+  });
+
+  it("undoes an edit made here: the earlier title and price go back to BASE as a new recorded edit", async () => {
+    const first = await editProduct(deps(), productId, { titleJa: "PS4 ストリートファイター6", priceJpy: 3500 });
+    editItem.mockClear();
+    const r = await restoreProductChange(deps(), productId, first.changeId!);
+    expect(editItem).toHaveBeenCalledWith({ title: "SEKIRO", detail: undefined, price: 3000 });
+    expect(r.base).toEqual({ status: "applied" });
+    expect(await product()).toMatchObject({ title: "SEKIRO", priceJpy: 3000 });
+    const [latest] = await listProductChanges(db, tenantId, productId);
+    expect(latest).toMatchObject({ id: r.changeId, source: "admin", fields: { titleJa: { before: "PS4 ストリートファイター6", after: "SEKIRO" } } });
+    // Undoing it again finds nothing left to change.
+    await expect(restoreProductChange(deps(), productId, first.changeId!)).rejects.toMatchObject({ code: "nothing_to_restore" });
+  });
+
+  it("undoes a change made on BASE, but never over a newer change on BASE", async () => {
+    // The seller lowered the price on BASE; the import recorded it and took the new price.
+    const changeId = await recordChangeFromBase(db, {
+      tenantId,
+      productId,
+      before: { title: "SEKIRO", descriptionJa: "SEKIRO ps4", priceJpy: 3000 },
+      after: { title: "SEKIRO", descriptionJa: "SEKIRO ps4", priceJpy: 2500 },
+      baseContentHash: "h",
+    });
+    remote = { ...remote, priceJpy: 2500 };
+    await db
+      .update(productMaster)
+      .set({ priceJpy: 2500, contentHash: contentHash({ title: remote.title, descriptionHtml: remote.descriptionHtml, priceJpy: 2500, images }) })
+      .where(eq(productMaster.id, productId));
+
+    // BASE changed again before the undo: nothing is overwritten.
+    remote = { ...remote, priceJpy: 2000 };
+    const blocked = await restoreProductChange(deps(), productId, changeId!);
+    expect(blocked.base?.status).toBe("conflict");
+    expect(editItem).not.toHaveBeenCalled();
+
+    remote = { ...remote, priceJpy: 2500 };
+    const r = await restoreProductChange(deps(), productId, changeId!);
+    expect(r.base).toEqual({ status: "applied" });
+    expect(editItem).toHaveBeenCalledWith({ title: undefined, detail: undefined, price: 3000 });
+    expect(r.ebay).toEqual({ status: "queued" });
+  });
+
+  it("refuses a change of another product or another tenant", async () => {
+    const first = await editProduct(deps(), productId, { priceJpy: 3500 });
+    await expect(restoreProductChange(deps(), "00000000-0000-4000-8000-000000000000", first.changeId!)).rejects.toMatchObject({ code: "change_not_found" });
+    await expect(restoreProductChange({ ...deps(), tenantId: otherTenantId }, productId, first.changeId!)).rejects.toMatchObject({ code: "change_not_found" });
   });
 
   it("records nothing for an edit that changes nothing, and refuses another tenant's product", async () => {

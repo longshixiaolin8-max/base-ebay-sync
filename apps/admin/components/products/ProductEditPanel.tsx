@@ -177,6 +177,25 @@ export function ProductEditPanel({
     }
   }
 
+  /** V2 履歴・復元: puts each field this change made back to what it was before. */
+  async function restore(c: ProductChange) {
+    const lines = Object.entries(c.fields).map(([k, d]) => `${FIELD_LABEL[k] ?? k}: ${shortValue(d.after)} → ${shortValue(d.before)}`);
+    if (!window.confirm(`この変更の前の内容に戻します。\n\n${lines.join("\n")}\n\nBASE・eBay にも反映します。よろしいですか?`)) return;
+    setRetrying(c.id);
+    setError(null);
+    try {
+      const r = await apiPost<EditResult>(`/admin/products/${product.id}/changes/${c.id}/restore`, {});
+      const text = describeEditResult(r);
+      setResult(["変更の前の内容に戻しました。", ...text]);
+      if (r.base?.status === "applied" || r.ebay) onSaved(text.join(" "), r.base?.status === "applied");
+      await loadChanges();
+    } catch (err) {
+      setError(serverMessage(err));
+    } finally {
+      setRetrying(null);
+    }
+  }
+
   async function retry(changeId: string) {
     setRetrying(changeId);
     setError(null);
@@ -294,11 +313,11 @@ export function ProductEditPanel({
             <div key={c.id} className="product-edit-change">
               <div className="product-edit-change-head">
                 <span>
-                  {new Date(c.createdAt).toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" })} ・ {c.source === "admin" ? "管理画面" : c.source.toUpperCase()}
-                  {c.actor ? ` ・ ${c.actor}` : ""}
+                  {new Date(c.createdAt).toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" })} ・ {c.source === "admin" ? "管理画面" : c.source === "base" ? "BASE で変更" : c.source.toUpperCase()}
+                  {c.actor && c.source !== "base" ? ` ・ ${c.actor}` : ""}
                 </span>
                 <span className="product-edit-targets">
-                  {c.targets.length === 0 && <span className="badge">下書きのみ</span>}
+                  {c.targets.length === 0 && c.source === "admin" && <span className="badge">下書きのみ</span>}
                   {c.targets.map((t) => {
                     const label = TARGET_LABEL[t.status] ?? { text: t.status, tone: "wait" as const };
                     return (
@@ -323,11 +342,18 @@ export function ProductEditPanel({
                     {t.lastError!.startsWith(CHANNEL_LABEL[t.channel] ?? t.channel) ? t.lastError : `${CHANNEL_LABEL[t.channel] ?? t.channel}: ${t.lastError}`}
                   </p>
                 ))}
-              {c.targets.some((t) => t.channel === "base" && t.status === "failed") && (
-                <button type="button" className="secondary" disabled={retrying === c.id} onClick={() => void retry(c.id)}>
-                  {retrying === c.id ? "やり直し中..." : "BASE への反映をやり直す"}
-                </button>
-              )}
+              <div className="product-edit-change-actions">
+                {c.targets.some((t) => t.channel === "base" && t.status === "failed") && (
+                  <button type="button" className="secondary" disabled={retrying === c.id} onClick={() => void retry(c.id)}>
+                    {retrying === c.id ? "やり直し中..." : "BASE への反映をやり直す"}
+                  </button>
+                )}
+                {(c.targets.length === 0 || c.targets.some((t) => t.status === "applied")) && (
+                  <button type="button" className="ghost" disabled={retrying !== null} onClick={() => void restore(c)}>
+                    {retrying === c.id ? "戻しています..." : "この変更の前に戻す"}
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </div>

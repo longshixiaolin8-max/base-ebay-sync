@@ -20,6 +20,7 @@ import {
   applyJapaneseEdit,
   channelListings,
   diffProductEdit,
+  editUndoing,
   ENGLISH_FIELDS,
   getProductChange,
   JAPANESE_FIELDS,
@@ -61,7 +62,8 @@ export class ProductEditError extends Error {
       | "base_not_connected"
       | "not_a_base_product"
       | "change_not_found"
-      | "not_retryable",
+      | "not_retryable"
+      | "nothing_to_restore",
     message: string,
   ) {
     super(message);
@@ -306,5 +308,21 @@ export async function retryProductChange(deps: ProductEditDeps, changeId: string
       result.ebay = { status: "queued" };
     }
   }
+  return result;
+}
+
+/**
+ * V2 履歴・復元: undoes one change from the product's history, whether it was made here or on
+ * BASE: each field it changed goes back to its value before. Applied as a new edit through
+ * editProduct, so it is recorded, checked against BASE's current content (nothing newer is
+ * overwritten) and sent to eBay the same way. The text it restores is checked like any edit.
+ */
+export async function restoreProductChange(deps: ProductEditDeps, productId: string, changeId: string): Promise<ProductEditResult> {
+  const change = await getProductChange(deps.db, deps.tenantId, changeId);
+  if (!change || change.productId !== productId) throw new ProductEditError("change_not_found", "変更の記録が見つかりません。");
+  const undo = editUndoing(change.fields as FieldDiff);
+  if (Object.keys(undo).length === 0) throw new ProductEditError("nothing_to_restore", "この変更には戻せる内容がありません。");
+  const result = await editProduct(deps, productId, validateProductEdit(undo));
+  if (result.changeId === null) throw new ProductEditError("nothing_to_restore", "すでにこの変更の前の内容になっています。");
   return result;
 }
