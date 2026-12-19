@@ -342,6 +342,56 @@ export async function applyBaseStockReport(
 }
 
 /**
+ * V2 一元管理: the seller set the stock from this service, and BASE has just taken it (BASE is
+ * the source of truth for stock). The seller saw `seenQuantity`; a sale applied since (an
+ * eBay sale processed in the meantime) is kept: it comes off the new number rather than
+ * being overwritten. `baseSeq` is BASE's `modified` as read just before the edit: reports
+ * read before the edit are then stale and never put the old number back. Recorded as a
+ * stock report (an absolute value reconstructInventory() replays from).
+ */
+export async function applySellerStockEdit(
+  db: Database,
+  tenantId: string,
+  productId: string,
+  input: { seenQuantity: number; newQuantity: number; baseSeq: Date },
+  maxRetries = 5,
+): Promise<{ quantity: number }> {
+  for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+    const [current] = await db
+      .select()
+      .from(inventoryMaster)
+      .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, productId)))
+      .limit(1);
+    if (!current) throw new Error(`inventory_master row missing for product ${productId}`);
+
+    const soldMeanwhile = Math.max(0, input.seenQuantity - current.quantity);
+    const quantity = Math.max(0, input.newQuantity - soldMeanwhile);
+    const lastBaseSeq = current.lastBaseSeq && current.lastBaseSeq.getTime() > input.baseSeq.getTime() ? current.lastBaseSeq : input.baseSeq;
+    const updated = await db
+      .update(inventoryMaster)
+      .set({ quantity, soldOut: quantity === 0, version: current.version + 1, lastBaseSeq, updatedAt: new Date() })
+      .where(and(eq(inventoryMaster.productId, productId), eq(inventoryMaster.version, current.version)))
+      .returning({ id: inventoryMaster.productId });
+    if (updated.length > 0) {
+      await db.insert(inventoryEvents).values({
+        tenantId,
+        productId,
+        channel: "base",
+        eventType: "base_stock_report",
+        sequenceAt: new Date(),
+        absoluteQuantity: input.newQuantity,
+        reconciledQuantity: quantity,
+        ebaySoldConsumed: 0,
+        externalEventId: "seller-stock-edit",
+        applied: true,
+      });
+      return { quantity };
+    }
+  }
+  throw new ConcurrentInventoryUpdateError(productId);
+}
+
+/**
  * Recomputes what inventory_master.quantity *should* be by replaying every applied
  * inventory_events row in sequence order, starting from the most recent base_stock_report
  * (or 0 if none exists) and applying every sale after it. This is the recovery path for

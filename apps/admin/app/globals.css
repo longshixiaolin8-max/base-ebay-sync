@@ -5764,3 +5764,15 @@ a.home-stat:hover {
 .product-edit-change-actions:empty {
   display: none;
 }
+
+/* V2 一元管理: stock edit row (its own save button, separate from the text edit). */
+.product-edit-stock-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem;
+}
+.product-edit-stock-row .specifics-field {
+  flex: 0 1 9rem;
+  margin: 0;
+}

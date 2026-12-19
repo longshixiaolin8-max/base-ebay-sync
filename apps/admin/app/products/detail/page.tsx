@@ -441,6 +441,7 @@ function ProductDetailInner() {
               product={product}
               draft={draft}
               ebayPublished={listings.some((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId))}
+              stock={inventory?.onHand ?? null}
               onSaved={(message, ok) => {
                 notify(message, ok ? "success" : undefined);
                 void load();

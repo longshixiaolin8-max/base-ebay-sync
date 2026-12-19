@@ -117,6 +117,18 @@ describe("BaseAdapter", () => {
     expect(result.items[0]?.images).toEqual([]);
   });
 
+  it("marks an item with variations (its stock is set per variation)", async () => {
+    vi.stubGlobal(
+      "fetch",
+      mockFetchOnce({
+        item: { item_id: "v1", title: "T", detail: "", price: 1, stock: 3, modified: 1, variations: [{ variation_id: 11, variation_stock: 3 }] },
+      }),
+    );
+    expect((await new BaseAdapter(config).getProduct("token", "v1"))?.hasVariations).toBe(true);
+    vi.stubGlobal("fetch", mockFetchOnce({ item: { item_id: "v2", title: "T", detail: "", price: 1, stock: 3, modified: 1, variations: [] } }));
+    expect((await new BaseAdapter(config).getProduct("token", "v2"))?.hasVariations).toBeUndefined();
+  });
+
   it("getProduct fetches the detail endpoint with item_id as a path segment, not a query param", async () => {
     // BASE's own reference (docs.thebase.in/docs/api/items/detail): GET /1/items/detail/:item_id.
     // items/detail also carries the full up-to-20 image slots, unlike items/search which is

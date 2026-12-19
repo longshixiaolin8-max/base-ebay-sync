@@ -2,6 +2,7 @@ import { BaseAdapter } from "@ai-ec/adapter-base";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
 import { createAIModelClient, generateSnsScript, meterModelClient, suggestStaleProductImprovement } from "@ai-ec/ai";
 import { boundedDashboardLimit } from "./query-limits.js";
+import { editStock, validateStockEdit } from "./product-stock.js";
 import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
   discardListing,
@@ -291,6 +292,7 @@ function productEditDeps(db: Database, tenantId: string, actor: string): Product
       return {
         getItem: () => withBaseQuota(db, quotaScope, () => adapter.getProduct(accessToken, itemId)),
         editItem: (fields) => withBaseQuota(db, quotaScope, () => adapter.editItem(accessToken, itemId, fields)),
+        setStock: (stock) => withBaseQuota(db, quotaScope, () => adapter.setInventory(accessToken, itemId, stock)),
       };
     },
     enqueueEbayUpdate: async (productId, changeId) => {
@@ -1383,6 +1385,32 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && /^\/admin\/products\/[^/]+\/changes$/.test(path)) {
       const id = path.split("/")[3]!;
       return json(200, { changes: await listProductChanges(db, tenantId, id) });
+    }
+
+    // V2 一元管理: set the stock (BASE first, then here, then eBay). See product-stock.ts.
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/stock$/.test(path)) {
+      const productId = path.split("/")[3]!;
+      const actor = actorFromEvent(event);
+      try {
+        const edit = validateStockEdit(event.body ? JSON.parse(event.body) : null);
+        const result = await editStock(productEditDeps(db, tenantId, actor), productId, edit);
+        if (result.changeId) {
+          await recordAuditLog(db, {
+            tenantId,
+            actor,
+            action: "product_stock_edited",
+            entityType: "product",
+            entityId: productId,
+            before: { stock: edit.seen },
+            after: { stock: edit.stock, changeId: result.changeId, base: result.base?.status, ebay: result.ebay?.status },
+          });
+        }
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
     }
 
     // V2 履歴・復元: undo one change from the product's history (see restoreProductChange).

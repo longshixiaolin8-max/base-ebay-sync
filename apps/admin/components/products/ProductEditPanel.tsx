@@ -13,7 +13,11 @@ const FIELD_LABEL: Record<string, string> = {
   priceJpy: "価格(BASE)",
   titleEn: "英語タイトル(eBay)",
   descriptionHtmlEn: "英語説明(eBay)",
+  stock: "在庫数",
 };
+
+/** Fields a later "この変更の前に戻す" can put back. Stock is not one: sales move it on their own. */
+const RESTORABLE = new Set(["titleJa", "descriptionJa", "priceJpy", "titleEn", "descriptionHtmlEn"]);
 
 const TARGET_LABEL: Record<string, { text: string; tone: "ok" | "wait" | "bad" }> = {
   applied: { text: "反映済み", tone: "ok" },
@@ -74,8 +78,18 @@ function serverMessage(err: unknown): string {
   return (err as Error).message;
 }
 
-function shortValue(v: unknown): string {
-  if (typeof v === "number") return `¥${v.toLocaleString()}`;
+function serverCode(err: unknown): string | null {
+  if (!(err instanceof ApiError)) return null;
+  try {
+    const parsed = JSON.parse(err.message) as { error?: unknown };
+    return typeof parsed.error === "string" ? parsed.error : null;
+  } catch {
+    return null;
+  }
+}
+
+function shortValue(v: unknown, key?: string): string {
+  if (typeof v === "number") return key === "stock" ? `${v.toLocaleString()}個` : `¥${v.toLocaleString()}`;
   const s = String(v ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   return s.length > 90 ? `${s.slice(0, 90)}…` : s || "(空)";
 }
@@ -102,11 +116,14 @@ export function ProductEditPanel({
   product,
   draft,
   ebayPublished,
+  stock,
   onSaved,
 }: {
   product: EditableProduct;
   draft: EditableDraft | null;
   ebayPublished: boolean;
+  /** Stock on hand in this service (BASE is its source); null when there is no record yet. */
+  stock: number | null;
   /** After a save: the outcome in a sentence, and whether every part of it went through. */
   onSaved: (message: string, ok: boolean) => void;
 }) {
@@ -122,6 +139,10 @@ export function ProductEditPanel({
   const [result, setResult] = useState<string[] | null>(null);
   const [changes, setChanges] = useState<ProductChange[] | null>(null);
   const [retrying, setRetrying] = useState<string | null>(null);
+  const [stockInput, setStockInput] = useState(stock === null ? "" : String(stock));
+  const [savingStock, setSavingStock] = useState(false);
+
+  useEffect(() => setStockInput(stock === null ? "" : String(stock)), [stock]);
 
   const reset = useCallback(() => {
     setTitleJa(product.title);
@@ -179,7 +200,9 @@ export function ProductEditPanel({
 
   /** V2 履歴・復元: puts each field this change made back to what it was before. */
   async function restore(c: ProductChange) {
-    const lines = Object.entries(c.fields).map(([k, d]) => `${FIELD_LABEL[k] ?? k}: ${shortValue(d.after)} → ${shortValue(d.before)}`);
+    const lines = Object.entries(c.fields)
+      .filter(([k]) => RESTORABLE.has(k))
+      .map(([k, d]) => `${FIELD_LABEL[k] ?? k}: ${shortValue(d.after, k)} → ${shortValue(d.before, k)}`);
     if (!window.confirm(`この変更の前の内容に戻します。\n\n${lines.join("\n")}\n\nBASE・eBay にも反映します。よろしいですか?`)) return;
     setRetrying(c.id);
     setError(null);
@@ -193,6 +216,36 @@ export function ProductEditPanel({
       setError(serverMessage(err));
     } finally {
       setRetrying(null);
+    }
+  }
+
+  const stockTrimmed = stockInput.trim();
+  const stockValid = /^\d{1,4}$/.test(stockTrimmed);
+  const stockChanged = stock !== null && stockValid && Number(stockTrimmed) !== stock;
+
+  /** V2 一元管理: stock goes to BASE first, then here, then eBay. Refused if it moved meanwhile. */
+  async function saveStock() {
+    if (stock === null || !stockChanged) return;
+    const next = Number(stockTrimmed);
+    const to = ebayPublished ? "BASE と eBay" : "BASE";
+    if (!window.confirm(`${to} の在庫数を ${stock}個 → ${next}個 に変えます。よろしいですか?`)) return;
+    setSavingStock(true);
+    setError(null);
+    setResult(null);
+    try {
+      const r = await apiPost<EditResult & { quantity?: number }>(`/admin/products/${product.id}/stock`, { seen: stock, stock: next });
+      const lines = describeEditResult(r);
+      if (r.base?.status === "applied") lines[0] = `在庫数を ${r.quantity ?? next}個 にしました(BASE に反映済み)。`;
+      if (r.base?.status === "failed") lines[0] = `BASE への在庫の反映に失敗しました。在庫数は変わっていません。${r.base.message ?? ""}`;
+      setResult(lines);
+      onSaved(lines.join(" ") || "在庫数を保存しました。", r.base?.status === "applied");
+      await loadChanges();
+    } catch (err) {
+      setError(serverMessage(err));
+      // The number on screen is out of date: reload it so the next try starts from the real one.
+      if (serverCode(err) === "stock_changed") onSaved(serverMessage(err), false);
+    } finally {
+      setSavingStock(false);
     }
   }
 
@@ -243,8 +296,36 @@ export function ProductEditPanel({
                 <textarea rows={5} value={descriptionJa} onChange={(e) => setDescriptionJa(e.target.value)} />
               </label>
             </fieldset>
-          ) : (
-            <p className="inventory-detail-hint">この商品は BASE の商品ではないため、日本語の内容はここでは編集できません。</p>
+          ) : null}
+
+          {isBase && stock !== null ? (
+            <fieldset className="product-edit-stock">
+              <legend>在庫数</legend>
+              <div className="product-edit-stock-row">
+                <label className="specifics-field">
+                  <span>今 {stock}個</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="新しい在庫数"
+                    value={stockInput}
+                    onChange={(e) => setStockInput(e.target.value)}
+                  />
+                </label>
+                <button type="button" className="secondary" disabled={savingStock || saving || !stockChanged} onClick={() => void saveStock()}>
+                  {savingStock ? "反映中..." : "在庫を保存"}
+                </button>
+              </div>
+              <p className="inventory-detail-hint">
+                {stockTrimmed !== "" && !stockValid
+                  ? "0〜9999 の整数で入れてください。"
+                  : `在庫は上の内容とは別に、このボタンで BASE${ebayPublished ? "・eBay" : ""} に反映します。売れて数が変わっていたら保存せずにお知らせします。`}
+              </p>
+            </fieldset>
+          ) : null}
+
+          {isBase ? null : (
+            <p className="inventory-detail-hint">この商品は BASE の商品ではないため、日本語の内容と在庫数はここでは編集できません。</p>
           )}
 
           {draft ? (
@@ -331,7 +412,7 @@ export function ProductEditPanel({
               <ul>
                 {Object.entries(c.fields).map(([k, d]) => (
                   <li key={k}>
-                    {FIELD_LABEL[k] ?? k}: {shortValue(d.before)} → {shortValue(d.after)}
+                    {FIELD_LABEL[k] ?? k}: {shortValue(d.before, k)} → {shortValue(d.after, k)}
                   </li>
                 ))}
               </ul>
@@ -343,12 +424,12 @@ export function ProductEditPanel({
                   </p>
                 ))}
               <div className="product-edit-change-actions">
-                {c.targets.some((t) => t.channel === "base" && t.status === "failed") && (
+                {!("stock" in c.fields) && c.targets.some((t) => t.channel === "base" && t.status === "failed") && (
                   <button type="button" className="secondary" disabled={retrying === c.id} onClick={() => void retry(c.id)}>
                     {retrying === c.id ? "やり直し中..." : "BASE への反映をやり直す"}
                   </button>
                 )}
-                {(c.targets.length === 0 || c.targets.some((t) => t.status === "applied")) && (
+                {Object.keys(c.fields).some((k) => RESTORABLE.has(k)) && (c.targets.length === 0 || c.targets.some((t) => t.status === "applied")) && (
                   <button type="button" className="ghost" disabled={retrying !== null} onClick={() => void restore(c)}>
                     {retrying === c.id ? "戻しています..." : "この変更の前に戻す"}
                   </button>
