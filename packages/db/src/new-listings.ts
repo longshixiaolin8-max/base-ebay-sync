@@ -9,6 +9,7 @@
 import { newListingIdentifier } from "@ai-ec/core";
 import { and, desc, eq, gte, inArray, isNotNull, lt, ne, or, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { v2TableReady } from "./v2-tables.js";
 import { baseSku } from "./base-import.js";
 import { newListings, productMaster } from "./schema.js";
 
@@ -184,10 +185,12 @@ export async function countBaseItemsCreatedSince(db: Pick<Database, "select">, t
  * finished by publishing again, and needs its photos for that.
  */
 export async function listListingPhotoCleanup(
-  db: Pick<Database, "select">,
+  db: Pick<Database, "select" | "execute">,
   now = new Date(),
   limit = 100,
 ): Promise<Array<{ id: string; tenantId: string; kind: "abandoned" | "published" }>> {
+  // Before migration 0039 there are no listings, so no photos to clean.
+  if (!(await v2TableReady(db, "new_listings"))) return [];
   const cutoff = new Date(now.getTime() - NEW_LISTING_PHOTO_TTL_DAYS * 86_400_000);
   const rows = await db
     .select({ id: newListings.id, tenantId: newListings.tenantId, status: newListings.status })
@@ -222,15 +225,18 @@ export async function settleListingPhotoCleanup(db: Database, row: { id: string;
  *   between). Importing either would make a second product of the same item.
  */
 export async function baseItemsToLeaveAlone(
-  db: Pick<Database, "select">,
+  db: Pick<Database, "select" | "execute">,
   tenantId: string,
   items: Array<{ externalId: string; identifier?: string }>,
 ): Promise<Set<string>> {
   if (items.length === 0) return new Set();
-  const open = await db
-    .select({ id: newListings.id, baseItemId: newListings.baseItemId })
-    .from(newListings)
-    .where(and(eq(newListings.tenantId, tenantId), sql`${newListings.productId} is null`));
+  // Before migration 0039 no listing from this app exists; the product check still runs.
+  const open = (await v2TableReady(db, "new_listings"))
+    ? await db
+        .select({ id: newListings.id, baseItemId: newListings.baseItemId })
+        .from(newListings)
+        .where(and(eq(newListings.tenantId, tenantId), sql`${newListings.productId} is null`))
+    : [];
   const openItemIds = new Set(open.map((l) => l.baseItemId).filter((id): id is string => id !== null));
   const openIdentifiers = new Set(open.map((l) => newListingIdentifier(l.id)));
   const products = await db

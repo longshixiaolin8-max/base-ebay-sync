@@ -17,6 +17,7 @@ import {
   measureCapacityAdmission,
   pruneApiRateCounters,
   pruneCompletedJobs,
+  pruneProductChanges,
   type Database,
   auditLog,
   getScalingHistory,
@@ -112,6 +113,8 @@ export interface GovernorResult {
   prunedJobs: number;
   /** New-listing photo folders removed in this run (abandoned drafts, published leftovers). */
   cleanedListingPhotos: number;
+  /** Product changes past each product's kept history deleted in this run (V2 履歴). */
+  prunedChanges: number;
 }
 
 /**
@@ -286,6 +289,13 @@ export async function governCapacity(db: Database, deps: GovernorDeps, now: Date
   // finished more than 30 days ago (orders, dead jobs and the audit log are kept).
   await pruneApiRateCounters(db, now);
   const prunedJobs = await pruneCompletedJobs(db);
+  // V2 履歴: each product keeps the changes its page can show (never one still to settle).
+  let prunedChanges = 0;
+  try {
+    prunedChanges = await pruneProductChanges(db);
+  } catch (err) {
+    console.error("capacity-governor: product change pruning failed", (err as Error).message);
+  }
 
   const policy = await getScalingPolicy(db);
   const usage = await measurePlatformUsage(db, now);
@@ -385,7 +395,7 @@ export async function governCapacity(db: Database, deps: GovernorDeps, now: Date
   const freeTenants = await alertOnFreeTenants(db, deps.notify, now);
   const capacity = await alertOnLowCapacity(db, deps.notify, now, deps.measureAdmission);
   const cleanedListingPhotos = deps.photoStorage ? await cleanListingPhotos(db, deps.photoStorage, now) : 0;
-  return { takenOn, decision, changed, stripe: stripeStatus, freeTenants, capacity, prunedJobs, cleanedListingPhotos };
+  return { takenOn, decision, changed, stripe: stripeStatus, freeTenants, capacity, prunedJobs, cleanedListingPhotos, prunedChanges };
 }
 
 export async function handler(): Promise<GovernorResult> {
