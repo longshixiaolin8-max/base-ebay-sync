@@ -92,6 +92,7 @@ import {
   archiveProduct,
   countManagedProducts,
   getNewListing,
+  hasListingTemplate,
   listListingTemplates,
   listNewListings,
   unarchiveProduct,
@@ -952,7 +953,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // V18 今日やること: open orders to ship, tracking not yet on eBay, listings waiting for
     // input, profit holds and pauses, unresolved errors -- one DB-only read for the dashboard.
     if (method === "GET" && path === "/admin/today") {
-      const [s, [baseAccountId], [ebayAccountId], [tenantRow], autoPublish, productCount, reviewPending] = await Promise.all([
+      const [s, [baseAccountId], [ebayAccountId], [tenantRow], autoPublish, productCount, reviewPending, templatesSaved] = await Promise.all([
         getTodaySummary(db, tenantId),
         listConnectedAccountIds(db, tenantId, "base"),
         listConnectedAccountIds(db, tenantId, "ebay"),
@@ -966,6 +967,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         // The menu's 確認待ち badge (same number as /admin/drafts' kpi.reviewPending), so the
         // badges need this one request per page view instead of also loading the drafts list.
         countProductsByStatus(db, tenantId, "ai_generated"),
+        hasListingTemplate(db, tenantId),
       ]);
       return json(200, {
         ...s,
@@ -979,6 +981,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           profitPolicySet: s.profitPolicySet,
           productsImported: productCount > 0,
           autoPublishEnabled: autoPublish.enabled,
+          // V2 はじめに (12章): the shop's own description templates, optional.
+          templatesSaved,
         },
         unshipped: {
           ...s.unshipped,

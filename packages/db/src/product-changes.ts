@@ -195,6 +195,67 @@ export async function reopenFailedTarget(db: Db, tenantId: string, changeId: str
   return rows.length > 0;
 }
 
+/**
+ * The history kept per product: the product page lists this many (newest first), so an older
+ * change could not be seen or restored anyway. BASE descriptions are kept whole before and
+ * after, so without a limit a shop that edits often on BASE grows the free database for nothing.
+ */
+export const CHANGES_KEPT_PER_PRODUCT = 30;
+const CHANGE_PRUNE_BATCH = 2_000;
+const CHANGE_PRUNE_MAX_BATCHES = 10;
+
+/**
+ * Daily housekeeping (capacity-governor): deletes each product's changes past the newest
+ * CHANGES_KEPT_PER_PRODUCT. A change some site has not settled (pending, failed: it can still
+ * be retried, conflict: the seller may still look at it) is never deleted, wherever it sits.
+ * Targets go with their change (ON DELETE CASCADE). In batches; what is left goes the next day.
+ * Returns 0 before migration 0038 (no table yet) rather than failing the run.
+ */
+export async function pruneProductChanges(
+  db: Database,
+  opts: { keepPerProduct?: number; /** Tests only: one tenant's history. */ tenantId?: string } = {},
+): Promise<number> {
+  const keepPerProduct = opts.keepPerProduct ?? CHANGES_KEPT_PER_PRODUCT;
+  const scope = opts.tenantId ? sql`WHERE c.tenant_id = ${opts.tenantId}` : sql``;
+  let deleted = 0;
+  try {
+    for (let batch = 0; batch < CHANGE_PRUNE_MAX_BATCHES; batch++) {
+      const rows = await db.execute<{ id: string }>(sql`
+        DELETE FROM product_changes WHERE id IN (
+          SELECT ranked.id FROM (
+            SELECT c.id, row_number() OVER (PARTITION BY c.tenant_id, c.product_id ORDER BY c.created_at DESC, c.id DESC) AS rn
+              FROM product_changes c
+              ${scope}
+          ) ranked
+           WHERE ranked.rn > ${keepPerProduct}
+             AND NOT EXISTS (
+               SELECT 1 FROM product_change_targets t
+                WHERE t.change_id = ranked.id AND t.status IN ('pending', 'failed', 'conflict')
+             )
+           LIMIT ${CHANGE_PRUNE_BATCH}
+        )
+        RETURNING id
+      `);
+      deleted += rows.length;
+      if (rows.length < CHANGE_PRUNE_BATCH) break;
+    }
+  } catch (err) {
+    if (isUndefinedTable(err)) return deleted;
+    throw err;
+  }
+  return deleted;
+}
+
+/** Postgres 42P01 (undefined_table), however deep the driver wrapped it. */
+export function isUndefinedTable(err: unknown): boolean {
+  let e = err as { code?: string; cause?: unknown } | undefined;
+  for (let depth = 0; e && depth < 4; depth++) {
+    if (e.code === "42P01") return true;
+    e = e.cause as typeof e;
+  }
+  return false;
+}
+
 export interface ProductChangeView {
   id: string;
   source: string;
@@ -205,7 +266,7 @@ export interface ProductChangeView {
 }
 
 /** The product's latest changes, newest first, each with where it has reached. */
-export async function listProductChanges(db: Db, tenantId: string, productId: string, limit = 30): Promise<ProductChangeView[]> {
+export async function listProductChanges(db: Db, tenantId: string, productId: string, limit = CHANGES_KEPT_PER_PRODUCT): Promise<ProductChangeView[]> {
   const changes = await db
     .select()
     .from(productChanges)

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiGet } from "@/lib/api-client";
-import { setupSteps, todayTasks, type TodaySummary } from "./today-tasks";
+import { OPTIONAL_SETUP_STEPS, setupSteps, todayTasks, type TodaySummary } from "./today-tasks";
 
 const CHANNEL_LABEL: Record<string, string> = { ebay: "eBay", base: "BASE", shopify: "Shopify" };
 
@@ -24,7 +24,7 @@ export function TodayPanel() {
 
   const tasks = todayTasks(s);
   const steps = s.setup ? setupSteps(s.setup) : [];
-  const required = steps.filter((x) => x.key !== "autoPublishEnabled");
+  const required = steps.filter((x) => !OPTIONAL_SETUP_STEPS.has(x.key));
   const setupOpen = required.some((x) => !x.done);
   const next = steps.find((x) => !x.done);
   return (

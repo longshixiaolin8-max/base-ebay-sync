@@ -153,7 +153,9 @@ const getServiceStateMock = vi.fn().mockResolvedValue(SERVICE_NORMAL);
 const getScalingPolicyMock = vi.fn();
 const setScalingPolicyMock = vi.fn();
 const getScalingHistoryMock = vi.fn().mockResolvedValue([]);
+const hasListingTemplateMock = vi.fn().mockResolvedValue(false);
 vi.mock("@ai-ec/db", () => ({
+  hasListingTemplate: (...args: unknown[]) => hasListingTemplateMock(...args),
   getNewListing: (...args: unknown[]) => getNewListingMock(...args),
   listNewListings: (...args: unknown[]) => listNewListingsMock(...args),
   clearAutoReprice: async () => undefined,
@@ -1297,13 +1299,15 @@ describe("admin-api handler", () => {
   it("GET /admin/today returns the open-work summary with ISO dates", async () => {
     fakeDb = createFakeDb([[{ policy: "fp-1", location: null }]]);
     countProductsByStatusMock.mockResolvedValueOnce(4);
+    hasListingTemplateMock.mockResolvedValueOnce(true);
     const res = await callHandler(makeEvent("GET", "/admin/today"));
     expect(res.statusCode).toBe(200);
     const out = JSON.parse(res.body!);
     expect(out.unshipped.oldest[0].placedAt).toBe("2026-12-10T00:00:00.000Z");
     expect(out).toMatchObject({ listingHolds: 2, syncErrors: 3, profitPolicySet: false, reviewPending: 4 });
     expect(countProductsByStatusMock).toHaveBeenCalledWith(fakeDb, expect.any(String), "ai_generated");
-    expect(out.setup).toMatchObject({ ebayPoliciesConfigured: true, ebayLocationConfigured: false, profitPolicySet: false });
+    expect(out.setup).toMatchObject({ ebayPoliciesConfigured: true, ebayLocationConfigured: false, profitPolicySet: false, templatesSaved: true });
+    expect(hasListingTemplateMock).toHaveBeenCalledWith(fakeDb, expect.any(String));
   });
 
   describe("auto-publish readiness", () => {
