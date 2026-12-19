@@ -35,6 +35,8 @@ export interface ProfitPolicyBody {
   costBasis: "product_cost" | "base_price";
   baseFeeRateBps: number;
   baseFeeFixedJpy: number;
+  /** V2 9章: true when the two BASE fee numbers are the merchant's statement (also on product_cost). */
+  baseFeesSet?: boolean;
   minimumProfitJpy: number;
   targetMarkupBps: number;
   repricing: {
@@ -75,12 +77,14 @@ export const EMPTY_PROFIT_POLICY_FORM: ProfitPolicyForm = {
 const pct = (bps: number) => String(bps / 100);
 
 export function policyToForm(p: ProfitPolicyBody): ProfitPolicyForm {
+  // Show BASE fees only when they were entered: a product_cost policy stores 0/0 for "not entered".
+  const feesShown = p.baseFeesSet ?? p.costBasis === "base_price";
   return {
     fees: p.ebayFees.map((f) => ({ label: f.label, ratePercent: pct(f.rateBps), fixedUsd: String(f.fixedUsdCents / 100) })),
     payoutSpreadPercent: pct(p.payoutFxSpreadBps),
     costBasis: p.costBasis,
-    baseFeePercent: pct(p.baseFeeRateBps),
-    baseFeeFixedJpy: String(p.baseFeeFixedJpy),
+    baseFeePercent: feesShown ? pct(p.baseFeeRateBps) : "",
+    baseFeeFixedJpy: feesShown ? String(p.baseFeeFixedJpy) : "",
     minimumProfitJpy: String(p.minimumProfitJpy),
     targetMarkupPercent: pct(p.targetMarkupBps),
     repricingEnabled: p.repricing.enabled,
@@ -121,12 +125,18 @@ export function formToPolicy(f: ProfitPolicyForm): { ok: true; body: ProfitPolic
     });
     if (ebayFees.reduce((s, x) => s + x.rateBps, 0) >= 10_000) throw new FormError("手数料の合計が100%以上です。");
     const base = f.costBasis === "base_price";
+    // base_price needs the BASE fees (its floor uses them). On product_cost they are optional and
+    // only show what a BASE sale leaves; both blank = not entered (never read as a 0% fee).
+    const feesEntered = base || f.baseFeePercent.trim() !== "" || f.baseFeeFixedJpy.trim() !== "";
+    const baseFeeRateBps = feesEntered ? num(f.baseFeePercent, "BASEの手数料率", 100, 0, 5000) : 0;
+    const baseFeeFixedJpy = feesEntered ? num(base || f.baseFeeFixedJpy.trim() !== "" ? f.baseFeeFixedJpy : "0", "BASEの固定手数料", 1, 0, 100_000) : 0;
     const body: ProfitPolicyBody = {
       ebayFees,
       payoutFxSpreadBps: num(f.payoutSpreadPercent, "受取時の為替差", 100, 0, 2000),
       costBasis: f.costBasis,
-      baseFeeRateBps: base ? num(f.baseFeePercent, "BASEの手数料率", 100, 0, 5000) : 0,
-      baseFeeFixedJpy: base ? num(f.baseFeeFixedJpy, "BASEの固定手数料", 1, 0, 100_000) : 0,
+      baseFeeRateBps,
+      baseFeeFixedJpy,
+      baseFeesSet: feesEntered,
       minimumProfitJpy: num(f.minimumProfitJpy, "最低利益額", 1, 0, 10_000_000),
       targetMarkupBps: num(f.targetMarkupPercent, "目標上乗せ率", 100, 0, 50_000),
       repricing: {

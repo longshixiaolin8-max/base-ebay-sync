@@ -155,6 +155,7 @@ const setScalingPolicyMock = vi.fn();
 const getScalingHistoryMock = vi.fn().mockResolvedValue([]);
 const hasListingTemplateMock = vi.fn().mockResolvedValue(false);
 vi.mock("@ai-ec/db", () => ({
+  isUndefinedTable: (err: unknown) => (err as { code?: string } | null)?.code === "42P01",
   hasListingTemplate: (...args: unknown[]) => hasListingTemplateMock(...args),
   getNewListing: (...args: unknown[]) => getNewListingMock(...args),
   listNewListings: (...args: unknown[]) => listNewListingsMock(...args),
@@ -1386,6 +1387,8 @@ describe("admin-api handler", () => {
       const out = JSON.parse(res.body!);
       expect(out.ok).toBe(false);
       expect(out.reasons).toEqual(expect.arrayContaining(["profit_policy_missing"]));
+      expect(out.baseSale.ok).toBe(false);
+      expect(out.baseSale.messages).toContain("利益の設定がありません");
     });
 
     it("GET profit-preview returns the floor and target with the profit at each", async () => {
@@ -1399,6 +1402,17 @@ describe("admin-api handler", () => {
       expect(out.atTarget.profitJpy).toBeGreaterThanOrEqual(1500);
       expect(out.floorUsdCents).toBeLessThan(out.targetUsdCents);
       expect(out.current.priceUsdCents).toBe(7000);
+      // BASE fees were never entered in product_cost mode: no BASE profit is shown, never a guessed fee.
+      expect(out.baseSale).toEqual({ ok: false, reasons: ["base_fees_unknown"], messages: ["BASEの手数料が未入力です"] });
+    });
+
+    it("GET profit-preview shows the BASE-side profit from the merchant's own BASE fees", async () => {
+      getProfitPolicyMock.mockResolvedValueOnce({ ...body, baseFeeRateBps: 660, baseFeeFixedJpy: 40, baseFeesSet: true, confirmedAt: "2026-12-14T00:00:00.000Z" });
+      fakeDb = createFakeDb([[{ priceJpy: 9800, costJpy: 5000, shippingCostUsdCents: null }], []]);
+      const res = await callHandler(makeEvent("GET", "/admin/products/p1/profit-preview"));
+      const out = JSON.parse(res.body!);
+      // fees = ceil(9800 * 6.6%) + 40 = 647 + 40; profit = 9800 - 5000 - 687 - 600 (domestic shipping)
+      expect(out.baseSale).toMatchObject({ ok: true, priceJpy: 9800, costJpy: 5000, feesJpy: 687, shippingJpy: 600, profitJpy: 3513 });
     });
   });
 
@@ -4050,6 +4064,16 @@ describe("admin-api handler", () => {
         });
         await callHandler(makeEvent("POST", "/admin/products/p-1/edit", {}, { titleJa: "x" }));
         expect(editProductMock).toHaveBeenCalled();
+      });
+
+      it("answers 503 feature_not_ready (not a database error) before the V2 migration is applied", async () => {
+        listProductChangesMock.mockRejectedValueOnce(Object.assign(new Error('relation "product_changes" does not exist'), { code: "42P01" }));
+        const res = await callHandler(makeEvent("GET", "/admin/products/p-1/changes"));
+        expect(res.statusCode).toBe(503);
+        const out = JSON.parse(res.body!);
+        expect(out.error).toBe("feature_not_ready");
+        expect(out.message).toContain("準備中");
+        expect(res.body).not.toContain("relation");
       });
 
       it("lists a product's edits and retries one", async () => {
