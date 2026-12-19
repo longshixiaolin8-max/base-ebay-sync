@@ -136,6 +136,80 @@ describe("checkPhotoAnalysis", () => {
   });
 });
 
+describe("questions fit the kind of item", () => {
+  const game = () =>
+    answer({
+      kind: "media",
+      facts: {
+        itemType: fact("ゲームソフト", "label"),
+        brand: fact("CAPCOM", "label"),
+        model: fact("PLJM 17200", "label"),
+        color: fact(null, "none"),
+        material: fact(null, "none"),
+        size: fact(null, "none"),
+        condition: { grade: "used_good", evidence: "appearance", visibleFlaws: [] },
+      },
+      baseTitleJa: "PS4 ストリートファイター6",
+      baseDescriptionJa: "CAPCOM の PS4 用ソフトです。",
+      ebayTitleEn: "Street Fighter 6 PS4 Capcom",
+      ebayDescriptionEn: "PS4 game by Capcom.",
+      // What 3.1 Flash Lite asked about the real game photos on 2026-12-19.
+      questionsJa: [
+        { field: "material", question: "素材を教えてください。" },
+        { field: "size", question: "サイズを教えてください。" },
+        { field: "function", question: "動作確認はしましたか？" },
+        { field: "condition", question: "ディスクの読み込み動作に問題はありませんか？" },
+      ],
+    });
+
+  it("never asks a game its material, size or proof of authenticity", () => {
+    const d = checkPhotoAnalysis(game(), {});
+    expect(d.kind).toBe("media");
+    expect(d.questions.map((q) => q.field)).toEqual(["function", "condition"]);
+    // The kind's own condition question replaces the model's narrower one.
+    expect(d.questions.find((q) => q.field === "condition")!.question).toMatch(/ケース・説明書/);
+    expect(d.corrections.join(" ")).toMatch(/material dropped/);
+  });
+
+  it("asks a game its edition only when the model number could not be read", () => {
+    const g = game();
+    g.facts.model = fact(null, "none");
+    expect(checkPhotoAnalysis(g, {}).questions.find((q) => q.field === "model")!.question).toMatch(/限定版/);
+  });
+
+  it("still removes a brand guessed from appearance on a game, without asking it", () => {
+    const g = game();
+    g.facts.brand = fact("Nintendo", "appearance");
+    g.ebayTitleEn = "Nintendo Street Fighter 6 PS4";
+    const d = checkPhotoAnalysis(g, {});
+    expect(d.facts.brand.value).toBeNull();
+    expect(d.ebayTitleEn).toBe("Street Fighter 6 PS4");
+    expect(d.questions.map((q) => q.field)).not.toContain("brand");
+  });
+
+  it("asks clothing its size tag and measurements, and proof for a known brand", () => {
+    const d = checkPhotoAnalysis(answer({ kind: "clothing", facts: { ...answer().facts, brand: fact("UNIQLO", "label") } }), {});
+    const byField = Object.fromEntries(d.questions.map((q) => [q.field, q.question]));
+    expect(byField.size).toMatch(/着丈/);
+    expect(byField.material).toMatch(/タグ/);
+    expect(byField.authenticity).toBeDefined();
+  });
+
+  it("asks a dish its measurements and chips, not its brand or material", () => {
+    const d = checkPhotoAnalysis(answer({ kind: "tableware" }), {});
+    const byField = Object.fromEntries(d.questions.map((q) => [q.field, q.question]));
+    expect(Object.keys(byField).sort()).toEqual(["condition", "size"]);
+    expect(byField.size).toMatch(/直径/);
+    expect(byField.condition).toMatch(/欠け/);
+  });
+
+  it("treats an unknown kind as other and asks everything", () => {
+    const d = checkPhotoAnalysis(answer({ kind: "spaceship" }), {});
+    expect(d.kind).toBe("other");
+    expect(d.questions.map((q) => q.field)).toEqual(expect.arrayContaining(["brand", "model", "size", "material", "condition"]));
+  });
+});
+
 describe("analyzeProductPhotos", () => {
   it("never calls the model when no photo could be cleaned", async () => {
     const client = { generateJson: vi.fn() };

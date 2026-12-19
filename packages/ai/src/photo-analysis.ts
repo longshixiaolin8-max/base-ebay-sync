@@ -14,10 +14,11 @@ import type { AIModelClient, PromptImage, PromptImageType } from "./model-client
  *  - "appearance": judged from how the item looks. Never treated as known.
  *  - "none": not determinable.
  * A brand or model number known only from appearance is removed outright (a wrong brand on
- * eBay is a counterfeit/VeRO problem, not a typo) and turned into a question. Size,
- * authenticity and hidden defects can never be known from appearance, so they are always
- * asked unless the seller said or a label shows them. Price is not asked of the model at
- * all: it comes from the platform's own profit calculation from the seller's cost.
+ * eBay is a counterfeit/VeRO problem, not a typo); for every kind of item it is never left in
+ * a text. Which missing facts are then asked depends on the kind (KIND_RULES): size and
+ * material for clothing, the edition and disc condition for a game, and so on. Hidden
+ * defects are always asked. Price is not asked of the model at all: it comes from the
+ * platform's own profit calculation from the seller's cost.
  */
 
 export const PHOTO_ANALYSIS_MAX_IMAGES = 6;
@@ -34,7 +35,98 @@ const Fact = z.object({
 
 const CONDITIONS = ["new", "like_new", "used_excellent", "used_good", "used_fair", "for_parts"] as const;
 
+/**
+ * The kind of item, which decides what the seller is asked. The model only picks the kind;
+ * this code decides the questions, so a game is never asked its material or a shirt its
+ * platform. An unknown or invalid kind falls back to "other", which asks everything.
+ */
+export const ITEM_KINDS = ["media", "electronics", "clothing", "shoes", "bag", "jewelry", "watch", "tableware", "toy", "other"] as const;
+export type ItemKind = (typeof ITEM_KINDS)[number];
+
+type AskField = "brand" | "model" | "size" | "material";
+
+interface KindRules {
+  /** Facts worth asking for this kind when they are not known. */
+  ask: readonly AskField[];
+  /** Whether a known brand also needs proof it is genuine (counterfeits are common). */
+  authenticity: boolean;
+  /** Replaces the generic question for these fields. */
+  questions: Partial<Record<AskField | "condition", string>>;
+}
+
+const KIND_RULES: Record<ItemKind, KindRules> = {
+  media: {
+    ask: ["model"],
+    authenticity: false,
+    questions: {
+      model: "型番（パッケージやディスクの番号）と、通常版・限定版などの版を教えてください。",
+      condition: "ディスクの傷、ケース・説明書・特典の有無、動作確認の有無を教えてください。",
+    },
+  },
+  electronics: {
+    ask: ["brand", "model"],
+    authenticity: true,
+    questions: { condition: "動作確認はしましたか？付属品（ケーブル・箱・説明書）と、写真に写っていない傷や不具合を教えてください。" },
+  },
+  clothing: {
+    ask: ["brand", "size", "material"],
+    authenticity: true,
+    questions: {
+      size: "サイズ表記（S・M・L など）と実寸（着丈・身幅・袖丈）を教えてください。",
+      material: "素材（タグの表記）を教えてください。",
+      condition: "写真に写っていない汚れ・ほつれ・におい（たばこ・ペットなど）はありますか？",
+    },
+  },
+  shoes: {
+    ask: ["brand", "size", "material"],
+    authenticity: true,
+    questions: {
+      size: "サイズ（cm）を教えてください。",
+      condition: "靴底のすり減り、中敷きの汚れ、においはありますか？",
+    },
+  },
+  bag: {
+    ask: ["brand", "size", "material"],
+    authenticity: true,
+    questions: {
+      size: "縦・横・マチの実寸を教えてください。",
+      condition: "内側の汚れ、角のすれ、におい、付属品（保存袋・ストラップ）の有無を教えてください。",
+    },
+  },
+  jewelry: {
+    ask: ["brand", "size", "material"],
+    authenticity: true,
+    questions: {
+      size: "長さ（ネックレス・ブレスレット）または号数（指輪）を教えてください。",
+      material: "素材の刻印（Silver 925・K18 など）はありますか？",
+    },
+  },
+  watch: {
+    ask: ["brand", "model", "size"],
+    authenticity: true,
+    questions: {
+      size: "ケースの直径と、腕回りの長さを教えてください。",
+      condition: "動いていますか？最後に電池交換・点検をした時期と、付属品（箱・保証書・余りコマ）を教えてください。",
+    },
+  },
+  tableware: {
+    ask: ["size"],
+    authenticity: false,
+    questions: {
+      size: "直径・高さなどの実寸を教えてください。",
+      condition: "欠け・ひび・貫入・修理跡はありますか？共箱の有無も教えてください。",
+    },
+  },
+  toy: {
+    ask: ["brand", "model"],
+    authenticity: true,
+    questions: { condition: "パーツ・付属品の欠品、箱の有無、日焼けやにおいはありますか？" },
+  },
+  other: { ask: ["brand", "model", "size", "material"], authenticity: true, questions: {} },
+};
+
 export const PhotoAnalysisRaw = z.object({
+  kind: z.enum(ITEM_KINDS).catch("other"),
   facts: z.object({
     itemType: Fact,
     brand: Fact,
@@ -69,6 +161,7 @@ export interface CheckedFact {
 }
 
 export interface PhotoListingDraft {
+  kind: ItemKind;
   facts: Record<FactField, CheckedFact>;
   condition: { grade: (typeof CONDITIONS)[number] | null; known: boolean; visibleFlaws: string[] };
   observationsJa: string[];
@@ -104,8 +197,12 @@ Rules. Breaking any of them makes the draft unusable:
 6. The titles and descriptions may only use facts whose evidence is "label" or "seller", plus
    plain visible features (colour, shape, pattern). Write nothing about price or shipping.
 7. eBay title: English, at most ${EBAY_TITLE_MAX} characters, the words buyers search for first.
-8. Questions: short, polite Japanese, one per missing fact that a buyer would care about.
-9. Reply with one JSON object only, exactly the schema given. No markdown.`;
+8. Questions: short, polite Japanese, one per missing fact that a buyer of THIS kind of item
+   would care about. Never ask what does not apply (a game has no material or clothing size).
+9. kind: the one that fits best. media = games, CDs, DVDs, Blu-ray, books; electronics = devices,
+   cameras, consoles; tableware = dishes, cups, pottery, lacquer, glass; toy = figures, toys,
+   trading cards; otherwise clothing, shoes, bag, jewelry, watch, or other.
+10. Reply with one JSON object only, exactly the schema given. No markdown.`;
 
 /** Image hosts whose photos are public product photos the sales channel shows to everyone. */
 export const PUBLIC_PHOTO_HOSTS: readonly string[] = ["base-ec2.akamaized.net"];
@@ -188,6 +285,7 @@ Seller's notes: ${notes ? JSON.stringify(notes) : "(none)"}
 
 Return exactly this JSON:
 {
+  "kind": ${ITEM_KINDS.map((k) => `"${k}"`).join("|")},
   "facts": {
     "itemType": {"value": string|null, "evidence": "label"|"seller"|"appearance"|"none", "source": string|null},
     "brand": {...same shape}, "model": {...}, "color": {...}, "material": {...}, "size": {...},
@@ -243,10 +341,24 @@ export function checkPhotoAnalysis(raw: unknown, input: { sellerNotes?: string |
   const hasNotes = Boolean(input.sellerNotes?.trim());
 
   let { baseTitleJa, baseDescriptionJa, ebayTitleEn, ebayDescriptionEn } = a;
+  const rules = KIND_RULES[a.kind];
+  // Fields that never apply to this kind: the model's own questions about them are dropped too.
+  const notForKind = new Set<string>((["brand", "model", "size", "material"] as const).filter((f) => !rules.ask.includes(f)));
+  if (!rules.authenticity) notForKind.add("authenticity");
   const questions = new Map<string, string>();
-  for (const q of a.questionsJa) if (!questions.has(q.field)) questions.set(q.field, q.question);
-  const ask = (field: string) => {
-    if (!questions.has(field)) questions.set(field, DEFAULT_QUESTIONS[field] ?? `${field}を教えてください。`);
+  for (const q of a.questionsJa) {
+    if (notForKind.has(q.field)) {
+      corrections.push(`question about ${q.field} dropped: it does not apply to ${a.kind}.`);
+      continue;
+    }
+    if (!questions.has(q.field)) questions.set(q.field, q.question);
+  }
+  const ask = (field: AskField | "authenticity" | "condition") => {
+    // This kind's own question wins over the model's wording: it lists everything a buyer of
+    // this kind checks (for a game, the case and manual as well as the disc).
+    const kindQuestion = field === "authenticity" ? undefined : rules.questions[field];
+    if (kindQuestion) questions.set(field, kindQuestion);
+    else if (!questions.has(field)) questions.set(field, DEFAULT_QUESTIONS[field] ?? `${field}を教えてください。`);
   };
 
   const facts = {} as Record<FactField, CheckedFact>;
@@ -262,18 +374,18 @@ export function checkPhotoAnalysis(raw: unknown, input: { sellerNotes?: string |
     const known = value !== null && KNOWN.has(evidence);
     if (!known && value !== null && (field === "brand" || field === "model")) {
       // Never let a guessed brand or model number reach a listing, even inside the texts.
-      corrections.push(`${field}: "${value}" was a guess from appearance; removed and asked instead.`);
+      corrections.push(`${field}: "${value}" was a guess from appearance; removed from the facts and texts.`);
       baseTitleJa = removeWord(baseTitleJa, value);
       baseDescriptionJa = removeWord(baseDescriptionJa, value);
       ebayTitleEn = removeWord(ebayTitleEn, value);
       ebayDescriptionEn = removeWord(ebayDescriptionEn, value);
       value = null;
     }
-    if (!known && (field === "brand" || field === "model" || field === "size" || field === "material")) ask(field);
+    if (!known && (field === "brand" || field === "model" || field === "size" || field === "material") && rules.ask.includes(field)) ask(field);
     facts[field] = { value, evidence, known };
   }
 
-  if (facts.brand.known) ask("authenticity");
+  if (facts.brand.known && rules.authenticity) ask("authenticity");
   const conditionKnown = a.facts.condition.grade !== null && KNOWN.has(a.facts.condition.evidence) && !(a.facts.condition.evidence === "seller" && !hasNotes);
   let grade = a.facts.condition.grade;
   if (grade === "new" && !conditionKnown) {
@@ -290,6 +402,7 @@ export function checkPhotoAnalysis(raw: unknown, input: { sellerNotes?: string |
   }
 
   return {
+    kind: a.kind,
     facts,
     condition: { grade, known: conditionKnown, visibleFlaws: a.facts.condition.visibleFlaws },
     observationsJa: a.observationsJa,
