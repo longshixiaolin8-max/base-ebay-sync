@@ -5356,3 +5356,298 @@ a.home-stat:hover {
   background: var(--danger-soft);
   color: var(--danger);
 }
+
+/* V2 直接出品: /products/new (phone first) */
+.new-listing {
+  max-width: 720px;
+  display: grid;
+  gap: 1rem;
+}
+.new-listing .page-header {
+  margin-bottom: 0;
+}
+.new-listing-discard {
+  justify-self: center;
+  font-size: 0.85rem;
+  color: var(--fg-muted);
+}
+.new-listing h2 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+.new-listing-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 0.7rem;
+}
+.new-listing-photo-pick {
+  width: 100%;
+  min-height: 168px;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.35rem;
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--neutral-soft);
+  color: var(--accent);
+  font-size: 1rem;
+  font-weight: 700;
+}
+.new-listing-photo-pick:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.new-listing-photo-pick small {
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--fg-muted);
+}
+.new-listing-photos {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 0.6rem;
+}
+.new-listing-photos li {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--neutral-soft);
+  border: 1px solid var(--border);
+}
+.new-listing-photos li[data-state="uploading"] img {
+  opacity: 0.55;
+}
+.new-listing-photos li[data-state="failed"] {
+  border-color: var(--danger);
+}
+.new-listing-photos img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.new-listing-photo-missing {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font-size: 0.75rem;
+  color: var(--fg-subtle);
+}
+.new-listing-photo-main,
+.new-listing-photo-state {
+  position: absolute;
+  top: 0.3rem;
+  left: 0.3rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.new-listing-photo-state {
+  left: auto;
+  right: 0.3rem;
+  background: rgba(31, 35, 40, 0.7);
+}
+.new-listing-photo-state.bad {
+  background: var(--danger);
+}
+.new-listing-photo-tools {
+  position: absolute;
+  inset: auto 0 0 0;
+  display: flex;
+  justify-content: space-between;
+  background: linear-gradient(transparent, rgba(31, 35, 40, 0.55));
+}
+.new-listing-photo-tools button {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  color: #fff;
+  font-size: 1rem;
+  background: transparent;
+}
+.new-listing-photo-tools button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+.new-listing-photo-tools button:disabled {
+  opacity: 0.25;
+}
+.new-listing-photo-add button {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  gap: 0.2rem;
+  font-size: 0.8rem;
+  color: var(--accent);
+}
+.new-listing-form {
+  display: grid;
+  gap: 0.75rem;
+}
+.new-listing-form fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 0.45rem;
+}
+.new-listing-form legend {
+  margin-bottom: 0.45rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+.new-listing-form textarea {
+  display: block;
+  width: 100%;
+  margin-top: 0.4rem;
+  padding: 0.55rem 0.7rem;
+  font: inherit;
+  font-weight: 400;
+  font-size: 0.9rem;
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  resize: vertical;
+}
+.new-listing-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.new-listing-chip {
+  padding: 0.45rem 0.75rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+.new-listing-chip:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--fg);
+}
+.new-listing-chip[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+.new-listing-chip[aria-checked="true"]:hover:not(:disabled) {
+  background: var(--accent-hover);
+  color: var(--accent-fg);
+}
+.new-listing-row {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 0.75rem;
+}
+.new-listing-target {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-weight: 400;
+  color: var(--fg);
+  cursor: pointer;
+}
+.new-listing-target:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.new-listing-target input {
+  margin-top: 0.2rem;
+}
+.new-listing-target span {
+  display: grid;
+  gap: 0.1rem;
+}
+.new-listing-target small {
+  font-size: 0.78rem;
+  color: var(--fg-muted);
+}
+.new-listing-field-error,
+.new-listing-error {
+  margin: 0;
+  color: var(--danger);
+  font-size: 0.84rem;
+}
+.new-listing-error {
+  padding: 0.6rem 0.8rem;
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+}
+.new-listing-note {
+  background: var(--warn-soft);
+  font-size: 0.86rem;
+}
+.new-listing-submit {
+  display: grid;
+  gap: 0.5rem;
+}
+.new-listing-submit > button:first-of-type {
+  min-height: 48px;
+  font-size: 1rem;
+}
+.new-listing-progress {
+  margin: 0;
+  font-size: 0.86rem;
+  color: var(--fg-muted);
+}
+.new-listing-done h1 {
+  margin: 0 0 0.4rem;
+  font-size: 1.2rem;
+}
+.new-listing-actions a {
+  text-decoration: none;
+}
+.new-listing-note .new-listing-field-error {
+  margin-top: 0.4rem;
+}
+.new-listing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-top: 0.8rem;
+}
+.new-listing-subhead {
+  margin: 0 0 0.5rem;
+}
+.new-listing-unfinished {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.new-listing-unfinished a {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0.55rem 0;
+  border-top: 1px solid var(--border);
+  color: var(--fg);
+  text-decoration: none;
+}
+.new-listing-unfinished li:first-child a {
+  border-top: 0;
+}
+@media (max-width: 900px) {
+  .new-listing-submit {
+    position: sticky;
+    bottom: calc(68px + env(safe-area-inset-bottom));
+    padding: 0.6rem 0;
+    background: var(--bg);
+  }
+}
