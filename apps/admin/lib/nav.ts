@@ -9,11 +9,13 @@
 
 export type NavIconKey =
   | "home"
+  | "newListing"
   | "review"
   | "products"
   | "orders"
   | "analytics"
   | "autoPublish"
+  | "templates"
   | "connect"
   | "billing"
   | "sync"
@@ -36,6 +38,8 @@ export interface NavLink {
 
 export const NAV_MAIN: NavLink[] = [
   { href: "/dashboard", label: "ホーム", icon: "home" },
+  // V2 直接出品: from photos straight to BASE (and eBay), one tap away on the phone too.
+  { href: "/products/new", label: "出品する", icon: "newListing" },
   { href: "/drafts", label: "確認待ち", icon: "review", badge: "review" },
   { href: "/products", label: "商品", icon: "products" },
   { href: "/orders", label: "注文", icon: "orders", badge: "orders" },
@@ -44,6 +48,8 @@ export const NAV_MAIN: NavLink[] = [
 
 export const NAV_SETTINGS: NavLink[] = [
   { href: "/auto-publish-setup", label: "自動出品の設定", icon: "autoPublish" },
+  // V2 専用テンプレート: the shop's fixed text added to every description.
+  { href: "/templates", label: "定型文", icon: "templates" },
   { href: "/onboarding", label: "BASE・eBayの接続", icon: "connect" },
   { href: "/billing", label: "プラン・各種設定", icon: "billing" },
 ];
@@ -67,12 +73,24 @@ function normalize(path: string): string {
   return p === "" ? "/" : p;
 }
 
-/** A link is active on its own page and the pages under it (/products/detail/ etc.). */
+function covers(p: string, h: string): boolean {
+  return p === h || p.startsWith(`${h}/`);
+}
+
+/**
+ * A link is active on its own page and the pages under it (/products/detail/ etc.), except
+ * where a more specific link has the page (/products/new/ is 出品する, not 商品).
+ */
 export function isNavActive(pathname: string | null | undefined, href: string): boolean {
   if (!pathname) return false;
   const p = normalize(pathname);
   const h = normalize(href);
-  return p === h || p.startsWith(`${h}/`);
+  if (!covers(p, h)) return false;
+  const all = [...NAV_MAIN, ...NAV_SETTINGS, ...NAV_DETAILS, NAV_OPERATOR];
+  return !all.some((l) => {
+    const other = normalize(l.href);
+    return other.length > h.length && other.startsWith(`${h}/`) && covers(p, other);
+  });
 }
 
 /** The page name for the top bar; null for pages outside the menu. */

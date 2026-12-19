@@ -6,7 +6,7 @@ let cachedClient: SupabaseClient | undefined;
 /** Service-role Supabase client -- full admin access (token verification, user
  *  management). Never expose this client or its key to the browser; it only ever runs
  *  server-side (a Vercel serverless function, same trust boundary the old Lambda had). */
-function supabaseAdmin(): SupabaseClient {
+export function supabaseAdmin(): SupabaseClient {
   if (cachedClient) return cachedClient;
   cachedClient = createClient(requireEnv("SUPABASE_URL"), requireEnv("SUPABASE_SERVICE_ROLE_KEY"), {
     auth: { persistSession: false },

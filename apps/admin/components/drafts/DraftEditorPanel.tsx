@@ -90,6 +90,7 @@ export function DraftEditorPanel({
             {draft.categoryCandidates.map((c, i) => (
               <li key={c.ebayCategoryId}>
                 {c.label}
+                <span className="inventory-detail-hint"> (番号 {c.ebayCategoryId})</span>
                 {i === 0 && <Badge tone="info">使用中</Badge>}
               </li>
             ))}

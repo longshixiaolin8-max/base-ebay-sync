@@ -1,0 +1,548 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { apiGet, apiPost } from "@/lib/api-client";
+import { useRequireAuth } from "@/lib/use-require-auth";
+import { SkeletonRows } from "@/components/Skeleton";
+import { Topbar } from "@/components/Topbar";
+import { PageHeader } from "@/components/ui/PageHeader";
+import { CameraIcon } from "@/components/icons";
+import {
+  CONDITIONS,
+  inBatches,
+  type ListingProblem,
+  type ListingTemplate,
+  MAX_PHOTOS,
+  type NewListing,
+  type PublishResult,
+  publishProgressText,
+  serverMessage,
+  shrinkPhoto,
+  TARGETS,
+  type UploadSlot,
+  uploadPhoto,
+} from "@/lib/new-listing";
+
+/**
+ * V2 直接出品: photos → a few facts → listed on BASE (and drafted for eBay). One screen, built
+ * for a phone: the camera opens from the first button, photos shrink and upload while the
+ * seller types, and everything is saved as it goes, so a closed tab carries on where it was.
+ * Nothing is guessed for the seller: what the photos cannot tell (condition, price) is asked.
+ */
+
+interface Photo {
+  /** Storage path once a slot is given; the key on screen. */
+  key: string;
+  path: string | null;
+  preview: string | null;
+  state: "uploading" | "ready" | "failed";
+}
+
+interface Fields {
+  target: "base" | "both";
+  titleJa: string;
+  descriptionJa: string;
+  conditionKey: string | null;
+  price: string;
+  stock: string;
+  cost: string;
+  useTemplate: boolean;
+}
+
+const EMPTY_FIELDS: Fields = { target: "both", titleJa: "", descriptionJa: "", conditionKey: null, price: "", stock: "1", cost: "", useTemplate: true };
+
+function fieldsOf(l: NewListing): Fields {
+  return {
+    target: l.target,
+    titleJa: l.titleJa,
+    descriptionJa: l.descriptionJa,
+    conditionKey: l.conditionKey,
+    price: l.priceJpy === null ? "" : String(l.priceJpy),
+    stock: String(l.stock),
+    cost: l.costJpy === null ? "" : String(l.costJpy),
+    useTemplate: l.useTemplate,
+  };
+}
+
+/** Digits only (full-width digits and commas are what phones often type). */
+function toInt(text: string): number | null {
+  const normalized = text.replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0)).replace(/[,，\s円¥]/g, "");
+  if (normalized === "") return null;
+  const n = Number(normalized);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function patchOf(f: Fields, photos: Photo[]) {
+  return {
+    target: f.target,
+    titleJa: f.titleJa,
+    descriptionJa: f.descriptionJa,
+    conditionKey: f.conditionKey,
+    priceJpy: toInt(f.price),
+    stock: toInt(f.stock) ?? 1,
+    costJpy: toInt(f.cost),
+    photos: photos.filter((p) => p.state === "ready" && p.path).map((p) => p.path!),
+    useTemplate: f.useTemplate,
+  };
+}
+
+function NewListingPage() {
+  const { ready } = useRequireAuth();
+  const router = useRouter();
+  const params = useSearchParams();
+  const idParam = params.get("id");
+
+  const [listing, setListing] = useState<NewListing | null>(null);
+  const [unfinished, setUnfinished] = useState<NewListing[] | null>(null);
+  const [fields, setFields] = useState<Fields>(EMPTY_FIELDS);
+  const [photos, setPhotos] = useState<Photo[]>([]);
+  const [problems, setProblems] = useState<ListingProblem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [publishing, setPublishing] = useState(false);
+  const [progress, setProgress] = useState<PublishResult | null>(null);
+  const [done, setDone] = useState<Extract<PublishResult, { status: "published" }> | null>(null);
+  /** The shop's BASE template (専用テンプレート); undefined while it is being read. */
+  const [baseTemplate, setBaseTemplate] = useState<ListingTemplate | null | undefined>(undefined);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const dirty = useRef(false);
+  /** The listing already on screen: the id in the address changing to it reloads nothing. */
+  const shownId = useRef<string | null>(null);
+  const listingId = listing?.id ?? null;
+
+  // Load the listing being worked on, or the unfinished ones to carry on with.
+  useEffect(() => {
+    if (!ready) return;
+    if (idParam && idParam === shownId.current) return;
+    shownId.current = idParam;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    (async () => {
+      try {
+        if (idParam) {
+          const { listing: l } = await apiGet<{ listing: NewListing }>(`/admin/new-listings/${idParam}`);
+          if (cancelled) return;
+          setListing(l);
+          setFields(fieldsOf(l));
+          setPhotos(l.photos.map((path, i) => ({ key: path, path, preview: l.photoUrls?.[i] ?? null, state: "ready" })));
+          setProblems([]);
+          if (l.status === "published" && l.productId) setDone({ status: "published", productId: l.productId, ebay: l.target === "both" ? "drafting" : "not_requested" });
+        } else {
+          setListing(null);
+          setFields(EMPTY_FIELDS);
+          setPhotos([]);
+          setDone(null);
+          setProgress(null);
+          const { listings } = await apiGet<{ listings: NewListing[] }>("/admin/new-listings");
+          if (!cancelled) setUnfinished(listings.filter((l) => l.status !== "published"));
+        }
+      } catch (err) {
+        if (!cancelled) setError(serverMessage(err));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, idParam]);
+
+  // The shop's BASE template, read once, to show what will be added to the description.
+  useEffect(() => {
+    if (!ready) return;
+    apiGet<{ templates: ListingTemplate[] }>("/admin/templates")
+      .then(({ templates }) => setBaseTemplate(templates.find((t) => t.channel === "base") ?? null))
+      .catch(() => setBaseTemplate(null));
+  }, [ready]);
+
+  const editable = listing ? listing.editable : true;
+  const uploading = photos.some((p) => p.state === "uploading");
+
+  const save = useCallback(
+    async (id: string, f: Fields, ph: Photo[]): Promise<NewListing | null> => {
+      const price = toInt(f.price);
+      const stock = toInt(f.stock);
+      const cost = toInt(f.cost);
+      if (Number.isNaN(price) || Number.isNaN(stock) || Number.isNaN(cost)) {
+        setProblems([{ field: "priceJpy", message: "金額と在庫数は数字で入力してください。" }]);
+        return null;
+      }
+      const { listing: saved } = await apiPost<{ listing: NewListing }>(`/admin/new-listings/${id}`, patchOf(f, ph));
+      dirty.current = false;
+      setListing(saved);
+      return saved;
+    },
+    [],
+  );
+
+  // Saved as the seller goes, so nothing typed is lost if the tab closes.
+  useEffect(() => {
+    if (!listingId || !editable || !dirty.current || uploading || publishing) return;
+    const timer = setTimeout(() => {
+      save(listingId, fields, photos).catch(() => undefined);
+    }, 1200);
+    return () => clearTimeout(timer);
+  }, [listingId, editable, fields, photos, uploading, publishing, save]);
+
+  function change<K extends keyof Fields>(key: K, value: Fields[K]) {
+    dirty.current = true;
+    setFields((f) => ({ ...f, [key]: value }));
+    setProblems((ps) => ps.filter((p) => !(key === "price" ? p.field === "priceJpy" : key === "stock" ? p.field === "stock" : p.field === key)));
+  }
+
+  async function ensureListing(): Promise<string> {
+    if (listing) return listing.id;
+    const { listing: created } = await apiPost<{ listing: NewListing }>("/admin/new-listings");
+    shownId.current = created.id;
+    setListing(created);
+    router.replace(`/products/new?id=${created.id}`, { scroll: false });
+    return created.id;
+  }
+
+  async function addFiles(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    setError(null);
+    const room = MAX_PHOTOS - photos.length;
+    const chosen = Array.from(files).slice(0, Math.max(0, room));
+    if (chosen.length < files.length) setError(`写真は${MAX_PHOTOS}枚までです。最初の${chosen.length}枚を追加します。`);
+    if (chosen.length === 0) return;
+    try {
+      const id = await ensureListing();
+      const { slots } = await apiPost<{ slots: UploadSlot[] }>(`/admin/new-listings/${id}/photos`, { count: chosen.length });
+      const added: Photo[] = slots.map((s, i) => ({ key: s.path, path: s.path, preview: URL.createObjectURL(chosen[i]!), state: "uploading" }));
+      setPhotos((ps) => [...ps, ...added]);
+      setProblems((ps) => ps.filter((p) => p.field !== "photos"));
+      await inBatches(chosen, 3, async (file, i) => {
+        const slot = slots[i]!;
+        let state: Photo["state"] = "ready";
+        try {
+          await uploadPhoto(slot, await shrinkPhoto(file));
+        } catch {
+          state = "failed";
+        }
+        dirty.current = true;
+        setPhotos((ps) => ps.map((p) => (p.key === slot.path ? { ...p, state } : p)));
+      });
+    } catch (err) {
+      setError(serverMessage(err));
+    } finally {
+      if (fileInput.current) fileInput.current.value = "";
+    }
+  }
+
+  function movePhoto(index: number, by: -1 | 1) {
+    dirty.current = true;
+    setPhotos((ps) => {
+      const next = [...ps];
+      const [moved] = next.splice(index, 1);
+      next.splice(index + by, 0, moved!);
+      return next;
+    });
+  }
+
+  function removePhoto(key: string) {
+    dirty.current = true;
+    setPhotos((ps) => ps.filter((p) => p.key !== key));
+  }
+
+  async function publish() {
+    if (!listing) return;
+    setError(null);
+    setPublishing(true);
+    setProgress(null);
+    try {
+      if (listing.editable) {
+        const saved = await save(listing.id, fields, photos);
+        if (!saved) return;
+        if (saved.problems.length > 0) {
+          setProblems(saved.problems);
+          return;
+        }
+      }
+      // Each call goes as far as it can; carry on until the item is listed.
+      for (let round = 0; round < 12; round++) {
+        const result = await apiPost<PublishResult>(`/admin/new-listings/${listing.id}/publish`);
+        setProgress(result);
+        if (result.status === "published") {
+          setDone(result);
+          return;
+        }
+      }
+      setError("時間がかかっています。少し待ってからもう一度「出品する」を押すと続きから再開します。");
+    } catch (err) {
+      const message = serverMessage(err);
+      try {
+        const parsed = JSON.parse((err as Error).message) as { problems?: ListingProblem[] };
+        if (parsed.problems?.length) setProblems(parsed.problems);
+      } catch {
+        // not JSON
+      }
+      setError(message);
+      // The listing may now be on BASE (frozen) or failed: show it as it is.
+      apiGet<{ listing: NewListing }>(`/admin/new-listings/${listing.id}`)
+        .then((r) => setListing(r.listing))
+        .catch(() => undefined);
+    } finally {
+      setPublishing(false);
+    }
+  }
+
+  async function discard() {
+    if (!listing || !confirm("この下書きと写真を削除します。よろしいですか?")) return;
+    try {
+      await apiPost(`/admin/new-listings/${listing.id}/discard`);
+      router.replace("/products/new");
+    } catch (err) {
+      setError(serverMessage(err));
+    }
+  }
+
+  const problemFor = (field: ListingProblem["field"]) => problems.find((p) => p.field === field)?.message;
+
+  if (!ready || loading) {
+    return (
+      <>
+        <Topbar />
+        <div className="page">
+          <SkeletonRows count={4} />
+        </div>
+      </>
+    );
+  }
+
+  if (done) {
+    return (
+      <>
+        <Topbar />
+        <div className="page new-listing">
+          <div className="card card-pad new-listing-done" role="status">
+            <h1>出品しました</h1>
+            <p>{publishProgressText(done, listing?.imagesAdded ?? photos.length)}</p>
+            <div className="new-listing-actions">
+              <Link href={`/products/detail?id=${done.productId}`} className="button secondary">
+                商品ページを見る
+              </Link>
+              <Link href="/products/new" className="button">
+                続けて出品する
+              </Link>
+            </div>
+          </div>
+        </div>
+      </>
+    );
+  }
+
+  const readyCount = photos.filter((p) => p.state === "ready").length;
+  const failedCount = photos.filter((p) => p.state === "failed").length;
+
+  return (
+    <>
+      <Topbar />
+      <div className="page new-listing">
+        <PageHeader title="出品する" lead="写真と、写真だけでは分からないこと(状態・価格)を入れるだけで BASE に出品できます。" />
+
+        {error && (
+          <p className="new-listing-error" role="alert">
+            {error}
+          </p>
+        )}
+
+        {listing?.editable && listing.status === "failed" && listing.lastError && (
+          <p className="new-listing-error">前回は出品できませんでした: {listing.lastError}</p>
+        )}
+
+        {listing && !listing.editable && listing.status !== "published" && (
+          <div className="card card-pad new-listing-note">
+            BASE への登録が途中まで進んでいます(写真 {listing.imagesAdded} / {listing.photos.length} 枚)。「続きから出品する」で残りを登録します。内容の変更は出品後に商品ページで行えます。
+            {listing.lastError && <p className="new-listing-field-error">前回止まった理由: {listing.lastError}</p>}
+          </div>
+        )}
+
+        <section className="card card-pad">
+          <div className="new-listing-section-head">
+            <h2>写真</h2>
+            <span className="inventory-detail-hint">
+              {photos.length} / {MAX_PHOTOS} 枚{uploading ? "・アップロード中…" : ""}
+            </span>
+          </div>
+          <input
+            ref={fileInput}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={(e) => void addFiles(e.target.files)}
+            aria-label="写真を選ぶ"
+          />
+          {photos.length === 0 ? (
+            <button type="button" className="new-listing-photo-pick" disabled={!editable} onClick={() => fileInput.current?.click()}>
+              <CameraIcon width={30} height={30} aria-hidden="true" />
+              <span>写真を撮る・選ぶ</span>
+              <small>1枚目が一覧に出る写真になります(最大{MAX_PHOTOS}枚)</small>
+            </button>
+          ) : (
+            <ol className="new-listing-photos">
+              {photos.map((p, i) => (
+                <li key={p.key} data-state={p.state}>
+                  {p.preview ? <img src={p.preview} alt={`写真 ${i + 1}`} /> : <span className="new-listing-photo-missing">写真 {i + 1}</span>}
+                  {i === 0 && <span className="new-listing-photo-main">メイン</span>}
+                  {p.state === "uploading" && <span className="new-listing-photo-state">送信中</span>}
+                  {p.state === "failed" && <span className="new-listing-photo-state bad">失敗</span>}
+                  {editable && (
+                    <div className="new-listing-photo-tools">
+                      <button type="button" className="ghost" disabled={i === 0} onClick={() => movePhoto(i, -1)} aria-label={`写真 ${i + 1} を前へ`}>
+                        ←
+                      </button>
+                      <button type="button" className="ghost" onClick={() => removePhoto(p.key)} aria-label={`写真 ${i + 1} を外す`}>
+                        ×
+                      </button>
+                      <button type="button" className="ghost" disabled={i === photos.length - 1} onClick={() => movePhoto(i, 1)} aria-label={`写真 ${i + 1} を後ろへ`}>
+                        →
+                      </button>
+                    </div>
+                  )}
+                </li>
+              ))}
+              {editable && photos.length < MAX_PHOTOS && (
+                <li className="new-listing-photo-add">
+                  <button type="button" className="ghost" onClick={() => fileInput.current?.click()} aria-label="写真を追加">
+                    <CameraIcon aria-hidden="true" />
+                    追加
+                  </button>
+                </li>
+              )}
+            </ol>
+          )}
+          {failedCount > 0 && <p className="new-listing-field-error">送れなかった写真が{failedCount}枚あります。外してから選び直してください。</p>}
+          {problemFor("photos") && <p className="new-listing-field-error">{problemFor("photos")}</p>}
+        </section>
+
+        <section className="card card-pad new-listing-form">
+          <label>
+            商品名
+            <input type="text" value={fields.titleJa} disabled={!editable} onChange={(e) => change("titleJa", e.target.value)} placeholder="例: PS4 ストリートファイター6" />
+          </label>
+          {problemFor("titleJa") && <p className="new-listing-field-error">{problemFor("titleJa")}</p>}
+
+          <fieldset disabled={!editable}>
+            <legend>商品の状態</legend>
+            <div className="new-listing-chips" role="radiogroup" aria-label="商品の状態">
+              {CONDITIONS.map((c) => (
+                <button
+                  key={c.key}
+                  type="button"
+                  role="radio"
+                  aria-checked={fields.conditionKey === c.key}
+                  className="new-listing-chip"
+                  onClick={() => change("conditionKey", c.key)}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+            {problemFor("conditionKey") && <p className="new-listing-field-error">{problemFor("conditionKey")}</p>}
+          </fieldset>
+
+          <div className="new-listing-row">
+            <label>
+              価格(円・税込)
+              <input type="text" inputMode="numeric" value={fields.price} disabled={!editable} onChange={(e) => change("price", e.target.value)} placeholder="3500" />
+            </label>
+            <label>
+              在庫数
+              <input type="text" inputMode="numeric" value={fields.stock} disabled={!editable} onChange={(e) => change("stock", e.target.value)} />
+            </label>
+          </div>
+          {(problemFor("priceJpy") || problemFor("stock")) && <p className="new-listing-field-error">{problemFor("priceJpy") ?? problemFor("stock")}</p>}
+
+          <label>
+            商品説明(任意)
+            <textarea rows={4} value={fields.descriptionJa} disabled={!editable} onChange={(e) => change("descriptionJa", e.target.value)} placeholder="付属品、動作確認の有無、気になる点など" />
+          </label>
+          {problemFor("descriptionJa") && <p className="new-listing-field-error">{problemFor("descriptionJa")}</p>}
+          <p className="inventory-detail-hint">選んだ状態は「【商品の状態】…」として説明の最後に入ります。</p>
+          {baseTemplate ? (
+            <div className="new-listing-template">
+              <label className="new-listing-check">
+                <input type="checkbox" checked={fields.useTemplate} disabled={!editable} onChange={(e) => change("useTemplate", e.target.checked)} />
+                お店の定型文を説明の最後に付ける
+              </label>
+              {fields.useTemplate && <pre className="new-listing-template-body">{baseTemplate.body}</pre>}
+              <Link href="/templates" className="inventory-detail-hint">
+                定型文を変える
+              </Link>
+            </div>
+          ) : baseTemplate === null ? (
+            <p className="inventory-detail-hint">
+              送料・発送の案内など毎回書く文は <Link href="/templates">定型文</Link> に登録すると自動で付きます。
+            </p>
+          ) : null}
+
+          <fieldset disabled={!editable}>
+            <legend>出品先</legend>
+            {TARGETS.map((t) => (
+              <label key={t.key} className="new-listing-target">
+                <input type="radio" name="target" checked={fields.target === t.key} onChange={() => change("target", t.key)} />
+                <span>
+                  <strong>{t.label}</strong>
+                  <small>{t.hint}</small>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+
+          <label>
+            仕入れ値(円・任意)
+            <input type="text" inputMode="numeric" value={fields.cost} disabled={!editable} onChange={(e) => change("cost", e.target.value)} placeholder="利益の計算に使います" />
+          </label>
+        </section>
+
+        <div className="new-listing-submit">
+          {publishing && (
+            <p className="new-listing-progress" role="status">
+              {publishProgressText(progress, readyCount)}
+            </p>
+          )}
+          <button type="button" disabled={!listing || publishing || uploading || failedCount > 0} onClick={() => void publish()}>
+            {publishing ? "出品しています…" : listing && !listing.editable ? "続きから出品する" : "出品する"}
+          </button>
+        </div>
+
+        {listing?.editable && (
+          <button type="button" className="ghost new-listing-discard" disabled={publishing} onClick={() => void discard()}>
+            この下書きを削除
+          </button>
+        )}
+
+        {!listing && unfinished && unfinished.length > 0 && (
+          <section className="card card-pad">
+            <h2 className="new-listing-subhead">書きかけの出品</h2>
+            <ul className="new-listing-unfinished">
+              {unfinished.map((l) => (
+                <li key={l.id}>
+                  <Link href={`/products/new?id=${l.id}`}>
+                    {l.titleJa || "(商品名なし)"}
+                    <span className="inventory-detail-hint">
+                      {l.onBase ? "BASE 登録の途中" : l.status === "failed" ? "出品できませんでした" : `写真 ${l.photos.length} 枚`}
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </div>
+    </>
+  );
+}
+
+export default function NewListingRoute() {
+  return (
+    <Suspense fallback={<SkeletonRows />}>
+      <NewListingPage />
+    </Suspense>
+  );
+}

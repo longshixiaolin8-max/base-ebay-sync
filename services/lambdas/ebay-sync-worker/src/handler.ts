@@ -22,6 +22,8 @@ import {
   type PriceHoldReason,
   repriceUsdForBaseChange,
   withIdempotency,
+  appendEbayTemplate,
+  pickTemplate,
 } from "@ai-ec/core";
 import {
   aiListingDraft,
@@ -46,6 +48,8 @@ import {
   productMaster,
   releaseMonthlyEbaySyncReservation,
   tryReserveMonthlyEbaySync,
+  settleChangeTarget,
+  listListingTemplates,
 } from "@ai-ec/db";
 import {
   claimJobs,
@@ -70,6 +74,34 @@ import {
 } from "@ai-ec/lambda-shared";
 import { isNonRetryableEbaySellerSetupError } from "./retry-policy.js";
 import { desc, eq, and } from "drizzle-orm";
+
+/**
+ * V2 専用テンプレート: the draft's description with the shop's English template (for this
+ * eBay category, else its general one) at the end. Added only on the way to eBay, so the
+ * draft the seller reviews stays the item's own text; read on every send, so a template
+ * changed since reaches the listing at its next update.
+ */
+async function withShopTemplate(db: ReturnType<typeof getDb>, tenantId: string, descriptionHtml: string, ebayCategoryId: string | undefined): Promise<string> {
+  let templates: Awaited<ReturnType<typeof listListingTemplates>>;
+  try {
+    templates = await listListingTemplates(db, tenantId, "ebay");
+  } catch (err) {
+    // Code deployed before its migration (0040) must not stop every eBay listing: with no
+    // templates table there are no templates. Any other error is a real one.
+    if (!isMissingTable(err)) throw err;
+    templates = [];
+  }
+  const template = pickTemplate(templates, ebayCategoryId);
+  return template ? appendEbayTemplate(descriptionHtml, template.body) : descriptionHtml;
+}
+
+/** Postgres "undefined_table", whether thrown directly or wrapped by the query builder. */
+export function isMissingTable(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e && typeof e === "object" && depth < 3; e = (e as { cause?: unknown }).cause, depth++) {
+    if ((e as { code?: unknown }).code === "42P01") return true;
+  }
+  return false;
+}
 
 // Mirrors the old SQS event source's batchSize (5) -- see infra/lib/lambda-stack.ts.
 const BATCH_SIZE = 5;
@@ -140,6 +172,10 @@ interface EbaySyncMessage {
   /** Set only for ebay_tracking_upload -- see admin-api's SHIPPED-transition route, the only
    *  place that ever creates this job type. */
   orderId?: string;
+  /** V2 一元管理: an ebay_update sending one edit made in the admin screen. Its outcome is
+   *  recorded on that edit's eBay target, and it is part of the replay key: an edit of the
+   *  English text changes neither content_hash nor stock. */
+  changeId?: string;
 }
 
 /**
@@ -164,8 +200,17 @@ export function buildEbayUpdateIdempotencyKey(
   /** V15: an automatic price change or a loss pause changes neither content nor stock, so it
    *  is part of the key too (omitted when unset, keeping the keys of earlier updates). */
   priceState?: string,
+  /** V2: the admin edit this update sends (omitted otherwise, keeping earlier keys). */
+  changeId?: string,
 ): string {
-  return buildIdempotencyKey(tenantId, ["ebay_update", productId, contentHash, inventoryVersion, ...(priceState ? [priceState] : [])]);
+  return buildIdempotencyKey(tenantId, [
+    "ebay_update",
+    productId,
+    contentHash,
+    inventoryVersion,
+    ...(priceState || changeId ? [priceState ?? ""] : []),
+    ...(changeId ? [`change:${changeId}`] : []),
+  ]);
 }
 
 /** V15: the listing's price state for buildEbayUpdateIdempotencyKey. */
@@ -632,15 +677,22 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
           product.contentHash,
           inventory?.version ?? 0,
           listingPriceState(listing),
+          message.changeId,
         );
         await withIdempotency(idempotencyStore, key, () =>
           update(db, message.tenantId, adapter, accessToken, product.id, listing.externalId!),
         );
       }
+      if (message.changeId) await settleChangeTarget(db, message.tenantId, message.changeId, "ebay", "applied");
       await completeJob(db, job.id);
       processed++;
     } catch (err) {
       const error = err as Error;
+      // The admin screen shows each edit's eBay result. A later successful retry still moves
+      // it to "applied"; "failed" only records the latest attempt.
+      if (message.changeId && error.name !== "IdempotencyInProgressError" && !(error instanceof ImageMeasureDeferredError)) {
+        await settleChangeTarget(db, message.tenantId, message.changeId, "ebay", "failed", changeFailureMessage(error));
+      }
       if (error instanceof StaleDraftError) {
         // Waiting for the regenerated draft, which is not a sync failure: the listing keeps its
         // status (a live one stays "published"), and no attempt is spent. An update is done
@@ -777,6 +829,13 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
   return { processed, failed };
 }
 
+/** What the admin screen shows for an edit eBay did not take: eBay's own message when it has one. */
+function changeFailureMessage(error: Error): string {
+  if (error instanceof EbayApiError && error.userMessage) return error.userMessage;
+  if (error instanceof PriceGuardHoldError) return priceHoldMessage(error.reasons);
+  return error.message;
+}
+
 export async function publish(
   db: ReturnType<typeof getDb>,
   tenantId: string,
@@ -857,7 +916,7 @@ export async function publish(
 
   const listingPayload = {
     titleEn: draft.titleEn,
-    descriptionHtmlEn: draft.descriptionHtmlEn,
+    descriptionHtmlEn: await withShopTemplate(db, tenantId, draft.descriptionHtmlEn, primaryCategory.ebayCategoryId),
     priceUsd: Math.round(priceUsd * 100) / 100,
     quantity: availableQuantity,
     images: imagePlan.use,
@@ -987,7 +1046,7 @@ export async function update(
 
   const updatePayload = {
     titleEn: draft?.titleEn,
-    descriptionHtmlEn: draft?.descriptionHtmlEn,
+    descriptionHtmlEn: draft ? await withShopTemplate(db, tenantId, draft.descriptionHtmlEn, primaryCategory?.ebayCategoryId) : undefined,
     images: imagePlan.use.length > 0 ? imagePlan.use : undefined,
     priceUsd: priceUsd === undefined ? undefined : Math.round(priceUsd * 100) / 100,
     quantity: availableQuantity,
