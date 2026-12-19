@@ -10,6 +10,10 @@
 //   --auth bearer (default when GEMINI_API_KEY is unset): Gemini's OpenAI-compatible endpoint,
 //     which takes the key as "Authorization: Bearer" (the form a session can save the key in).
 //   --auth header: the native endpoint with x-goog-api-key, as production uses.
+// Node's fetch ignores HTTPS_PROXY unless NODE_USE_ENV_PROXY=1 is set; without it the request
+// skips the proxy, no key is added, and Gemini answers 400 "Please pass a valid API key".
+// gemini-2.5-flash and gemini-2.5-flash-lite answer 404 for keys created after their cutoff
+// ("no longer available to new users"); GET /v1beta/openai/models lists what a key can use.
 // Both run the same model; only the request wrapper differs.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -42,7 +46,7 @@ if (!dir) {
   console.error("usage: node scripts/photo-ai-eval.mjs <photo-dir> [--notes text] [--models m1,m2]");
   process.exit(2);
 }
-const models = (opt("models") ?? "gemini-2.5-flash-lite,gemini-3.1-flash-lite,gemini-2.5-flash").split(",");
+const models = (opt("models") ?? "gemini-3.1-flash-lite,gemini-3.5-flash-lite,gemini-3.5-flash").split(",");
 const photos = readdirSync(dir)
   .filter((f) => /\.(jpe?g|png|gif|webp)$/i.test(f))
   .sort()
@@ -73,7 +77,7 @@ async function analyzeViaOpenAiCompat(model, input) {
       ],
     }),
   });
-  if (!res.ok) throw new Error(`Gemini (OpenAI-compatible) error ${res.status}`);
+  if (!res.ok) throw new Error(`Gemini (OpenAI-compatible) error ${res.status}: ${(await res.text()).slice(0, 400)}`);
   const json = await res.json();
   const text = json.choices?.[0]?.message?.content ?? "";
   const raw = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""));
