@@ -90,6 +90,10 @@ export function validateProductEdit(raw: unknown): ProductEdit {
     if (typeof v !== "string") throw new ProductEditError("invalid_edit", `${label}は文字で入力してください。`);
     const value = key === "descriptionJa" || key === "descriptionHtmlEn" ? v : v.trim();
     if (opts.required && value.trim() === "") throw new ProductEditError("invalid_edit", `${label}を入力してください。`);
+    // BASE refuses 4-byte characters (emoji) in title and detail (docs.thebase.in items/add).
+    if ((key === "titleJa" || key === "descriptionJa") && /[\u{10000}-\u{10FFFF}]/u.test(value)) {
+      throw new ProductEditError("invalid_edit", `${label}に絵文字などの特殊な文字は使えません(BASE が受け付けません)。`);
+    }
     if (opts.max !== undefined && value.length > opts.max) {
       throw new ProductEditError("invalid_edit", `${label}は${opts.max}文字以内にしてください(今は${value.length}文字)。`);
     }

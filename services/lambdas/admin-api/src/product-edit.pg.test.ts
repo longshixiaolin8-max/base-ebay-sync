@@ -22,6 +22,10 @@ describe("validateProductEdit", () => {
     expect(() => validateProductEdit({ priceJpy: 0 })).toThrow(/1以上の整数/);
     expect(() => validateProductEdit({ priceJpy: 10.5 })).toThrow(/1以上の整数/);
     expect(() => validateProductEdit(null)).toThrow(ProductEditError);
+    expect(() => validateProductEdit({ titleJa: "新品 ✨🎮" })).toThrow(/絵文字/);
+    expect(() => validateProductEdit({ descriptionJa: "説明😊" })).toThrow(/絵文字/);
+    // English goes to eBay, not BASE; ordinary Japanese symbols stay allowed.
+    expect(validateProductEdit({ titleJa: "限定★モデル ♪", titleEn: "Limited" })).toEqual({ titleJa: "限定★モデル ♪", titleEn: "Limited" });
   });
 });
 
