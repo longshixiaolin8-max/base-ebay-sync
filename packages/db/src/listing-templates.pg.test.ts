@@ -4,6 +4,7 @@ import { createDbClient, type Database } from "./client.js";
 import {
   countOtherListingTemplates,
   deleteListingTemplate,
+  hasListingTemplate,
   listListingTemplates,
   recentBaseDescriptions,
   saveListingTemplate,
@@ -57,6 +58,14 @@ describe.skipIf(!DATABASE_URL)("listing templates (real Postgres)", () => {
     expect(await deleteListingTemplate(db, otherTenantId, first.id)).toBe(false);
     expect(await deleteListingTemplate(db, tenantId, first.id)).toBe(true);
     expect((await listListingTemplates(db, tenantId)).length).toBe(2);
+  });
+
+  it("tells whether this shop (and only this shop) has saved a template", async () => {
+    expect(await hasListingTemplate(db, tenantId)).toBe(false);
+    await saveListingTemplate(db, otherTenantId, "base", "", "他店");
+    expect(await hasListingTemplate(db, tenantId)).toBe(false);
+    await saveListingTemplate(db, tenantId, "ebay", "", "Ships from Japan.");
+    expect(await hasListingTemplate(db, tenantId)).toBe(true);
   });
 
   it("reads only this shop's non-empty BASE descriptions", async () => {

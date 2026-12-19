@@ -395,11 +395,10 @@ export const inventoryMaster = pgTable("inventory_master", {
    */
   lastBaseSeq: timestamp("last_base_seq", { withTimezone: true }),
   /**
-   * Units sold on eBay (the secondary channel) since the last BASE stock report was
-   * applied. BASE's own reported stock number reflects only BASE-side changes (BASE
-   * itself never learns about an eBay sale unless/until we zero it out on total sellout),
-   * so reconciling a new BASE report as `reported - ebaySoldSinceBaseSync` avoids
-   * clobbering eBay sales BASE doesn't know about; reset to 0 each time a report applies.
+   * Units sold anywhere but BASE (eBay) that have not been written to BASE yet. A BASE stock
+   * report is reconciled as `reported - ebaySoldSinceBaseSync` so it does not put those
+   * units back; the value goes down only when inventory-sync writes them to BASE
+   * (writeSoldElsewhereToBase), never on a report (no column change: same name and type).
    */
   ebaySoldSinceBaseSync: integer("ebay_sold_since_base_sync").notNull().default(0),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

@@ -5776,3 +5776,25 @@ a.home-stat:hover {
   flex: 0 1 9rem;
   margin: 0;
 }
+
+/* V2 9章: what one BASE sale leaves, under the 仕入原価 fields. */
+.base-sale-profit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin-top: 0.6rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.85rem;
+}
+.base-sale-profit > span {
+  color: var(--fg-subtle);
+  font-size: 0.8rem;
+}
+.base-sale-profit[data-loss="true"] {
+  border-color: var(--danger);
+}
+.base-sale-profit[data-loss="true"] strong {
+  color: var(--danger);
+}

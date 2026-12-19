@@ -5,6 +5,7 @@
 import type { TemplateChannel } from "@ai-ec/core";
 import { and, desc, eq, ne } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { isUndefinedTable } from "./product-changes.js";
 import { listingTemplates, productMaster } from "./schema.js";
 
 export type ListingTemplateRow = typeof listingTemplates.$inferSelect;
@@ -22,6 +23,20 @@ export async function listListingTemplates(db: Pick<Database, "select">, tenantI
 }
 
 /** Counts the tenant's templates other than the one at this scope (which a save replaces). */
+/**
+ * Whether the shop has saved any template (はじめに: the optional 定型文 step). One index probe.
+ * False before migration 0040 (no table yet), so the dashboard never fails on it.
+ */
+export async function hasListingTemplate(db: Pick<Database, "select">, tenantId: string): Promise<boolean> {
+  try {
+    const [row] = await db.select({ id: listingTemplates.id }).from(listingTemplates).where(eq(listingTemplates.tenantId, tenantId)).limit(1);
+    return Boolean(row);
+  } catch (err) {
+    if (isUndefinedTable(err)) return false;
+    throw err;
+  }
+}
+
 export async function countOtherListingTemplates(db: Database, tenantId: string, channel: TemplateChannel, ebayCategoryId: string): Promise<number> {
   const rows = await db
     .select({ id: listingTemplates.id, channel: listingTemplates.channel, ebayCategoryId: listingTemplates.ebayCategoryId })

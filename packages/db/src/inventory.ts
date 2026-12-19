@@ -37,9 +37,10 @@ export interface ApplySaleResult {
  * negative. Callers MUST also wrap this in packages/core's withIdempotency() guard keyed
  * on the channel's order id, since CAS alone doesn't dedupe the *same* sale processed twice.
  *
- * Every sale is also appended to inventory_events (for reconstructInventory()), and an
- * eBay sale bumps ebaySoldSinceBaseSync so a later BASE stock report can reconcile without
- * clobbering it — see applyBaseStockReport.
+ * Every sale is also appended to inventory_events (for reconstructInventory()), and a sale
+ * made anywhere but BASE bumps ebaySoldSinceBaseSync (sold elsewhere, not yet written to
+ * BASE) so a BASE stock report does not put the unit back — see applyBaseStockReport and
+ * writeSoldElsewhereToBase, which is the only place that lowers it again.
  */
 export interface ApplySaleOptions {
   channel: ChannelType;
@@ -99,7 +100,7 @@ export async function applySale(
         quantity: newQuantity,
         soldOut: newQuantity === 0,
         version: current.version + 1,
-        ebaySoldSinceBaseSync: channel === "ebay" ? current.ebaySoldSinceBaseSync + quantitySold : current.ebaySoldSinceBaseSync,
+        ebaySoldSinceBaseSync: channel !== "base" ? current.ebaySoldSinceBaseSync + quantitySold : current.ebaySoldSinceBaseSync,
         updatedAt: new Date(),
       })
       .where(and(eq(inventoryMaster.productId, productId), eq(inventoryMaster.version, current.version)))
@@ -247,10 +248,15 @@ export interface ApplyBaseStockReportResult {
 /**
  * Reconciles BASE's own reported absolute stock number into inventory_master. BASE is the
  * source of truth for its own stock, but naively overwriting `quantity` with it would erase
- * any eBay sale BASE doesn't know about (BASE and eBay never sync directly, and this
- * platform only ever calls the *other* channel's setInventory() at total sellout, not on
- * every partial decrement) — so the true value is computed as
- * `reported - ebaySoldSinceBaseSync`, and that accumulator is reset once applied.
+ * any sale made elsewhere (eBay) that has not been written to BASE yet — so the true value is
+ * `reported - ebaySoldSinceBaseSync`.
+ *
+ * The accumulator is NOT reset here: a report does not tell BASE anything, so those units are
+ * still missing from BASE's number and the next report must subtract them again. It goes down
+ * only when the units are written to BASE (writeSoldElsewhereToBase). Resetting it here, as
+ * this used to, both lost the sale when a report came before the write (the next report put
+ * the unit back) and subtracted it twice when the write came first (BASE's number already
+ * had it).
  *
  * `sequenceAt` (BASE's own `modified` timestamp) is this channel's logical clock: a report
  * whose sequenceAt is not strictly newer than inventory_master.lastBaseSeq is a stale or
@@ -311,7 +317,6 @@ export async function applyBaseStockReport(
         soldOut: reconciledQuantity === 0,
         version: current.version + 1,
         lastBaseSeq: sequenceAt,
-        ebaySoldSinceBaseSync: 0,
         updatedAt: new Date(),
       })
       .where(and(eq(inventoryMaster.productId, productId), eq(inventoryMaster.version, current.version)))
@@ -389,6 +394,65 @@ export async function applySellerStockEdit(
     }
   }
   throw new ConcurrentInventoryUpdateError(productId);
+}
+
+export interface BaseStockIo {
+  /** BASE's stock for the item now (it includes BASE's own sales, polled or not). */
+  readBaseStock(): Promise<{ quantity: number; hasVariations?: boolean } | null>;
+  writeBaseStock(quantity: number): Promise<void>;
+}
+
+export interface WriteSoldElsewhereResult {
+  /** The number written to BASE; null when there was nothing to write. */
+  written: number | null;
+  /** Units sold elsewhere that BASE now has. */
+  covered: number;
+}
+
+/**
+ * Tells BASE about units sold elsewhere (eBay) that it does not have yet, and only then
+ * lowers ebaySoldSinceBaseSync by them. What is written is BASE's own current number minus
+ * those units, not this platform's quantity: BASE may hold a sale of its own that sales-poller
+ * has not handed over yet, and writing an absolute number from here would put that unit back
+ * on sale (a double sale). An item with variations keeps the old behaviour (its stock is the
+ * sum of the variations', which this platform does not hold): the true quantity is written.
+ *
+ * The inventory row is locked for the whole read-write, so two pushes for the same product
+ * (two eBay sales handled at once) cannot both read BASE's old number and write over each
+ * other. A sale applied meanwhile waits for the lock, then its CAS retries. What this cannot
+ * close is a BASE sale placed in the instant between BASE's read and its write (BASE has no
+ * conditional write); the daily reconciliation is what catches that.
+ */
+export async function writeSoldElsewhereToBase(
+  db: Database,
+  tenantId: string,
+  productId: string,
+  io: BaseStockIo,
+): Promise<WriteSoldElsewhereResult> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(inventoryMaster)
+      .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, productId)))
+      .for("update")
+      .limit(1);
+    if (!row) throw new Error(`inventory_master row missing for product ${productId}`);
+    const pending = row.ebaySoldSinceBaseSync;
+    if (pending <= 0) return { written: null, covered: 0 };
+    const remote = await io.readBaseStock();
+    if (!remote) throw new Error(`BASE item for product ${productId} was not found`);
+    const target = remote.hasVariations ? row.quantity : Math.max(0, remote.quantity - pending);
+    await io.writeBaseStock(target);
+    await tx
+      .update(inventoryMaster)
+      .set({
+        ebaySoldSinceBaseSync: Math.max(0, row.ebaySoldSinceBaseSync - pending),
+        version: row.version + 1,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, productId)));
+    return { written: target, covered: pending };
+  });
 }
 
 /**
