@@ -395,11 +395,10 @@ export const inventoryMaster = pgTable("inventory_master", {
    */
   lastBaseSeq: timestamp("last_base_seq", { withTimezone: true }),
   /**
-   * Units sold on eBay (the secondary channel) since the last BASE stock report was
-   * applied. BASE's own reported stock number reflects only BASE-side changes (BASE
-   * itself never learns about an eBay sale unless/until we zero it out on total sellout),
-   * so reconciling a new BASE report as `reported - ebaySoldSinceBaseSync` avoids
-   * clobbering eBay sales BASE doesn't know about; reset to 0 each time a report applies.
+   * Units sold anywhere but BASE (eBay) that have not been written to BASE yet. A BASE stock
+   * report is reconciled as `reported - ebaySoldSinceBaseSync` so it does not put those
+   * units back; the value goes down only when inventory-sync writes them to BASE
+   * (writeSoldElsewhereToBase), never on a report (no column change: same name and type).
    */
   ebaySoldSinceBaseSync: integer("ebay_sold_since_base_sync").notNull().default(0),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -1034,11 +1033,40 @@ export const newListings = pgTable(
     /** Photos already given to BASE (items/add_image), in order. */
     imagesAdded: integer("images_added").notNull().default(0),
     productId: uuid("product_id").references(() => productMaster.id, { onDelete: "set null" }),
+    /** Add the shop's BASE template (listing_templates) to the description at publish. */
+    useTemplate: boolean("use_template").notNull().default(true),
     lastError: text("last_error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => ({
     tenantIdx: index("new_listings_tenant_idx").on(t.tenantId, t.updatedAt),
+  }),
+);
+
+/**
+ * V2 専用テンプレート (spec 6): the shop's own fixed text (shipping, payment, care notes) added
+ * to every description. One per channel ("base" in Japanese, "ebay" in English) and, for
+ * eBay, optionally one per eBay category ("" is the shop's general one). The BASE template is
+ * added when a product is listed from this app; the eBay one when a listing is sent to eBay
+ * (publish or update), so the draft the seller reviews stays the item's own text.
+ */
+export const listingTemplates = pgTable(
+  "listing_templates",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    /** "base" | "ebay" */
+    channel: text("channel").notNull(),
+    /** eBay category id the template is for; "" for all categories (and always "" for BASE). */
+    ebayCategoryId: text("ebay_category_id").notNull().default(""),
+    body: text("body").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    scopeUnique: uniqueIndex("listing_templates_scope_unique").on(t.tenantId, t.channel, t.ebayCategoryId),
   }),
 );

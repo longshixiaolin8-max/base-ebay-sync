@@ -10,6 +10,7 @@ import {
   productMaster,
   syncJobs,
   upsertOrderReceived,
+  writeSoldElsewhereToBase,
   type ApplySaleWithOutboxResult,
 } from "@ai-ec/db";
 import {
@@ -355,10 +356,25 @@ async function dispatchToChannel(
 
     // Recomputed fresh, live, right before pushing -- never trusted from whenever Phase A
     // actually ran, since this call may be a retry happening well after that.
-    let pushedQuantity: number;
-    // V15: a listing paused by the profit guard (selling would be a loss) is held at 0
-    // until price-guard restores it -- never re-opened by an unrelated stock push.
-    if (phaseA.sale.soldOut || otherListing.pausedReason) {
+    let pushedQuantity: number | null;
+    const relativeToBase = otherChannel === "base" && !otherListing.pausedReason;
+    if (relativeToBase) {
+      // BASE holds the stock: it is told "your number minus what sold elsewhere", read and
+      // written under the inventory row's lock, and only then forgets those units (see
+      // writeSoldElsewhereToBase). Nothing pending (another push already covered this sale)
+      // writes nothing.
+      const itemId = otherListing.externalId;
+      const written = await writeSoldElsewhereToBase(db, tenantId, productId, {
+        readBaseStock: async () => {
+          const item = await pushStock(db, "base", accountId, () => adapter.getProduct(accessToken, itemId));
+          return item ? { quantity: item.quantity, hasVariations: item.hasVariations } : null;
+        },
+        writeBaseStock: (quantity) => pushStock(db, "base", accountId, () => adapter.setInventory(accessToken, itemId, quantity)),
+      });
+      pushedQuantity = written.written;
+    } else if (phaseA.sale.soldOut || otherListing.pausedReason) {
+      // V15: a listing paused by the profit guard (selling would be a loss) is held at 0
+      // until price-guard restores it -- never re-opened by an unrelated stock push.
       pushedQuantity = 0;
     } else {
       const [product] = await db.select().from(productMaster).where(eq(productMaster.id, productId)).limit(1);
@@ -371,7 +387,10 @@ async function dispatchToChannel(
         product.sourceChannel,
       );
     }
-    await pushStock(db, otherChannel, accountId, () => adapter.setInventory(accessToken, otherListing.externalId!, pushedQuantity));
+    if (!relativeToBase && pushedQuantity !== null) {
+      const quantity = pushedQuantity;
+      await pushStock(db, otherChannel, accountId, () => adapter.setInventory(accessToken, otherListing.externalId!, quantity));
+    }
 
     await db
       .update(channelListings)
@@ -415,16 +434,16 @@ async function dispatchToChannel(
  * sale), but it is counted, so background work sees the shop's real usage. A quota error
  * marks the window spent and fails the push as before: the job is retried later.
  */
-export async function pushStock(
+export async function pushStock<T>(
   db: ReturnType<typeof getDb>,
   channel: ChannelType,
   accountId: string,
-  push: () => Promise<void>,
-): Promise<void> {
+  push: () => Promise<T>,
+): Promise<T> {
   if (channel !== "base") return push();
   const scope = baseQuotaScope(accountId);
   try {
-    await push();
+    return await push();
   } catch (err) {
     const kind = quotaErrorKind((err as Error).message ?? "");
     if (kind) await markApiQuotaSpent(db, scope, kind, BASE_API_QUOTA);

@@ -13,6 +13,7 @@ import {
   CONDITIONS,
   inBatches,
   type ListingProblem,
+  type ListingTemplate,
   MAX_PHOTOS,
   type NewListing,
   type PublishResult,
@@ -47,9 +48,10 @@ interface Fields {
   price: string;
   stock: string;
   cost: string;
+  useTemplate: boolean;
 }
 
-const EMPTY_FIELDS: Fields = { target: "both", titleJa: "", descriptionJa: "", conditionKey: null, price: "", stock: "1", cost: "" };
+const EMPTY_FIELDS: Fields = { target: "both", titleJa: "", descriptionJa: "", conditionKey: null, price: "", stock: "1", cost: "", useTemplate: true };
 
 function fieldsOf(l: NewListing): Fields {
   return {
@@ -60,6 +62,7 @@ function fieldsOf(l: NewListing): Fields {
     price: l.priceJpy === null ? "" : String(l.priceJpy),
     stock: String(l.stock),
     cost: l.costJpy === null ? "" : String(l.costJpy),
+    useTemplate: l.useTemplate,
   };
 }
 
@@ -81,6 +84,7 @@ function patchOf(f: Fields, photos: Photo[]) {
     stock: toInt(f.stock) ?? 1,
     costJpy: toInt(f.cost),
     photos: photos.filter((p) => p.state === "ready" && p.path).map((p) => p.path!),
+    useTemplate: f.useTemplate,
   };
 }
 
@@ -100,6 +104,8 @@ function NewListingPage() {
   const [publishing, setPublishing] = useState(false);
   const [progress, setProgress] = useState<PublishResult | null>(null);
   const [done, setDone] = useState<Extract<PublishResult, { status: "published" }> | null>(null);
+  /** The shop's BASE template (専用テンプレート); undefined while it is being read. */
+  const [baseTemplate, setBaseTemplate] = useState<ListingTemplate | null | undefined>(undefined);
   const fileInput = useRef<HTMLInputElement>(null);
   const dirty = useRef(false);
   /** The listing already on screen: the id in the address changing to it reloads nothing. */
@@ -143,6 +149,14 @@ function NewListingPage() {
       cancelled = true;
     };
   }, [ready, idParam]);
+
+  // The shop's BASE template, read once, to show what will be added to the description.
+  useEffect(() => {
+    if (!ready) return;
+    apiGet<{ templates: ListingTemplate[] }>("/admin/templates")
+      .then(({ templates }) => setBaseTemplate(templates.find((t) => t.channel === "base") ?? null))
+      .catch(() => setBaseTemplate(null));
+  }, [ready]);
 
   const editable = listing ? listing.editable : true;
   const uploading = photos.some((p) => p.state === "uploading");
@@ -450,6 +464,22 @@ function NewListingPage() {
           </label>
           {problemFor("descriptionJa") && <p className="new-listing-field-error">{problemFor("descriptionJa")}</p>}
           <p className="inventory-detail-hint">選んだ状態は「【商品の状態】…」として説明の最後に入ります。</p>
+          {baseTemplate ? (
+            <div className="new-listing-template">
+              <label className="new-listing-check">
+                <input type="checkbox" checked={fields.useTemplate} disabled={!editable} onChange={(e) => change("useTemplate", e.target.checked)} />
+                お店の定型文を説明の最後に付ける
+              </label>
+              {fields.useTemplate && <pre className="new-listing-template-body">{baseTemplate.body}</pre>}
+              <Link href="/templates" className="inventory-detail-hint">
+                定型文を変える
+              </Link>
+            </div>
+          ) : baseTemplate === null ? (
+            <p className="inventory-detail-hint">
+              送料・発送の案内など毎回書く文は <Link href="/templates">定型文</Link> に登録すると自動で付きます。
+            </p>
+          ) : null}
 
           <fieldset disabled={!editable}>
             <legend>出品先</legend>

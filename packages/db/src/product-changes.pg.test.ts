@@ -6,10 +6,12 @@ import {
   applyEnglishEdit,
   applyJapaneseEdit,
   diffProductEdit,
+  editUndoing,
   hasPendingChange,
   japaneseBasis,
   keptHumanEnglish,
   listProductChanges,
+  recordChangeFromBase,
   recordProductChange,
   reopenFailedTarget,
   settleChangeTarget,
@@ -24,6 +26,20 @@ describe("diffProductEdit", () => {
   it("keeps only the fields the edit really changes", () => {
     expect(diffProductEdit(current, { titleJa: "新", priceJpy: 1000, titleEn: "Old" })).toEqual({ titleJa: { before: "旧", after: "新" } });
     expect(diffProductEdit(current, {})).toEqual({});
+  });
+});
+
+describe("editUndoing", () => {
+  it("puts back each changed field's earlier value, leaving out what had none", () => {
+    expect(
+      editUndoing({
+        titleJa: { before: "旧", after: "新" },
+        priceJpy: { before: 1000, after: 1200 },
+        titleEn: { before: null, after: "New" },
+        descriptionHtmlEn: { before: "<p>a</p>", after: "<p>b</p>" },
+      }),
+    ).toEqual({ titleJa: "旧", priceJpy: 1000, descriptionHtmlEn: "<p>a</p>" });
+    expect(editUndoing({})).toEqual({});
   });
 });
 
@@ -122,6 +138,15 @@ describe.skipIf(!DATABASE_URL)("product changes (real Postgres)", () => {
     ]);
     expect(await listProductChanges(db, otherTenantId, productId)).toEqual([]);
     expect(await hasPendingChange(db, tenantId, productId, "base")).toBe(true);
+  });
+
+  it("records a change made on BASE itself, with no channel to send it to", async () => {
+    const before = { title: "旧", descriptionJa: "説明", priceJpy: 1000 };
+    expect(await recordChangeFromBase(db, { tenantId, productId, before, after: { ...before }, baseContentHash: "h" })).toBeNull();
+    const id = await recordChangeFromBase(db, { tenantId, productId, before, after: { ...before, priceJpy: 900 }, baseContentHash: "h2" });
+    const [latest] = await listProductChanges(db, tenantId, productId);
+    expect(latest).toMatchObject({ id, source: "base", actor: "BASE", fields: { priceJpy: { before: 1000, after: 900 } }, targets: [] });
+    expect(await listProductChanges(db, otherTenantId, productId)).toEqual([]);
   });
 
   it("never moves an applied target again, and retries only a failed one", async () => {

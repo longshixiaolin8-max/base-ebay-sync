@@ -220,7 +220,7 @@ async function measure() {
   const evBefore = Number((await rows(sql`SELECT count(*)::bigint AS n FROM inventory_events`))[0].n);
 
   const rand = prng(42);
-  const generated = { changes: 0, baseOrders: 0, ebayOrders: 0, changedItems: new Map(), soldItems: new Map() };
+  const generated = { changes: 0, baseOrders: 0, ebayOrders: 0, changedItems: new Map(), soldItems: new Map(), ebaySoldItems: new Map() };
   const wall0 = performance.now();
   for (let m = 0; m < MINUTES; m++) {
     simNow = SIM_START + m * 60_000;
@@ -245,6 +245,8 @@ async function measure() {
           item.stock -= 1;
           item.modified = nowSec;
           shop.orders.push({ unique_key: `o-${t.shopId}-${m}`, ordered: nowSec, item_id: item.item_id });
+          const ebaySold = generated.ebaySoldItems.get(`${t.id}|base-${item.item_id}`);
+          if (ebaySold) ebaySold.baseSoldAfter = (ebaySold.baseSoldAfter ?? 0) + 1;
           generated.baseOrders += 1;
           generated.soldItems.set(`${t.id}|base-${item.item_id}`, item);
         }
@@ -259,6 +261,12 @@ async function measure() {
         });
         world.ebay.set(`base-${item.item_id}`, (world.ebay.get(`base-${item.item_id}`) ?? 10) - 1);
         generated.ebayOrders += 1;
+        // The stock everyone should end on: what BASE had, less every sale made since on
+        // either site (BASE's own decrements land on item.stock; each eBay one is counted).
+        const key = `${t.id}|base-${item.item_id}`;
+        const sold = generated.ebaySoldItems.get(key) ?? { item, ebaySold: 0, baseStockBefore: item.stock };
+        sold.ebaySold += 1;
+        generated.ebaySoldItems.set(key, sold);
       }
     }
     // The worker's per-minute tick (apps/admin/lib/cron-schedule.ts).
@@ -305,6 +313,19 @@ async function measure() {
     }
   }
 
+  // Stock of the products sold on eBay: the unit must come off BASE, the platform and eBay
+  // exactly once (before V2 決定 70 it came off the platform twice once BASE reported back).
+  let ebaySoldOk = 0;
+  for (const [key, sold] of generated.ebaySoldItems) {
+    const [tenantId, sku] = key.split("|");
+    const expected = sold.baseStockBefore - sold.ebaySold - (sold.baseSoldAfter ?? 0);
+    const [row] = await rows(sql`SELECT im.quantity, im.ebay_sold_since_base_sync AS pending FROM inventory_master im JOIN product_master p ON p.id = im.product_id WHERE p.tenant_id = ${tenantId} AND p.sku = ${sku}`);
+    const platform = row ? Number(row.quantity) : null;
+    const ebay = world.ebay.get(sku) ?? 10;
+    if (platform === expected && sold.item.stock === expected && ebay === expected) ebaySoldOk += 1;
+    else stockMismatches.push({ kind: "ebay_sale", tenantId, sku, expected, platform, base: sold.item.stock, ebay, pending: row ? Number(row.pending) : null });
+  }
+
   const sorted = [...stats.wallMs].sort((a, b) => a - b);
   const pct = (p) => Math.round(sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0);
   const result = {
@@ -346,6 +367,8 @@ async function measure() {
       soldStockRight: stockOk,
       soldEbayStockRight: ebayOk,
       soldItems: generated.soldItems.size,
+      ebaySoldItems: generated.ebaySoldItems.size,
+      ebaySoldStockRight: ebaySoldOk,
     },
     stockMismatches,
   };

@@ -5363,7 +5363,8 @@ a.home-stat:hover {
   display: grid;
   gap: 1rem;
 }
-.new-listing .page-header {
+.new-listing .page-header,
+.templates-page .page-header {
   margin-bottom: 0;
 }
 .new-listing-discard {
@@ -5650,4 +5651,150 @@ a.home-stat:hover {
     padding: 0.6rem 0;
     background: var(--bg);
   }
+}
+
+/* V2 専用テンプレート (/templates and the toggle on /products/new) */
+.templates-page {
+  display: grid;
+  gap: 1rem;
+  max-width: 760px;
+}
+.templates-section {
+  display: grid;
+  gap: 0.55rem;
+}
+.templates-section h2 {
+  margin: 0;
+  font-size: 1rem;
+}
+.templates-section textarea {
+  display: block;
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  font: inherit;
+  font-size: 0.9rem;
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  resize: vertical;
+}
+.templates-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+.templates-actions > span {
+  margin-right: auto;
+}
+.templates-suggest {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+}
+.templates-suggest-result {
+  width: 100%;
+  padding: 0.65rem 0.8rem;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-sm);
+  display: grid;
+  gap: 0.45rem;
+  justify-items: start;
+}
+.templates-suggest-result ul {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.88rem;
+}
+.templates-notice {
+  margin: 0;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--success-soft);
+  color: var(--success);
+  font-size: 0.88rem;
+}
+.templates-more {
+  display: grid;
+  gap: 0.6rem;
+}
+.templates-more summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.92rem;
+}
+.templates-more label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--fg-muted);
+  max-width: 260px;
+}
+.new-listing-template {
+  display: grid;
+  gap: 0.35rem;
+  justify-items: start;
+}
+.new-listing-check {
+  display: flex !important;
+  align-items: center;
+  gap: 0.45rem;
+  font-weight: 500;
+}
+.new-listing-template-body {
+  margin: 0;
+  width: 100%;
+  padding: 0.5rem 0.7rem;
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: 0.82rem;
+  color: var(--fg-muted);
+  background: var(--neutral-soft);
+  border-radius: var(--radius-sm);
+}
+
+/* V2 履歴・復元: actions under each change in the product's history */
+.product-edit-change-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+.product-edit-change-actions:empty {
+  display: none;
+}
+
+/* V2 一元管理: stock edit row (its own save button, separate from the text edit). */
+.product-edit-stock-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem;
+}
+.product-edit-stock-row .specifics-field {
+  flex: 0 1 9rem;
+  margin: 0;
+}
+
+/* V2 9章: what one BASE sale leaves, under the 仕入原価 fields. */
+.base-sale-profit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin-top: 0.6rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.85rem;
+}
+.base-sale-profit > span {
+  color: var(--fg-subtle);
+  font-size: 0.8rem;
+}
+.base-sale-profit[data-loss="true"] {
+  border-color: var(--danger);
+}
+.base-sale-profit[data-loss="true"] strong {
+  color: var(--danger);
 }

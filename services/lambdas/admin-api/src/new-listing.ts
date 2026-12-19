@@ -17,7 +17,9 @@
  */
 import {
   BASE_DAILY_NEW_ITEMS,
+  appendBaseTemplate,
   buildBaseDescription,
+  pickTemplate,
   conditionPhrase,
   type ExternalProduct,
   getPlanLimits,
@@ -39,6 +41,7 @@ import {
   getNewListing,
   getTenantBillingStatus,
   insertImportedBaseProduct,
+  listListingTemplates,
   listNewListings,
   lockProductQuota,
   type NewListingPatch,
@@ -118,6 +121,7 @@ export function newListingView(row: NewListingRow, photoUrls?: Array<string | nu
     stock: row.stock,
     costJpy: row.costJpy,
     photos: row.photos,
+    useTemplate: row.useTemplate,
     ...(photoUrls ? { photoUrls } : {}),
     onBase: row.baseItemId !== null,
     imagesAdded: row.imagesAdded,
@@ -188,6 +192,10 @@ export function validateNewListingPatch(raw: unknown, tenantId: string, listingI
     // Only photos uploaded for this very listing: one shop can never point BASE at another's.
     if (list.some((p) => !ownsPhotoPath(tenantId, listingId, p))) bad("この出品の写真ではないものが含まれています。");
     patch.photos = list;
+  }
+  if (r.useTemplate !== undefined) {
+    if (typeof r.useTemplate !== "boolean") bad("定型文を付けるかどうかの指定が正しくありません。");
+    patch.useTemplate = r.useTemplate as boolean;
   }
   return patch;
 }
@@ -352,6 +360,9 @@ async function runPublish(deps: NewListingDeps, listing: NewListingRow, mayAlrea
   if (baseItemId === null) {
     if (!deps.canCall(2)) return pause();
     const identifier = newListingIdentifier(id);
+    // The shop's BASE template (専用テンプレート), read now so the text sent is the latest saved.
+    const template = listing.useTemplate ? pickTemplate(await listListingTemplates(db, tenantId, "base"), null)?.body : null;
+    const detail = appendBaseTemplate(buildBaseDescription(listing.descriptionJa, listing.conditionKey), template);
     baseItemId = await deps.withBase(async (shop) => {
       // An earlier attempt may have created it and lost the answer: never create it twice.
       if (mayAlreadyExist) {
@@ -360,7 +371,7 @@ async function runPublish(deps: NewListingDeps, listing: NewListingRow, mayAlrea
       }
       return shop.addItem({
         title: listing.titleJa.trim(),
-        detail: buildBaseDescription(listing.descriptionJa, listing.conditionKey),
+        detail,
         price: listing.priceJpy!,
         stock: listing.stock,
         identifier,

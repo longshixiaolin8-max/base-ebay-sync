@@ -70,9 +70,12 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
   });
 
   it("removes photos of new listings abandoned for a week, and settles each listing", async () => {
+    // The cleanup reads every tenant's listings, so it runs at the real time here: at NOW (in
+    // the future) other test files' fresh listings would look abandoned and be removed.
+    const at = new Date();
     const [t] = await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES ('governor-photos') RETURNING id`);
     const [l] = await db.execute<{ id: string }>(
-      sql`INSERT INTO new_listings (tenant_id, updated_at) VALUES (${t!.id}, ${new Date(NOW.getTime() - 8 * 86_400_000).toISOString()}::timestamptz) RETURNING id`,
+      sql`INSERT INTO new_listings (tenant_id, updated_at) VALUES (${t!.id}, ${new Date(at.getTime() - 8 * 86_400_000).toISOString()}::timestamptz) RETURNING id`,
     );
     const removed: string[] = [];
     const photoStorage = {
@@ -83,7 +86,7 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
         removed.push(prefix);
       }),
     };
-    const r = await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy, photoStorage }, NOW);
+    const r = await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy, photoStorage }, at);
     expect(removed).toContain(`${t!.id}/${l!.id}/`);
     expect(r.cleanedListingPhotos).toBeGreaterThanOrEqual(1);
     expect(await db.execute(sql`SELECT 1 FROM new_listings WHERE id = ${l!.id}`)).toHaveLength(0);

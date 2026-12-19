@@ -20,6 +20,7 @@ import {
   applyJapaneseEdit,
   channelListings,
   diffProductEdit,
+  editUndoing,
   ENGLISH_FIELDS,
   getProductChange,
   JAPANESE_FIELDS,
@@ -38,6 +39,8 @@ import { and, desc, eq } from "drizzle-orm";
 export interface BaseItemAccess {
   getItem(): Promise<ExternalProduct | null>;
   editItem(fields: { title?: string; detail?: string; price?: number }): Promise<void>;
+  /** items/edit with stock: sets the item's stock on BASE. */
+  setStock(stock: number): Promise<void>;
 }
 
 export interface ProductEditDeps {
@@ -61,7 +64,11 @@ export class ProductEditError extends Error {
       | "base_not_connected"
       | "not_a_base_product"
       | "change_not_found"
-      | "not_retryable",
+      | "not_retryable"
+      | "nothing_to_restore"
+      | "stock_changed"
+      | "stock_busy"
+      | "has_variations",
     message: string,
   ) {
     super(message);
@@ -114,11 +121,11 @@ export function validateProductEdit(raw: unknown): ProductEdit {
   return edit;
 }
 
-function baseItemIdOf(sku: string): string | null {
+export function baseItemIdOf(sku: string): string | null {
   return sku.startsWith("base-") ? sku.slice("base-".length) : null;
 }
 
-async function loadProduct(db: Database, tenantId: string, productId: string) {
+export async function loadProduct(db: Database, tenantId: string, productId: string) {
   const [product] = await db
     .select()
     .from(productMaster)
@@ -128,7 +135,7 @@ async function loadProduct(db: Database, tenantId: string, productId: string) {
   return product;
 }
 
-async function isEbayPublished(db: Database, tenantId: string, productId: string): Promise<boolean> {
+export async function isEbayPublished(db: Database, tenantId: string, productId: string): Promise<boolean> {
   const [listing] = await db
     .select({ status: channelListings.status, externalId: channelListings.externalId })
     .from(channelListings)
@@ -188,7 +195,7 @@ async function applyToBase(
 }
 
 /** Adds an eBay target to the change and queues the update. */
-async function sendToEbay(deps: ProductEditDeps, productId: string, changeId: string): Promise<void> {
+export async function sendToEbay(deps: ProductEditDeps, productId: string, changeId: string): Promise<void> {
   await deps.db
     .insert(productChangeTargets)
     .values({ changeId, tenantId: deps.tenantId, productId, channel: "ebay" })
@@ -289,6 +296,10 @@ export async function retryProductChange(deps: ProductEditDeps, changeId: string
   const { db, tenantId } = deps;
   const change = await getProductChange(db, tenantId, changeId);
   if (!change) throw new ProductEditError("change_not_found", "変更の記録が見つかりません。");
+  // A stock number is never re-sent later: sales may have moved it since. The seller enters it again.
+  if ("stock" in (change.fields as Record<string, unknown>)) {
+    throw new ProductEditError("not_retryable", "在庫数は、今の在庫を確かめてからもう一度入れてください。");
+  }
   if (!(await reopenFailedTarget(db, tenantId, changeId, "base"))) {
     throw new ProductEditError("not_retryable", "やり直せるのは、BASE への反映に失敗した変更だけです。");
   }
@@ -306,5 +317,21 @@ export async function retryProductChange(deps: ProductEditDeps, changeId: string
       result.ebay = { status: "queued" };
     }
   }
+  return result;
+}
+
+/**
+ * V2 履歴・復元: undoes one change from the product's history, whether it was made here or on
+ * BASE: each field it changed goes back to its value before. Applied as a new edit through
+ * editProduct, so it is recorded, checked against BASE's current content (nothing newer is
+ * overwritten) and sent to eBay the same way. The text it restores is checked like any edit.
+ */
+export async function restoreProductChange(deps: ProductEditDeps, productId: string, changeId: string): Promise<ProductEditResult> {
+  const change = await getProductChange(deps.db, deps.tenantId, changeId);
+  if (!change || change.productId !== productId) throw new ProductEditError("change_not_found", "変更の記録が見つかりません。");
+  const undo = editUndoing(change.fields as FieldDiff);
+  if (Object.keys(undo).length === 0) throw new ProductEditError("nothing_to_restore", "この変更には戻せる内容がありません。");
+  const result = await editProduct(deps, productId, validateProductEdit(undo));
+  if (result.changeId === null) throw new ProductEditError("nothing_to_restore", "すでにこの変更の前の内容になっています。");
   return result;
 }

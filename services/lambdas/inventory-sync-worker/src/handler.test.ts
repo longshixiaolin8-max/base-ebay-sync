@@ -8,6 +8,7 @@ const upsertOrderReceivedMock = vi.fn().mockResolvedValue(undefined);
 
 const addApiUsageMock = vi.fn().mockResolvedValue(undefined);
 const markApiQuotaSpentMock = vi.fn().mockResolvedValue(undefined);
+const writeSoldElsewhereToBaseMock = vi.fn();
 vi.mock("@ai-ec/db", () => ({
   addApiUsage: (...args: unknown[]) => addApiUsageMock(...args),
   markApiQuotaSpent: (...args: unknown[]) => markApiQuotaSpentMock(...args),
@@ -20,6 +21,7 @@ vi.mock("@ai-ec/db", () => ({
   syncJobs: {},
   isChannelIsolated: (...args: unknown[]) => isChannelIsolatedMock(...args),
   upsertOrderReceived: (...args: unknown[]) => upsertOrderReceivedMock(...args),
+  writeSoldElsewhereToBase: (...args: unknown[]) => writeSoldElsewhereToBaseMock(...args),
 }));
 
 const getValidAccessTokenMock = vi.fn().mockResolvedValue("token-123");
@@ -231,6 +233,63 @@ describe("dispatchPhaseB", () => {
     expect(setInventory).toHaveBeenCalledTimes(1);
     expect(setInventory).toHaveBeenCalledWith("token-123", "ebay-sku-1", 0);
     expect(recordAuditLogMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "inventory_zeroed_due_to_sale" }));
+  });
+
+  it("tells BASE about an eBay sale relative to BASE's own number, counting both calls against the BASE quota", async () => {
+    const setInventory = vi.fn().mockResolvedValue(undefined);
+    const getProduct = vi.fn().mockResolvedValue({ quantity: 5, hasVariations: undefined });
+    const adapters = { base: { setInventory, getProduct }, ebay: {} } as unknown as Record<string, ChannelAdapter>;
+    const ebaySale: SaleEvent = { ...sale, channel: "ebay" };
+    const phaseA: ApplySaleWithOutboxResult = { sale: { quantity: 4, soldOut: false, alreadyZero: false }, outboxJobs: [{ channel: "base", jobId: "job-1" }] };
+    writeSoldElsewhereToBaseMock.mockReset().mockImplementation(async (_db, _tenant, _product, io) => {
+      const remote = await io.readBaseStock();
+      await io.writeBaseStock(remote.quantity - 1);
+      return { written: remote.quantity - 1, covered: 1 };
+    });
+    addApiUsageMock.mockClear();
+
+    await dispatchPhaseB(
+      createFakeDb([
+        [{ id: "job-1", status: "pending", attempts: 0 }], // sync_jobs lookup
+        [{ status: "published", externalId: "155939715" }], // otherListing (BASE)
+      ]),
+      TENANT_ID,
+      adapters as never,
+      "product-1",
+      ebaySale,
+      phaseA,
+    );
+
+    expect(writeSoldElsewhereToBaseMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, "product-1", expect.anything());
+    expect(getProduct).toHaveBeenCalledWith("token-123", "155939715");
+    expect(setInventory).toHaveBeenCalledTimes(1); // only through writeSoldElsewhereToBase, never an absolute push
+    expect(setInventory).toHaveBeenCalledWith("token-123", "155939715", 4);
+    expect(addApiUsageMock).toHaveBeenCalledTimes(2);
+    expect(recordAuditLogMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: "inventory_immediate_sync_after_sale", after: expect.objectContaining({ syncedChannel: "base", pushedQuantity: 4 }) }),
+    );
+  });
+
+  it("writes nothing to BASE when another push already covered the sale", async () => {
+    const setInventory = vi.fn();
+    const adapters = { base: { setInventory, getProduct: vi.fn() }, ebay: {} } as unknown as Record<string, ChannelAdapter>;
+    const phaseA: ApplySaleWithOutboxResult = { sale: { quantity: 4, soldOut: false, alreadyZero: false }, outboxJobs: [{ channel: "base", jobId: "job-1" }] };
+    writeSoldElsewhereToBaseMock.mockReset().mockResolvedValue({ written: null, covered: 0 });
+
+    await dispatchPhaseB(
+      createFakeDb([
+        [{ id: "job-1", status: "pending", attempts: 0 }],
+        [{ status: "published", externalId: "155939715" }],
+      ]),
+      TENANT_ID,
+      adapters as never,
+      "product-1",
+      { ...sale, channel: "ebay" },
+      phaseA,
+    );
+
+    expect(setInventory).not.toHaveBeenCalled();
   });
 
   it("pushes the freshly-reduced available quantity immediately on a partial decrement", async () => {

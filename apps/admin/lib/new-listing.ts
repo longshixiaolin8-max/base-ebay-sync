@@ -48,6 +48,8 @@ export interface NewListing {
   stock: number;
   costJpy: number | null;
   photos: string[];
+  /** Add the shop's BASE template (定型文) at the end of the description. */
+  useTemplate: boolean;
   photoUrls?: Array<string | null>;
   onBase: boolean;
   imagesAdded: number;
@@ -55,6 +57,16 @@ export interface NewListing {
   lastError: string | null;
   editable: boolean;
   problems: ListingProblem[];
+  updatedAt: string;
+}
+
+/** The shop's fixed text (専用テンプレート), as /admin/templates returns it. */
+export interface ListingTemplate {
+  id: string;
+  channel: "base" | "ebay";
+  /** "" for every category (always "" for BASE). */
+  ebayCategoryId: string;
+  body: string;
   updatedAt: string;
 }
 

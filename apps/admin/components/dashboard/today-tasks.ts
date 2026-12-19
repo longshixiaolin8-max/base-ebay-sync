@@ -35,7 +35,12 @@ export interface SetupState {
   profitPolicySet: boolean;
   productsImported: boolean;
   autoPublishEnabled: boolean;
+  /** V2: the shop saved a description template (定型文); absent from an older API. */
+  templatesSaved?: boolean;
 }
+
+/** Steps the checklist shows but does not wait for: the setup is complete without them. */
+export const OPTIONAL_SETUP_STEPS: ReadonlySet<keyof SetupState> = new Set(["templatesSaved", "autoPublishEnabled"]);
 
 export interface SetupStep {
   key: keyof SetupState;
@@ -46,7 +51,8 @@ export interface SetupStep {
 
 /**
  * V19 はじめに: the steps from sign-up to "BASEに登録するだけで海外販売", in order, each
- * linking to the one screen where it is done. Auto-publish is last and optional.
+ * linking to the one screen where it is done. The shop's description templates (V2 12章:
+ * suggested from its own BASE descriptions, no AI) and auto-publish are last and optional.
  */
 export function setupSteps(s: SetupState): SetupStep[] {
   return [
@@ -56,6 +62,7 @@ export function setupSteps(s: SetupState): SetupStep[] {
     { key: "ebayLocationConfigured", label: "発送元の住所", href: "/onboarding/", done: s.ebayLocationConfigured },
     { key: "productsImported", label: "取り込む商品を選ぶ", href: "/products/select/", done: s.productsImported },
     { key: "profitPolicySet", label: "赤字防止の設定（手数料・最低利益）", href: "/auto-publish-setup/", done: s.profitPolicySet },
+    { key: "templatesSaved", label: "商品説明の定型文を作る（任意）", href: "/templates/", done: s.templatesSaved ?? false },
     { key: "autoPublishEnabled", label: "自動出品をオンにする（任意）", href: "/auto-publish-setup/", done: s.autoPublishEnabled },
   ];
 }

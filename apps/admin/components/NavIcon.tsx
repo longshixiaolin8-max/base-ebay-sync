@@ -17,6 +17,7 @@ import {
   SparkleIcon,
   StoreIcon,
   SyncIcon,
+  TagIcon,
 } from "@/components/icons";
 
 const ICONS: Record<NavIconKey, (p: SVGProps<SVGSVGElement>) => React.JSX.Element> = {
@@ -27,6 +28,7 @@ const ICONS: Record<NavIconKey, (p: SVGProps<SVGSVGElement>) => React.JSX.Elemen
   orders: CartIcon,
   analytics: ChartIcon,
   autoPublish: SparkleIcon,
+  templates: TagIcon,
   connect: PlugIcon,
   billing: CoinIcon,
   sync: SyncIcon,
