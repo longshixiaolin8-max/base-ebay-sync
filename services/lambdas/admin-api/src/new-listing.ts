@@ -240,13 +240,28 @@ export async function discardListing(deps: Pick<NewListingDeps, "db" | "tenantId
   }
 }
 
-/** Why BASE refused, for the seller (no tokens or internals). */
-function baseFailureMessage(err: unknown): string {
+/**
+ * Why BASE refused, for the seller (no tokens or internals). For a refused entry, BASE's own
+ * reason (its error_description, written for shop owners) is shown as it is.
+ */
+export function baseFailureMessage(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
-  const status = /\b(4\d\d|5\d\d)\b/.exec(msg)?.[1];
+  const m = /^BASE API error (\d{3}): ([\s\S]*)$/.exec(msg);
+  const status = m?.[1];
   if (status && status.startsWith("5")) return "BASE が一時的に応答しませんでした。少し待ってからもう一度出品してください。";
   if (status === "401" || status === "403") return "BASE との接続が切れています。設定から BASE を接続し直してください。";
-  if (status) return `BASE が登録を受け付けませんでした(${status})。内容を確認してもう一度出品してください。`;
+  if (status === "429") return "BASE への送信が多すぎるため止まりました。少し待ってから続きから出品してください。";
+  if (status) {
+    let reason = "";
+    try {
+      const body = JSON.parse(m![2]!) as { error_description?: unknown };
+      if (typeof body.error_description === "string") reason = body.error_description.slice(0, 200);
+    } catch {
+      // not JSON
+    }
+    const said = reason ? `: ${reason.replace(/。$/, "")}` : `(${status})`;
+    return `BASE が登録を受け付けませんでした${said}。内容を直してもう一度出品してください。`;
+  }
   return "BASE への登録が途中で止まりました。もう一度出品すると続きから再開します。";
 }
 

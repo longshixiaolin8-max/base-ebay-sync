@@ -4,6 +4,7 @@ import type { PhotoStorage } from "@ai-ec/lambda-shared";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  baseFailureMessage,
   type BaseShop,
   discardListing,
   type NewListingDeps,
@@ -43,6 +44,17 @@ describe("validateNewListingPatch", () => {
     expect(() => validateNewListingPatch({ priceJpy: 0 }, T, L)).toThrow(/1以上の整数/);
     expect(() => validateNewListingPatch({ stock: 1.5 }, T, L)).toThrow(/1以上の整数/);
     expect(() => validateNewListingPatch(null, T, L)).toThrow(NewListingError);
+  });
+});
+
+describe("baseFailureMessage", () => {
+  it("shows BASE's own reason for a refused entry, and plain words otherwise", () => {
+    const refused = new Error(`BASE API error 400: ${JSON.stringify({ error: "invalid_request", error_description: "商品名は200文字以内で入力してください。" })}`);
+    expect(baseFailureMessage(refused)).toBe("BASE が登録を受け付けませんでした: 商品名は200文字以内で入力してください。内容を直してもう一度出品してください。");
+    expect(baseFailureMessage(new Error("BASE API error 400: <html>"))).toContain("(400)");
+    expect(baseFailureMessage(new Error("BASE API error 503: x"))).toContain("一時的");
+    expect(baseFailureMessage(new Error("BASE API error 401: x"))).toContain("接続し直して");
+    expect(baseFailureMessage(new Error("network connection lost"))).toContain("続きから");
   });
 });
 
