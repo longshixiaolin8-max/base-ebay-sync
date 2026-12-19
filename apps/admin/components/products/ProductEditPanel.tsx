@@ -1,0 +1,444 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { apiGet, apiPost, ApiError } from "@/lib/api-client";
+
+/** V2 一元管理: edit a product once here; it reaches BASE (Japanese) and eBay (English). */
+
+const EBAY_TITLE_MAX = 80;
+
+const FIELD_LABEL: Record<string, string> = {
+  titleJa: "商品名(BASE)",
+  descriptionJa: "商品説明(BASE)",
+  priceJpy: "価格(BASE)",
+  titleEn: "英語タイトル(eBay)",
+  descriptionHtmlEn: "英語説明(eBay)",
+  stock: "在庫数",
+};
+
+/** Fields a later "この変更の前に戻す" can put back. Stock is not one: sales move it on their own. */
+const RESTORABLE = new Set(["titleJa", "descriptionJa", "priceJpy", "titleEn", "descriptionHtmlEn"]);
+
+const TARGET_LABEL: Record<string, { text: string; tone: "ok" | "wait" | "bad" }> = {
+  applied: { text: "反映済み", tone: "ok" },
+  pending: { text: "反映待ち", tone: "wait" },
+  failed: { text: "失敗", tone: "bad" },
+  conflict: { text: "未反映(先に変更あり)", tone: "bad" },
+};
+
+const CHANNEL_LABEL: Record<string, string> = { base: "BASE", ebay: "eBay" };
+
+interface ChangeTarget {
+  channel: string;
+  status: string;
+  attempts: number;
+  lastError: string | null;
+  updatedAt: string;
+}
+
+interface ProductChange {
+  id: string;
+  source: string;
+  actor: string;
+  fields: Record<string, { before: unknown; after: unknown }>;
+  createdAt: string;
+  targets: ChangeTarget[];
+}
+
+interface EditResult {
+  changeId: string | null;
+  fields: Record<string, unknown>;
+  base?: { status: string; message?: string };
+  ebay?: { status: "queued" | "regenerating" | "not_listed" };
+}
+
+export interface EditableProduct {
+  id: string;
+  sku: string;
+  sourceChannel?: string;
+  title: string;
+  descriptionJa: string;
+  priceJpy: number;
+}
+
+export interface EditableDraft {
+  titleEn: string;
+  descriptionHtmlEn: string;
+}
+
+function serverMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    try {
+      const parsed = JSON.parse(err.message) as { message?: unknown };
+      if (typeof parsed.message === "string") return parsed.message;
+    } catch {
+      // not JSON
+    }
+  }
+  return (err as Error).message;
+}
+
+function serverCode(err: unknown): string | null {
+  if (!(err instanceof ApiError)) return null;
+  try {
+    const parsed = JSON.parse(err.message) as { error?: unknown };
+    return typeof parsed.error === "string" ? parsed.error : null;
+  } catch {
+    return null;
+  }
+}
+
+function shortValue(v: unknown, key?: string): string {
+  if (typeof v === "number") return key === "stock" ? `${v.toLocaleString()}個` : `¥${v.toLocaleString()}`;
+  const s = String(v ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+  return s.length > 90 ? `${s.slice(0, 90)}…` : s || "(空)";
+}
+
+/** One sentence per channel saying where the edit got to. */
+export function describeEditResult(r: EditResult): string[] {
+  const lines: string[] = [];
+  if (r.base) {
+    lines.push(
+      r.base.status === "applied"
+        ? "BASE に反映しました。"
+        : r.base.status === "conflict"
+          ? (r.base.message ?? "BASE 側で先に変更されていたため、上書きしませんでした。")
+          : `BASE への反映に失敗しました。${r.base.message ?? ""} 下の履歴からやり直せます。`,
+    );
+  }
+  if (r.ebay?.status === "queued") lines.push("eBay に送信しました(反映結果は下の履歴に出ます)。");
+  if (r.ebay?.status === "regenerating") lines.push("新しい日本語から英語の出品文を作り直してから、eBay を更新します。");
+  if (r.ebay?.status === "not_listed") lines.push("英語の下書きを更新しました(eBay にはまだ出品されていません)。");
+  return lines;
+}
+
+export function ProductEditPanel({
+  product,
+  draft,
+  ebayPublished,
+  stock,
+  onSaved,
+}: {
+  product: EditableProduct;
+  draft: EditableDraft | null;
+  ebayPublished: boolean;
+  /** Stock on hand in this service (BASE is its source); null when there is no record yet. */
+  stock: number | null;
+  /** After a save: the outcome in a sentence, and whether every part of it went through. */
+  onSaved: (message: string, ok: boolean) => void;
+}) {
+  const isBase = (product.sourceChannel ?? "base") === "base" && product.sku.startsWith("base-");
+  const [open, setOpen] = useState(false);
+  const [titleJa, setTitleJa] = useState(product.title);
+  const [descriptionJa, setDescriptionJa] = useState(product.descriptionJa);
+  const [price, setPrice] = useState(String(product.priceJpy));
+  const [titleEn, setTitleEn] = useState(draft?.titleEn ?? "");
+  const [descriptionEn, setDescriptionEn] = useState(draft?.descriptionHtmlEn ?? "");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<string[] | null>(null);
+  const [changes, setChanges] = useState<ProductChange[] | null>(null);
+  const [retrying, setRetrying] = useState<string | null>(null);
+  const [stockInput, setStockInput] = useState(stock === null ? "" : String(stock));
+  const [savingStock, setSavingStock] = useState(false);
+
+  useEffect(() => setStockInput(stock === null ? "" : String(stock)), [stock]);
+
+  const reset = useCallback(() => {
+    setTitleJa(product.title);
+    setDescriptionJa(product.descriptionJa);
+    setPrice(String(product.priceJpy));
+    setTitleEn(draft?.titleEn ?? "");
+    setDescriptionEn(draft?.descriptionHtmlEn ?? "");
+  }, [product, draft]);
+
+  useEffect(() => reset(), [reset]);
+
+  const loadChanges = useCallback(async () => {
+    try {
+      const res = await apiGet<{ changes: ProductChange[] }>(`/admin/products/${product.id}/changes`);
+      setChanges(res.changes);
+    } catch {
+      setChanges(null);
+    }
+  }, [product.id]);
+
+  useEffect(() => {
+    void loadChanges();
+  }, [loadChanges]);
+
+  const edit: Record<string, string | number> = {};
+  if (isBase && titleJa.trim() !== product.title) edit.titleJa = titleJa;
+  if (isBase && descriptionJa !== product.descriptionJa) edit.descriptionJa = descriptionJa;
+  if (isBase && price.trim() !== String(product.priceJpy)) edit.priceJpy = Number(price.trim());
+  if (draft && titleEn.trim() !== draft.titleEn) edit.titleEn = titleEn;
+  if (draft && descriptionEn !== draft.descriptionHtmlEn) edit.descriptionHtmlEn = descriptionEn;
+  const changedKeys = Object.keys(edit);
+  const writesBase = changedKeys.some((k) => k === "titleJa" || k === "descriptionJa" || k === "priceJpy");
+  const writesEbay = ebayPublished && changedKeys.length > 0;
+
+  async function save() {
+    if (changedKeys.length === 0) return;
+    const targets = [writesBase ? "BASE" : null, writesEbay ? "eBay" : null].filter(Boolean).join(" と ");
+    if (targets && !window.confirm(`${targets} の商品ページを書き換えます。よろしいですか?\n\n変更: ${changedKeys.map((k) => FIELD_LABEL[k]).join("、")}`)) return;
+    setSaving(true);
+    setError(null);
+    setResult(null);
+    try {
+      const r = await apiPost<EditResult>(`/admin/products/${product.id}/edit`, edit);
+      const lines = describeEditResult(r);
+      setResult(lines);
+      // The page reloads the product after this, so the outcome goes out in the notice too.
+      onSaved(lines.join(" ") || "変更を保存しました。", !r.base || r.base.status === "applied");
+      await loadChanges();
+    } catch (err) {
+      setError(serverMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  /** V2 履歴・復元: puts each field this change made back to what it was before. */
+  async function restore(c: ProductChange) {
+    const lines = Object.entries(c.fields)
+      .filter(([k]) => RESTORABLE.has(k))
+      .map(([k, d]) => `${FIELD_LABEL[k] ?? k}: ${shortValue(d.after, k)} → ${shortValue(d.before, k)}`);
+    if (!window.confirm(`この変更の前の内容に戻します。\n\n${lines.join("\n")}\n\nBASE・eBay にも反映します。よろしいですか?`)) return;
+    setRetrying(c.id);
+    setError(null);
+    try {
+      const r = await apiPost<EditResult>(`/admin/products/${product.id}/changes/${c.id}/restore`, {});
+      const text = describeEditResult(r);
+      setResult(["変更の前の内容に戻しました。", ...text]);
+      if (r.base?.status === "applied" || r.ebay) onSaved(text.join(" "), r.base?.status === "applied");
+      await loadChanges();
+    } catch (err) {
+      setError(serverMessage(err));
+    } finally {
+      setRetrying(null);
+    }
+  }
+
+  const stockTrimmed = stockInput.trim();
+  const stockValid = /^\d{1,4}$/.test(stockTrimmed);
+  const stockChanged = stock !== null && stockValid && Number(stockTrimmed) !== stock;
+
+  /** V2 一元管理: stock goes to BASE first, then here, then eBay. Refused if it moved meanwhile. */
+  async function saveStock() {
+    if (stock === null || !stockChanged) return;
+    const next = Number(stockTrimmed);
+    const to = ebayPublished ? "BASE と eBay" : "BASE";
+    if (!window.confirm(`${to} の在庫数を ${stock}個 → ${next}個 に変えます。よろしいですか?`)) return;
+    setSavingStock(true);
+    setError(null);
+    setResult(null);
+    try {
+      const r = await apiPost<EditResult & { quantity?: number }>(`/admin/products/${product.id}/stock`, { seen: stock, stock: next });
+      const lines = describeEditResult(r);
+      if (r.base?.status === "applied") lines[0] = `在庫数を ${r.quantity ?? next}個 にしました(BASE に反映済み)。`;
+      if (r.base?.status === "failed") lines[0] = `BASE への在庫の反映に失敗しました。在庫数は変わっていません。${r.base.message ?? ""}`;
+      setResult(lines);
+      onSaved(lines.join(" ") || "在庫数を保存しました。", r.base?.status === "applied");
+      await loadChanges();
+    } catch (err) {
+      setError(serverMessage(err));
+      // The number on screen is out of date: reload it so the next try starts from the real one.
+      if (serverCode(err) === "stock_changed") onSaved(serverMessage(err), false);
+    } finally {
+      setSavingStock(false);
+    }
+  }
+
+  async function retry(changeId: string) {
+    setRetrying(changeId);
+    setError(null);
+    try {
+      const r = await apiPost<EditResult>(`/admin/products/${product.id}/changes/${changeId}/retry`, {});
+      setResult(describeEditResult(r));
+      if (r.base?.status === "applied") onSaved(describeEditResult(r).join(" "), true);
+      await loadChanges();
+    } catch (err) {
+      setError(serverMessage(err));
+    } finally {
+      setRetrying(null);
+    }
+  }
+
+  return (
+    <section className="card card-pad product-edit">
+      <div className="section-eyebrow" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", textTransform: "none" }}>
+        <span>商品を編集(BASE・eBay へ反映)</span>
+        {!open && (
+          <button type="button" className="secondary" onClick={() => setOpen(true)}>
+            編集する
+          </button>
+        )}
+      </div>
+      <p className="inventory-detail-hint" style={{ marginTop: "0.2rem" }}>
+        ここで直すと、日本語は BASE に、英語は eBay にそのまま反映されます。BASE 側で先に変更されていた場合は上書きしません。
+      </p>
+
+      {open && (
+        <div className="product-edit-form">
+          {isBase ? (
+            <fieldset>
+              <legend>BASE(日本語)</legend>
+              <label className="specifics-field">
+                <span>商品名</span>
+                <input type="text" value={titleJa} onChange={(e) => setTitleJa(e.target.value)} />
+              </label>
+              <label className="specifics-field">
+                <span>価格(円)</span>
+                <input type="text" inputMode="numeric" value={price} onChange={(e) => setPrice(e.target.value)} />
+              </label>
+              <label className="specifics-field">
+                <span>商品説明</span>
+                <textarea rows={5} value={descriptionJa} onChange={(e) => setDescriptionJa(e.target.value)} />
+              </label>
+            </fieldset>
+          ) : null}
+
+          {isBase && stock !== null ? (
+            <fieldset className="product-edit-stock">
+              <legend>在庫数</legend>
+              <div className="product-edit-stock-row">
+                <label className="specifics-field">
+                  <span>今 {stock}個</span>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="新しい在庫数"
+                    value={stockInput}
+                    onChange={(e) => setStockInput(e.target.value)}
+                  />
+                </label>
+                <button type="button" className="secondary" disabled={savingStock || saving || !stockChanged} onClick={() => void saveStock()}>
+                  {savingStock ? "反映中..." : "在庫を保存"}
+                </button>
+              </div>
+              <p className="inventory-detail-hint">
+                {stockTrimmed !== "" && !stockValid
+                  ? "0〜9999 の整数で入れてください。"
+                  : `在庫は上の内容とは別に、このボタンで BASE${ebayPublished ? "・eBay" : ""} に反映します。売れて数が変わっていたら保存せずにお知らせします。`}
+              </p>
+            </fieldset>
+          ) : null}
+
+          {isBase ? null : (
+            <p className="inventory-detail-hint">この商品は BASE の商品ではないため、日本語の内容と在庫数はここでは編集できません。</p>
+          )}
+
+          {draft ? (
+            <fieldset>
+              <legend>eBay(英語){ebayPublished ? "" : " ・ 未出品"}</legend>
+              <label className="specifics-field">
+                <span>
+                  タイトル{" "}
+                  <small style={{ color: titleEn.trim().length > EBAY_TITLE_MAX ? "var(--danger)" : "var(--fg-subtle)" }}>
+                    {titleEn.trim().length}/{EBAY_TITLE_MAX}
+                  </small>
+                </span>
+                <input type="text" value={titleEn} onChange={(e) => setTitleEn(e.target.value)} />
+              </label>
+              <label className="specifics-field">
+                <span>説明(HTML)</span>
+                <textarea rows={6} value={descriptionEn} onChange={(e) => setDescriptionEn(e.target.value)} />
+              </label>
+              {(edit.titleJa !== undefined || edit.descriptionJa !== undefined) && edit.titleEn === undefined && edit.descriptionHtmlEn === undefined && ebayPublished && (
+                <p className="inventory-detail-hint">日本語だけを直した場合、英語(以前に手で直した英語も含む)は新しい日本語から作り直してから eBay に反映します。</p>
+              )}
+            </fieldset>
+          ) : (
+            <p className="inventory-detail-hint">英語の出品文はまだ作成されていないため、eBay 向けの内容は編集できません。</p>
+          )}
+
+          <div className="settings-form-actions">
+            <button type="button" disabled={saving || changedKeys.length === 0} onClick={() => void save()}>
+              {saving ? "反映中..." : changedKeys.length === 0 ? "変更はありません" : `${changedKeys.length}項目を保存して反映`}
+            </button>
+            <button
+              type="button"
+              className="secondary"
+              disabled={saving}
+              onClick={() => {
+                reset();
+                setOpen(false);
+                setError(null);
+              }}
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <p className="auth-error" role="alert">
+          {error}
+        </p>
+      )}
+      {result && result.length > 0 && (
+        <div className="product-edit-result" role="status">
+          {result.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+        </div>
+      )}
+
+      {changes && changes.length > 0 && (
+        <div className="product-edit-history">
+          <div className="section-eyebrow" style={{ marginTop: "0.8rem" }}>
+            変更履歴
+          </div>
+          {changes.map((c) => (
+            <div key={c.id} className="product-edit-change">
+              <div className="product-edit-change-head">
+                <span>
+                  {new Date(c.createdAt).toLocaleString("ja-JP", { dateStyle: "short", timeStyle: "short" })} ・ {c.source === "admin" ? "管理画面" : c.source === "base" ? "BASE で変更" : c.source.toUpperCase()}
+                  {c.actor && c.source !== "base" ? ` ・ ${c.actor}` : ""}
+                </span>
+                <span className="product-edit-targets">
+                  {c.targets.length === 0 && c.source === "admin" && <span className="badge">下書きのみ</span>}
+                  {c.targets.map((t) => {
+                    const label = TARGET_LABEL[t.status] ?? { text: t.status, tone: "wait" as const };
+                    return (
+                      <span key={t.channel} className={`badge product-edit-badge-${label.tone}`} title={t.lastError ?? undefined}>
+                        {CHANNEL_LABEL[t.channel] ?? t.channel}: {label.text}
+                      </span>
+                    );
+                  })}
+                </span>
+              </div>
+              <ul>
+                {Object.entries(c.fields).map(([k, d]) => (
+                  <li key={k}>
+                    {FIELD_LABEL[k] ?? k}: {shortValue(d.before, k)} → {shortValue(d.after, k)}
+                  </li>
+                ))}
+              </ul>
+              {c.targets
+                .filter((t) => (t.status === "failed" || t.status === "conflict") && t.lastError)
+                .map((t) => (
+                  <p key={t.channel} className="product-edit-error">
+                    {t.lastError!.startsWith(CHANNEL_LABEL[t.channel] ?? t.channel) ? t.lastError : `${CHANNEL_LABEL[t.channel] ?? t.channel}: ${t.lastError}`}
+                  </p>
+                ))}
+              <div className="product-edit-change-actions">
+                {!("stock" in c.fields) && c.targets.some((t) => t.channel === "base" && t.status === "failed") && (
+                  <button type="button" className="secondary" disabled={retrying === c.id} onClick={() => void retry(c.id)}>
+                    {retrying === c.id ? "やり直し中..." : "BASE への反映をやり直す"}
+                  </button>
+                )}
+                {Object.keys(c.fields).some((k) => RESTORABLE.has(k)) && (c.targets.length === 0 || c.targets.some((t) => t.status === "applied")) && (
+                  <button type="button" className="ghost" disabled={retrying !== null} onClick={() => void restore(c)}>
+                    {retrying === c.id ? "戻しています..." : "この変更の前に戻す"}
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}

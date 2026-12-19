@@ -1,0 +1,109 @@
+/**
+ * V2 直接出品: where the seller's new photos wait until BASE has copied them (Supabase Storage,
+ * part of the existing free Supabase project; no new service).
+ *
+ * - The bucket is private. The browser uploads straight to it with a one-time signed upload
+ *   URL, so photo bytes never pass through the Worker (no CPU, no subrequests spent on them).
+ * - BASE is given a signed download URL valid for SIGNED_READ_SECONDS. Once BASE has its own
+ *   copy the stored files are deleted, so the bucket only ever holds unfinished listings.
+ * - Paths are `<tenantId>/<listingId>/<random>.jpg`: a listing only ever names photos under
+ *   its own tenant and listing (ownsPhotoPath), so one shop can never point at another's.
+ */
+import { supabaseAdmin } from "./auth.js";
+
+export const LISTING_PHOTO_BUCKET = "listing-photos";
+/** BASE accepts photos up to 4 MB (items/add_image); the browser shrinks them well below. */
+export const LISTING_PHOTO_MAX_BYTES = 4 * 1024 * 1024;
+export const SIGNED_READ_SECONDS = 60 * 60;
+
+export interface PhotoUploadSlot {
+  path: string;
+  /** For the browser's supabase.storage.uploadToSignedUrl(path, token, file). */
+  token: string;
+  signedUrl: string;
+}
+
+export interface PhotoStorage {
+  createUploadSlots(paths: string[]): Promise<PhotoUploadSlot[]>;
+  /** One signed read URL per path, same order; null for a photo that is not there. */
+  signedReadUrls(paths: string[]): Promise<Array<string | null>>;
+  remove(paths: string[]): Promise<void>;
+  /**
+   * Removes every photo under a listing's folder (photoPathPrefix), including ones uploaded
+   * but never saved on the listing.
+   */
+  removeFolder(prefix: string): Promise<void>;
+}
+
+export function photoPathPrefix(tenantId: string, listingId: string): string {
+  return `${tenantId}/${listingId}/`;
+}
+
+/** True when `path` is a photo of this tenant's listing, as this service names them. */
+export function ownsPhotoPath(tenantId: string, listingId: string, path: string): boolean {
+  const prefix = photoPathPrefix(tenantId, listingId);
+  return path.startsWith(prefix) && /^[A-Za-z0-9-]+\.jpg$/.test(path.slice(prefix.length));
+}
+
+export function newPhotoPath(tenantId: string, listingId: string): string {
+  return `${photoPathPrefix(tenantId, listingId)}${crypto.randomUUID()}.jpg`;
+}
+
+let bucketReady = false;
+
+/** Supabase Storage, through the service-role client (server side only). */
+export function supabasePhotoStorage(): PhotoStorage {
+  const bucket = () => supabaseAdmin().storage.from(LISTING_PHOTO_BUCKET);
+
+  async function ensureBucket(): Promise<void> {
+    if (bucketReady) return;
+    const storage = supabaseAdmin().storage;
+    const { error } = await storage.getBucket(LISTING_PHOTO_BUCKET);
+    if (error) {
+      const created = await storage.createBucket(LISTING_PHOTO_BUCKET, {
+        public: false,
+        fileSizeLimit: LISTING_PHOTO_MAX_BYTES,
+        allowedMimeTypes: ["image/jpeg"],
+      });
+      if (created.error && !/exist/i.test(created.error.message)) throw new Error(`photo storage unavailable: ${created.error.message}`);
+    }
+    bucketReady = true;
+  }
+
+  return {
+    async createUploadSlots(paths) {
+      await ensureBucket();
+      const slots: PhotoUploadSlot[] = [];
+      for (const path of paths) {
+        const { data, error } = await bucket().createSignedUploadUrl(path);
+        if (error) throw new Error(`photo upload could not be prepared: ${error.message}`);
+        slots.push({ path, token: data.token, signedUrl: data.signedUrl });
+      }
+      return slots;
+    },
+    async signedReadUrls(paths) {
+      if (paths.length === 0) return [];
+      const { data, error } = await bucket().createSignedUrls(paths, SIGNED_READ_SECONDS);
+      if (error) throw new Error(`photo links could not be made: ${error.message}`);
+      return paths.map((p) => {
+        const entry = data.find((d) => d.path === p);
+        return entry && !entry.error ? (entry.signedUrl ?? entry.signedURL) : null;
+      });
+    },
+    async remove(paths) {
+      if (paths.length === 0) return;
+      const { error } = await bucket().remove(paths);
+      if (error) throw new Error(`photos could not be removed: ${error.message}`);
+    },
+    async removeFolder(prefix) {
+      const folder = prefix.replace(/\/$/, "");
+      // A listing holds at most NEW_LISTING_MAX_PHOTOS saved photos; 100 also covers retries.
+      const { data, error } = await bucket().list(folder, { limit: 100 });
+      if (error) throw new Error(`photos could not be listed: ${error.message}`);
+      const paths = (data ?? []).filter((f) => f.id !== null).map((f) => `${folder}/${f.name}`);
+      if (paths.length === 0) return;
+      const removed = await bucket().remove(paths);
+      if (removed.error) throw new Error(`photos could not be removed: ${removed.error.message}`);
+    },
+  };
+}

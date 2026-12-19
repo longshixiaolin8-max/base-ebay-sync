@@ -487,6 +487,15 @@ export default function OnboardingPage() {
                   商品マスターを開く
                 </Link>
               </div>
+              <div className="card card-pad">
+                <h3 style={{ margin: 0 }}>商品説明の定型文(任意)</h3>
+                <p style={{ margin: "0.4rem 0 0.8rem", color: "var(--fg-muted)", fontSize: "0.85rem", lineHeight: 1.6 }}>
+                  発送やお手入れの案内など、毎回同じ文を説明の最後に自動で付けられます。今あるBASEの説明から、共通している文を見つけて提案します。
+                </p>
+                <Link href="/templates" className="button secondary" style={{ display: "block", textAlign: "center" }}>
+                  定型文を作る
+                </Link>
+              </div>
               <div className="page-actions" style={{ position: "static", background: "none", border: "none", padding: 0 }}>
                 <button type="button" className="secondary" onClick={() => setStep(3)}>
                   ← 戻る

@@ -267,6 +267,27 @@
       "when": 1797588181187,
       "tag": "0037_burly_excalibur",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1797674957572,
+      "tag": "0038_mysterious_lenny_balinger",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1797676610444,
+      "tag": "0039_huge_namor",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797688826006,
+      "tag": "0040_sudden_komodo",
+      "breakpoints": true
     }
   ]
 }

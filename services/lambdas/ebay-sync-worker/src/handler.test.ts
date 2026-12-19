@@ -80,9 +80,14 @@ vi.mock("@ai-ec/db", () => ({
   markSyncJobFailed: (...args: unknown[]) => markSyncJobFailedMock(...args),
   getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
   loadGuardProduct: (...args: unknown[]) => loadGuardProductMock(...args),
+  settleChangeTarget: (...args: unknown[]) => settleChangeTargetMock(...args),
+  listListingTemplates: (...args: unknown[]) => listListingTemplatesMock(...args),
 }));
 
+const listListingTemplatesMock = vi.fn().mockResolvedValue([]);
+
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
+const settleChangeTargetMock = vi.fn().mockResolvedValue(true);
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
 const fetchFxRateMock = vi.fn().mockResolvedValue({ fxRateUsdPerJpy: 0.0067, source: "test", fetchedAt: new Date() });
 const listConnectedAccountIdsMock = vi.fn().mockResolvedValue(["acct-1"]);
@@ -138,6 +143,7 @@ const {
   resolveEbayImages,
   ImageMeasureDeferredError,
   NoUsableImagesError,
+  isMissingTable,
 } = await import("./handler.js");
 const core = await import("@ai-ec/core");
 
@@ -337,6 +343,21 @@ describe("publish", () => {
 
     expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ quantity: 3 }));
     expect(computeDynamicSafetyStockMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, "p1", "ebay");
+  });
+
+  it("adds the shop's English template for the category to the description sent, never to the draft", async () => {
+    listListingTemplatesMock.mockResolvedValueOnce([
+      { ebayCategoryId: "", body: "General note." },
+      { ebayCategoryId: "1", body: "Ships from Japan." },
+    ]);
+    const adapter = ebayAdapter();
+    await publish(createFakeDb([[product], [draft], [listing], [{ quantity: 1 }]]), TENANT_ID, adapter, "token", "p1");
+    expect(listListingTemplatesMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, "ebay");
+    expect(adapter.createListing).toHaveBeenCalledWith(
+      "token",
+      expect.objectContaining({ descriptionHtmlEn: "<p>d</p><!-- shop-template --><hr><p>Ships from Japan.</p><!-- /shop-template -->" }),
+    );
+    expect(draft.descriptionHtmlEn).toBe("<p>d</p>");
   });
 
   it("withholds one extra unit on top of the dynamic buffer for a product predicted to sell out soon", async () => {
@@ -865,6 +886,35 @@ describe("update", () => {
     expect(updateListing).toHaveBeenCalledWith("token", "base-1", expect.objectContaining({ quantity: 7 }));
   });
 
+  it("sends the draft's own description when the templates table is not there yet (code before migration)", async () => {
+    listListingTemplatesMock.mockRejectedValueOnce(Object.assign(new Error("Failed query"), { cause: { code: "42P01" } }));
+    const updateListing = vi.fn().mockResolvedValue(undefined);
+    const adapter = {
+      updateListing,
+      getApplicationAccessToken: vi.fn().mockResolvedValue("app-token"),
+      getRequiredItemAspects: vi.fn().mockResolvedValue([]),
+    } as unknown as EbayAdapter;
+    await update(createFakeDb([[product], [draft], [listing], [{ quantity: 1, safetyStockBuffer: 0 }]]), TENANT_ID, adapter, "token", "p1", "base-1");
+    expect(updateListing).toHaveBeenCalledWith("token", "base-1", expect.objectContaining({ descriptionHtmlEn: "<p>d</p>" }));
+    expect(isMissingTable(new Error("connection reset"))).toBe(false);
+  });
+
+  it("sends the shop's general English template on update, so a changed template reaches a live listing", async () => {
+    listListingTemplatesMock.mockResolvedValueOnce([{ ebayCategoryId: "", body: "Thank you!" }]);
+    const updateListing = vi.fn().mockResolvedValue(undefined);
+    const adapter = {
+      updateListing,
+      getApplicationAccessToken: vi.fn().mockResolvedValue("app-token"),
+      getRequiredItemAspects: vi.fn().mockResolvedValue([]),
+    } as unknown as EbayAdapter;
+    await update(createFakeDb([[product], [draft], [listing], [{ quantity: 1, safetyStockBuffer: 0 }]]), TENANT_ID, adapter, "token", "p1", "base-1");
+    expect(updateListing).toHaveBeenCalledWith(
+      "token",
+      "base-1",
+      expect.objectContaining({ descriptionHtmlEn: "<p>d</p><!-- shop-template --><hr><p>Thank you!</p><!-- /shop-template -->" }),
+    );
+  });
+
   it("always resends item specifics, so a required aspect wiped by an earlier failed PUT gets restored", async () => {
     const inventory = { quantity: 8, safetyStockBuffer: 3 };
     const updateListing = vi.fn().mockResolvedValue(undefined);
@@ -1230,6 +1280,10 @@ describe("V15 profit guard in publish/update", () => {
   });
 
   it("a reprice or a pause changes the update's idempotency key", () => {
+    // V2: an admin edit of the English text changes neither content nor stock, so its id is part of the key.
+    const edit = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, undefined, "chg-1");
+    expect(edit).not.toBe(buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1));
+    expect(edit).not.toBe(buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, undefined, "chg-2"));
     const base = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: null, pausedReason: null }));
     expect(base).toBe(buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1));
     const repriced = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: new Date(1), pausedReason: null }));
@@ -1451,6 +1505,31 @@ describe("handler", () => {
     expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-4");
     expect(failJobMock).not.toHaveBeenCalled();
     expect(result).toEqual({ processed: 1, failed: 0 });
+  });
+
+  it("records a failed admin edit on its eBay target, and still retries the job", async () => {
+    settleChangeTargetMock.mockClear();
+    listConnectedAccountIdsMock.mockResolvedValue([]);
+    claimJobsMock.mockResolvedValue([
+      { id: "job-6", type: "ebay_sync", payload: { type: "ebay_update", tenantId: TENANT_ID, productId: "p1", changeId: "chg-1" }, attempts: 0, maxAttempts: 5 },
+    ]);
+
+    await handler();
+
+    expect(settleChangeTargetMock).toHaveBeenCalledWith(handlerFakeDb, TENANT_ID, "chg-1", "ebay", "failed", expect.stringContaining("No eBay account connected"));
+    expect(failJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-6", expect.any(String));
+  });
+
+  it("leaves an admin edit's eBay target alone when the sync is only deferred", async () => {
+    settleChangeTargetMock.mockClear();
+    listConnectedAccountIdsMock.mockRejectedValue(new ImageMeasureDeferredError(20));
+    claimJobsMock.mockResolvedValue([
+      { id: "job-7", type: "ebay_sync", payload: { type: "ebay_update", tenantId: TENANT_ID, productId: "p1", changeId: "chg-2" }, attempts: 0, maxAttempts: 5 },
+    ]);
+
+    await handler();
+
+    expect(settleChangeTargetMock).not.toHaveBeenCalled();
   });
 
   it("defers a sync that ran out of fetch budget for measuring photos, spending no attempt", async () => {

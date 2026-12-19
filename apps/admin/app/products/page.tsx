@@ -190,10 +190,13 @@ function ProductsPageInner() {
           lead="BASEから取り込んだ商品と、eBayへの出品状況です。"
           actions={
             <>
+              <Link href="/products/new" className="button">
+                出品する
+              </Link>
               <Link href="/products/select/" className="button secondary">
                 取り込む商品を選ぶ
               </Link>
-              <Link href="/products/link-existing" className="button">
+              <Link href="/products/link-existing" className="button secondary">
                 eBayの出品と結びつける
               </Link>
             </>

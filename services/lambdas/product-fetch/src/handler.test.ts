@@ -4,7 +4,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const applyBaseStockReportMock = vi.fn().mockResolvedValue({ applied: true, quantity: 5 });
 const getTenantBillingStatusMock = vi.fn().mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
 const countManagedProductsMock = vi.fn().mockResolvedValue(0);
-vi.mock("@ai-ec/db", () => ({
+const insertImportedBaseProductMock = vi.fn(async (..._args: unknown[]) => "new-product-id");
+const hasPendingChangeMock = vi.fn().mockResolvedValue(false);
+const recordChangeFromBaseMock = vi.fn(async (..._args: unknown[]) => "change-id" as string | null);
+const baseItemsToLeaveAloneMock = vi.fn(async (..._args: unknown[]) => new Set<string>());
+vi.mock("@ai-ec/db", async (importOriginal) => ({
+  // The shared import itself is covered by @ai-ec/db's new-listings.pg.test.ts.
+  baseItemContentHash: (await importOriginal<typeof import("@ai-ec/db")>()).baseItemContentHash,
+  lockProductQuota: async () => undefined,
+  baseItemsToLeaveAlone: (...args: unknown[]) => baseItemsToLeaveAloneMock(...args),
+  insertImportedBaseProduct: (...args: unknown[]) => insertImportedBaseProductMock(...args),
+  hasPendingChange: (...args: unknown[]) => hasPendingChangeMock(...args),
+  recordChangeFromBase: (...args: unknown[]) => recordChangeFromBaseMock(...args),
   productMaster: { __table: "productMaster", sku: "sku" },
   inventoryMaster: { __table: "inventoryMaster" },
   channelListings: { __table: "channelListings", productId: "productId", channel: "channel" },
@@ -226,6 +237,7 @@ function createFakeDb(opts: FakeDbOptions) {
 }
 
 describe("upsertProduct", () => {
+  beforeEach(() => insertImportedBaseProductMock.mockClear());
   beforeEach(() => {
     enqueueMock.mockReset().mockResolvedValue(undefined);
     applyBaseStockReportMock.mockClear();
@@ -263,17 +275,24 @@ describe("upsertProduct", () => {
     // upsertProduct only ever commits the outbox row; dispatchPendingOutboxJobs is what
     // actually calls SQS, on a separate pass. This is the core of the outbox fix.
     expect(enqueueMock).not.toHaveBeenCalled();
-    expect(jobsStore).toHaveLength(1);
-    expect(jobsStore[0]).toMatchObject({
-      type: "ai_generate",
-      status: "pending",
-      idempotencyKey: `${TENANT_ID}:ai-generate:new-product-id`,
-      payload: { type: "ai_generate", tenantId: TENANT_ID, productId: "new-product-id" },
-    });
+    // The shared import writes the product and leaves the eBay draft job in the outbox
+    // (ebayDraft without queueNow); its rows are checked in @ai-ec/db new-listings.pg.test.ts.
+    expect(insertImportedBaseProductMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, item, { ebayDraft: true, hash: expect.any(String) });
     expect(recordAuditLogMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ action: "product_listed_base", entityId: "new-product-id" }),
     );
+  });
+
+  it("leaves a BASE item alone that a listing from this app is finishing, or that has just become a product", async () => {
+    const db = createFakeDb({ existingProduct: null });
+    baseItemsToLeaveAloneMock.mockResolvedValueOnce(new Set([item.externalId]));
+
+    await upsertProduct(db, TENANT_ID, item, true);
+
+    expect(baseItemsToLeaveAloneMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, [item]);
+    expect(insertImportedBaseProductMock).not.toHaveBeenCalled();
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
   });
 
   it("does nothing when the content hash is unchanged since the last poll and there's no published eBay listing to tell", async () => {
@@ -465,6 +484,38 @@ describe("upsertProduct", () => {
     expect(jobsStore[0]!.idempotencyKey).toContain(`${TENANT_ID}:ebay-update:existing-id:`);
   });
 
+  it("keeps a change made on BASE in the product's history, in the same transaction as the update", async () => {
+    const jobsStore: FakeJobRow[] = [];
+    const db = createFakeDb({
+      existingProduct: { id: "existing-id", contentHash: "stale-hash", title: "旧", descriptionJa: "説明", priceJpy: 900 },
+      ebayListing: { status: "published" },
+      jobsStore,
+    });
+    recordChangeFromBaseMock.mockClear();
+
+    await upsertProduct(db, TENANT_ID, item, true);
+
+    expect(recordChangeFromBaseMock).toHaveBeenCalledTimes(1);
+    expect(recordChangeFromBaseMock.mock.calls[0]![1]).toMatchObject({
+      tenantId: TENANT_ID,
+      productId: "existing-id",
+      before: { title: "旧", descriptionJa: "説明", priceJpy: 900 },
+      after: { title: item.title, descriptionJa: item.descriptionHtml, priceJpy: item.priceJpy },
+    });
+  });
+
+  it("leaves the text and price alone while an admin-screen edit is being written to BASE", async () => {
+    const jobsStore: FakeJobRow[] = [];
+    const db = createFakeDb({ existingProduct: { id: "existing-id", contentHash: "stale-hash" }, ebayListing: { status: "published" }, jobsStore });
+    hasPendingChangeMock.mockResolvedValueOnce(true);
+
+    await upsertProduct(db, TENANT_ID, item, true);
+
+    expect(hasPendingChangeMock).toHaveBeenCalledWith(db, TENANT_ID, "existing-id", "base");
+    expect((db as unknown as { getProductUpdateCalls: () => unknown[] }).getProductUpdateCalls()).toHaveLength(0);
+    expect(jobsStore).toHaveLength(0);
+  });
+
   it("同じcontentHashで重複jobなし: two overlapping upserts for the same change never create two outbox jobs", async () => {
     const jobsStore: FakeJobRow[] = [];
     const dbA = createFakeDb({ existingProduct: { id: "existing-id", contentHash: "stale-hash" }, ebayListing: { status: "published" }, jobsStore });
@@ -530,7 +581,7 @@ describe("upsertProduct", () => {
 
     await upsertProduct(db, TENANT_ID, item, true);
 
-    expect(jobsStore).toHaveLength(1);
+    expect(insertImportedBaseProductMock).toHaveBeenCalledTimes(1);
     expect(recordProductCandidatesMock).toHaveBeenLastCalledWith(expect.anything(), TENANT_ID, []);
   });
 
@@ -541,7 +592,7 @@ describe("upsertProduct", () => {
 
     await upsertProduct(db, TENANT_ID, item, true);
 
-    expect(jobsStore).toHaveLength(1);
+    expect(insertImportedBaseProductMock).toHaveBeenCalledTimes(1);
     expect(recordSyncErrorMock).not.toHaveBeenCalled();
   });
 

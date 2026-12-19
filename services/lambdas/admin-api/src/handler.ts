@@ -2,6 +2,21 @@ import { BaseAdapter } from "@ai-ec/adapter-base";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
 import { AiCapacityError, generateSnsScript, meterModelClient, suggestStaleProductImprovement } from "@ai-ec/ai";
 import { boundedDashboardLimit } from "./query-limits.js";
+import { editStock, validateStockEdit } from "./product-stock.js";
+import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
+import {
+  discardListing,
+  NewListingError,
+  newListingPhotoSlots,
+  newListingView,
+  publishNewListing,
+  saveNewListing,
+  startNewListing,
+  validateNewListingPatch,
+  type BaseShop,
+  type NewListingDeps,
+} from "./new-listing.js";
+import { removeTemplate, saveTemplate, suggestBaseTemplate, TemplateError, templateView, validateTemplateInput } from "./templates.js";
 import {
   applyStandardAspectFallbacks,
   autoPublishReadiness,
@@ -36,6 +51,8 @@ import {
   ProductStatus,
   RULE_GAP_LABELS,
   type RuleGap,
+  BASE_SALE_REASON_LABELS,
+  baseSaleProfit,
   computePriceBands,
   isFxQuoteFresh,
   PRICE_HOLD_LABELS,
@@ -76,6 +93,10 @@ import {
   countChannelListingsByStatus,
   archiveProduct,
   countManagedProducts,
+  getNewListing,
+  hasListingTemplate,
+  listListingTemplates,
+  listNewListings,
   unarchiveProduct,
   countProductsByStatus,
   DEFAULT_NOTIFICATION_PREFERENCES,
@@ -120,9 +141,15 @@ import {
   traceSyncHistory,
   transitionOrderStatus,
   type Database,
+  listProductChanges,
+  isUndefinedTable,
   upsertSnsScript,
 } from "@ai-ec/db";
 import {
+  baseQuotaScope,
+  hasSubrequestBudget,
+  runWithApiQuota,
+  supabasePhotoStorage,
   hasAppCredentials,
   admitAiProcessing,
   aiCapacityMessage,
@@ -225,6 +252,103 @@ async function resolveLearnedMarginRatio(
     highDemand: stockoutRisk.highRisk,
   });
   return { targetMarginRatio: learned.targetMarginRatio, baselineSource: learned.baselineSource, adjustmentReason: learned.adjustmentReason };
+}
+
+/** The tenant's connected BASE shop and a token for it, or null when BASE is not connected. */
+async function connectBase(db: Database, tenantId: string): Promise<{ adapter: BaseAdapter; accessToken: string; quotaScope: string } | null> {
+  const [accountId] = await listConnectedAccountIds(db, tenantId, "base");
+  if (!accountId) return null;
+  const creds = await getAppCredentials<{ clientId: string; clientSecret: string }>("base");
+  const adapter = new BaseAdapter(creds);
+  const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+  return { adapter, accessToken, quotaScope: baseQuotaScope(accountId) };
+}
+
+/**
+ * Runs a seller's own BASE calls (edits, new listings) counted on the shop's API quota, with
+ * the whole of what is left (share 1): background work already keeps its own margin below the
+ * limit, so a seller's action is refused only when the shop's quota itself is spent.
+ */
+async function withBaseQuota<T>(db: Database, quotaScope: string, fn: () => Promise<T>): Promise<T> {
+  const run = await runWithApiQuota(db, quotaScope, fn, { share: 1 });
+  if (!run.ran) throw new BaseQuotaSpentError();
+  return run.value;
+}
+
+class BaseQuotaSpentError extends Error {
+  constructor() {
+    super("BASE API の1時間あたりの利用上限に達しました。毎時0分に回復するので、そのあとでもう一度お試しください。");
+    this.name = "BaseQuotaSpentError";
+  }
+}
+
+/**
+ * What an admin-screen product edit needs: the tenant's BASE shop (connected on first use, so
+ * an English-only edit never touches BASE) and the eBay sync queue.
+ */
+function productEditDeps(db: Database, tenantId: string, actor: string): ProductEditDeps {
+  return {
+    db,
+    tenantId,
+    actor,
+    baseItem: async (itemId) => {
+      const base = await connectBase(db, tenantId);
+      if (!base) return null;
+      const { adapter, accessToken, quotaScope } = base;
+      return {
+        getItem: () => withBaseQuota(db, quotaScope, () => adapter.getProduct(accessToken, itemId)),
+        editItem: (fields) => withBaseQuota(db, quotaScope, () => adapter.editItem(accessToken, itemId, fields)),
+        setStock: (stock) => withBaseQuota(db, quotaScope, () => adapter.setInventory(accessToken, itemId, stock)),
+      };
+    },
+    enqueueEbayUpdate: async (productId, changeId) => {
+      // One job per edit: a later edit is never dropped as a duplicate of an earlier one.
+      const dedupeKey = changeId
+        ? `${tenantId}:ebay-update:${productId}:change-${changeId}`
+        : `${tenantId}:ebay-update:${productId}:edit-${Date.now()}`;
+      await enqueue(getQueueUrls().ebaySync, { type: "ebay_update", tenantId, productId, ...(changeId ? { changeId } : {}) }, dedupeKey);
+    },
+  };
+}
+
+/** What listing a new item from the admin screen needs (see new-listing.ts). */
+function newListingDeps(db: Database, tenantId: string): NewListingDeps {
+  return {
+    db,
+    tenantId,
+    storage: supabasePhotoStorage(),
+    withBase: async (fn) => {
+      const base = await connectBase(db, tenantId);
+      if (!base) throw new NewListingError("base_not_connected", "BASE が接続されていません。設定から BASE を接続してください。");
+      const { adapter, accessToken, quotaScope } = base;
+      const shop: BaseShop = {
+        addItem: (fields) => adapter.addItem(accessToken, fields),
+        addImage: (itemId, imageNo, url) => adapter.addImage(accessToken, itemId, imageNo, url),
+        showItem: (itemId) => adapter.editItem(accessToken, itemId, { visible: 1 }),
+        findItemIdByIdentifier: (identifier) => adapter.findItemIdByIdentifier(accessToken, identifier),
+        getItem: (itemId) => adapter.getProduct(accessToken, itemId),
+      };
+      try {
+        return await withBaseQuota(db, quotaScope, () => fn(shop));
+      } catch (err) {
+        if (err instanceof BaseQuotaSpentError) throw new NewListingError("base_quota", err.message);
+        throw err;
+      }
+    },
+    canCall: (n) => hasSubrequestBudget(n),
+  };
+}
+
+function newListingErrorResponse(err: NewListingError): APIGatewayProxyResultV2 {
+  const status =
+    err.code === "not_found" ? 404 : err.code === "invalid" ? 400 : err.code === "base_quota" ? 429 : err.code === "base_failed" ? 502 : 409;
+  return json(status, { error: err.code, message: err.message, ...(err.problems.length ? { problems: err.problems } : {}) });
+}
+
+function productEditErrorResponse(err: ProductEditError | BaseQuotaSpentError): APIGatewayProxyResultV2 {
+  if (err instanceof BaseQuotaSpentError) return json(429, { error: "base_quota", message: err.message });
+  const status = err.code === "product_not_found" || err.code === "change_not_found" ? 404 : err.code === "invalid_edit" ? 400 : 409;
+  return json(status, { error: err.code, message: err.message });
 }
 
 function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
@@ -845,7 +969,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // V18 今日やること: open orders to ship, tracking not yet on eBay, listings waiting for
     // input, profit holds and pauses, unresolved errors -- one DB-only read for the dashboard.
     if (method === "GET" && path === "/admin/today") {
-      const [s, [baseAccountId], [ebayAccountId], [tenantRow], autoPublish, productCount, reviewPending] = await Promise.all([
+      const [s, [baseAccountId], [ebayAccountId], [tenantRow], autoPublish, productCount, reviewPending, templatesSaved] = await Promise.all([
         getTodaySummary(db, tenantId),
         listConnectedAccountIds(db, tenantId, "base"),
         listConnectedAccountIds(db, tenantId, "ebay"),
@@ -859,6 +983,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         // The menu's 確認待ち badge (same number as /admin/drafts' kpi.reviewPending), so the
         // badges need this one request per page view instead of also loading the drafts list.
         countProductsByStatus(db, tenantId, "ai_generated"),
+        hasListingTemplate(db, tenantId),
       ]);
       return json(200, {
         ...s,
@@ -872,6 +997,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           profitPolicySet: s.profitPolicySet,
           productsImported: productCount > 0,
           autoPublishEnabled: autoPublish.enabled,
+          // V2 はじめに (12章): the shop's own description templates, optional.
+          templatesSaved,
         },
         unshipped: {
           ...s.unshipped,
@@ -976,7 +1103,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       const [policy, fx, guardProduct] = await Promise.all([getProfitPolicy(db, tenantId), getFxQuote(db), loadGuardProduct(db, tenantId, product)]);
       const r = computePriceBands(policy, guardProduct, fx, new Date());
-      if (!r.ok) return json(200, { ok: false, reasons: r.reasons, messages: r.reasons.map((x) => PRICE_HOLD_LABELS[x]) });
+      // V2 9章: what a sale on BASE leaves, from the merchant's own numbers (shown either way).
+      const base = baseSaleProfit(policy, guardProduct);
+      const baseSale = base.ok ? base : { ok: false as const, reasons: base.reasons, messages: base.reasons.map((x) => BASE_SALE_REASON_LABELS[x]) };
+      if (!r.ok) return json(200, { ok: false, reasons: r.reasons, messages: r.reasons.map((x) => PRICE_HOLD_LABELS[x]), baseSale });
       const current = listing?.repricedUsdCents ?? listing?.lastSyncedPriceUsdCents ?? null;
       return json(200, {
         ok: true,
@@ -988,6 +1118,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         current: current === null ? null : profitAtPrice(r.bands, current),
         pausedReason: listing?.pausedReason ?? null,
         fxRateDate: fx?.rateDate ?? null,
+        baseSale,
       });
     }
 
@@ -1247,6 +1378,192 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         inventory,
         draft: draft ? { ...draft, freshness: draftFreshness(draft, product) } : null,
       });
+    }
+
+    // V2 一元管理: edit a product here and have it reach BASE and eBay, with each edit's
+    // history and where it reached. See product-edit.ts.
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/edit$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const actor = actorFromEvent(event);
+      try {
+        const edit = validateProductEdit(event.body ? JSON.parse(event.body) : null);
+        const result = await editProduct(productEditDeps(db, tenantId, actor), id, edit);
+        if (result.changeId) {
+          await recordAuditLog(db, {
+            tenantId,
+            actor,
+            action: "product_edited",
+            entityType: "product",
+            entityId: id,
+            after: { changeId: result.changeId, fields: Object.keys(result.fields), base: result.base?.status, ebay: result.ebay?.status },
+          });
+        }
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
+    if (method === "GET" && /^\/admin\/products\/[^/]+\/changes$/.test(path)) {
+      const id = path.split("/")[3]!;
+      return json(200, { changes: await listProductChanges(db, tenantId, id) });
+    }
+
+    // V2 一元管理: set the stock (BASE first, then here, then eBay). See product-stock.ts.
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/stock$/.test(path)) {
+      const productId = path.split("/")[3]!;
+      const actor = actorFromEvent(event);
+      try {
+        const edit = validateStockEdit(event.body ? JSON.parse(event.body) : null);
+        const result = await editStock(productEditDeps(db, tenantId, actor), productId, edit);
+        if (result.changeId) {
+          await recordAuditLog(db, {
+            tenantId,
+            actor,
+            action: "product_stock_edited",
+            entityType: "product",
+            entityId: productId,
+            before: { stock: edit.seen },
+            after: { stock: edit.stock, changeId: result.changeId, base: result.base?.status, ebay: result.ebay?.status },
+          });
+        }
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
+    // V2 履歴・復元: undo one change from the product's history (see restoreProductChange).
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/changes\/[^/]+\/restore$/.test(path)) {
+      const [, , , productId, , changeId] = path.split("/") as string[];
+      const actor = actorFromEvent(event);
+      try {
+        const result = await restoreProductChange(productEditDeps(db, tenantId, actor), productId!, changeId!);
+        await recordAuditLog(db, {
+          tenantId,
+          actor,
+          action: "product_change_restored",
+          entityType: "product",
+          entityId: productId!,
+          after: { restoredChangeId: changeId, changeId: result.changeId, base: result.base?.status, ebay: result.ebay?.status },
+        });
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        throw err;
+      }
+    }
+
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/changes\/[^/]+\/retry$/.test(path)) {
+      const changeId = path.split("/")[5]!;
+      const actor = actorFromEvent(event);
+      try {
+        const result = await retryProductChange(productEditDeps(db, tenantId, actor), changeId);
+        await recordAuditLog(db, {
+          tenantId,
+          actor,
+          action: "product_edit_retried",
+          entityType: "product",
+          entityId: path.split("/")[3]!,
+          after: { changeId, base: result.base?.status, ebay: result.ebay?.status },
+        });
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        throw err;
+      }
+    }
+
+    // V2 直接出品: list a new item from here, to BASE only or to BASE and eBay. See new-listing.ts.
+    if (path === "/admin/new-listings" || path.startsWith("/admin/new-listings/")) {
+      const parts = path.split("/"); // ["", "admin", "new-listings", id?, action?]
+      const id = parts[3];
+      const action = parts[4];
+      const actor = actorFromEvent(event);
+      try {
+        if (!id) {
+          if (method === "GET") {
+            return json(200, { listings: (await listNewListings(db, tenantId, 30)).map((l) => newListingView(l)) });
+          }
+          if (method === "POST") return json(201, { listing: newListingView(await startNewListing({ db, tenantId })) });
+        } else if (!/^[0-9a-f-]{36}$/i.test(id) || parts.length > 5) {
+          return json(404, { error: "not_found" });
+        } else if (method === "GET" && !action) {
+          const row = await getNewListing(db, tenantId, id);
+          if (!row) return json(404, { error: "not_found" });
+          const urls = row.photos.length > 0 ? await supabasePhotoStorage().signedReadUrls(row.photos) : [];
+          return json(200, { listing: newListingView(row, urls) });
+        } else if (method === "POST" && !action) {
+          const patch = validateNewListingPatch(event.body ? JSON.parse(event.body) : null, tenantId, id);
+          return json(200, { listing: newListingView(await saveNewListing({ db, tenantId }, id, patch)) });
+        } else if (method === "POST" && action === "photos") {
+          const body = event.body ? (JSON.parse(event.body) as { count?: unknown }) : {};
+          const slots = await newListingPhotoSlots({ db, tenantId, storage: supabasePhotoStorage() }, id, Number(body.count));
+          return json(200, { slots });
+        } else if (method === "POST" && action === "publish") {
+          const result = await publishNewListing(newListingDeps(db, tenantId), id);
+          if (result.status === "published") {
+            await recordAuditLog(db, {
+              tenantId,
+              actor,
+              action: "product_listed_from_app",
+              entityType: "product",
+              entityId: result.productId,
+              after: { newListingId: id, ebay: result.ebay },
+            });
+          }
+          return json(200, result);
+        } else if (method === "POST" && action === "discard") {
+          await discardListing({ db, tenantId, storage: supabasePhotoStorage() }, id);
+          return json(200, { discarded: true });
+        }
+        return json(404, { error: "not_found" });
+      } catch (err) {
+        if (err instanceof NewListingError) return newListingErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
+    // V2 専用テンプレート: the shop's fixed text per channel (and eBay category). See templates.ts.
+    if (path === "/admin/templates" || path.startsWith("/admin/templates/")) {
+      const id = path.split("/")[3];
+      try {
+        if (!id && method === "GET") {
+          return json(200, { templates: (await listListingTemplates(db, tenantId)).map(templateView) });
+        }
+        if (id === "suggestion" && method === "GET") return json(200, await suggestBaseTemplate(db, tenantId));
+        if (!id && method === "POST") {
+          const input = validateTemplateInput(event.body ? JSON.parse(event.body) : null);
+          const row = await saveTemplate(db, tenantId, input);
+          await recordAuditLog(db, {
+            tenantId,
+            actor: actorFromEvent(event),
+            action: "listing_template_saved",
+            entityType: "listing_template",
+            entityId: row.id,
+            after: { channel: row.channel, ebayCategoryId: row.ebayCategoryId, length: row.body.length },
+          });
+          return json(200, { template: templateView(row) });
+        }
+        if (id && /^[0-9a-f-]{36}$/i.test(id) && path.split("/").length === 4 && method === "DELETE") {
+          await removeTemplate(db, tenantId, id);
+          await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "listing_template_deleted", entityType: "listing_template", entityId: id });
+          return json(200, { deleted: true });
+        }
+        return json(404, { error: "not_found" });
+      } catch (err) {
+        if (err instanceof TemplateError) {
+          const status = err.code === "not_found" ? 404 : err.code === "invalid" ? 400 : 409;
+          return json(status, { error: err.code, message: err.message, ...(err.problems.length ? { problems: err.problems } : {}) });
+        }
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
     }
 
     // Archive a sold product to free its slot under the plan's managed-product limit, or
@@ -4499,6 +4816,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   } catch (err) {
     if (err instanceof MissingTenantClaimError) {
       return json(403, { error: "missing_tenant_claim" });
+    }
+    // A V2 feature deployed before its migration (0038-0040): say so plainly instead of a
+    // database error. Nothing was written (the statement that needed the table failed first).
+    if (isUndefinedTable(err)) {
+      console.error("admin-api: table not migrated yet", method, path);
+      return json(503, { error: "feature_not_ready", message: "この機能は準備中です（データベースの更新待ち）。運営の対応後にお使いいただけます。" });
     }
     console.error("admin-api: request failed", method, path, (err as Error).message);
     return json(500, { error: "internal_error", message: (err as Error).message });

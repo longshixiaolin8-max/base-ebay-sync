@@ -65,6 +65,8 @@ describe("buildSetupRequests", () => {
     // Blank BASE fees count as 0 (the safe side for the floor).
     expect(r.requests.profitPolicy.baseFeeRateBps).toBe(0);
     expect(r.requests.profitPolicy.baseFeeFixedJpy).toBe(0);
+    // ...but that 0 is not a statement of BASE fees, so no BASE-side profit is shown from it.
+    expect(r.requests.profitPolicy.baseFeesSet).toBe(false);
   });
 
   it("still requires the merchant to agree to the standard fees", () => {

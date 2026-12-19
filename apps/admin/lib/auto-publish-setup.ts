@@ -98,6 +98,9 @@ export function buildSetupRequests(f: AutoPublishSetupForm): { ok: true; request
   };
   const profit = formToPolicy(profitForm);
   if (!profit.ok) return { ok: false, error: profit.error };
+  // The 0 filled in above is a safe floor input, not the merchant's statement of BASE fees: with
+  // both left blank no BASE-side profit is shown (V2 9章).
+  if (f.profit.baseFeePercent.trim() === "" && f.profit.baseFeeFixedJpy.trim() === "") profit.body.baseFeesSet = false;
   if (!f.feesConfirmed) {
     return {
       ok: false,
