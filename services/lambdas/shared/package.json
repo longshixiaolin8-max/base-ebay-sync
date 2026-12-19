@@ -24,6 +24,7 @@
     "@ai-ec/adapter-base": "workspace:*",
     "@ai-ec/adapter-ebay": "workspace:*",
     "@ai-ec/adapter-shopify": "workspace:*",
+    "@ai-ec/ai": "workspace:*",
     "@ai-ec/core": "workspace:*",
     "@ai-ec/db": "workspace:*",
     "@supabase/supabase-js": "^2.120.0",

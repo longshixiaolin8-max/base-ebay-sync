@@ -7,3 +7,4 @@ export * from "./generate-sns-script.js";
 export * from "./generate-stale-suggestion.js";
 export * from "./security-triage.js";
 export * from "./photo-analysis.js";
+export * from "./model-router.js";

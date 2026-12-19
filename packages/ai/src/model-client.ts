@@ -28,6 +28,8 @@ export interface MeteredResult {
   data: unknown;
   model: string;
   usage: TokenUsage | null;
+  /** Whether the call was served by a billed account; absent = the deployment's default. */
+  billing?: "free" | "paid";
 }
 
 /**
@@ -40,6 +42,7 @@ export const MAX_OUTPUT_TOKENS = 8192;
 export interface MeteredCall {
   model: string;
   usage: TokenUsage | null;
+  billing?: "free" | "paid";
 }
 
 /**
@@ -56,7 +59,7 @@ export function meterModelClient(inner: AIModelClient): { client: AIModelClient;
         return data;
       }
       const r = await inner.generateJsonMetered(prompt);
-      calls.push({ model: r.model, usage: r.usage });
+      calls.push({ model: r.model, usage: r.usage, ...(r.billing ? { billing: r.billing } : {}) });
       return r.data;
     },
   };
@@ -221,6 +224,107 @@ export function toBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
   }
   return btoa(binary);
+}
+
+/** The provider refused for quota: "minute" or "day" when its answer says which. */
+export class ModelRateLimitError extends Error {
+  constructor(
+    readonly model: string,
+    readonly scope: "minute" | "day" | "unknown",
+  ) {
+    super(`${model} rate limited (${scope})`);
+    this.name = "ModelRateLimitError";
+  }
+}
+
+/** The provider is temporarily overloaded (503) or unreachable; another model may answer. */
+export class ModelUnavailableError extends Error {
+  constructor(
+    readonly model: string,
+    readonly status: number | null,
+  ) {
+    super(`${model} unavailable${status ? ` (${status})` : ""}`);
+    this.name = "ModelUnavailableError";
+  }
+}
+
+/** Reads only the quota name out of a 429 body; the body itself is never kept or logged. */
+export function rateLimitScope(body: string): "minute" | "day" | "unknown" {
+  if (/PerDay/i.test(body)) return "day";
+  if (/PerMinute/i.test(body)) return "minute";
+  return "unknown";
+}
+
+export interface GeminiCompatClientConfig {
+  apiKey: string;
+  model: string;
+  billing: "free" | "paid";
+  fetchImpl?: typeof fetch;
+}
+
+/**
+ * Any model of the Gemini API (Gemini and Gemma alike) through Google's OpenAI-compatible
+ * endpoint (aistudio.google.com/docs/openai), which takes the key as "Authorization: Bearer"
+ * and photos as data URLs. One client per model; the router picks which one to call.
+ * This is the path tested against the real API (2026-12-19) for Gemini 3.1/3.5 Flash-Lite
+ * and Gemma 4 with photos and JSON output.
+ */
+export class GeminiCompatClient implements AIModelClient {
+  constructor(private readonly config: GeminiCompatClientConfig) {}
+
+  get model(): string {
+    return this.config.model;
+  }
+
+  async generateJson(prompt: ModelPrompt): Promise<unknown> {
+    return (await this.generateJsonMetered(prompt)).data;
+  }
+
+  async generateJsonMetered(prompt: ModelPrompt): Promise<MeteredResult> {
+    const { model } = this.config;
+    const images = prompt.images ?? [];
+    const userContent =
+      images.length === 0
+        ? prompt.user
+        : [
+            ...images.map((img) => ({ type: "image_url", image_url: { url: `data:${img.mimeType};base64,${toBase64(img.data)}` } })),
+            { type: "text", text: prompt.user },
+          ];
+    let res: Response;
+    try {
+      res = await (this.config.fetchImpl ?? fetch)("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${this.config.apiKey}` },
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          max_tokens: MAX_OUTPUT_TOKENS,
+          response_format: { type: "json_object" },
+          messages: [
+            { role: "system", content: prompt.system },
+            { role: "user", content: userContent },
+          ],
+        }),
+      });
+    } catch {
+      throw new ModelUnavailableError(model, null);
+    }
+    if (res.status === 429) throw new ModelRateLimitError(model, rateLimitScope(await res.text().catch(() => "")));
+    if (res.status === 503 || res.status === 500 || res.status === 504) throw new ModelUnavailableError(model, res.status);
+    // Status only: provider error bodies can echo prompts or customer content.
+    if (!res.ok) throw new Error(`Gemini API error ${res.status}`);
+    const json = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string | null } }>;
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    const content = json.choices?.[0]?.message?.content;
+    if (!content) throw new Error("Gemini response contained no message content");
+    const usage =
+      json.usage?.prompt_tokens !== undefined && json.usage.completion_tokens !== undefined
+        ? { inputTokens: json.usage.prompt_tokens, outputTokens: json.usage.completion_tokens }
+        : null;
+    return { data: parseModelJson(content), model, usage, billing: this.config.billing };
+  }
 }
 
 export type AIProvider = "openai" | "gemini";

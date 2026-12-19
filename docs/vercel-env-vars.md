@@ -31,7 +31,9 @@ AWS時代はSecrets Manager・Cognito・CloudFormation出力に分散してい�
 | `RESEND_API_KEY` | Resend APIキー(SES代替)。 | 6 |
 | `AI_PROVIDER` | `gemini`(既定、未設定でもこの値扱い)または`openai`。 | 6 |
 | `GEMINI_API_KEY` | `AI_PROVIDER=gemini`(既定)の場合に必須。Google AI Studioで発行(無料枠あり)。 | 6 |
-| `GEMINI_MODEL` | 省略時`gemini-3.1-flash-lite`(2026-12-19 以降に作ったキーでは 2.5 系は 404)。 | 6 |
+| `GEMINI_MODEL` | 省略時`gemini-3.1-flash-lite`(2026-12-19 以降に作ったキーでは 2.5 系は 404)。Gemini では無料枠のモデルを順に使う振り分け(STATE 決定 62)が使われるため、今は使われない。 | 6 |
+| `AI_PROVIDER_BILLING` | `free` を入れると `GEMINI_API_KEY` を無料枠のキーとして扱い、原価0円で記録する。請求先なしのプロジェクトのキーなら `free`。 | 6 |
+| `GEMINI_PAID_API_KEY` | 任意。請求先ありの別プロジェクトのキー。無料枠を使い切った日に、有料プランだけがその月の AI 予算の範囲でこのキーを使う。無料プランは使わない。未設定なら全員が翌日まで待つ。売上が出るまで入れない。 | 6 |
 | `OPENAI_API_KEY` | `AI_PROVIDER=openai`を明示した場合のみ必須。 | 6 |
 | `OPENAI_MODEL` | 省略時`gpt-4o-mini`。 | 6 |
 

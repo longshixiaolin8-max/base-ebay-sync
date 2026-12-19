@@ -1,9 +1,13 @@
+import { type AIModelClient, createAIModelClient, createPoolClient, type ModelQuotaStore } from "@ai-ec/ai";
 import {
+  AI_PROCESSING_CEILING,
   AI_TRANSLATION_CEILING,
   aiCallCostMilliJpy,
   type AiBillingMode,
-  aiReservationMilliJpy,
   aiSettledMilliJpy,
+  type AiTaskKind,
+  GEMINI_FREE_POOL,
+  GEMINI_PAID_FALLBACK_MODEL,
   getPlanLimits,
   type TokenUsage,
 } from "@ai-ec/core";
@@ -11,8 +15,11 @@ import {
   type AiAdmissionResult,
   type AiReservation,
   type Database,
+  markAiPoolSpent,
+  releaseAiPoolRequest,
   releaseAiProcessing,
   settleAiProcessing,
+  takeAiPoolRequest,
   tryReserveAiProcessing,
 } from "@ai-ec/db";
 
@@ -30,6 +37,53 @@ export interface AiEnv {
   /** "free" only when the configured provider account is a no-charge tier whose terms allow
    *  this use. Anything else (including unset) is treated as billed, the safe default. */
   AI_PROVIDER_BILLING?: string;
+  /** Key of the free-tier Gemini project the model pool runs on. */
+  GEMINI_API_KEY?: string;
+  /** Optional key of a separate prepaid Gemini project: paying plans only, and only once the
+   *  free pool is spent for the day. Unset = AI waits for the daily reset instead. */
+  GEMINI_PAID_API_KEY?: string;
+}
+
+const usesPool = (env: AiEnv) => env.AI_PROVIDER !== "openai";
+
+/**
+ * The most one call can be billed for this plan: nothing when every model it may reach is
+ * on the free tier; otherwise the worst case of the billed models it may reach. A Gemma
+ * model has no registered price and counts at the highest known rate.
+ */
+function worstCaseMilliJpy(plan: string, env: AiEnv, ceiling: TokenUsage): number {
+  if (!usesPool(env)) return aiBillingMode(env) === "free" ? 0 : aiCallCostMilliJpy(configuredAiModel(env), ceiling);
+  const costs = [0];
+  if (aiBillingMode(env) !== "free") costs.push(...GEMINI_FREE_POOL.map((q) => aiCallCostMilliJpy(q.model, ceiling)));
+  if (plan !== "free" && env.GEMINI_PAID_API_KEY) costs.push(aiCallCostMilliJpy(GEMINI_PAID_FALLBACK_MODEL, ceiling));
+  return Math.max(...costs);
+}
+
+/** The database side of the model pool's daily counts. */
+export function aiPoolStore(db: Database): ModelQuotaStore {
+  return {
+    take: (model, plan) => takeAiPoolRequest(db, model, plan),
+    release: (model, plan) => releaseAiPoolRequest(db, model, plan),
+    markSpent: (model, scope) => markAiPoolSpent(db, model, scope),
+  };
+}
+
+/**
+ * The AI client for one tenant's work: the Gemini free-tier pool (photos or text), or
+ * OpenAI when AI_PROVIDER=openai. Throws when no key is configured.
+ */
+export function createPlatformAiClient(db: Database, env: AiEnv & { OPENAI_API_KEY?: string }, plan: string, kind: AiTaskKind): AIModelClient {
+  if (!usesPool(env)) return createAIModelClient(env);
+  if (!env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is required for AI");
+  return createPoolClient({
+    kind,
+    plan,
+    freeKey: env.GEMINI_API_KEY,
+    freeKeyBilling: aiBillingMode(env),
+    // The Free plan's client never even holds the paid key.
+    paidKey: plan === "free" ? undefined : env.GEMINI_PAID_API_KEY,
+    store: aiPoolStore(db),
+  });
 }
 
 export function aiBillingMode(env: AiEnv): AiBillingMode {
@@ -56,7 +110,7 @@ export async function admitAiProcessing(
       monthlyLimit: limits.maxAiGenerationsPerMonth,
       dailyLimit: limits.maxAiGenerationsPerDay,
       budgetMilliJpy: limits.aiCostBudgetMilliJpyPerMonth,
-      reserveMilliJpy: aiReservationMilliJpy(configuredAiModel(env), aiBillingMode(env)),
+      reserveMilliJpy: worstCaseMilliJpy(plan, env, AI_PROCESSING_CEILING),
     },
     now,
   );
@@ -66,11 +120,11 @@ export async function admitAiProcessing(
 export async function settleAiCalls(
   db: Database,
   reservation: AiReservation,
-  calls: Array<{ model: string; usage: TokenUsage | null }>,
+  calls: Array<{ model: string; usage: TokenUsage | null; billing?: AiBillingMode }>,
   env: AiEnv,
 ): Promise<number> {
   const billing = aiBillingMode(env);
-  const actual = calls.reduce((sum, c) => sum + aiSettledMilliJpy(c.model, billing, c.usage), 0);
+  const actual = calls.reduce((sum, c) => sum + aiSettledMilliJpy(c.model, c.billing ?? billing, c.usage), 0);
   await settleAiProcessing(db, reservation, actual);
   return actual;
 }
@@ -89,6 +143,13 @@ export function aiRefusalMessage(reason: "monthly_limit" | "daily_limit" | "cost
   }
 }
 
+/** Shown when today's free AI quota is used up: AI resumes by itself at the reset. */
+export function aiCapacityMessage(retryAt: Date): string {
+  const jst = new Date(retryAt.getTime() + 9 * 3_600_000);
+  const hhmm = `${jst.getUTCHours()}:${String(jst.getUTCMinutes()).padStart(2, "0")}`;
+  return `本日の無料AI枠を使い切りました。日本時間${hhmm}に自動で再開します。在庫・注文の同期は止まりません。`;
+}
+
 /**
  * V16: a phrase-translation call. Same limits and budget as any AI processing, but the
  * reservation is sized to the translation's own small ceiling (AI_TRANSLATION_CEILING), not
@@ -103,7 +164,7 @@ export async function admitAiTranslation(db: Database, tenantId: string, plan: s
       monthlyLimit: limits.maxAiGenerationsPerMonth,
       dailyLimit: limits.maxAiGenerationsPerDay,
       budgetMilliJpy: limits.aiCostBudgetMilliJpyPerMonth,
-      reserveMilliJpy: aiBillingMode(env) === "free" ? 0 : aiCallCostMilliJpy(configuredAiModel(env), AI_TRANSLATION_CEILING),
+      reserveMilliJpy: worstCaseMilliJpy(plan, env, AI_TRANSLATION_CEILING),
     },
     now,
   );
@@ -113,14 +174,14 @@ export async function admitAiTranslation(db: Database, tenantId: string, plan: s
 export async function settleAiTranslation(
   db: Database,
   reservation: AiReservation,
-  calls: Array<{ model: string; usage: TokenUsage | null }>,
+  calls: Array<{ model: string; usage: TokenUsage | null; billing?: AiBillingMode }>,
   env: AiEnv,
 ): Promise<number> {
   const billing = aiBillingMode(env);
-  const actual = calls.reduce(
-    (sum, c) => sum + (billing === "free" ? 0 : c.usage ? aiSettledMilliJpy(c.model, billing, c.usage) : aiCallCostMilliJpy(c.model, AI_TRANSLATION_CEILING)),
-    0,
-  );
+  const actual = calls.reduce((sum, c) => {
+    const b = c.billing ?? billing;
+    return sum + (b === "free" ? 0 : c.usage ? aiSettledMilliJpy(c.model, b, c.usage) : aiCallCostMilliJpy(c.model, AI_TRANSLATION_CEILING));
+  }, 0);
   await settleAiProcessing(db, reservation, actual);
   return actual;
 }
