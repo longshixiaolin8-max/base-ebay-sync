@@ -41,6 +41,8 @@ interface BaseItem {
   price: number;
   stock: number;
   modified: number;
+  /** 商品コード (items/add identifier); absent or null when the shop set none. */
+  identifier?: string | null;
   [imgSlot: `img${number}_origin`]: string | null | undefined;
 }
 
@@ -220,8 +222,9 @@ export class BaseAdapter implements ChannelAdapter {
   }
 
   /**
-   * BASE is the source of truth for its own listings — this platform reads and reflects
-   * BASE product changes into eBay, but never auto-creates or deletes a BASE listing.
+   * BASE is the source of truth for its own listings: the generic channel createListing is not
+   * how an item gets there. An item the seller lists from this app goes through addItem (V2
+   * 直接出品), only on the seller's own request; nothing creates or deletes one automatically.
    */
   async createListing(_accessToken: string, _input: CreateListingInput): Promise<{ externalId: string }> {
     throw new Error(
@@ -245,16 +248,61 @@ export class BaseAdapter implements ChannelAdapter {
    * detail, price -- see mapBaseItem). Throws BaseApiError when BASE refuses (status only in
    * the message the caller shows).
    */
-  async editItem(accessToken: string, externalId: string, fields: { title?: string; detail?: string; price?: number }): Promise<void> {
+  async editItem(
+    accessToken: string,
+    externalId: string,
+    fields: { title?: string; detail?: string; price?: number; visible?: 0 | 1 },
+  ): Promise<void> {
     const payload: Record<string, unknown> = {};
     if (fields.title !== undefined) payload.title = fields.title;
     if (fields.detail !== undefined) payload.detail = fields.detail;
     if (fields.price !== undefined) payload.price = fields.price;
+    if (fields.visible !== undefined) payload.visible = fields.visible;
     if (Object.keys(payload).length === 0) return;
     await this.authedFetch(accessToken, `/1/items/edit`, {
       method: "POST",
       body: JSON.stringify({ item_id: externalId, ...payload }),
     });
+  }
+
+  /**
+   * V2 直接出品: creates an item in the shop (POST /1/items/add, docs.thebase.in checked
+   * 2026-12-19: title, price and stock required; at most 1,000 new items a shop a day).
+   * Sent once, never retried here: when the answer is lost, look the item up by its
+   * `identifier` (findItemIdByIdentifier) before adding again.
+   */
+  async addItem(
+    accessToken: string,
+    fields: { title: string; detail: string; price: number; stock: number; identifier: string; visible: 0 | 1 },
+  ): Promise<string> {
+    const res = await this.authedFetch(accessToken, `/1/items/add`, {
+      method: "POST",
+      body: JSON.stringify(fields),
+    });
+    const json = (await res.json()) as { item?: { item_id?: number | string } };
+    const id = json.item?.item_id;
+    if (id === undefined || id === null) throw new BaseApiError(res.status, "BASE /1/items/add response had no item.item_id");
+    return String(id);
+  }
+
+  /**
+   * Gives BASE one photo by URL (POST /1/items/add_image: image_no 1-20, jpg/png/gif up to
+   * 4 MB). BASE fetches the URL and keeps its own copy; the URL may expire afterwards.
+   */
+  async addImage(accessToken: string, itemId: string, imageNo: number, imageUrl: string): Promise<void> {
+    await this.authedFetch(accessToken, `/1/items/add_image`, {
+      method: "POST",
+      body: JSON.stringify({ item_id: itemId, image_no: imageNo, image_url: imageUrl }),
+    });
+  }
+
+  /** The newest items' ids by 商品コード: recovers an items/add whose answer was lost. */
+  async findItemIdByIdentifier(accessToken: string, identifier: string): Promise<string | null> {
+    const search = new URLSearchParams({ order: "created", sort: "desc", limit: "100" });
+    const res = await this.authedFetch(accessToken, `/1/items?${search.toString()}`);
+    const json = (await res.json()) as BaseItemsResponse;
+    const found = json.items.find((item) => item.identifier === identifier);
+    return found ? String(found.item_id) : null;
   }
 
   async delistProduct(accessToken: string, externalId: string): Promise<void> {
@@ -344,5 +392,6 @@ function mapBaseItem(item: BaseItem): ExternalProduct {
     quantity: item.stock,
     images: extractImages(item),
     updatedAt: new Date(item.modified * 1000),
+    ...(item.identifier ? { identifier: item.identifier } : {}),
   };
 }

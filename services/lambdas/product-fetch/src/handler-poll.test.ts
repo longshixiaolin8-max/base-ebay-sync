@@ -33,8 +33,15 @@ function spend(): void {
   spent += 1;
 }
 
+const insertImportedBaseProductMock = vi.fn(async (..._args: unknown[]) => "new-product-id");
 const hasPendingChangeMock = vi.fn().mockResolvedValue(false);
-vi.mock("@ai-ec/db", () => ({
+const baseItemsToLeaveAloneMock = vi.fn(async (..._args: unknown[]) => new Set<string>());
+vi.mock("@ai-ec/db", async (importOriginal) => ({
+  // The shared import itself is covered by @ai-ec/db's new-listings.pg.test.ts.
+  baseItemContentHash: (await importOriginal<typeof import("@ai-ec/db")>()).baseItemContentHash,
+  lockProductQuota: async () => undefined,
+  baseItemsToLeaveAlone: (...args: unknown[]) => baseItemsToLeaveAloneMock(...args),
+  insertImportedBaseProduct: (...args: unknown[]) => insertImportedBaseProductMock(...args),
   hasPendingChange: (...args: unknown[]) => hasPendingChangeMock(...args),
   syncJobs: { tenantId: "tenantId", type: "type", status: "status" },
   productMaster: { sku: "sku", tenantId: "tenantId", id: "id", contentHash: "contentHash", images: "images" },

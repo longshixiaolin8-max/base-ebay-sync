@@ -1001,3 +1001,44 @@ export const productChangeTargets = pgTable(
     productIdx: index("product_change_targets_product_idx").on(t.tenantId, t.productId),
   }),
 );
+
+/**
+ * V2 直接出品: a product the seller is listing from this app (spec 2B and 5). Holds what the
+ * seller entered and where publishing has got to, so a publish cut short (a closed tab, a
+ * BASE error, a Workers limit) resumes where it stopped and never creates the BASE item twice.
+ *
+ * Photos live in the private storage bucket only until BASE has copied them; then the BASE
+ * copies are the product's photos and the stored files are removed (`photos` is emptied).
+ */
+export const newListings = pgTable(
+  "new_listings",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    /** draft | publishing | published | failed */
+    status: text("status").notNull().default("draft"),
+    /** "base" (BASE only) or "both" (BASE, then eBay through the usual draft and checks). */
+    target: text("target").notNull().default("both"),
+    titleJa: text("title_ja").notNull().default(""),
+    descriptionJa: text("description_ja").notNull().default(""),
+    conditionKey: text("condition_key"),
+    priceJpy: integer("price_jpy"),
+    stock: integer("stock").notNull().default(1),
+    costJpy: integer("cost_jpy"),
+    /** Storage object paths, in the seller's order (photo 1 first). */
+    photos: jsonb("photos").notNull().$type<string[]>().default([]),
+    /** BASE item id once items/add has answered: from then on the item is never added again. */
+    baseItemId: text("base_item_id"),
+    /** Photos already given to BASE (items/add_image), in order. */
+    imagesAdded: integer("images_added").notNull().default(0),
+    productId: uuid("product_id").references(() => productMaster.id, { onDelete: "set null" }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    tenantIdx: index("new_listings_tenant_idx").on(t.tenantId, t.updatedAt),
+  }),
+);

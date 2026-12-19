@@ -296,6 +296,48 @@ describe("BaseAdapter", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("addItem creates the item once (a POST is never replayed) and returns its id", async () => {
+    const fetchMock = mockFetchOnce({ item: { item_id: 98765, title: "PS4" } });
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = new BaseAdapter(config);
+    const fields = { title: "PS4 ストリートファイター6", detail: "【商品の状態】未使用", price: 3500, stock: 1, identifier: "NL0580E20B57CC4236", visible: 1 as const };
+    expect(await adapter.addItem("at", fields)).toBe("98765");
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://api.example-base.test/1/items/add");
+    expect(JSON.parse(init.body)).toEqual(fields);
+
+    vi.stubGlobal("fetch", mockFetchOnce({ error: "busy" }, 503));
+    await expect(adapter.addItem("at", fields)).rejects.toThrow(/BASE API error 503/);
+    vi.stubGlobal("fetch", mockFetchOnce({ item: {} }));
+    await expect(adapter.addItem("at", fields)).rejects.toThrow(/item_id/);
+  });
+
+  it("addImage gives BASE a photo URL for one slot", async () => {
+    const fetchMock = mockFetchOnce({ item: {} });
+    vi.stubGlobal("fetch", fetchMock);
+    await new BaseAdapter(config).addImage("at", "98765", 2, "https://storage.example/p/2.jpg?token=t");
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://api.example-base.test/1/items/add_image");
+    expect(JSON.parse(init.body)).toEqual({ item_id: "98765", image_no: 2, image_url: "https://storage.example/p/2.jpg?token=t" });
+  });
+
+  it("finds an item created earlier by its 商品コード among the newest items", async () => {
+    const fetchMock = mockFetchOnce({
+      items: [
+        { item_id: 2, title: "b", detail: "", price: 1, stock: 1, modified: 1, identifier: null },
+        { item_id: 1, title: "a", detail: "", price: 1, stock: 1, modified: 1, identifier: "NLABC" },
+      ],
+      offset: 0,
+      limit: 100,
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = new BaseAdapter(config);
+    expect(await adapter.findItemIdByIdentifier("at", "NLABC")).toBe("1");
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example-base.test/1/items?order=created&sort=desc&limit=100");
+    vi.stubGlobal("fetch", mockFetchOnce({ items: [], offset: 0, limit: 100 }));
+    expect(await adapter.findItemIdByIdentifier("at", "NLABC")).toBeNull();
+  });
+
   it("throws BaseApiError on a non-2xx response", async () => {
     vi.stubGlobal("fetch", mockFetchOnce({ error: "unauthorized" }, 401));
     const adapter = new BaseAdapter(config);

@@ -63,6 +63,8 @@ export interface ExternalProduct {
   quantity: number;
   images: string[];
   updatedAt: Date;
+  /** The shop's own item code (BASE 商品コード), when it has one. */
+  identifier?: string;
 }
 
 export interface SaleEvent {

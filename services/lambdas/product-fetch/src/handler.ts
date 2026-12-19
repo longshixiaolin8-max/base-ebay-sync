@@ -1,5 +1,5 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
-import { contentHash, type ChannelType, type ExternalProduct, getPlanLimits, otherChannels } from "@ai-ec/core";
+import { type ChannelType, type ExternalProduct, getPlanLimits, otherChannels } from "@ai-ec/core";
 import {
   type ApplyBaseStockReportResult,
   applyBaseStockReport,
@@ -18,6 +18,10 @@ import {
   recordProductCandidates,
   removeProductCandidates,
   hasPendingChange,
+  baseItemContentHash,
+  baseItemsToLeaveAlone,
+  insertImportedBaseProduct,
+  lockProductQuota,
 } from "@ai-ec/db";
 import {
   baseQuotaScope,
@@ -36,7 +40,7 @@ import {
   type BaseAppCredentials,
   type QuotaGrant,
 } from "@ai-ec/lambda-shared";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 /** Structural subset of Database a Drizzle transaction's `tx` handle also satisfies --
  *  mirrors InventoryWriteDb in packages/db/src/inventory.ts's own Phase-4 outbox helper. */
@@ -540,12 +544,7 @@ function startsWith(full: string[], prefix: string[]): boolean {
 }
 
 function hashOf(item: ExternalProduct): string {
-  return contentHash({
-    title: item.title,
-    descriptionHtml: item.descriptionHtml,
-    priceJpy: item.priceJpy,
-    images: item.images,
-  });
+  return baseItemContentHash(item);
 }
 
 /** A BASE product this platform doesn't have yet, waiting for insertNewProducts. */
@@ -675,7 +674,7 @@ async function upsertKnownProduct(db: Database, tenantId: string, item: External
 /**
  * Creates a page of new products, up to the plan's product limit.
  */
-async function insertNewProducts(db: Database, tenantId: string, newProducts: NewProduct[]): Promise<void> {
+async function insertNewProducts(db: Database, tenantId: string, page: NewProduct[]): Promise<void> {
 
   // Phase 3 of the SaaS conversion ("plan quota enforcement"). Only gates *new*
   // product creation -- a tenant already over quota keeps full visibility into (and
@@ -698,7 +697,12 @@ async function insertNewProducts(db: Database, tenantId: string, newProducts: Ne
   // page's committed inserts) at one count per page. If any insert fails, the whole page
   // rolls back and is retried on the next poll -- nothing half-created is left behind.
   const result = await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${tenantId} || ':product_quota')::bigint)`);
+    await lockProductQuota(tx, tenantId);
+
+    // An item listed on BASE from this app is the listing's to finish (it knows whether the
+    // seller wanted eBay too); one that became a product since this poll read the list is done.
+    const leaveAlone = await baseItemsToLeaveAlone(tx, tenantId, page.map((p) => p.item));
+    const newProducts = page.filter((p) => !leaveAlone.has(p.item.externalId));
 
     const currentCount = await countManagedProducts(tx, tenantId);
     const room = Math.max(0, limit - currentCount);
@@ -713,46 +717,9 @@ async function insertNewProducts(db: Database, tenantId: string, newProducts: Ne
     const created: Array<{ productId: string; sku: string; title: string }> = [];
 
     for (const { item, sku, hash } of admitted) {
-      const [inserted] = await tx
-        .insert(productMaster)
-        .values({
-          tenantId,
-          sku,
-          sourceChannel: "base",
-          title: item.title,
-          descriptionJa: item.descriptionHtml,
-          priceJpy: item.priceJpy,
-          images: item.images,
-          status: "draft",
-          contentHash: hash,
-        })
-        .returning();
-      const newProductId = inserted!.id;
-
-      await tx.insert(inventoryMaster).values({
-        tenantId,
-        productId: newProductId,
-        quantity: item.quantity,
-        version: 0,
-        soldOut: item.quantity === 0,
-        // Baseline the logical clock watermark to this first-seen BASE state, so the next
-        // poll's applyBaseStockReport has something to compare against.
-        lastBaseSeq: item.updatedAt,
-      });
-      await tx.insert(channelListings).values({
-        tenantId,
-        productId: newProductId,
-        channel: "base",
-        externalId: item.externalId,
-        status: "published",
-        lastSyncedAt: new Date(),
-      });
-
-      await insertOutboxJob(tx, tenantId, "ai_generate", `${tenantId}:ai-generate:${newProductId}`, newProductId, {
-        type: "ai_generate",
-        tenantId,
-        productId: newProductId,
-      });
+      // Same as a product the seller lists on BASE from the app (@ai-ec/db base-import);
+      // the eBay draft job waits in the outbox for dispatchPendingOutboxJobs.
+      const newProductId = await insertImportedBaseProduct(tx, tenantId, item, { ebayDraft: true, hash });
       created.push({ productId: newProductId, sku, title: item.title });
     }
 
