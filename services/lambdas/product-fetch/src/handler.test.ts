@@ -6,6 +6,7 @@ const getTenantBillingStatusMock = vi.fn().mockResolvedValue({ plan: "standard",
 const countManagedProductsMock = vi.fn().mockResolvedValue(0);
 const insertImportedBaseProductMock = vi.fn(async (..._args: unknown[]) => "new-product-id");
 const hasPendingChangeMock = vi.fn().mockResolvedValue(false);
+const recordChangeFromBaseMock = vi.fn(async (..._args: unknown[]) => "change-id" as string | null);
 const baseItemsToLeaveAloneMock = vi.fn(async (..._args: unknown[]) => new Set<string>());
 vi.mock("@ai-ec/db", async (importOriginal) => ({
   // The shared import itself is covered by @ai-ec/db's new-listings.pg.test.ts.
@@ -14,6 +15,7 @@ vi.mock("@ai-ec/db", async (importOriginal) => ({
   baseItemsToLeaveAlone: (...args: unknown[]) => baseItemsToLeaveAloneMock(...args),
   insertImportedBaseProduct: (...args: unknown[]) => insertImportedBaseProductMock(...args),
   hasPendingChange: (...args: unknown[]) => hasPendingChangeMock(...args),
+  recordChangeFromBase: (...args: unknown[]) => recordChangeFromBaseMock(...args),
   productMaster: { __table: "productMaster", sku: "sku" },
   inventoryMaster: { __table: "inventoryMaster" },
   channelListings: { __table: "channelListings", productId: "productId", channel: "channel" },
@@ -480,6 +482,26 @@ describe("upsertProduct", () => {
       payload: { type: "ebay_update", tenantId: TENANT_ID, productId: "existing-id" },
     });
     expect(jobsStore[0]!.idempotencyKey).toContain(`${TENANT_ID}:ebay-update:existing-id:`);
+  });
+
+  it("keeps a change made on BASE in the product's history, in the same transaction as the update", async () => {
+    const jobsStore: FakeJobRow[] = [];
+    const db = createFakeDb({
+      existingProduct: { id: "existing-id", contentHash: "stale-hash", title: "旧", descriptionJa: "説明", priceJpy: 900 },
+      ebayListing: { status: "published" },
+      jobsStore,
+    });
+    recordChangeFromBaseMock.mockClear();
+
+    await upsertProduct(db, TENANT_ID, item, true);
+
+    expect(recordChangeFromBaseMock).toHaveBeenCalledTimes(1);
+    expect(recordChangeFromBaseMock.mock.calls[0]![1]).toMatchObject({
+      tenantId: TENANT_ID,
+      productId: "existing-id",
+      before: { title: "旧", descriptionJa: "説明", priceJpy: 900 },
+      after: { title: item.title, descriptionJa: item.descriptionHtml, priceJpy: item.priceJpy },
+    });
   });
 
   it("leaves the text and price alone while an admin-screen edit is being written to BASE", async () => {

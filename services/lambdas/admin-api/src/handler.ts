@@ -2,7 +2,8 @@ import { BaseAdapter } from "@ai-ec/adapter-base";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
 import { createAIModelClient, generateSnsScript, meterModelClient, suggestStaleProductImprovement } from "@ai-ec/ai";
 import { boundedDashboardLimit } from "./query-limits.js";
-import { editProduct, ProductEditError, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
+import { editStock, validateStockEdit } from "./product-stock.js";
+import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
   discardListing,
   NewListingError,
@@ -50,6 +51,8 @@ import {
   ProductStatus,
   RULE_GAP_LABELS,
   type RuleGap,
+  BASE_SALE_REASON_LABELS,
+  baseSaleProfit,
   computePriceBands,
   isFxQuoteFresh,
   PRICE_HOLD_LABELS,
@@ -91,6 +94,7 @@ import {
   archiveProduct,
   countManagedProducts,
   getNewListing,
+  hasListingTemplate,
   listListingTemplates,
   listNewListings,
   unarchiveProduct,
@@ -138,6 +142,7 @@ import {
   transitionOrderStatus,
   type Database,
   listProductChanges,
+  isUndefinedTable,
   upsertSnsScript,
 } from "@ai-ec/db";
 import {
@@ -291,6 +296,7 @@ function productEditDeps(db: Database, tenantId: string, actor: string): Product
       return {
         getItem: () => withBaseQuota(db, quotaScope, () => adapter.getProduct(accessToken, itemId)),
         editItem: (fields) => withBaseQuota(db, quotaScope, () => adapter.editItem(accessToken, itemId, fields)),
+        setStock: (stock) => withBaseQuota(db, quotaScope, () => adapter.setInventory(accessToken, itemId, stock)),
       };
     },
     enqueueEbayUpdate: async (productId, changeId) => {
@@ -950,7 +956,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // V18 今日やること: open orders to ship, tracking not yet on eBay, listings waiting for
     // input, profit holds and pauses, unresolved errors -- one DB-only read for the dashboard.
     if (method === "GET" && path === "/admin/today") {
-      const [s, [baseAccountId], [ebayAccountId], [tenantRow], autoPublish, productCount, reviewPending] = await Promise.all([
+      const [s, [baseAccountId], [ebayAccountId], [tenantRow], autoPublish, productCount, reviewPending, templatesSaved] = await Promise.all([
         getTodaySummary(db, tenantId),
         listConnectedAccountIds(db, tenantId, "base"),
         listConnectedAccountIds(db, tenantId, "ebay"),
@@ -964,6 +970,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         // The menu's 確認待ち badge (same number as /admin/drafts' kpi.reviewPending), so the
         // badges need this one request per page view instead of also loading the drafts list.
         countProductsByStatus(db, tenantId, "ai_generated"),
+        hasListingTemplate(db, tenantId),
       ]);
       return json(200, {
         ...s,
@@ -977,6 +984,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           profitPolicySet: s.profitPolicySet,
           productsImported: productCount > 0,
           autoPublishEnabled: autoPublish.enabled,
+          // V2 はじめに (12章): the shop's own description templates, optional.
+          templatesSaved,
         },
         unshipped: {
           ...s.unshipped,
@@ -1081,7 +1090,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       const [policy, fx, guardProduct] = await Promise.all([getProfitPolicy(db, tenantId), getFxQuote(db), loadGuardProduct(db, tenantId, product)]);
       const r = computePriceBands(policy, guardProduct, fx, new Date());
-      if (!r.ok) return json(200, { ok: false, reasons: r.reasons, messages: r.reasons.map((x) => PRICE_HOLD_LABELS[x]) });
+      // V2 9章: what a sale on BASE leaves, from the merchant's own numbers (shown either way).
+      const base = baseSaleProfit(policy, guardProduct);
+      const baseSale = base.ok ? base : { ok: false as const, reasons: base.reasons, messages: base.reasons.map((x) => BASE_SALE_REASON_LABELS[x]) };
+      if (!r.ok) return json(200, { ok: false, reasons: r.reasons, messages: r.reasons.map((x) => PRICE_HOLD_LABELS[x]), baseSale });
       const current = listing?.repricedUsdCents ?? listing?.lastSyncedPriceUsdCents ?? null;
       return json(200, {
         ok: true,
@@ -1093,6 +1105,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         current: current === null ? null : profitAtPrice(r.bands, current),
         pausedReason: listing?.pausedReason ?? null,
         fxRateDate: fx?.rateDate ?? null,
+        baseSale,
       });
     }
 
@@ -1383,6 +1396,53 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && /^\/admin\/products\/[^/]+\/changes$/.test(path)) {
       const id = path.split("/")[3]!;
       return json(200, { changes: await listProductChanges(db, tenantId, id) });
+    }
+
+    // V2 一元管理: set the stock (BASE first, then here, then eBay). See product-stock.ts.
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/stock$/.test(path)) {
+      const productId = path.split("/")[3]!;
+      const actor = actorFromEvent(event);
+      try {
+        const edit = validateStockEdit(event.body ? JSON.parse(event.body) : null);
+        const result = await editStock(productEditDeps(db, tenantId, actor), productId, edit);
+        if (result.changeId) {
+          await recordAuditLog(db, {
+            tenantId,
+            actor,
+            action: "product_stock_edited",
+            entityType: "product",
+            entityId: productId,
+            before: { stock: edit.seen },
+            after: { stock: edit.stock, changeId: result.changeId, base: result.base?.status, ebay: result.ebay?.status },
+          });
+        }
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
+    // V2 履歴・復元: undo one change from the product's history (see restoreProductChange).
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/changes\/[^/]+\/restore$/.test(path)) {
+      const [, , , productId, , changeId] = path.split("/") as string[];
+      const actor = actorFromEvent(event);
+      try {
+        const result = await restoreProductChange(productEditDeps(db, tenantId, actor), productId!, changeId!);
+        await recordAuditLog(db, {
+          tenantId,
+          actor,
+          action: "product_change_restored",
+          entityType: "product",
+          entityId: productId!,
+          after: { restoredChangeId: changeId, changeId: result.changeId, base: result.base?.status, ebay: result.ebay?.status },
+        });
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        throw err;
+      }
     }
 
     if (method === "POST" && /^\/admin\/products\/[^/]+\/changes\/[^/]+\/retry$/.test(path)) {
@@ -4741,6 +4801,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   } catch (err) {
     if (err instanceof MissingTenantClaimError) {
       return json(403, { error: "missing_tenant_claim" });
+    }
+    // A V2 feature deployed before its migration (0038-0040): say so plainly instead of a
+    // database error. Nothing was written (the statement that needed the table failed first).
+    if (isUndefinedTable(err)) {
+      console.error("admin-api: table not migrated yet", method, path);
+      return json(503, { error: "feature_not_ready", message: "この機能は準備中です（データベースの更新待ち）。運営の対応後にお使いいただけます。" });
     }
     console.error("admin-api: request failed", method, path, (err as Error).message);
     return json(500, { error: "internal_error", message: (err as Error).message });

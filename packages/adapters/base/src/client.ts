@@ -43,6 +43,8 @@ interface BaseItem {
   modified: number;
   /** 商品コード (items/add identifier); absent or null when the shop set none. */
   identifier?: string | null;
+  /** バリエーション (items/detail); the item's stock is their sum. */
+  variations?: unknown[] | null;
   [imgSlot: `img${number}_origin`]: string | null | undefined;
 }
 
@@ -393,5 +395,6 @@ function mapBaseItem(item: BaseItem): ExternalProduct {
     images: extractImages(item),
     updatedAt: new Date(item.modified * 1000),
     ...(item.identifier ? { identifier: item.identifier } : {}),
+    ...(Array.isArray(item.variations) && item.variations.length > 0 ? { hasVariations: true } : {}),
   };
 }

@@ -9,6 +9,7 @@
 import { contentHash } from "@ai-ec/core";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { v2TableReady } from "./v2-tables.js";
 import { aiListingDraft, productChanges, productChangeTargets, productMaster } from "./schema.js";
 
 type Db = Database;
@@ -93,6 +94,61 @@ export async function recordProductChange(
 }
 
 /**
+ * V2 履歴: a change made on BASE itself (the seller edited the item there), found by the BASE
+ * import. Recorded with what it changed, so the product's history is complete and the change
+ * can be undone from this service like any other. Nothing is sent anywhere: no targets.
+ * Returns null when the text and price did not change (a photo-only change, say).
+ */
+export async function recordChangeFromBase(
+  db: Pick<Db, "insert" | "execute">,
+  input: {
+    tenantId: string;
+    productId: string;
+    before: { title: string; descriptionJa: string; priceJpy: number };
+    after: { title: string; descriptionJa: string; priceJpy: number };
+    /** The content hash BASE now reports (the product's hash after this change). */
+    baseContentHash: string;
+  },
+): Promise<string | null> {
+  const fields = diffProductEdit(
+    { titleJa: input.before.title, descriptionJa: input.before.descriptionJa, priceJpy: input.before.priceJpy, titleEn: null, descriptionHtmlEn: null },
+    { titleJa: input.after.title, descriptionJa: input.after.descriptionJa, priceJpy: input.after.priceJpy },
+  );
+  if (Object.keys(fields).length === 0) return null;
+  // Before migration 0038 there is no history to keep; the import goes on as before.
+  if (!(await v2TableReady(db, "product_changes"))) return null;
+  const [row] = await db
+    .insert(productChanges)
+    .values({
+      tenantId: input.tenantId,
+      productId: input.productId,
+      source: "base",
+      actor: "BASE",
+      fields: fields as Record<string, { before: unknown; after: unknown }>,
+      baseContentHash: input.baseContentHash,
+    })
+    .returning({ id: productChanges.id });
+  return row!.id;
+}
+
+/**
+ * What undoing a change would write: each field it changed, back to its value before. Only
+ * fields that are still editable are kept (an English field with no earlier text is left).
+ */
+export function editUndoing(fields: FieldDiff): ProductEdit {
+  const edit: ProductEdit = {};
+  for (const field of [...JAPANESE_FIELDS, ...ENGLISH_FIELDS]) {
+    const before = fields[field]?.before;
+    if (field === "priceJpy") {
+      if (typeof before === "number") edit.priceJpy = before;
+    } else if (typeof before === "string") {
+      edit[field] = before;
+    }
+  }
+  return edit;
+}
+
+/**
  * Settles a target. Only a pending or failed target moves: an applied one never changes again
  * (a late duplicate report can't undo it), and a conflict stays a conflict. Counts the attempt.
  * Returns whether the row moved.
@@ -142,6 +198,67 @@ export async function reopenFailedTarget(db: Db, tenantId: string, changeId: str
   return rows.length > 0;
 }
 
+/**
+ * The history kept per product: the product page lists this many (newest first), so an older
+ * change could not be seen or restored anyway. BASE descriptions are kept whole before and
+ * after, so without a limit a shop that edits often on BASE grows the free database for nothing.
+ */
+export const CHANGES_KEPT_PER_PRODUCT = 30;
+const CHANGE_PRUNE_BATCH = 2_000;
+const CHANGE_PRUNE_MAX_BATCHES = 10;
+
+/**
+ * Daily housekeeping (capacity-governor): deletes each product's changes past the newest
+ * CHANGES_KEPT_PER_PRODUCT. A change some site has not settled (pending, failed: it can still
+ * be retried, conflict: the seller may still look at it) is never deleted, wherever it sits.
+ * Targets go with their change (ON DELETE CASCADE). In batches; what is left goes the next day.
+ * Returns 0 before migration 0038 (no table yet) rather than failing the run.
+ */
+export async function pruneProductChanges(
+  db: Database,
+  opts: { keepPerProduct?: number; /** Tests only: one tenant's history. */ tenantId?: string } = {},
+): Promise<number> {
+  const keepPerProduct = opts.keepPerProduct ?? CHANGES_KEPT_PER_PRODUCT;
+  const scope = opts.tenantId ? sql`WHERE c.tenant_id = ${opts.tenantId}` : sql``;
+  let deleted = 0;
+  try {
+    for (let batch = 0; batch < CHANGE_PRUNE_MAX_BATCHES; batch++) {
+      const rows = await db.execute<{ id: string }>(sql`
+        DELETE FROM product_changes WHERE id IN (
+          SELECT ranked.id FROM (
+            SELECT c.id, row_number() OVER (PARTITION BY c.tenant_id, c.product_id ORDER BY c.created_at DESC, c.id DESC) AS rn
+              FROM product_changes c
+              ${scope}
+          ) ranked
+           WHERE ranked.rn > ${keepPerProduct}
+             AND NOT EXISTS (
+               SELECT 1 FROM product_change_targets t
+                WHERE t.change_id = ranked.id AND t.status IN ('pending', 'failed', 'conflict')
+             )
+           LIMIT ${CHANGE_PRUNE_BATCH}
+        )
+        RETURNING id
+      `);
+      deleted += rows.length;
+      if (rows.length < CHANGE_PRUNE_BATCH) break;
+    }
+  } catch (err) {
+    if (isUndefinedTable(err)) return deleted;
+    throw err;
+  }
+  return deleted;
+}
+
+/** Postgres 42P01 (undefined_table), however deep the driver wrapped it. */
+export function isUndefinedTable(err: unknown): boolean {
+  let e = err as { code?: string; cause?: unknown } | undefined;
+  for (let depth = 0; e && depth < 4; depth++) {
+    if (e.code === "42P01") return true;
+    e = e.cause as typeof e;
+  }
+  return false;
+}
+
 export interface ProductChangeView {
   id: string;
   source: string;
@@ -152,7 +269,7 @@ export interface ProductChangeView {
 }
 
 /** The product's latest changes, newest first, each with where it has reached. */
-export async function listProductChanges(db: Db, tenantId: string, productId: string, limit = 30): Promise<ProductChangeView[]> {
+export async function listProductChanges(db: Db, tenantId: string, productId: string, limit = CHANGES_KEPT_PER_PRODUCT): Promise<ProductChangeView[]> {
   const changes = await db
     .select()
     .from(productChanges)
@@ -201,6 +318,8 @@ export async function getProductChange(db: Db, tenantId: string, changeId: strin
  * put the old values back.
  */
 export async function hasPendingChange(db: Db, tenantId: string, productId: string, channel: string): Promise<boolean> {
+  // Before migration 0038 no edit can be pending.
+  if (!(await v2TableReady(db, "product_change_targets"))) return false;
   const [row] = await db
     .select({ changeId: productChangeTargets.changeId })
     .from(productChangeTargets)

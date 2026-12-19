@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  baseFeesKnown,
+  baseSaleProfit,
   computePriceBands,
   DEFAULT_REPRICING_POLICY,
   type FxQuote,
@@ -166,5 +168,46 @@ describe("profit guard: planReprice", () => {
     expect(planReprice({ ...policy.repricing, maxDecreaseBps: 0 }, b, { ...state, currentUsdCents: b.targetUsdCents * 2 }).action).toBe("keep");
     // Inside the threshold: no churn.
     expect(planReprice(policy.repricing, b, { ...state, currentUsdCents: b.targetUsdCents + 1 })).toEqual({ action: "keep", reason: "within_band" });
+  });
+});
+
+describe("baseSaleProfit (V2 9章)", () => {
+  // Example fee values for the test only -- not BASE's actual fees.
+  const withBaseFees = ProfitPolicy.parse({ ...policy, baseFeeRateBps: 660, baseFeeFixedJpy: 40, baseFeesSet: true });
+
+  it("is what a BASE sale leaves: price - cost - fees (rate rounded up) - domestic shipping", () => {
+    // 9800 * 6.6% = 646.8 -> 647, + 40 fixed = 687; 9800 - 5000 - 687 - 600 = 3513
+    expect(baseSaleProfit(withBaseFees, product)).toEqual({
+      ok: true,
+      priceJpy: 9800,
+      costJpy: 5000,
+      feesJpy: 687,
+      shippingJpy: 600,
+      profitJpy: 3513,
+      marginBps: 3584,
+    });
+  });
+
+  it("never treats unentered fees as zero: the product_cost basis without baseFeesSet has no BASE profit", () => {
+    expect(baseFeesKnown(policy)).toBe(false);
+    expect(baseSaleProfit(policy, product)).toEqual({ ok: false, reasons: ["base_fees_unknown"] });
+    // The flag decides; without it (older saves) only a non-zero base_price fee counts, because
+    // setup screens stored a blank BASE fee as 0.
+    expect(baseFeesKnown(ProfitPolicy.parse({ ...policy, costBasis: "base_price", baseFeeRateBps: 0, baseFeeFixedJpy: 0 }))).toBe(false);
+    expect(baseFeesKnown(ProfitPolicy.parse({ ...policy, costBasis: "base_price", baseFeeRateBps: 360, baseFeeFixedJpy: 40 }))).toBe(true);
+    expect(baseFeesKnown(ProfitPolicy.parse({ ...policy, costBasis: "base_price", baseFeeRateBps: 360, baseFeesSet: false }))).toBe(false);
+    expect(baseFeesKnown(ProfitPolicy.parse({ ...policy, baseFeeRateBps: 0, baseFeeFixedJpy: 0, baseFeesSet: true }))).toBe(true);
+  });
+
+  it("names every missing input, including an absent policy", () => {
+    expect(baseSaleProfit(null, { priceJpy: 1000, costJpy: null, domesticShippingJpy: null })).toEqual({
+      ok: false,
+      reasons: ["profit_policy_missing", "cost_unknown", "domestic_shipping_unknown"],
+    });
+  });
+
+  it("shows a loss as a negative profit rather than hiding it", () => {
+    const r = baseSaleProfit(withBaseFees, { priceJpy: 1000, costJpy: 900, domesticShippingJpy: 300 });
+    expect(r).toMatchObject({ ok: true, feesJpy: 106, profitJpy: -306, marginBps: -3060 });
   });
 });

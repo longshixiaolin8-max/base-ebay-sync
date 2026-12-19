@@ -5753,3 +5753,48 @@ a.home-stat:hover {
   background: var(--neutral-soft);
   border-radius: var(--radius-sm);
 }
+
+/* V2 履歴・復元: actions under each change in the product's history */
+.product-edit-change-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+.product-edit-change-actions:empty {
+  display: none;
+}
+
+/* V2 一元管理: stock edit row (its own save button, separate from the text edit). */
+.product-edit-stock-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.6rem;
+}
+.product-edit-stock-row .specifics-field {
+  flex: 0 1 9rem;
+  margin: 0;
+}
+
+/* V2 9章: what one BASE sale leaves, under the 仕入原価 fields. */
+.base-sale-profit {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin-top: 0.6rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.85rem;
+}
+.base-sale-profit > span {
+  color: var(--fg-subtle);
+  font-size: 0.8rem;
+}
+.base-sale-profit[data-loss="true"] {
+  border-color: var(--danger);
+}
+.base-sale-profit[data-loss="true"] strong {
+  color: var(--danger);
+}
