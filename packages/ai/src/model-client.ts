@@ -142,6 +142,10 @@ export class OpenAIModelClient implements AIModelClient {
   }
 }
 
+/** Keys created from late 2026 get 404 from the 2.5 models ("no longer available to new
+ *  users"); 3.1 Flash-Lite is the cheapest model such a key can call (checked 2026-12-19). */
+export const GEMINI_DEFAULT_MODEL = "gemini-3.1-flash-lite";
+
 export interface GeminiModelClientConfig {
   apiKey: string;
   model?: string;
@@ -155,7 +159,7 @@ export class GeminiModelClient implements AIModelClient {
   constructor(private readonly config: GeminiModelClientConfig) {}
 
   get model(): string {
-    return this.config.model ?? "gemini-2.5-flash";
+    return this.config.model ?? GEMINI_DEFAULT_MODEL;
   }
 
   async generateJson(prompt: ModelPrompt): Promise<unknown> {

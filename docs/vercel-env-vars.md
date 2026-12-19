@@ -31,7 +31,7 @@ AWS時代はSecrets Manager・Cognito・CloudFormation出力に分散してい�
 | `RESEND_API_KEY` | Resend APIキー(SES代替)。 | 6 |
 | `AI_PROVIDER` | `gemini`(既定、未設定でもこの値扱い)または`openai`。 | 6 |
 | `GEMINI_API_KEY` | `AI_PROVIDER=gemini`(既定)の場合に必須。Google AI Studioで発行(無料枠あり)。 | 6 |
-| `GEMINI_MODEL` | 省略時`gemini-2.5-flash`。 | 6 |
+| `GEMINI_MODEL` | 省略時`gemini-3.1-flash-lite`(2026-12-19 以降に作ったキーでは 2.5 系は 404)。 | 6 |
 | `OPENAI_API_KEY` | `AI_PROVIDER=openai`を明示した場合のみ必須。 | 6 |
 | `OPENAI_MODEL` | 省略時`gpt-4o-mini`。 | 6 |
 

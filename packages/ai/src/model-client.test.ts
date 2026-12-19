@@ -64,7 +64,7 @@ describe("GeminiModelClient", () => {
 
     expect(result).toEqual({ titleEn: "Item" });
     const [url, init] = fetchMock.mock.calls[0]!;
-    expect(String(url)).toContain("models/gemini-2.5-flash:generateContent");
+    expect(String(url)).toContain("models/gemini-3.1-flash-lite:generateContent");
     // The key is sent as a header, never in the URL (URLs end up in logs).
     expect(String(url)).not.toContain("g-key");
     expect((init as RequestInit).headers).toMatchObject({ "x-goog-api-key": "g-key" });

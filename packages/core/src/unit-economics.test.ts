@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PLAN_IDS } from "./pricing-registry.js";
+import { PLAN_CATALOG, PLAN_IDS } from "./pricing-registry.js";
 import { aiCallCostMilliJpy, aiReservationMilliJpy, aiSettledMilliJpy, unverifiedProviderValues } from "./provider-pricing.js";
 import {
   aiCostPerProcessingJpy,
@@ -36,14 +36,30 @@ describe("provider pricing", () => {
 
 describe("unit economics at maximum use", () => {
   it("computes the V12 §14 per-processing AI cost from the model mix", () => {
-    // low: (2500*.10+1200*.40)/1e6*160 = 0.1168 -> 117 milli-yen; high: 600 milli-yen
-    // (0.65*0.117 + 0.35*0.600) * 1.2 = 0.34326
-    expect(aiCostPerProcessingJpy()).toBeCloseTo(0.34326, 5);
+    // low (3.1 Flash-Lite): (2500*.25+1200*1.5)/1e6*160 = 0.388 -> 388 milli-yen
+    // high (3.5 Flash-Lite): (2500*.30+1200*2.5)/1e6*160 = 0.600 -> 600 milli-yen
+    // (0.65*0.388 + 0.35*0.600) * 1.2 = 0.55464
+    expect(aiCostPerProcessingJpy()).toBeCloseTo(0.55464, 5);
   });
 
-  it("keeps every paid plan's full AI allowance inside its AI budget under the brief's assumptions", () => {
+  it("never lets AI spend pass a paid plan's AI budget, even when the full allowance would cost more", () => {
+    // Since the move to the 3.x models (2.5 is closed to new keys), the brief's conservative
+    // 2,500-in/1,200-out assumption no longer fits the whole allowance in the budget: the
+    // budget then stops AI early (STATE decision 61 records this as an open question).
     for (const plan of ["standard", "pro", "business"] as const) {
-      expect(planEconomicsAtMaxUse(plan).budgetCoversAllowance).toBe(true);
+      const e = planEconomicsAtMaxUse(plan);
+      expect(e.budgetCoversAllowance).toBe(false);
+      expect(e.aiCostJpy).toBe(PLAN_CATALOG[plan].aiCostBudgetJpyPerMonth);
+      expect(e.contributionJpy).toBeGreaterThan(0);
+    }
+  });
+
+  it("fits the full allowance in the budget at the token use measured for a photo draft", () => {
+    // gemini-3.1-flash-lite, 2026-12-19: 2,766 input / 373-473 output tokens per photo draft
+    // (one run on synthetic photos; to be re-measured on real product photos).
+    const measured = { ...DEFAULT_AI_WORKLOAD, highModelShare: 0, tokensPerProcessing: { inputTokens: 2766, outputTokens: 473 } };
+    for (const plan of ["standard", "pro", "business"] as const) {
+      expect(planEconomicsAtMaxUse(plan, measured).budgetCoversAllowance).toBe(true);
     }
   });
 
@@ -69,7 +85,7 @@ describe("unit economics at maximum use", () => {
   it("puts the paid-tier base fee and break-even in yen", () => {
     expect(paidInfraBaseJpyPerMonth(160)).toBe(4800);
     expect(breakEvenSubscriptions("standard")).toBe(3);
-    expect(breakEvenSubscriptions("pro")).toBe(1);
+    expect(breakEvenSubscriptions("pro")).toBe(2); // 1 before the 3.x model prices
   });
 
   it("aggregates a portfolio and subtracts infrastructure only once paid tiers are in use", () => {

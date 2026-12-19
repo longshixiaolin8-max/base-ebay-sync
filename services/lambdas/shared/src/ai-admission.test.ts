@@ -18,7 +18,7 @@ describe("AI admission", () => {
   });
 
   it("mirrors createAIModelClient's default models", () => {
-    expect(configuredAiModel({})).toBe("gemini-2.5-flash");
+    expect(configuredAiModel({})).toBe("gemini-3.1-flash-lite");
     expect(configuredAiModel({ AI_PROVIDER: "openai" })).toBe("gpt-4o-mini");
     expect(configuredAiModel({ GEMINI_MODEL: "gemini-2.5-flash-lite" })).toBe("gemini-2.5-flash-lite");
   });

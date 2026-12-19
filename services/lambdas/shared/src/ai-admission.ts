@@ -38,7 +38,7 @@ export function aiBillingMode(env: AiEnv): AiBillingMode {
 
 /** Model the configured client will call -- must mirror createAIModelClient's defaults. */
 export function configuredAiModel(env: AiEnv): string {
-  return env.AI_PROVIDER === "openai" ? (env.OPENAI_MODEL ?? "gpt-4o-mini") : (env.GEMINI_MODEL ?? "gemini-2.5-flash");
+  return env.AI_PROVIDER === "openai" ? (env.OPENAI_MODEL ?? "gpt-4o-mini") : (env.GEMINI_MODEL ?? "gemini-3.1-flash-lite");
 }
 
 export async function admitAiProcessing(
