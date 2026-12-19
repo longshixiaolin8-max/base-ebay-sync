@@ -17,14 +17,15 @@
  * worker invocations run side by side, like overlapping cron ticks. `pnpm bench` runs a
  * bigger N and prints per-stage throughput. Skipped without DATABASE_URL.
  */
-import { aiSettledMilliJpy, computePriceBands, DEFAULT_REPRICING_POLICY, type ExternalProduct, getPlanLimits, ProfitPolicy } from "@ai-ec/core";
+import { aiSettledMilliJpy, computePriceBands, GEMINI_FREE_POOL, DEFAULT_REPRICING_POLICY, type ExternalProduct, getPlanLimits, ProfitPolicy } from "@ai-ec/core";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const N = Number(process.env.PIPELINE_N ?? 60);
 const CONCURRENCY = Number(process.env.PIPELINE_CONCURRENCY ?? 4);
-const MODEL = "gemini-2.5-flash";
+/** The first model of the free pool: a fresh day's quota serves every call from it. */
+const MODEL = "gemini-3.1-flash-lite";
 
 // ---- fake AI: honest about what the source says ------------------------------------
 let aiCalls = 0;
@@ -61,18 +62,25 @@ function fakeListing(rawPrompt: unknown) {
     reviewNotes: [],
   };
 }
+/** Models that answered, in call order: the real pool router picks them and counts them in Postgres. */
+const servedBy: string[] = [];
+/** Google's OpenAI-compatible endpoint, answered by the fake model above. */
+async function fakeGeminiFetch(_url: unknown, init?: { body?: unknown }): Promise<Response> {
+  const body = JSON.parse(String(init?.body)) as { model: string; messages: Array<{ content: string }> };
+  servedBy.push(body.model);
+  const data = fakeListing({ system: body.messages[0]!.content, user: body.messages[1]!.content });
+  return new Response(
+    JSON.stringify({ choices: [{ message: { content: JSON.stringify(data) } }], usage: { prompt_tokens: 2500, completion_tokens: 1200 } }),
+    { status: 200, headers: { "Content-Type": "application/json" } },
+  );
+}
 vi.mock("@ai-ec/ai", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@ai-ec/ai")>();
   return {
     ...actual,
-    createAIModelClient: () => ({
-      generateJson: async (prompt: unknown) => fakeListing(prompt),
-      generateJsonMetered: async (prompt: unknown) => ({
-        data: fakeListing(prompt),
-        model: MODEL,
-        usage: { inputTokens: 2500, outputTokens: 1200 },
-      }),
-    }),
+    // Only the network is replaced: model order, quota counting and billing are the real router.
+    createPoolClient: (opts: Parameters<typeof actual.createPoolClient>[0]) =>
+      actual.createPoolClient({ ...opts, fetchImpl: fakeGeminiFetch as unknown as typeof fetch }),
   };
 });
 
@@ -215,8 +223,10 @@ describe.skipIf(!DATABASE_URL)(`BASE -> rules/AI -> eBay pipeline, ${N} products
 
   beforeAll(async () => {
     process.env.AI_PROVIDER = "gemini";
-    process.env.GEMINI_MODEL = MODEL;
+    process.env.GEMINI_API_KEY = "test-free-key";
     db = getDb();
+    // The free pool's counters are shared by every tenant; start this run from an empty day.
+    await db.execute(sql`DELETE FROM api_rate_counters WHERE scope LIKE 'aiq:%' AND window_start > now() - interval '3 days'`);
     const [row] = await db.execute<{ id: string }>(
       sql`INSERT INTO tenants (name, plan, status) VALUES ('pipeline-e2e', 'business', 'active') RETURNING id`,
     );
@@ -330,7 +340,16 @@ describe.skipIf(!DATABASE_URL)(`BASE -> rules/AI -> eBay pipeline, ${N} products
       SELECT metric, sum("count")::text AS n FROM usage_counters WHERE tenant_id = ${tenantId} GROUP BY metric`);
     const byMetric = Object.fromEntries(usage.map((u) => [u.metric, Number(u.n)]));
     expect(byMetric.ai_generation_daily).toBe(admitted);
-    expect(byMetric.ai_cost_mjpy).toBe(admitted * aiSettledMilliJpy(MODEL, "paid", { inputTokens: 2500, outputTokens: 1200 }));
+    // The router serves from the pool's first model until its daily quota, then the next
+    // (only past 500 calls, i.e. with a large PIPELINE_N), and counts every call in Postgres.
+    expect(servedBy).toHaveLength(admitted);
+    expect(servedBy.slice(0, GEMINI_FREE_POOL[0]!.rpd)).toEqual(Array(Math.min(admitted, GEMINI_FREE_POOL[0]!.rpd)).fill(MODEL));
+    const tokens = { inputTokens: 2500, outputTokens: 1200 };
+    expect(byMetric.ai_cost_mjpy).toBe(servedBy.reduce((sum, m) => sum + aiSettledMilliJpy(m, "paid", tokens), 0));
+    const pool = await db.execute<{ n: string }>(sql`
+      SELECT coalesce(sum(calls), 0)::text AS n FROM api_rate_counters
+      WHERE scope LIKE 'aiq:%:d' AND window_start > now() - interval '2 days'`);
+    expect(Number(pool[0]!.n)).toBe(admitted);
     expect(byMetric.auto_publish_daily).toBe(expectedPublished);
     expect(
       await count(db, sql`SELECT count(*) AS n FROM jobs WHERE payload->>'tenantId' = ${tenantId} AND status NOT IN ('completed', 'pending')`),
