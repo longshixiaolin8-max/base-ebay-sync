@@ -37,6 +37,9 @@ function brief(value: number, unit: string, source: string, note?: string): Sour
 function estimate(value: number, unit: string, source: string, note: string): SourcedValue {
   return { value, unit, source, checkedOn: null, verified: false, provenance: "maintainer_estimate", note };
 }
+function official(value: number, unit: string, source: string, checkedOn: string, note?: string): SourcedValue {
+  return { value, unit, source, checkedOn, verified: true, provenance: "official", note };
+}
 
 /** Free-tier ceilings of the target stack (Cloudflare Workers + Supabase). */
 export const PLATFORM_FREE_TIER = {
@@ -101,6 +104,8 @@ export interface AiModelPrice {
 }
 
 const GEMINI_PRICING = "https://ai.google.dev/gemini-api/docs/pricing";
+/** Where GEMINI_PRICING redirects to now; the page the 2026-12-19 check read. */
+const GEMINI_PRICING_NOW = "https://aistudio.google.com/docs/pricing";
 const OPENAI_PRICING = "https://openai.com/api/pricing/";
 
 /**
@@ -108,6 +113,23 @@ const OPENAI_PRICING = "https://openai.com/api/pricing/";
  * model-client.ts: Gemini and OpenAI). All are maintainer estimates until checked.
  */
 export const AI_MODEL_PRICES: Record<string, AiModelPrice> = {
+  // The default since 2026-12-19: API keys created now get 404 "no longer available to new
+  // users" from both 2.5 models below (checked with a new free-tier key on 2026-12-19).
+  "gemini-3.1-flash-lite": {
+    provider: "gemini",
+    model: "gemini-3.1-flash-lite",
+    inputUsdPerMTok: official(0.25, "USD/1M input tokens", GEMINI_PRICING_NOW, "2026-12-19", "paid tier; text/image/video"),
+    outputUsdPerMTok: official(1.5, "USD/1M output tokens", GEMINI_PRICING_NOW, "2026-12-19", "paid tier; includes thinking tokens"),
+    tier: "low_cost",
+  },
+  "gemini-3.5-flash-lite": {
+    provider: "gemini",
+    model: "gemini-3.5-flash-lite",
+    inputUsdPerMTok: official(0.3, "USD/1M input tokens", GEMINI_PRICING_NOW, "2026-12-19", "paid tier"),
+    outputUsdPerMTok: official(2.5, "USD/1M output tokens", GEMINI_PRICING_NOW, "2026-12-19", "paid tier; includes thinking tokens"),
+    tier: "high",
+  },
+  // Kept for keys created before the cutoff, which may still call them.
   "gemini-2.5-flash-lite": {
     provider: "gemini",
     model: "gemini-2.5-flash-lite",

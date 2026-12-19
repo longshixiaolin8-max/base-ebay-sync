@@ -685,6 +685,9 @@ importers:
       '@ai-ec/adapter-shopify':
         specifier: workspace:*
         version: link:../../../packages/adapters/shopify
+      '@ai-ec/ai':
+        specifier: workspace:*
+        version: link:../../../packages/ai
       '@ai-ec/core':
         specifier: workspace:*
         version: link:../../../packages/core

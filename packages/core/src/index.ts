@@ -42,3 +42,5 @@ export * from "./aspect-fill.js";
 export * from "./auto-publish-readiness.js";
 export * from "./ebay-fee-preset.js";
 export * from "./listing-images.js";
+export * from "./image-metadata.js";
+export * from "./ai-model-pool.js";

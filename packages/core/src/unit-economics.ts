@@ -39,8 +39,8 @@ export const DEFAULT_AI_WORKLOAD: AiWorkloadAssumptions = {
   tokensPerProcessing: { inputTokens: 2_500, outputTokens: 1_200 },
   highModelShare: 0.35,
   extraProcessingShare: 0.2,
-  lowCostModel: "gemini-2.5-flash-lite",
-  highModel: "gemini-2.5-flash",
+  lowCostModel: "gemini-3.1-flash-lite",
+  highModel: "gemini-3.5-flash-lite",
   usdJpy: DEFAULT_USD_JPY.value,
 };
 

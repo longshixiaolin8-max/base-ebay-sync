@@ -1,6 +1,6 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
-import { createAIModelClient, generateSnsScript, meterModelClient, suggestStaleProductImprovement } from "@ai-ec/ai";
+import { AiCapacityError, generateSnsScript, meterModelClient, suggestStaleProductImprovement } from "@ai-ec/ai";
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
@@ -152,7 +152,9 @@ import {
   supabasePhotoStorage,
   hasAppCredentials,
   admitAiProcessing,
+  aiCapacityMessage,
   aiRefusalMessage,
+  createPlatformAiClient,
   releaseAiProcessing,
   settleAiCalls,
   createEbayAdapter,
@@ -416,6 +418,17 @@ const AI_PAUSED_BODY = {
   error: "ai_paused",
   message: "ただいまAI機能を一時停止しています。在庫・注文の同期は通常どおり動いています。時間をおいて再度お試しください。",
 };
+
+/** The shared free AI pool is momentarily busy (retry in a minute) or spent for the Pacific
+ *  day. Free-plan tenants never fall back to the paid key, so they wait; the reservation has
+ *  already been released, so the wait costs no quota. */
+function aiCapacityResponse(err: AiCapacityError): APIGatewayProxyResultV2 {
+  const message =
+    err.reason === "busy"
+      ? "AIが混み合っています。1分ほどおいて再度お試しください。在庫・注文の同期は止まりません。"
+      : aiCapacityMessage(err.retryAt);
+  return json(429, { error: "ai_capacity", reason: err.reason, retryAt: err.retryAt.toISOString(), message });
+}
 
 function requireOperator(event: APIGatewayProxyEventV2): APIGatewayProxyResultV2 | undefined {
   const operatorEmail = process.env.OPERATOR_EMAIL;
@@ -3874,9 +3887,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
 
       const daysListed = Math.max(0, Math.floor((Date.now() - product.createdAt.getTime()) / (24 * 60 * 60 * 1000)));
-      const staleMetered = meterModelClient(createAIModelClient(process.env));
       let suggestion;
       try {
+        const staleMetered = meterModelClient(createPlatformAiClient(db, process.env, staleBilling?.plan ?? "standard", "text"));
         suggestion = await suggestStaleProductImprovement(
           staleMetered.client,
           {
@@ -3893,6 +3906,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         await settleAiCalls(db, staleAdmission.reservation, staleMetered.calls, process.env);
       } catch (err) {
         await releaseAiProcessing(db, staleAdmission.reservation);
+        if (err instanceof AiCapacityError) return aiCapacityResponse(err);
         throw err;
       }
       return json(200, { productId: id, daysListed, ...suggestion });
@@ -3923,10 +3937,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         return json(429, { error: "ai_quota_exceeded", reason: snsAdmission.reason, message: aiRefusalMessage(snsAdmission.reason) });
       }
 
-      const snsMetered = meterModelClient(createAIModelClient(process.env));
       let saved;
       let script;
       try {
+        const snsMetered = meterModelClient(createPlatformAiClient(db, process.env, snsBilling?.plan ?? "standard", "text"));
         script = await generateSnsScript(snsMetered.client, {
           titleJa: product.title,
           descriptionJa: product.descriptionJa,
@@ -3941,6 +3955,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         await settleAiCalls(db, snsAdmission.reservation, snsMetered.calls, process.env);
       } catch (err) {
         await releaseAiProcessing(db, snsAdmission.reservation);
+        if (err instanceof AiCapacityError) return aiCapacityResponse(err);
         throw err;
       }
 

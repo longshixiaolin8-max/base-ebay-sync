@@ -3,8 +3,17 @@ import type { IdempotencyStore } from "@ai-ec/core";
 
 const generateEbayListingMock = vi.fn();
 const createAIModelClientMock = vi.fn(() => ({}));
+const createPlatformAiClientMock = vi.fn((..._args: unknown[]) => createAIModelClientMock());
+class FakeAiCapacityError extends Error {
+  constructor(
+    readonly reason: "busy" | "free_pool_spent",
+    readonly retryAt: Date,
+  ) {
+    super(reason);
+  }
+}
 vi.mock("@ai-ec/ai", () => ({
-  createAIModelClient: () => createAIModelClientMock(),
+  AiCapacityError: FakeAiCapacityError,
   generateEbayListing: (...args: unknown[]) => generateEbayListingMock(...args),
   meterModelClient: (client: unknown) => ({ client, calls: [{ model: "gemini-2.5-flash", usage: { inputTokens: 2500, outputTokens: 1200 } }] }),
 }));
@@ -99,6 +108,8 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   releaseAiProcessing: (...args: unknown[]) => releaseAiProcessingMock(...args),
   settleAiCalls: (...args: unknown[]) => settleAiCallsMock(...args),
   aiRefusalMessage: (reason: string) => `refused: ${reason}`,
+  aiCapacityMessage: () => "free pool spent",
+  createPlatformAiClient: (...args: unknown[]) => createPlatformAiClientMock(...args),
   getFxQuote: (...args: unknown[]) => getFxQuoteMock(...args),
 }));
 
@@ -330,6 +341,29 @@ describe("ai-generate-worker handler", () => {
     expect(deferJobMock).toHaveBeenCalledTimes(1);
     expect(completeJobMock).not.toHaveBeenCalled();
     expect(failJobMock).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ processed: 0, failed: 0 });
+  });
+
+  it("asks for the AI client of the tenant's own plan (the Free plan's never holds a paid key)", async () => {
+    getTenantBillingStatusMock.mockResolvedValueOnce({ plan: "free", status: "active", stripeCustomerId: null });
+    await handler();
+    expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, "free", "text");
+  });
+
+  it.each([
+    ["busy", "2026-12-19T09:01:00.000Z", false],
+    ["free_pool_spent", "2026-12-20T08:00:00.000Z", true],
+  ] as const)("when the free pool is %s, waits until %s without spending an attempt or the reservation", async (reason, at, reported) => {
+    generateEbayListingMock.mockRejectedValueOnce(new FakeAiCapacityError(reason, new Date(at)));
+
+    const result = await handler();
+
+    expect(releaseAiProcessingMock).toHaveBeenCalledWith(fakeDb, RESERVATION);
+    expect(deferJobMock).toHaveBeenCalledWith(fakeDb, "job-1", new Date(at), `ai ${reason}`);
+    expect(failJobMock).not.toHaveBeenCalled();
+    expect(completeJobMock).not.toHaveBeenCalled();
+    const reports = recordSyncErrorMock.mock.calls.filter((c) => (c[1] as { errorCode: string }).errorCode === "ai_free_pool_spent");
+    expect(reports).toHaveLength(reported ? 1 : 0);
     expect(result).toMatchObject({ processed: 0, failed: 0 });
   });
 

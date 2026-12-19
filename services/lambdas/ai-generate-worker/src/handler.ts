@@ -1,4 +1,4 @@
-import { type AIModelClient, createAIModelClient, generateEbayListing, meterModelClient } from "@ai-ec/ai";
+import { AiCapacityError, type AIModelClient, generateEbayListing, meterModelClient } from "@ai-ec/ai";
 import {
   type AIGeneratedListing,
   AI_RESOLVABLE_GAPS,
@@ -43,9 +43,11 @@ import {
 import {
   admitAiProcessing,
   admitAiTranslation,
+  aiCapacityMessage,
   aiRefusalMessage,
   claimJobs,
   completeJob,
+  createPlatformAiClient,
   deferJob,
   enqueue,
   failJob,
@@ -329,7 +331,7 @@ async function translateMissingWords(
   db: Db,
   tenantId: string,
   source: RuleSourceProduct,
-  ctx: { aiAllowed: boolean; model: () => AIModelClient | null },
+  ctx: { aiAllowed: boolean; model: (plan: string) => AIModelClient | null },
   /** Would the rules (eBay category step included) finish with this glossary? */
   wouldComplete: (glossary: Record<string, string>) => Promise<boolean>,
 ): Promise<{ glossary: Record<string, string>; aiCalled: boolean; phrases: string[] } | null> {
@@ -352,10 +354,10 @@ async function translateMissingWords(
   const pending = withPendingPhrases(missing, { ...BUILTIN_GLOSSARY, ...known });
   if (!rulesCompleteOnceTranslated(source, missing, { ...BUILTIN_GLOSSARY, ...known }) || !(await wouldComplete(pending))) return null;
 
-  const model = ctx.model();
+  const billing = await getTenantBillingStatus(db, tenantId);
+  const model = ctx.model(billing?.plan ?? "standard");
   if (!model) return null;
   if (!ctx.aiAllowed) throw new AiPausedError();
-  const billing = await getTenantBillingStatus(db, tenantId);
   const admission = await admitAiTranslation(db, tenantId, billing?.plan ?? "standard", process.env);
   if (!admission.ok) throw new AiQuotaExceededError(admission.reason);
   const metered = meterModelClient(model);
@@ -398,7 +400,7 @@ async function generateOne(
   product: ProductRow,
   ctx: {
     aiAllowed: boolean;
-    model: () => AIModelClient | null;
+    model: (plan: string) => AIModelClient | null;
     taxonomy: () => Promise<TaxonomyClient | null>;
     learned: ReturnType<typeof memoizedLearned>;
     stats: RuleRunStats;
@@ -450,18 +452,18 @@ async function generateOne(
     await holdForReview(db, message.tenantId, product, rules.gaps, rules.missingAspects, "needs_merchant", rules.categoryId);
     return "held";
   }
-  const model = ctx.model();
+  const billing = await getTenantBillingStatus(db, message.tenantId);
+  const plan = billing?.plan ?? "standard";
+  const model = ctx.model(plan);
   if (!model) {
     await holdForReview(db, message.tenantId, product, rules.gaps, rules.missingAspects, "ai_unavailable", rules.categoryId);
     return "held";
   }
   if (!ctx.aiAllowed) throw new AiPausedError();
 
-  // AI path (unchanged from before V14.4): the reservation covers the monthly count, the
-  // JST-day count and the worst-case cost against the plan's AI budget, all or nothing, and
-  // is settled to the measured token cost after (V12).
-  const billing = await getTenantBillingStatus(db, message.tenantId);
-  const plan = billing?.plan ?? "standard";
+  // AI path: the reservation covers the monthly count, the JST-day count and the worst-case
+  // cost against the plan's AI budget, all or nothing, and is settled to the measured token
+  // cost after (V12). Calls served by the Gemini free pool cost nothing.
   const admission = await admitAiProcessing(db, message.tenantId, plan, process.env);
   if (!admission.ok) throw new AiQuotaExceededError(admission.reason);
 
@@ -495,16 +497,14 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
   const aiAllowed = (await getServiceState(db)).serviceMode !== "protect";
   const batch = await claimJobs<AiGenerateMessage>("ai_generate", BATCH_SIZE);
 
-  let modelClient: AIModelClient | null | undefined;
-  const model = () => {
-    if (modelClient === undefined) {
-      try {
-        modelClient = createAIModelClient(process.env);
-      } catch {
-        modelClient = null; // no AI key configured: rules only
-      }
+  // One client per call: the free-pool router depends on the tenant's plan (the Free plan
+  // never reaches a billed key). No key configured: rules only.
+  const model = (plan: string): AIModelClient | null => {
+    try {
+      return createPlatformAiClient(db, process.env, plan, "text");
+    } catch {
+      return null;
     }
-    return modelClient;
   };
   let taxonomyClient: Promise<TaxonomyClient | null> | undefined;
   const taxonomy = () => (taxonomyClient ??= createTaxonomyClient());
@@ -550,6 +550,22 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
           errorMessage: error.message,
           payload: { jobId: job.id, reason: error.reason, resumeAt: resumeAt.toISOString() },
         });
+        continue;
+      }
+      if (error instanceof AiCapacityError) {
+        // Every free model is busy this minute, or today's free pool is spent (the Free
+        // plan, or a paying plan with no paid key yet): wait, without spending an attempt.
+        await deferJob(db, job.id, error.retryAt, `ai ${error.reason}`);
+        if (error.reason === "free_pool_spent") {
+          await recordSyncError(db, {
+            tenantId: message.tenantId,
+            channel: "ebay",
+            productId: message.productId,
+            errorCode: "ai_free_pool_spent",
+            errorMessage: aiCapacityMessage(error.retryAt),
+            payload: { jobId: job.id, resumeAt: error.retryAt.toISOString() },
+          });
+        }
         continue;
       }
       if (error instanceof AiPausedError) {

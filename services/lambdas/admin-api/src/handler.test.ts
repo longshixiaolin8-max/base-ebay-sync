@@ -278,11 +278,19 @@ vi.mock("@ai-ec/db", () => ({
   }),
 }));
 
-const createAIModelClientMock = vi.fn().mockReturnValue({ generateJson: vi.fn() });
+const createPlatformAiClientMock = vi.fn().mockReturnValue({ generateJson: vi.fn() });
 const generateSnsScriptMock = vi.fn();
 const suggestStaleProductImprovementMock = vi.fn();
+class FakeAiCapacityError extends Error {
+  constructor(
+    readonly reason: "busy" | "free_pool_spent",
+    readonly retryAt: Date,
+  ) {
+    super(`ai capacity: ${reason}`);
+  }
+}
 vi.mock("@ai-ec/ai", () => ({
-  createAIModelClient: (...args: unknown[]) => createAIModelClientMock(...args),
+  AiCapacityError: FakeAiCapacityError,
   generateSnsScript: (...args: unknown[]) => generateSnsScriptMock(...args),
   suggestStaleProductImprovement: (...args: unknown[]) => suggestStaleProductImprovementMock(...args),
   meterModelClient: (client: unknown) => ({ client, calls: [] }),
@@ -397,6 +405,8 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
   releaseAiProcessing: (...args: unknown[]) => releaseAiProcessingMock(...args),
   settleAiCalls: (...args: unknown[]) => settleAiCallsMock(...args),
   aiRefusalMessage: (reason: string) => `refused: ${reason}`,
+  aiCapacityMessage: (retryAt: Date) => `wait until ${retryAt.toISOString()}`,
+  createPlatformAiClient: (...args: unknown[]) => createPlatformAiClientMock(...args),
   getDb: () => getDbMock(),
   getQueueUrls: () => getQueueUrlsMock(),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
@@ -2945,6 +2955,59 @@ describe("admin-api handler", () => {
       const res = await callHandler(makeEvent("POST", "/admin/products/p1/stale-suggestion"));
       expect(res.statusCode).toBe(500);
       expect(releaseAiProcessingMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION);
+    });
+
+    it("POST /admin/products/{id}/stale-suggestion uses the tenant's plan for the AI pool and answers 429 with the reopen time once the free pool is spent", async () => {
+      fakeDb = createFakeDb([
+        [{ id: "p1", title: "T", descriptionJa: "d", brand: null, material: null, sizeLabel: null, priceJpy: 3000, images: [], createdAt: new Date() }],
+      ]);
+      // The request reads the billing status more than once (auth gating, then AI admission).
+      getTenantBillingStatusMock.mockResolvedValue({ plan: "free", status: "active", stripeCustomerId: null });
+      const retryAt = new Date("2026-12-20T08:00:00.000Z");
+      suggestStaleProductImprovementMock.mockRejectedValueOnce(new FakeAiCapacityError("free_pool_spent", retryAt));
+      let res;
+      try {
+        res = await callHandler(makeEvent("POST", "/admin/products/p1/stale-suggestion"));
+      } finally {
+        getTenantBillingStatusMock.mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
+      }
+      expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, "free", "text");
+      expect(res.statusCode).toBe(429);
+      expect(JSON.parse(res.body!)).toEqual({
+        error: "ai_capacity",
+        reason: "free_pool_spent",
+        retryAt: retryAt.toISOString(),
+        message: `wait until ${retryAt.toISOString()}`,
+      });
+      expect(releaseAiProcessingMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION);
+      expect(settleAiCallsMock).not.toHaveBeenCalled();
+    });
+
+    it("POST /admin/products/{id}/sns/script asks to retry in a minute when the free pool is momentarily busy", async () => {
+      fakeDb = createFakeDb([
+        [{ id: "p1", title: "T", descriptionJa: "d", brand: null, material: null, sizeLabel: null, priceJpy: 3000, images: [] }],
+      ]);
+      generateSnsScriptMock.mockRejectedValueOnce(new FakeAiCapacityError("busy", new Date("2026-12-19T03:01:00.000Z")));
+      const res = await callHandler(makeEvent("POST", "/admin/products/p1/sns/script"));
+      expect(res.statusCode).toBe(429);
+      const body = JSON.parse(res.body!);
+      expect(body).toMatchObject({ error: "ai_capacity", reason: "busy" });
+      expect(body.message).toContain("1分");
+      expect(releaseAiProcessingMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION);
+      expect(upsertSnsScriptMock).not.toHaveBeenCalled();
+    });
+
+    it("POST /admin/products/{id}/sns/script releases the reservation when no AI key is configured", async () => {
+      fakeDb = createFakeDb([
+        [{ id: "p1", title: "T", descriptionJa: "d", brand: null, material: null, sizeLabel: null, priceJpy: 3000, images: [] }],
+      ]);
+      createPlatformAiClientMock.mockImplementationOnce(() => {
+        throw new Error("GEMINI_API_KEY is required for AI");
+      });
+      const res = await callHandler(makeEvent("POST", "/admin/products/p1/sns/script"));
+      expect(res.statusCode).toBe(500);
+      expect(releaseAiProcessingMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION);
+      expect(generateSnsScriptMock).not.toHaveBeenCalled();
     });
 
     it("GET /admin/products/{id}/sns returns the sns content row (or null)", async () => {
