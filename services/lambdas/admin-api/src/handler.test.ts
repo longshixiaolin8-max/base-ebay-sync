@@ -155,6 +155,7 @@ const setScalingPolicyMock = vi.fn();
 const getScalingHistoryMock = vi.fn().mockResolvedValue([]);
 const hasListingTemplateMock = vi.fn().mockResolvedValue(false);
 vi.mock("@ai-ec/db", () => ({
+  isUndefinedTable: (err: unknown) => (err as { code?: string } | null)?.code === "42P01",
   hasListingTemplate: (...args: unknown[]) => hasListingTemplateMock(...args),
   getNewListing: (...args: unknown[]) => getNewListingMock(...args),
   listNewListings: (...args: unknown[]) => listNewListingsMock(...args),
@@ -4063,6 +4064,16 @@ describe("admin-api handler", () => {
         });
         await callHandler(makeEvent("POST", "/admin/products/p-1/edit", {}, { titleJa: "x" }));
         expect(editProductMock).toHaveBeenCalled();
+      });
+
+      it("answers 503 feature_not_ready (not a database error) before the V2 migration is applied", async () => {
+        listProductChangesMock.mockRejectedValueOnce(Object.assign(new Error('relation "product_changes" does not exist'), { code: "42P01" }));
+        const res = await callHandler(makeEvent("GET", "/admin/products/p-1/changes"));
+        expect(res.statusCode).toBe(503);
+        const out = JSON.parse(res.body!);
+        expect(out.error).toBe("feature_not_ready");
+        expect(out.message).toContain("準備中");
+        expect(res.body).not.toContain("relation");
       });
 
       it("lists a product's edits and retries one", async () => {

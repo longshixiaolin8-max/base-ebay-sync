@@ -38,3 +38,4 @@ export * from "./product-changes.js";
 export * from "./base-import.js";
 export * from "./new-listings.js";
 export * from "./listing-templates.js";
+export * from "./v2-tables.js";

@@ -142,6 +142,7 @@ import {
   transitionOrderStatus,
   type Database,
   listProductChanges,
+  isUndefinedTable,
   upsertSnsScript,
 } from "@ai-ec/db";
 import {
@@ -4800,6 +4801,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   } catch (err) {
     if (err instanceof MissingTenantClaimError) {
       return json(403, { error: "missing_tenant_claim" });
+    }
+    // A V2 feature deployed before its migration (0038-0040): say so plainly instead of a
+    // database error. Nothing was written (the statement that needed the table failed first).
+    if (isUndefinedTable(err)) {
+      console.error("admin-api: table not migrated yet", method, path);
+      return json(503, { error: "feature_not_ready", message: "この機能は準備中です（データベースの更新待ち）。運営の対応後にお使いいただけます。" });
     }
     console.error("admin-api: request failed", method, path, (err as Error).message);
     return json(500, { error: "internal_error", message: (err as Error).message });

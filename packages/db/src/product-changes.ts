@@ -9,6 +9,7 @@
 import { contentHash } from "@ai-ec/core";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { v2TableReady } from "./v2-tables.js";
 import { aiListingDraft, productChanges, productChangeTargets, productMaster } from "./schema.js";
 
 type Db = Database;
@@ -99,7 +100,7 @@ export async function recordProductChange(
  * Returns null when the text and price did not change (a photo-only change, say).
  */
 export async function recordChangeFromBase(
-  db: Pick<Db, "insert">,
+  db: Pick<Db, "insert" | "execute">,
   input: {
     tenantId: string;
     productId: string;
@@ -114,6 +115,8 @@ export async function recordChangeFromBase(
     { titleJa: input.after.title, descriptionJa: input.after.descriptionJa, priceJpy: input.after.priceJpy },
   );
   if (Object.keys(fields).length === 0) return null;
+  // Before migration 0038 there is no history to keep; the import goes on as before.
+  if (!(await v2TableReady(db, "product_changes"))) return null;
   const [row] = await db
     .insert(productChanges)
     .values({
@@ -315,6 +318,8 @@ export async function getProductChange(db: Db, tenantId: string, changeId: strin
  * put the old values back.
  */
 export async function hasPendingChange(db: Db, tenantId: string, productId: string, channel: string): Promise<boolean> {
+  // Before migration 0038 no edit can be pending.
+  if (!(await v2TableReady(db, "product_change_targets"))) return false;
   const [row] = await db
     .select({ changeId: productChangeTargets.changeId })
     .from(productChangeTargets)
