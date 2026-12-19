@@ -114,6 +114,13 @@ export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export async function apiDelete<T>(path: string): Promise<T> {
+  forgetSharedGets();
+  const res = await authorizedFetch(path, { method: "DELETE" });
+  forgetSharedGets();
+  return res.json() as Promise<T>;
+}
+
 export async function publicApiGet<T>(path: string): Promise<T> {
   const res = await fetch(`${getApiBaseUrl()}${path}`, { method: "GET" });
   if (!res.ok) {

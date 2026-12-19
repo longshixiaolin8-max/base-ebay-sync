@@ -62,12 +62,12 @@ class FakeInventoryRow {
   /** Returns the updated row on success, or undefined if `expectedVersion` is stale. */
   compareAndSwap(
     expectedVersion: number,
-    values: { quantity: number; soldOut: boolean; lastBaseSeq?: Date; ebaySoldSinceBaseSync: number },
+    values: { quantity: number; soldOut: boolean; lastBaseSeq?: Date; ebaySoldSinceBaseSync?: number },
   ) {
     if (this.version !== expectedVersion) return undefined;
     this.quantity = values.quantity;
     this.soldOut = values.soldOut;
-    this.ebaySoldSinceBaseSync = values.ebaySoldSinceBaseSync;
+    if (values.ebaySoldSinceBaseSync !== undefined) this.ebaySoldSinceBaseSync = values.ebaySoldSinceBaseSync;
     if (values.lastBaseSeq !== undefined) this.lastBaseSeq = values.lastBaseSeq;
     this.version += 1;
     return this.select();
@@ -94,7 +94,7 @@ interface FakeDb {
 
 function realUpdate(row: FakeInventoryRow) {
   return () => ({
-    set: (values: { quantity: number; soldOut: boolean; version: number; lastBaseSeq?: Date; ebaySoldSinceBaseSync: number }) => ({
+    set: (values: { quantity: number; soldOut: boolean; version: number; lastBaseSeq?: Date; ebaySoldSinceBaseSync?: number }) => ({
       where: () => ({
         returning: async () => {
           const expectedVersion = values.version - 1; // always sets version: current.version + 1
@@ -501,7 +501,8 @@ describe("applyBaseStockReport", () => {
 
     expect(result).toEqual({ applied: true, quantity: 3 });
     expect(row.quantity).toBe(3);
-    expect(row.ebaySoldSinceBaseSync).toBe(0); // reset after reconciling
+    // Not reset: BASE still lacks those units until they are written to it.
+    expect(row.ebaySoldSinceBaseSync).toBe(2);
     expect(row.lastBaseSeq).toEqual(t1);
   });
 

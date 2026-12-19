@@ -97,6 +97,27 @@ vi.mock("./product-edit.js", async (importOriginal) => {
     retryProductChange: (...args: unknown[]) => retryProductChangeMock(...args),
   };
 });
+const publishNewListingMock = vi.fn();
+const startNewListingMock = vi.fn();
+const saveNewListingMock = vi.fn();
+const newListingPhotoSlotsMock = vi.fn();
+const discardListingMock = vi.fn();
+vi.mock("./new-listing.js", async (importOriginal) => {
+  // The real validation, view and error type; the flow itself (BASE, storage, Postgres) is
+  // covered by new-listing.pg.test.ts.
+  const actual = await importOriginal<typeof import("./new-listing.js")>();
+  return {
+    ...actual,
+    publishNewListing: (...args: unknown[]) => publishNewListingMock(...args),
+    startNewListing: (...args: unknown[]) => startNewListingMock(...args),
+    saveNewListing: (...args: unknown[]) => saveNewListingMock(...args),
+    newListingPhotoSlots: (...args: unknown[]) => newListingPhotoSlotsMock(...args),
+    discardListing: (...args: unknown[]) => discardListingMock(...args),
+  };
+});
+const getNewListingMock = vi.fn().mockResolvedValue(null);
+const listNewListingsMock = vi.fn().mockResolvedValue([]);
+const signedReadUrlsMock = vi.fn(async (paths: string[]) => paths.map((p) => `https://storage.test/${p}`));
 const unarchiveProductMock = vi.fn();
 const countProductsByStatusMock = vi.fn().mockResolvedValue(0);
 const countChannelListingsByStatusMock = vi.fn().mockResolvedValue(0);
@@ -132,7 +153,12 @@ const getServiceStateMock = vi.fn().mockResolvedValue(SERVICE_NORMAL);
 const getScalingPolicyMock = vi.fn();
 const setScalingPolicyMock = vi.fn();
 const getScalingHistoryMock = vi.fn().mockResolvedValue([]);
+const hasListingTemplateMock = vi.fn().mockResolvedValue(false);
 vi.mock("@ai-ec/db", () => ({
+  isUndefinedTable: (err: unknown) => (err as { code?: string } | null)?.code === "42P01",
+  hasListingTemplate: (...args: unknown[]) => hasListingTemplateMock(...args),
+  getNewListing: (...args: unknown[]) => getNewListingMock(...args),
+  listNewListings: (...args: unknown[]) => listNewListingsMock(...args),
   clearAutoReprice: async () => undefined,
   listProductCandidates: async () => ({ candidates: [{ sku: "base-1", title: "t", pinnedAt: null }], total: 1, pinned: 0 }),
   productSlots: async (_db: unknown, _t: string, limit: number) => ({ used: 20, limit, free: 0 }),
@@ -358,7 +384,15 @@ const requireEnvMock = vi.fn().mockReturnValue("https://api.example/oauth/base/c
 const deleteOAuthConnectionsForTenantMock = vi.fn().mockResolvedValue([]);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const sendEmailMock = vi.fn().mockResolvedValue(undefined);
-vi.mock("@ai-ec/lambda-shared", () => ({
+vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
+  // Photo path rules are the real ones: they are what keeps one shop off another's photos.
+  ...(({ ownsPhotoPath, newPhotoPath, photoPathPrefix }) => ({ ownsPhotoPath, newPhotoPath, photoPathPrefix }))(
+    await importOriginal<typeof import("@ai-ec/lambda-shared")>(),
+  ),
+  baseQuotaScope: (shopId: string) => `base:${shopId}`,
+  hasSubrequestBudget: () => true,
+  runWithApiQuota: async (_db: unknown, _scope: string, fn: () => Promise<unknown>) => ({ ran: true, value: await fn() }),
+  supabasePhotoStorage: () => ({ signedReadUrls: signedReadUrlsMock }),
   admitAiProcessing: (...args: unknown[]) => admitAiProcessingMock(...args),
   releaseAiProcessing: (...args: unknown[]) => releaseAiProcessingMock(...args),
   settleAiCalls: (...args: unknown[]) => settleAiCallsMock(...args),
@@ -1266,13 +1300,15 @@ describe("admin-api handler", () => {
   it("GET /admin/today returns the open-work summary with ISO dates", async () => {
     fakeDb = createFakeDb([[{ policy: "fp-1", location: null }]]);
     countProductsByStatusMock.mockResolvedValueOnce(4);
+    hasListingTemplateMock.mockResolvedValueOnce(true);
     const res = await callHandler(makeEvent("GET", "/admin/today"));
     expect(res.statusCode).toBe(200);
     const out = JSON.parse(res.body!);
     expect(out.unshipped.oldest[0].placedAt).toBe("2026-12-10T00:00:00.000Z");
     expect(out).toMatchObject({ listingHolds: 2, syncErrors: 3, profitPolicySet: false, reviewPending: 4 });
     expect(countProductsByStatusMock).toHaveBeenCalledWith(fakeDb, expect.any(String), "ai_generated");
-    expect(out.setup).toMatchObject({ ebayPoliciesConfigured: true, ebayLocationConfigured: false, profitPolicySet: false });
+    expect(out.setup).toMatchObject({ ebayPoliciesConfigured: true, ebayLocationConfigured: false, profitPolicySet: false, templatesSaved: true });
+    expect(hasListingTemplateMock).toHaveBeenCalledWith(fakeDb, expect.any(String));
   });
 
   describe("auto-publish readiness", () => {
@@ -1351,6 +1387,8 @@ describe("admin-api handler", () => {
       const out = JSON.parse(res.body!);
       expect(out.ok).toBe(false);
       expect(out.reasons).toEqual(expect.arrayContaining(["profit_policy_missing"]));
+      expect(out.baseSale.ok).toBe(false);
+      expect(out.baseSale.messages).toContain("利益の設定がありません");
     });
 
     it("GET profit-preview returns the floor and target with the profit at each", async () => {
@@ -1364,6 +1402,17 @@ describe("admin-api handler", () => {
       expect(out.atTarget.profitJpy).toBeGreaterThanOrEqual(1500);
       expect(out.floorUsdCents).toBeLessThan(out.targetUsdCents);
       expect(out.current.priceUsdCents).toBe(7000);
+      // BASE fees were never entered in product_cost mode: no BASE profit is shown, never a guessed fee.
+      expect(out.baseSale).toEqual({ ok: false, reasons: ["base_fees_unknown"], messages: ["BASEの手数料が未入力です"] });
+    });
+
+    it("GET profit-preview shows the BASE-side profit from the merchant's own BASE fees", async () => {
+      getProfitPolicyMock.mockResolvedValueOnce({ ...body, baseFeeRateBps: 660, baseFeeFixedJpy: 40, baseFeesSet: true, confirmedAt: "2026-12-14T00:00:00.000Z" });
+      fakeDb = createFakeDb([[{ priceJpy: 9800, costJpy: 5000, shippingCostUsdCents: null }], []]);
+      const res = await callHandler(makeEvent("GET", "/admin/products/p1/profit-preview"));
+      const out = JSON.parse(res.body!);
+      // fees = ceil(9800 * 6.6%) + 40 = 647 + 40; profit = 9800 - 5000 - 687 - 600 (domestic shipping)
+      expect(out.baseSale).toMatchObject({ ok: true, priceJpy: 9800, costJpy: 5000, feesJpy: 687, shippingJpy: 600, profitJpy: 3513 });
     });
   });
 
@@ -4017,6 +4066,16 @@ describe("admin-api handler", () => {
         expect(editProductMock).toHaveBeenCalled();
       });
 
+      it("answers 503 feature_not_ready (not a database error) before the V2 migration is applied", async () => {
+        listProductChangesMock.mockRejectedValueOnce(Object.assign(new Error('relation "product_changes" does not exist'), { code: "42P01" }));
+        const res = await callHandler(makeEvent("GET", "/admin/products/p-1/changes"));
+        expect(res.statusCode).toBe(503);
+        const out = JSON.parse(res.body!);
+        expect(out.error).toBe("feature_not_ready");
+        expect(out.message).toContain("準備中");
+        expect(res.body).not.toContain("relation");
+      });
+
       it("lists a product's edits and retries one", async () => {
         listProductChangesMock.mockResolvedValueOnce([{ id: "c-1", targets: [{ channel: "base", status: "failed" }] }]);
         const list = await callHandler(makeEvent("GET", "/admin/products/p-1/changes"));
@@ -4033,6 +4092,103 @@ describe("admin-api handler", () => {
         const { ProductEditError } = await import("./product-edit.js");
         retryProductChangeMock.mockRejectedValueOnce(new ProductEditError("not_retryable", "やり直せるのは…"));
         expect((await callHandler(makeEvent("POST", "/admin/products/p-1/changes/c-1/retry"))).statusCode).toBe(409);
+      });
+    });
+
+    describe("new listing (V2 直接出品)", () => {
+      const ID = "33333333-3333-3333-3333-333333333333";
+      const row = {
+        id: ID,
+        tenantId: TENANT_A,
+        status: "draft",
+        target: "both",
+        titleJa: "",
+        descriptionJa: "",
+        conditionKey: null,
+        priceJpy: null,
+        stock: 1,
+        costJpy: null,
+        photos: [`${TENANT_A}/${ID}/a.jpg`],
+        baseItemId: null,
+        imagesAdded: 0,
+        productId: null,
+        lastError: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+
+      it("starts, shows (with photo links and what is missing), saves and lists listings for the caller's own shop", async () => {
+        startNewListingMock.mockResolvedValueOnce(row);
+        const created = await callHandler(makeEvent("POST", "/admin/new-listings"));
+        expect(created.statusCode).toBe(201);
+        expect(startNewListingMock).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_A }));
+        expect(JSON.parse(created.body!).listing).toMatchObject({ id: ID, editable: true });
+
+        getNewListingMock.mockResolvedValueOnce(row);
+        const shown = JSON.parse((await callHandler(makeEvent("GET", `/admin/new-listings/${ID}`))).body!);
+        expect(getNewListingMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, ID);
+        expect(shown.listing.photoUrls).toEqual([`https://storage.test/${TENANT_A}/${ID}/a.jpg`]);
+        expect(shown.listing.problems.map((p: { field: string }) => p.field)).toEqual(["titleJa", "conditionKey", "priceJpy"]);
+
+        saveNewListingMock.mockResolvedValueOnce({ ...row, titleJa: "名前" });
+        const saved = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}`, {}, { titleJa: " 名前 " }));
+        expect(saved.statusCode).toBe(200);
+        expect(saveNewListingMock).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_A }), ID, { titleJa: "名前" });
+
+        // A photo of another shop is refused before anything is saved.
+        saveNewListingMock.mockClear();
+        const foreign = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}`, {}, { photos: [`other/${ID}/a.jpg`] }));
+        expect(foreign.statusCode).toBe(400);
+        expect(saveNewListingMock).not.toHaveBeenCalled();
+
+        listNewListingsMock.mockResolvedValueOnce([row]);
+        const list = JSON.parse((await callHandler(makeEvent("GET", "/admin/new-listings"))).body!);
+        expect(listNewListingsMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, 30);
+        expect(list.listings).toHaveLength(1);
+        expect(list.listings[0].photoUrls).toBeUndefined();
+      });
+
+      it("publishes, records it in the audit log, and answers a refusal with its reason", async () => {
+        publishNewListingMock.mockResolvedValueOnce({ status: "published", productId: "p-9", ebay: "drafting" });
+        recordAuditLogMock.mockClear();
+        const res = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/publish`));
+        expect(res.statusCode).toBe(200);
+        expect(publishNewListingMock).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_A }), ID);
+        expect(recordAuditLogMock).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ action: "product_listed_from_app", entityId: "p-9", after: { newListingId: ID, ebay: "drafting" } }),
+        );
+
+        // Carrying on is not an event worth a log line.
+        recordAuditLogMock.mockClear();
+        publishNewListingMock.mockResolvedValueOnce({ status: "continuing", imagesAdded: 2, photoCount: 5 });
+        expect(JSON.parse((await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/publish`))).body!)).toMatchObject({ status: "continuing" });
+        expect(recordAuditLogMock).not.toHaveBeenCalled();
+
+        const { NewListingError } = await import("./new-listing.js");
+        publishNewListingMock.mockRejectedValueOnce(new NewListingError("invalid", "商品名を入力してください。", [{ field: "titleJa", message: "商品名を入力してください。" }]));
+        const invalid = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/publish`));
+        expect(invalid.statusCode).toBe(400);
+        expect(JSON.parse(invalid.body!)).toMatchObject({ error: "invalid", problems: [{ field: "titleJa" }] });
+        publishNewListingMock.mockRejectedValueOnce(new NewListingError("base_quota", "上限"));
+        expect((await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/publish`))).statusCode).toBe(429);
+        publishNewListingMock.mockRejectedValueOnce(new NewListingError("product_limit", "上限"));
+        expect((await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/publish`))).statusCode).toBe(409);
+      });
+
+      it("gives photo slots, discards, and refuses malformed ids", async () => {
+        newListingPhotoSlotsMock.mockResolvedValueOnce([{ path: "p", token: "t", signedUrl: "u" }]);
+        const slots = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photos`, {}, { count: 1 }));
+        expect(slots.statusCode).toBe(200);
+        expect(newListingPhotoSlotsMock).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_A }), ID, 1);
+
+        discardListingMock.mockResolvedValueOnce(undefined);
+        expect((await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/discard`))).statusCode).toBe(200);
+        expect(discardListingMock).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_A }), ID);
+
+        expect((await callHandler(makeEvent("GET", "/admin/new-listings/not-a-uuid"))).statusCode).toBe(404);
+        expect((await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/publish/extra`))).statusCode).toBe(404);
+        expect((await callHandler(makeEvent("DELETE", `/admin/new-listings/${ID}`))).statusCode).toBe(404);
       });
     });
 

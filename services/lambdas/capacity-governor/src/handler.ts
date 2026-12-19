@@ -12,9 +12,12 @@ import {
   treasuryPosition,
 } from "@ai-ec/core";
 import {
+  listListingPhotoCleanup,
+  settleListingPhotoCleanup,
   measureCapacityAdmission,
   pruneApiRateCounters,
   pruneCompletedJobs,
+  pruneProductChanges,
   type Database,
   auditLog,
   getScalingHistory,
@@ -25,6 +28,10 @@ import {
   tenants,
 } from "@ai-ec/db";
 import {
+  hasSubrequestBudget,
+  photoPathPrefix,
+  supabasePhotoStorage,
+  type PhotoStorage,
   createStripeClient,
   getAppCredentials,
   getDb,
@@ -89,6 +96,8 @@ export interface GovernorDeps {
   measureAdmission?: typeof measureCapacityAdmission;
   /** STRIPE_READ_TIMEOUT_MS unless replaced in tests. */
   stripeTimeoutMs?: number;
+  /** Where new-listing photos wait for BASE (V2 直接出品). Without it the photo cleanup is skipped. */
+  photoStorage?: PhotoStorage;
 }
 
 export interface GovernorResult {
@@ -102,6 +111,32 @@ export interface GovernorResult {
   capacity: { standardSlots: number; freeSlots: number };
   /** Finished jobs older than 30 days deleted in this run. */
   prunedJobs: number;
+  /** New-listing photo folders removed in this run (abandoned drafts, published leftovers). */
+  cleanedListingPhotos: number;
+  /** Product changes past each product's kept history deleted in this run (V2 履歴). */
+  prunedChanges: number;
+}
+
+/**
+ * Removes the stored photos nobody will use (V2 直接出品): listings never sent to BASE and left
+ * for a week (the listing goes too), and published listings whose photos were not removed at
+ * the time. Last in the run and within the request's allowance of outside calls (two per
+ * folder), so it never takes calls from the day's decision; what is left waits for tomorrow.
+ * One folder failing does not stop the others.
+ */
+export async function cleanListingPhotos(db: Database, storage: PhotoStorage, now: Date): Promise<number> {
+  let cleaned = 0;
+  for (const row of await listListingPhotoCleanup(db, now)) {
+    if (!hasSubrequestBudget(2)) break;
+    try {
+      await storage.removeFolder(photoPathPrefix(row.tenantId, row.id));
+      await settleListingPhotoCleanup(db, row);
+      cleaned += 1;
+    } catch (err) {
+      console.error("capacity-governor: listing photo cleanup failed", row.id, (err as Error).message);
+    }
+  }
+  return cleaned;
 }
 
 /**
@@ -254,6 +289,13 @@ export async function governCapacity(db: Database, deps: GovernorDeps, now: Date
   // finished more than 30 days ago (orders, dead jobs and the audit log are kept).
   await pruneApiRateCounters(db, now);
   const prunedJobs = await pruneCompletedJobs(db);
+  // V2 履歴: each product keeps the changes its page can show (never one still to settle).
+  let prunedChanges = 0;
+  try {
+    prunedChanges = await pruneProductChanges(db);
+  } catch (err) {
+    console.error("capacity-governor: product change pruning failed", (err as Error).message);
+  }
 
   const policy = await getScalingPolicy(db);
   const usage = await measurePlatformUsage(db, now);
@@ -352,12 +394,14 @@ export async function governCapacity(db: Database, deps: GovernorDeps, now: Date
   }
   const freeTenants = await alertOnFreeTenants(db, deps.notify, now);
   const capacity = await alertOnLowCapacity(db, deps.notify, now, deps.measureAdmission);
-  return { takenOn, decision, changed, stripe: stripeStatus, freeTenants, capacity, prunedJobs };
+  const cleanedListingPhotos = deps.photoStorage ? await cleanListingPhotos(db, deps.photoStorage, now) : 0;
+  return { takenOn, decision, changed, stripe: stripeStatus, freeTenants, capacity, prunedJobs, cleanedListingPhotos, prunedChanges };
 }
 
 export async function handler(): Promise<GovernorResult> {
   return governCapacity(getDb(), {
     readStripe: readStripeMoney,
+    photoStorage: supabasePhotoStorage(),
     notify: async (subject, bodyText) => {
       const to = process.env.OPERATOR_EMAIL;
       if (to) await sendEmail({ to, subject, bodyText });

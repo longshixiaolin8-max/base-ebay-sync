@@ -1,0 +1,151 @@
+"use client";
+
+/**
+ * V2 直接出品, the screen's side: the choices the seller makes, shrinking photos in the browser
+ * and sending them straight to storage, and the words for where publishing got to.
+ *
+ * The condition and target lists repeat @ai-ec/core's (new-listing.test.ts keeps them equal):
+ * the screen imports nothing from core but types, so the page stays small.
+ */
+
+import { getSupabaseClient } from "./supabase-client";
+
+export const LISTING_PHOTO_BUCKET = "listing-photos";
+export const MAX_PHOTOS = 20;
+/** Longest side after shrinking: sharp on a phone and on BASE, far below BASE's 4 MB. */
+export const PHOTO_MAX_SIDE = 1600;
+const PHOTO_MAX_BYTES = 4 * 1024 * 1024;
+
+export const CONDITIONS = [
+  { key: "new_sealed", label: "新品・未開封" },
+  { key: "new_unused", label: "未使用" },
+  { key: "like_new", label: "未使用に近い" },
+  { key: "no_marks", label: "目立った傷や汚れなし" },
+  { key: "minor_marks", label: "やや傷や汚れあり" },
+  { key: "marks", label: "傷や汚れあり" },
+  { key: "poor", label: "全体的に状態が悪い" },
+  { key: "junk", label: "ジャンク品(動作未確認)" },
+] as const;
+
+export const TARGETS = [
+  { key: "both", label: "BASE と eBay", hint: "BASE に出品し、eBay 用の英語の下書きも作ります(eBay へは確認後に出品)。" },
+  { key: "base", label: "BASE のみ", hint: "BASE にだけ出品します。" },
+] as const;
+
+export interface ListingProblem {
+  field: "titleJa" | "descriptionJa" | "conditionKey" | "priceJpy" | "stock" | "target" | "photos";
+  message: string;
+}
+
+export interface NewListing {
+  id: string;
+  status: "draft" | "publishing" | "published" | "failed";
+  target: "base" | "both";
+  titleJa: string;
+  descriptionJa: string;
+  conditionKey: string | null;
+  priceJpy: number | null;
+  stock: number;
+  costJpy: number | null;
+  photos: string[];
+  /** Add the shop's BASE template (定型文) at the end of the description. */
+  useTemplate: boolean;
+  photoUrls?: Array<string | null>;
+  onBase: boolean;
+  imagesAdded: number;
+  productId: string | null;
+  lastError: string | null;
+  editable: boolean;
+  problems: ListingProblem[];
+  updatedAt: string;
+}
+
+/** The shop's fixed text (専用テンプレート), as /admin/templates returns it. */
+export interface ListingTemplate {
+  id: string;
+  channel: "base" | "ebay";
+  /** "" for every category (always "" for BASE). */
+  ebayCategoryId: string;
+  body: string;
+  updatedAt: string;
+}
+
+export type PublishResult =
+  | { status: "published"; productId: string; ebay: "drafting" | "not_requested" }
+  | { status: "continuing"; imagesAdded: number; photoCount: number };
+
+export interface UploadSlot {
+  path: string;
+  token: string;
+}
+
+/** Fits `w`×`h` inside PHOTO_MAX_SIDE, never enlarging. */
+export function fitSize(w: number, h: number, max = PHOTO_MAX_SIDE): { width: number; height: number } {
+  const scale = Math.min(1, max / Math.max(w, h));
+  return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
+}
+
+/**
+ * Shrinks a photo to a JPEG in the browser. Drawing it anew also drops what the camera wrote
+ * into the file (location, device): only the picture is uploaded. The orientation the camera
+ * recorded is applied first, so the photo is upright.
+ */
+export async function shrinkPhoto(file: Blob): Promise<Blob> {
+  const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const { width, height } = fitSize(bitmap.width, bitmap.height);
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("この端末では写真を縮小できませんでした。");
+  ctx.fillStyle = "#ffffff"; // transparent PNG areas become white, not black
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  bitmap.close();
+  for (const quality of [0.86, 0.75, 0.6]) {
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
+    if (blob && blob.size <= PHOTO_MAX_BYTES) return blob;
+  }
+  throw new Error("写真が大きすぎて縮小できませんでした。");
+}
+
+/** Uploads one shrunk photo straight to storage with the slot the server gave. */
+export async function uploadPhoto(slot: UploadSlot, blob: Blob): Promise<void> {
+  const { error } = await getSupabaseClient().storage.from(LISTING_PHOTO_BUCKET).uploadToSignedUrl(slot.path, slot.token, blob, {
+    contentType: "image/jpeg",
+  });
+  if (error) throw new Error(`写真をアップロードできませんでした: ${error.message}`);
+}
+
+/** Runs `work` over `items`, at most `limit` at a time, in order of start. */
+export async function inBatches<T>(items: T[], limit: number, work: (item: T, index: number) => Promise<void>): Promise<void> {
+  let next = 0;
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      await work(items[i]!, i);
+    }
+  });
+  await Promise.all(runners);
+}
+
+/** Where publishing got to, in a sentence. */
+export function publishProgressText(r: PublishResult | null, photoCount: number): string {
+  if (!r) return "BASE に登録しています…";
+  if (r.status === "continuing") return `写真を BASE に送っています(${r.imagesAdded} / ${r.photoCount} 枚)…`;
+  return r.ebay === "drafting"
+    ? "BASE に出品しました。eBay 用の英語の下書きを作っています(できあがると「確認待ち」に出ます)。"
+    : `BASE に出品しました(写真 ${photoCount} 枚)。`;
+}
+
+/** The server's own Japanese message in an API error, when it has one. */
+export function serverMessage(err: unknown): string {
+  const message = (err as Error)?.message ?? String(err);
+  try {
+    const parsed = JSON.parse(message) as { message?: unknown };
+    if (typeof parsed.message === "string") return parsed.message;
+  } catch {
+    // not JSON
+  }
+  return message;
+}
