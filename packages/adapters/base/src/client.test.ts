@@ -3,6 +3,11 @@ import { BaseAdapter } from "./client.js";
 
 const config = { clientId: "cid", clientSecret: "secret", apiBaseUrl: "https://api.example-base.test" };
 
+/** A BASE write's parameters, as BASE reads them (application/x-www-form-urlencoded). */
+function form(init: { body: URLSearchParams | string }): Record<string, string> {
+  return Object.fromEntries(new URLSearchParams(init.body.toString()));
+}
+
 function mockFetchOnce(body: unknown, status = 200) {
   return vi.fn().mockResolvedValueOnce({
     ok: status < 400,
@@ -303,9 +308,25 @@ describe("BaseAdapter", () => {
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://api.example-base.test/1/items/edit");
     expect(init.method).toBe("POST");
-    expect(JSON.parse(init.body)).toEqual({ item_id: "160273554", title: "ストリートファイター6", price: 3500 });
+    expect(init.headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
+    expect(form(init)).toEqual({ item_id: "160273554", title: "ストリートファイター6", price: "3500" });
     await adapter.editItem("at", "160273554", {});
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends every write as a form, which is the only body BASE reads (stock, hide)", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ item: {} }), text: async () => "{}" });
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = new BaseAdapter(config);
+    await adapter.setInventory("at", "160273554", 0);
+    await adapter.delistProduct("at", "160273554");
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(url).toBe("https://api.example-base.test/1/items/edit");
+      expect(init.headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
+      expect(init.headers.Authorization).toBe("Bearer at");
+    }
+    expect(form(fetchMock.mock.calls[0]![1])).toEqual({ item_id: "160273554", stock: "0" });
+    expect(form(fetchMock.mock.calls[1]![1])).toEqual({ item_id: "160273554", visible: "0" });
   });
 
   it("addItem creates the item once (a POST is never replayed) and returns its id", async () => {
@@ -316,7 +337,8 @@ describe("BaseAdapter", () => {
     expect(await adapter.addItem("at", fields)).toBe("98765");
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://api.example-base.test/1/items/add");
-    expect(JSON.parse(init.body)).toEqual(fields);
+    expect(init.headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
+    expect(form(init)).toEqual({ ...fields, price: "3500", stock: "1", visible: "1" });
 
     vi.stubGlobal("fetch", mockFetchOnce({ error: "busy" }, 503));
     await expect(adapter.addItem("at", fields)).rejects.toThrow(/BASE API error 503/);
@@ -330,7 +352,8 @@ describe("BaseAdapter", () => {
     await new BaseAdapter(config).addImage("at", "98765", 2, "https://storage.example/p/2.jpg?token=t");
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://api.example-base.test/1/items/add_image");
-    expect(JSON.parse(init.body)).toEqual({ item_id: "98765", image_no: 2, image_url: "https://storage.example/p/2.jpg?token=t" });
+    // The URL's own query string survives the form encoding.
+    expect(form(init)).toEqual({ item_id: "98765", image_no: "2", image_url: "https://storage.example/p/2.jpg?token=t" });
   });
 
   it("finds an item created earlier by its 商品コード among the newest items", async () => {

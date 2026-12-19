@@ -200,6 +200,21 @@ export class BaseAdapter implements ChannelAdapter {
     return res;
   }
 
+  /**
+   * Every BASE write. BASE reads POST parameters only as application/x-www-form-urlencoded
+   * (docs.thebase.in/api/ 「リクエスト」, checked 2026-12-20): a JSON body is not read at all and
+   * BASE answers 400 "item_idは自然数で指定してください。" (seen in production on the first edit).
+   */
+  private async authedPost(accessToken: string, path: string, params: Record<string, string | number>): Promise<Response> {
+    const body = new URLSearchParams();
+    for (const [key, value] of Object.entries(params)) body.append(key, String(value));
+    return this.authedFetch(accessToken, path, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body,
+    });
+  }
+
   async listProducts(accessToken: string, params: ListProductsParams): Promise<ListProductsResult> {
     const limit = 100;
     const offset = params.cursor ? Number(params.cursor) : 0;
@@ -235,13 +250,10 @@ export class BaseAdapter implements ChannelAdapter {
   }
 
   async updateListing(accessToken: string, externalId: string, input: UpdateListingInput): Promise<void> {
-    const payload: Record<string, unknown> = {};
+    const payload: Record<string, string | number> = {};
     if (input.titleEn !== undefined) payload.title = input.titleEn;
     if (input.priceUsd !== undefined) payload.price = input.priceUsd;
-    await this.authedFetch(accessToken, `/1/items/edit`, {
-      method: "POST",
-      body: JSON.stringify({ item_id: externalId, ...payload }),
-    });
+    await this.authedPost(accessToken, `/1/items/edit`, { item_id: externalId, ...payload });
   }
 
   /**
@@ -255,16 +267,13 @@ export class BaseAdapter implements ChannelAdapter {
     externalId: string,
     fields: { title?: string; detail?: string; price?: number; visible?: 0 | 1 },
   ): Promise<void> {
-    const payload: Record<string, unknown> = {};
+    const payload: Record<string, string | number> = {};
     if (fields.title !== undefined) payload.title = fields.title;
     if (fields.detail !== undefined) payload.detail = fields.detail;
     if (fields.price !== undefined) payload.price = fields.price;
     if (fields.visible !== undefined) payload.visible = fields.visible;
     if (Object.keys(payload).length === 0) return;
-    await this.authedFetch(accessToken, `/1/items/edit`, {
-      method: "POST",
-      body: JSON.stringify({ item_id: externalId, ...payload }),
-    });
+    await this.authedPost(accessToken, `/1/items/edit`, { item_id: externalId, ...payload });
   }
 
   /**
@@ -277,10 +286,7 @@ export class BaseAdapter implements ChannelAdapter {
     accessToken: string,
     fields: { title: string; detail: string; price: number; stock: number; identifier: string; visible: 0 | 1 },
   ): Promise<string> {
-    const res = await this.authedFetch(accessToken, `/1/items/add`, {
-      method: "POST",
-      body: JSON.stringify(fields),
-    });
+    const res = await this.authedPost(accessToken, `/1/items/add`, fields);
     const json = (await res.json()) as { item?: { item_id?: number | string } };
     const id = json.item?.item_id;
     if (id === undefined || id === null) throw new BaseApiError(res.status, "BASE /1/items/add response had no item.item_id");
@@ -292,10 +298,7 @@ export class BaseAdapter implements ChannelAdapter {
    * 4 MB). BASE fetches the URL and keeps its own copy; the URL may expire afterwards.
    */
   async addImage(accessToken: string, itemId: string, imageNo: number, imageUrl: string): Promise<void> {
-    await this.authedFetch(accessToken, `/1/items/add_image`, {
-      method: "POST",
-      body: JSON.stringify({ item_id: itemId, image_no: imageNo, image_url: imageUrl }),
-    });
+    await this.authedPost(accessToken, `/1/items/add_image`, { item_id: itemId, image_no: imageNo, image_url: imageUrl });
   }
 
   /** The newest items' ids by 商品コード: recovers an items/add whose answer was lost. */
@@ -308,17 +311,11 @@ export class BaseAdapter implements ChannelAdapter {
   }
 
   async delistProduct(accessToken: string, externalId: string): Promise<void> {
-    await this.authedFetch(accessToken, `/1/items/edit`, {
-      method: "POST",
-      body: JSON.stringify({ item_id: externalId, visible: 0 }),
-    });
+    await this.authedPost(accessToken, `/1/items/edit`, { item_id: externalId, visible: 0 });
   }
 
   async setInventory(accessToken: string, externalId: string, quantity: number): Promise<void> {
-    await this.authedFetch(accessToken, `/1/items/edit`, {
-      method: "POST",
-      body: JSON.stringify({ item_id: externalId, stock: quantity }),
-    });
+    await this.authedPost(accessToken, `/1/items/edit`, { item_id: externalId, stock: quantity });
   }
 
   async getInventory(accessToken: string, externalId: string): Promise<number | null> {
