@@ -55,6 +55,7 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
           priceJpy: fields.price ?? remote.priceJpy,
         };
       },
+      setStock: async () => undefined,
     }),
     enqueueEbayUpdate,
   });

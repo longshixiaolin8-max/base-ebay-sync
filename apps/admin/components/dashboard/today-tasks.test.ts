@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { setupSteps, todayTasks, type SetupState, type TodaySummary } from "./today-tasks";
+import { OPTIONAL_SETUP_STEPS, setupSteps, todayTasks, type SetupState, type TodaySummary } from "./today-tasks";
 
 const empty: TodaySummary = {
   unshipped: { count: 0, oldestPlacedAt: null, overdueCount: 0, oldest: [] },
@@ -61,9 +61,17 @@ describe("setupSteps", () => {
       "ebayLocationConfigured",
       "productsImported",
       "profitPolicySet",
+      "templatesSaved",
       "autoPublishEnabled",
     ]);
     expect(steps.every((s) => !s.done)).toBe(true);
+  });
+
+  it("marks the template step done once the shop saved one (an older API leaves it open), and keeps it optional", () => {
+    expect(setupSteps(none).find((s) => s.key === "templatesSaved")).toMatchObject({ done: false, href: "/templates/" });
+    expect(setupSteps({ ...none, templatesSaved: true }).find((s) => s.key === "templatesSaved")?.done).toBe(true);
+    expect(OPTIONAL_SETUP_STEPS.has("templatesSaved")).toBe(true);
+    expect(OPTIONAL_SETUP_STEPS.has("baseConnected")).toBe(false);
   });
 
   it("the profit-policy task moves into the checklist when setup state is known", () => {

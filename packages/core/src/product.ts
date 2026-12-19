@@ -65,6 +65,8 @@ export interface ExternalProduct {
   updatedAt: Date;
   /** The shop's own item code (BASE 商品コード), when it has one. */
   identifier?: string;
+  /** BASE: the item has variations (色・サイズ): its stock is the sum of theirs, set per variation. */
+  hasVariations?: boolean;
 }
 
 export interface SaleEvent {

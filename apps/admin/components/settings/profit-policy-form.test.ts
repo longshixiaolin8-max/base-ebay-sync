@@ -34,7 +34,28 @@ describe("profit policy form", () => {
   it("requires BASE fees only when the floor is based on the BASE price", () => {
     expect(formToPolicy({ ...filled, costBasis: "base_price" })).toEqual({ ok: false, error: expect.stringContaining("BASE") });
     const r = formToPolicy({ ...filled, costBasis: "base_price", baseFeePercent: "6.6", baseFeeFixedJpy: "40" });
-    expect(r.ok && r.body).toMatchObject({ baseFeeRateBps: 660, baseFeeFixedJpy: 40 });
+    expect(r.ok && r.body).toMatchObject({ baseFeeRateBps: 660, baseFeeFixedJpy: 40, baseFeesSet: true });
+  });
+
+  it("takes optional BASE fees on the product_cost basis, marking whether they were entered (V2 9章)", () => {
+    const none = formToPolicy(filled);
+    expect(none.ok && none.body).toMatchObject({ baseFeeRateBps: 0, baseFeeFixedJpy: 0, baseFeesSet: false });
+    const rateOnly = formToPolicy({ ...filled, baseFeePercent: "3.6" });
+    expect(rateOnly.ok && rateOnly.body).toMatchObject({ baseFeeRateBps: 360, baseFeeFixedJpy: 0, baseFeesSet: true });
+    // A fixed fee alone still needs the rate (0 is a valid stated rate), never a guessed one.
+    expect(formToPolicy({ ...filled, baseFeeFixedJpy: "40" })).toEqual({ ok: false, error: expect.stringContaining("BASEの手数料率") });
+    const zero = formToPolicy({ ...filled, baseFeePercent: "0", baseFeeFixedJpy: "0" });
+    expect(zero.ok && zero.body).toMatchObject({ baseFeesSet: true });
+    if (!rateOnly.ok || !zero.ok || !none.ok) return;
+    expect(ProfitPolicy.safeParse({ ...rateOnly.body, confirmedAt: new Date().toISOString() }).success).toBe(true);
+    // Round trip: entered fees come back; "not entered" comes back blank, not as 0.
+    expect(policyToForm(rateOnly.body)).toMatchObject({ baseFeePercent: "3.6", baseFeeFixedJpy: "0" });
+    expect(policyToForm(none.body)).toMatchObject({ baseFeePercent: "", baseFeeFixedJpy: "" });
+    // Older saves without the flag: product_cost shows blank, base_price shows the stored fees.
+    const legacy = { ...zero.body };
+    delete legacy.baseFeesSet;
+    expect(policyToForm(legacy)).toMatchObject({ baseFeePercent: "" });
+    expect(policyToForm({ ...legacy, costBasis: "base_price" })).toMatchObject({ baseFeePercent: "0", baseFeeFixedJpy: "0" });
   });
 
   it("rejects negative, non-numeric and fee totals of 100% or more", () => {

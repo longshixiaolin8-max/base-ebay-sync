@@ -14,12 +14,21 @@ describe.skipIf(!DATABASE_URL)("capacity admission (real Postgres)", () => {
   });
 
   it("measures every tenant's load and the database size in a few queries", async () => {
-    const loads = await listTenantLoads(db);
+    // Other test files create and delete their own tenants in parallel, so the count is only
+    // compared once it held still across the measurement.
+    let loads = await listTenantLoads(db);
+    let report = await measureCapacityAdmission(db, "standard");
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const after = await listTenantLoads(db);
+      if (after.length === loads.length && report.tenants === loads.length) break;
+      await new Promise((r) => setTimeout(r, 50));
+      loads = await listTenantLoads(db);
+      report = await measureCapacityAdmission(db, "standard");
+    }
     for (const l of loads) {
       expect(l.products).toBeGreaterThanOrEqual(0);
       expect(l.perItemListings).toBeGreaterThanOrEqual(0);
     }
-    const report = await measureCapacityAdmission(db, "standard");
     expect(report.tenants).toBe(loads.length);
     expect(report.headroom.dbBytes.projected).toBeGreaterThan(0);
     expect(report.admitted).toBe(report.slots >= 1);
