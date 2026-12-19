@@ -6,11 +6,21 @@
 // Run:
 //   pnpm --filter @ai-ec/core build && pnpm --filter @ai-ec/ai build
 //   GEMINI_API_KEY=... node scripts/photo-ai-eval.mjs <photo-dir> [--notes "..."] [--models a,b]
-// In a session whose network adds the key itself (an x-goog-api-key network secret for
-// generativelanguage.googleapis.com), GEMINI_API_KEY can be left unset.
+// In a cloud session whose network adds the key itself, leave GEMINI_API_KEY unset:
+//   --auth bearer (default when GEMINI_API_KEY is unset): Gemini's OpenAI-compatible endpoint,
+//     which takes the key as "Authorization: Bearer" (the form a session can save the key in).
+//   --auth header: the native endpoint with x-goog-api-key, as production uses.
+// Both run the same model; only the request wrapper differs.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { analyzeProductPhotos, GeminiModelClient, meterModelClient } from "../packages/ai/dist/index.js";
+import {
+  analyzeProductPhotos,
+  buildPhotoAnalysisPrompt,
+  checkPhotoAnalysis,
+  GeminiModelClient,
+  meterModelClient,
+  toBase64,
+} from "../packages/ai/dist/index.js";
 
 // USD per 1M tokens on the paid tier, from Google's pricing page, checked 2026-12-18.
 // A model missing here prints its cost as unknown rather than a guess.
@@ -38,14 +48,48 @@ const photos = readdirSync(dir)
   .sort()
   .map((f) => new Uint8Array(readFileSync(join(dir, f))));
 const apiKey = process.env.GEMINI_API_KEY ?? "injected-by-network-proxy";
+const auth = opt("auth") ?? (process.env.GEMINI_API_KEY ? "header" : "bearer");
+
+/** One call through the OpenAI-compatible endpoint; returns the same shape as analyzeProductPhotos. */
+async function analyzeViaOpenAiCompat(model, input) {
+  const { prompt, skippedPhotos, overLimit } = buildPhotoAnalysisPrompt(input);
+  if (prompt.images.length === 0) throw new Error("No photo in a supported format to analyze");
+  const res = await fetch("https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({
+      model,
+      temperature: 0.2,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: prompt.system },
+        {
+          role: "user",
+          content: [
+            ...prompt.images.map((img) => ({ type: "image_url", image_url: { url: `data:${img.mimeType};base64,${toBase64(img.data)}` } })),
+            { type: "text", text: prompt.user },
+          ],
+        },
+      ],
+    }),
+  });
+  if (!res.ok) throw new Error(`Gemini (OpenAI-compatible) error ${res.status}`);
+  const json = await res.json();
+  const text = json.choices?.[0]?.message?.content ?? "";
+  const raw = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""));
+  const usage = json.usage ? { inputTokens: json.usage.prompt_tokens, outputTokens: json.usage.completion_tokens } : null;
+  return { draft: checkPhotoAnalysis(raw, input), skippedPhotos, overLimit, usage };
+}
 
 for (const model of models) {
   const metered = meterModelClient(new GeminiModelClient({ apiKey, model }));
   const started = Date.now();
+  const input = { photos, sellerNotes: opt("notes") };
   try {
-    const { draft, skippedPhotos, overLimit } = await analyzeProductPhotos(metered.client, { photos, sellerNotes: opt("notes") });
+    const r = auth === "bearer" ? await analyzeViaOpenAiCompat(model, input) : await analyzeProductPhotos(metered.client, input);
+    const { draft, skippedPhotos, overLimit } = r;
     const ms = Date.now() - started;
-    const usage = metered.calls[0]?.usage;
+    const usage = auth === "bearer" ? r.usage : metered.calls[0]?.usage;
     const price = PAID_PRICE_USD[model];
     const usd = usage && price ? (usage.inputTokens * price.in + usage.outputTokens * price.out) / 1e6 : null;
     console.log(`\n===== ${model}: ${ms} ms, tokens in ${usage?.inputTokens ?? "?"} / out ${usage?.outputTokens ?? "?"}, ` +
