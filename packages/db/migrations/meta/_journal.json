@@ -281,6 +281,13 @@
       "when": 1797676610444,
       "tag": "0039_huge_namor",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797688826006,
+      "tag": "0040_sudden_komodo",
+      "breakpoints": true
     }
   ]
 }

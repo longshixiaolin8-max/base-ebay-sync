@@ -1,0 +1,70 @@
+import { describe, expect, it } from "vitest";
+import { appendBaseTemplate, appendEbayTemplate, checkTemplate, mentionsCondition, pickTemplate, suggestBoilerplate } from "./listing-template.js";
+
+const footer = ["ご覧いただきありがとうございます。", "発送は3営業日以内に行います。", "※即購入OKです。"];
+
+describe("suggestBoilerplate", () => {
+  it("finds the lines most of the shop's descriptions share, in the shop's own order", () => {
+    const descriptions = [
+      ["シルバー925のブレスレットです。", "全長約21cm", ...footer].join("\n"),
+      ["PS4 ストリートファイター6", "目立った傷や汚れなし", ...footer].join("\n"),
+      ["指輪 13号", ...footer.slice(1)].join("\n"),
+      ["ネックレス", ...footer].join("<br>"),
+      "単品の説明だけ",
+    ];
+    const s = suggestBoilerplate(descriptions)!;
+    expect(s.lines).toEqual(footer);
+    expect(s.counts).toEqual([3, 4, 4]);
+    expect(s.descriptions).toBe(5);
+  });
+
+  it("leaves out condition words and the condition line, and needs at least 3 products", () => {
+    const d = ["新品未使用です。", "【商品の状態】未使用", "送料無料でお届けします。"].join("\n");
+    expect(suggestBoilerplate([d, d, d])!.lines).toEqual(["送料無料でお届けします。"]);
+    expect(suggestBoilerplate([d, d])).toBeNull();
+    expect(suggestBoilerplate(["a", "b", "c"])).toBeNull();
+  });
+});
+
+describe("checkTemplate", () => {
+  it("accepts shop notes and refuses condition words, emoji on BASE and non-English on eBay", () => {
+    expect(checkTemplate("base", footer.join("\n"))).toEqual([]);
+    expect(checkTemplate("base", "")).toHaveLength(1);
+    expect(checkTemplate("base", "新品です")[0]).toContain("状態");
+    expect(checkTemplate("base", "よろしく😊")[0]).toContain("絵文字");
+    expect(checkTemplate("ebay", "Ships from Japan. Thank you!")).toEqual([]);
+    expect(checkTemplate("ebay", "日本から発送")[0]).toContain("英語");
+    expect(checkTemplate("ebay", "x".repeat(2001))[0]).toContain("2000文字");
+    expect(mentionsCondition("ジャンク品")).toBe(true);
+  });
+});
+
+describe("appending", () => {
+  it("adds the BASE template once, at the end", () => {
+    const t = footer.join("\n");
+    const once = appendBaseTemplate("説明", t);
+    expect(once).toBe(`説明\n\n${t}`);
+    expect(appendBaseTemplate(once, t)).toBe(once);
+    expect(appendBaseTemplate("", t)).toBe(t);
+    expect(appendBaseTemplate("説明", null)).toBe("説明");
+  });
+
+  it("adds the eBay template as escaped HTML and replaces an earlier one", () => {
+    const first = appendEbayTemplate("<p>Item</p>", "Ships from Japan.\nThank you <3\n\nQuestions welcome.");
+    expect(first).toBe("<p>Item</p><!-- shop-template --><hr><p>Ships from Japan.<br>Thank you &lt;3</p><p>Questions welcome.</p><!-- /shop-template -->");
+    const second = appendEbayTemplate(first, "New text");
+    expect(second).toBe("<p>Item</p><!-- shop-template --><hr><p>New text</p><!-- /shop-template -->");
+    expect(appendEbayTemplate(second, "")).toBe("<p>Item</p>");
+  });
+
+  it("picks the category's own template, else the general one", () => {
+    const ts = [
+      { ebayCategoryId: "", body: "general" },
+      { ebayCategoryId: "139973", body: "games" },
+    ];
+    expect(pickTemplate(ts, "139973")!.body).toBe("games");
+    expect(pickTemplate(ts, "1")!.body).toBe("general");
+    expect(pickTemplate(ts, null)!.body).toBe("general");
+    expect(pickTemplate([], "1")).toBeNull();
+  });
+});

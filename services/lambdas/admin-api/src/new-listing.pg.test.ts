@@ -1,5 +1,5 @@
 import { type ExternalProduct } from "@ai-ec/core";
-import { createDbClient, getNewListing, recordNewListingProgress, updateNewListing, type Database } from "@ai-ec/db";
+import { createDbClient, getNewListing, recordNewListingProgress, saveListingTemplate, updateNewListing, type Database } from "@ai-ec/db";
 import type { PhotoStorage } from "@ai-ec/lambda-shared";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -177,6 +177,7 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
     budget = Infinity;
     const scoped = sql`tenant_id IN (${tenantId}, ${otherTenantId})`;
     await db.execute(sql`DELETE FROM new_listings WHERE ${scoped}`);
+    await db.execute(sql`DELETE FROM listing_templates WHERE ${scoped}`);
     await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (${tenantId}, ${otherTenantId})`);
     for (const table of ["sync_jobs", "channel_listings", "inventory_master", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${scoped}`);
@@ -188,6 +189,7 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
     if (!db) return;
     const scoped = sql`tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`;
     await db.execute(sql`DELETE FROM new_listings WHERE ${scoped}`);
+    await db.execute(sql`DELETE FROM listing_templates WHERE ${scoped}`);
     await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (SELECT id::text FROM tenants WHERE name = ${NAME})`);
     for (const table of ["sync_jobs", "channel_listings", "inventory_master", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${scoped}`);
@@ -220,6 +222,20 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
     base.calls = [];
     expect(await publishNewListing(deps(), id)).toEqual({ status: "published", productId, ebay: "drafting" });
     expect(base.calls).toEqual([]);
+  });
+
+  it("adds the shop's BASE template after the condition, unless the seller turned it off", async () => {
+    await saveListingTemplate(db, tenantId, "base", "", "発送は3営業日以内です。");
+    const id = await readyListing("base", 1);
+    await publishNewListing(deps(), id);
+    expect([...base.items.values()][0]!.detail).toBe("動作確認済みです。\n\n【商品の状態】目立った傷や汚れなし\n\n発送は3営業日以内です。");
+
+    base = new FakeBase();
+    base.nextId = 950_000;
+    const off = await readyListing("base", 1);
+    await updateNewListing(db, tenantId, off, { useTemplate: false });
+    await publishNewListing(deps(), off);
+    expect([...base.items.values()][0]!.detail).toBe("動作確認済みです。\n\n【商品の状態】目立った傷や汚れなし");
   });
 
   it("lists to BASE only: no eBay draft", async () => {

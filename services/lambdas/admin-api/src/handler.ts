@@ -15,6 +15,7 @@ import {
   type BaseShop,
   type NewListingDeps,
 } from "./new-listing.js";
+import { removeTemplate, saveTemplate, suggestBaseTemplate, TemplateError, templateView, validateTemplateInput } from "./templates.js";
 import {
   applyStandardAspectFallbacks,
   autoPublishReadiness,
@@ -90,6 +91,7 @@ import {
   archiveProduct,
   countManagedProducts,
   getNewListing,
+  listListingTemplates,
   listNewListings,
   unarchiveProduct,
   countProductsByStatus,
@@ -1449,6 +1451,43 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         return json(404, { error: "not_found" });
       } catch (err) {
         if (err instanceof NewListingError) return newListingErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
+    // V2 専用テンプレート: the shop's fixed text per channel (and eBay category). See templates.ts.
+    if (path === "/admin/templates" || path.startsWith("/admin/templates/")) {
+      const id = path.split("/")[3];
+      try {
+        if (!id && method === "GET") {
+          return json(200, { templates: (await listListingTemplates(db, tenantId)).map(templateView) });
+        }
+        if (id === "suggestion" && method === "GET") return json(200, await suggestBaseTemplate(db, tenantId));
+        if (!id && method === "POST") {
+          const input = validateTemplateInput(event.body ? JSON.parse(event.body) : null);
+          const row = await saveTemplate(db, tenantId, input);
+          await recordAuditLog(db, {
+            tenantId,
+            actor: actorFromEvent(event),
+            action: "listing_template_saved",
+            entityType: "listing_template",
+            entityId: row.id,
+            after: { channel: row.channel, ebayCategoryId: row.ebayCategoryId, length: row.body.length },
+          });
+          return json(200, { template: templateView(row) });
+        }
+        if (id && /^[0-9a-f-]{36}$/i.test(id) && path.split("/").length === 4 && method === "DELETE") {
+          await removeTemplate(db, tenantId, id);
+          await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "listing_template_deleted", entityType: "listing_template", entityId: id });
+          return json(200, { deleted: true });
+        }
+        return json(404, { error: "not_found" });
+      } catch (err) {
+        if (err instanceof TemplateError) {
+          const status = err.code === "not_found" ? 404 : err.code === "invalid" ? 400 : 409;
+          return json(status, { error: err.code, message: err.message, ...(err.problems.length ? { problems: err.problems } : {}) });
+        }
         if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
         throw err;
       }

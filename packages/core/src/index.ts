@@ -34,6 +34,7 @@ export * from "./stable-slot.js";
 export * from "./listing-glossary.js";
 export * from "./rule-listing.js";
 export * from "./new-listing.js";
+export * from "./listing-template.js";
 export * from "./profit-parity.js";
 export * from "./profit-guard.js";
 export * from "./ai-translation.js";

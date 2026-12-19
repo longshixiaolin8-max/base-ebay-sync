@@ -15,6 +15,7 @@ export type NavIconKey =
   | "orders"
   | "analytics"
   | "autoPublish"
+  | "templates"
   | "connect"
   | "billing"
   | "sync"
@@ -47,6 +48,8 @@ export const NAV_MAIN: NavLink[] = [
 
 export const NAV_SETTINGS: NavLink[] = [
   { href: "/auto-publish-setup", label: "自動出品の設定", icon: "autoPublish" },
+  // V2 専用テンプレート: the shop's fixed text added to every description.
+  { href: "/templates", label: "定型文", icon: "templates" },
   { href: "/onboarding", label: "BASE・eBayの接続", icon: "connect" },
   { href: "/billing", label: "プラン・各種設定", icon: "billing" },
 ];

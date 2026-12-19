@@ -81,7 +81,10 @@ vi.mock("@ai-ec/db", () => ({
   getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
   loadGuardProduct: (...args: unknown[]) => loadGuardProductMock(...args),
   settleChangeTarget: (...args: unknown[]) => settleChangeTargetMock(...args),
+  listListingTemplates: (...args: unknown[]) => listListingTemplatesMock(...args),
 }));
+
+const listListingTemplatesMock = vi.fn().mockResolvedValue([]);
 
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const settleChangeTargetMock = vi.fn().mockResolvedValue(true);
@@ -140,6 +143,7 @@ const {
   resolveEbayImages,
   ImageMeasureDeferredError,
   NoUsableImagesError,
+  isMissingTable,
 } = await import("./handler.js");
 const core = await import("@ai-ec/core");
 
@@ -339,6 +343,21 @@ describe("publish", () => {
 
     expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ quantity: 3 }));
     expect(computeDynamicSafetyStockMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, "p1", "ebay");
+  });
+
+  it("adds the shop's English template for the category to the description sent, never to the draft", async () => {
+    listListingTemplatesMock.mockResolvedValueOnce([
+      { ebayCategoryId: "", body: "General note." },
+      { ebayCategoryId: "1", body: "Ships from Japan." },
+    ]);
+    const adapter = ebayAdapter();
+    await publish(createFakeDb([[product], [draft], [listing], [{ quantity: 1 }]]), TENANT_ID, adapter, "token", "p1");
+    expect(listListingTemplatesMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, "ebay");
+    expect(adapter.createListing).toHaveBeenCalledWith(
+      "token",
+      expect.objectContaining({ descriptionHtmlEn: "<p>d</p><!-- shop-template --><hr><p>Ships from Japan.</p><!-- /shop-template -->" }),
+    );
+    expect(draft.descriptionHtmlEn).toBe("<p>d</p>");
   });
 
   it("withholds one extra unit on top of the dynamic buffer for a product predicted to sell out soon", async () => {
@@ -865,6 +884,35 @@ describe("update", () => {
 
     // recommendedBuffer 0 (default mock) + 1 preemptive unit = quantity 7, not 8
     expect(updateListing).toHaveBeenCalledWith("token", "base-1", expect.objectContaining({ quantity: 7 }));
+  });
+
+  it("sends the draft's own description when the templates table is not there yet (code before migration)", async () => {
+    listListingTemplatesMock.mockRejectedValueOnce(Object.assign(new Error("Failed query"), { cause: { code: "42P01" } }));
+    const updateListing = vi.fn().mockResolvedValue(undefined);
+    const adapter = {
+      updateListing,
+      getApplicationAccessToken: vi.fn().mockResolvedValue("app-token"),
+      getRequiredItemAspects: vi.fn().mockResolvedValue([]),
+    } as unknown as EbayAdapter;
+    await update(createFakeDb([[product], [draft], [listing], [{ quantity: 1, safetyStockBuffer: 0 }]]), TENANT_ID, adapter, "token", "p1", "base-1");
+    expect(updateListing).toHaveBeenCalledWith("token", "base-1", expect.objectContaining({ descriptionHtmlEn: "<p>d</p>" }));
+    expect(isMissingTable(new Error("connection reset"))).toBe(false);
+  });
+
+  it("sends the shop's general English template on update, so a changed template reaches a live listing", async () => {
+    listListingTemplatesMock.mockResolvedValueOnce([{ ebayCategoryId: "", body: "Thank you!" }]);
+    const updateListing = vi.fn().mockResolvedValue(undefined);
+    const adapter = {
+      updateListing,
+      getApplicationAccessToken: vi.fn().mockResolvedValue("app-token"),
+      getRequiredItemAspects: vi.fn().mockResolvedValue([]),
+    } as unknown as EbayAdapter;
+    await update(createFakeDb([[product], [draft], [listing], [{ quantity: 1, safetyStockBuffer: 0 }]]), TENANT_ID, adapter, "token", "p1", "base-1");
+    expect(updateListing).toHaveBeenCalledWith(
+      "token",
+      "base-1",
+      expect.objectContaining({ descriptionHtmlEn: "<p>d</p><!-- shop-template --><hr><p>Thank you!</p><!-- /shop-template -->" }),
+    );
   });
 
   it("always resends item specifics, so a required aspect wiped by an earlier failed PUT gets restored", async () => {

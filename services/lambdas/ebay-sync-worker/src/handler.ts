@@ -22,6 +22,8 @@ import {
   type PriceHoldReason,
   repriceUsdForBaseChange,
   withIdempotency,
+  appendEbayTemplate,
+  pickTemplate,
 } from "@ai-ec/core";
 import {
   aiListingDraft,
@@ -47,6 +49,7 @@ import {
   releaseMonthlyEbaySyncReservation,
   tryReserveMonthlyEbaySync,
   settleChangeTarget,
+  listListingTemplates,
 } from "@ai-ec/db";
 import {
   claimJobs,
@@ -71,6 +74,34 @@ import {
 } from "@ai-ec/lambda-shared";
 import { isNonRetryableEbaySellerSetupError } from "./retry-policy.js";
 import { desc, eq, and } from "drizzle-orm";
+
+/**
+ * V2 専用テンプレート: the draft's description with the shop's English template (for this
+ * eBay category, else its general one) at the end. Added only on the way to eBay, so the
+ * draft the seller reviews stays the item's own text; read on every send, so a template
+ * changed since reaches the listing at its next update.
+ */
+async function withShopTemplate(db: ReturnType<typeof getDb>, tenantId: string, descriptionHtml: string, ebayCategoryId: string | undefined): Promise<string> {
+  let templates: Awaited<ReturnType<typeof listListingTemplates>>;
+  try {
+    templates = await listListingTemplates(db, tenantId, "ebay");
+  } catch (err) {
+    // Code deployed before its migration (0040) must not stop every eBay listing: with no
+    // templates table there are no templates. Any other error is a real one.
+    if (!isMissingTable(err)) throw err;
+    templates = [];
+  }
+  const template = pickTemplate(templates, ebayCategoryId);
+  return template ? appendEbayTemplate(descriptionHtml, template.body) : descriptionHtml;
+}
+
+/** Postgres "undefined_table", whether thrown directly or wrapped by the query builder. */
+export function isMissingTable(err: unknown): boolean {
+  for (let e: unknown = err, depth = 0; e && typeof e === "object" && depth < 3; e = (e as { cause?: unknown }).cause, depth++) {
+    if ((e as { code?: unknown }).code === "42P01") return true;
+  }
+  return false;
+}
 
 // Mirrors the old SQS event source's batchSize (5) -- see infra/lib/lambda-stack.ts.
 const BATCH_SIZE = 5;
@@ -885,7 +916,7 @@ export async function publish(
 
   const listingPayload = {
     titleEn: draft.titleEn,
-    descriptionHtmlEn: draft.descriptionHtmlEn,
+    descriptionHtmlEn: await withShopTemplate(db, tenantId, draft.descriptionHtmlEn, primaryCategory.ebayCategoryId),
     priceUsd: Math.round(priceUsd * 100) / 100,
     quantity: availableQuantity,
     images: imagePlan.use,
@@ -1015,7 +1046,7 @@ export async function update(
 
   const updatePayload = {
     titleEn: draft?.titleEn,
-    descriptionHtmlEn: draft?.descriptionHtmlEn,
+    descriptionHtmlEn: draft ? await withShopTemplate(db, tenantId, draft.descriptionHtmlEn, primaryCategory?.ebayCategoryId) : undefined,
     images: imagePlan.use.length > 0 ? imagePlan.use : undefined,
     priceUsd: priceUsd === undefined ? undefined : Math.round(priceUsd * 100) / 100,
     quantity: availableQuantity,

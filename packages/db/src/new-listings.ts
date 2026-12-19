@@ -54,6 +54,7 @@ export interface NewListingPatch {
   stock?: number;
   costJpy?: number | null;
   photos?: string[];
+  useTemplate?: boolean;
 }
 
 /**
