@@ -31,6 +31,7 @@ import {
   getServiceState,
   loadGuardProduct,
   getTenantBillingStatus,
+  keptHumanEnglish,
   type ListingHoldReason,
   nextAiAdmissionTime,
   productMaster,
@@ -58,7 +59,7 @@ import {
   settleAiCalls,
   settleAiTranslation,
 } from "@ai-ec/lambda-shared";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { buildRuleDraft, createTaxonomyClient, memoizedLearned, newRuleRunStats, type RuleRunStats, type TaxonomyClient } from "./rule-draft.js";
 
 interface AiGenerateMessage {
@@ -205,14 +206,23 @@ type DraftSource = "rules" | "translation" | "ai";
  * eBay side gets an update (already live) or the merchant's auto-publish decision.
  */
 async function saveDraftAndAdvance(db: Db, tenantId: string, product: ProductRow, listing: AIGeneratedListing, source: DraftSource): Promise<{ firstDraft: boolean }> {
-  const [previous] = await db.select({ id: aiListingDraft.id }).from(aiListingDraft).where(eq(aiListingDraft.productId, product.id)).limit(1);
+  const [previous] = await db
+    .select({ id: aiListingDraft.id, human: aiListingDraft.humanCorrectedFields })
+    .from(aiListingDraft)
+    .where(eq(aiListingDraft.productId, product.id))
+    .orderBy(desc(aiListingDraft.createdAt))
+    .limit(1);
+  // English the merchant wrote in the admin screen survives a regeneration while the Japanese
+  // it was written for is unchanged (a price or stock change on BASE does not undo it).
+  const kept = keptHumanEnglish(previous?.human, product);
   await db.insert(aiListingDraft).values({
     tenantId,
     productId: product.id,
     sourceContentHash: product.contentHash,
     sourcePriceJpy: product.priceJpy,
-    titleEn: listing.titleEn,
-    descriptionHtmlEn: listing.descriptionHtmlEn,
+    titleEn: kept?.titleEn ?? listing.titleEn,
+    descriptionHtmlEn: kept?.descriptionHtmlEn ?? listing.descriptionHtmlEn,
+    humanCorrectedFields: kept?.human ?? null,
     categoryCandidates: listing.categoryCandidates,
     itemSpecifics: listing.itemSpecifics,
     condition: listing.condition,

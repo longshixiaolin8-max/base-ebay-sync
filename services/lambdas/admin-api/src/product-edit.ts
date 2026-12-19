@@ -1,0 +1,310 @@
+/**
+ * V2 一元管理: an edit made in the admin screen, written to BASE and eBay.
+ *
+ * - Japanese title, description and price are the BASE item's own. They are written to BASE
+ *   first, right away, and only then to this service's product record. Before writing, BASE's
+ *   current item is compared with what this service last read from it: if BASE was changed
+ *   in the meantime, nothing is overwritten and the edit is marked as a conflict.
+ * - English title and description are eBay's. They go onto the product's draft at once and
+ *   reach eBay through the existing eBay sync (with its profit and safety checks).
+ * - A Japanese text edit without new English text sends the eBay listing back through the
+ *   usual path: the English is regenerated from the new Japanese before eBay is updated.
+ * - Every edit is recorded field by field with where it reached. A channel that took the edit
+ *   is never sent it again; only a failed channel can be retried.
+ */
+import { contentHash, type ExternalProduct } from "@ai-ec/core";
+import {
+  aiListingDraft,
+  applyEnglishEdit,
+  applyJapaneseEdit,
+  channelListings,
+  diffProductEdit,
+  ENGLISH_FIELDS,
+  getProductChange,
+  JAPANESE_FIELDS,
+  productChangeTargets,
+  productMaster,
+  recordProductChange,
+  reopenFailedTarget,
+  settleChangeTarget,
+  type Database,
+  type FieldDiff,
+  type ProductEdit,
+} from "@ai-ec/db";
+import { and, desc, eq } from "drizzle-orm";
+
+/** BASE item access for one product, already authorized. */
+export interface BaseItemAccess {
+  getItem(): Promise<ExternalProduct | null>;
+  editItem(fields: { title?: string; detail?: string; price?: number }): Promise<void>;
+}
+
+export interface ProductEditDeps {
+  db: Database;
+  tenantId: string;
+  actor: string;
+  /** Connects to the tenant's BASE shop for this item, or null when BASE is not connected. */
+  baseItem: (externalItemId: string) => Promise<BaseItemAccess | null>;
+  /** Queues an eBay update. With a changeId its outcome is recorded on that edit. */
+  enqueueEbayUpdate: (productId: string, changeId: string | null) => Promise<void>;
+}
+
+export const EBAY_TITLE_MAX = 80;
+
+export class ProductEditError extends Error {
+  constructor(
+    readonly code:
+      | "product_not_found"
+      | "invalid_edit"
+      | "no_draft"
+      | "base_not_connected"
+      | "not_a_base_product"
+      | "change_not_found"
+      | "not_retryable",
+    message: string,
+  ) {
+    super(message);
+    this.name = "ProductEditError";
+  }
+}
+
+export type TargetOutcome = "applied" | "failed" | "conflict" | "queued";
+
+export interface ProductEditResult {
+  /** Null when the edit changed nothing. */
+  changeId: string | null;
+  fields: FieldDiff;
+  base?: { status: TargetOutcome; message?: string };
+  /** "queued": sent to eBay, result recorded later. "regenerating": the English is rewritten from the new Japanese first. */
+  ebay?: { status: "queued" | "regenerating" | "not_listed" };
+}
+
+/** Checks and normalizes the edit. Throws ProductEditError("invalid_edit") with a Japanese reason. */
+export function validateProductEdit(raw: unknown): ProductEdit {
+  if (typeof raw !== "object" || raw === null) throw new ProductEditError("invalid_edit", "編集内容がありません。");
+  const r = raw as Record<string, unknown>;
+  const edit: ProductEdit = {};
+  const text = (key: "titleJa" | "descriptionJa" | "titleEn" | "descriptionHtmlEn", label: string, opts: { required: boolean; max?: number }) => {
+    const v = r[key];
+    if (v === undefined) return;
+    if (typeof v !== "string") throw new ProductEditError("invalid_edit", `${label}は文字で入力してください。`);
+    const value = key === "descriptionJa" || key === "descriptionHtmlEn" ? v : v.trim();
+    if (opts.required && value.trim() === "") throw new ProductEditError("invalid_edit", `${label}を入力してください。`);
+    if (opts.max !== undefined && value.length > opts.max) {
+      throw new ProductEditError("invalid_edit", `${label}は${opts.max}文字以内にしてください(今は${value.length}文字)。`);
+    }
+    edit[key] = value;
+  };
+  text("titleJa", "商品名(日本語)", { required: true });
+  text("descriptionJa", "商品説明(日本語)", { required: false });
+  text("titleEn", "英語の商品名", { required: true, max: EBAY_TITLE_MAX });
+  text("descriptionHtmlEn", "英語の商品説明", { required: true });
+  if (r.priceJpy !== undefined) {
+    const n = r.priceJpy;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 1) {
+      throw new ProductEditError("invalid_edit", "価格(円)は1以上の整数で入力してください。");
+    }
+    edit.priceJpy = n;
+  }
+  return edit;
+}
+
+/** Same hash product-fetch computes for a BASE item. */
+function baseItemHash(item: ExternalProduct): string {
+  return contentHash({ title: item.title, descriptionHtml: item.descriptionHtml, priceJpy: item.priceJpy, images: item.images });
+}
+
+function baseItemIdOf(sku: string): string | null {
+  return sku.startsWith("base-") ? sku.slice("base-".length) : null;
+}
+
+async function loadProduct(db: Database, tenantId: string, productId: string) {
+  const [product] = await db
+    .select()
+    .from(productMaster)
+    .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)))
+    .limit(1);
+  if (!product) throw new ProductEditError("product_not_found", "商品が見つかりません。");
+  return product;
+}
+
+async function isEbayPublished(db: Database, tenantId: string, productId: string): Promise<boolean> {
+  const [listing] = await db
+    .select({ status: channelListings.status, externalId: channelListings.externalId })
+    .from(channelListings)
+    .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
+    .limit(1);
+  return listing?.status === "published" && Boolean(listing.externalId);
+}
+
+function japanesePart(fields: FieldDiff): { titleJa?: string; descriptionJa?: string; priceJpy?: number } {
+  return {
+    ...(fields.titleJa ? { titleJa: fields.titleJa.after as string } : {}),
+    ...(fields.descriptionJa ? { descriptionJa: fields.descriptionJa.after as string } : {}),
+    ...(fields.priceJpy ? { priceJpy: fields.priceJpy.after as number } : {}),
+  };
+}
+
+/**
+ * Writes the Japanese part to BASE when BASE still holds what this service last read, then to
+ * the product record. Settles the change's BASE target and returns its outcome.
+ */
+async function applyToBase(
+  deps: ProductEditDeps,
+  product: { id: string; sku: string; contentHash: string },
+  changeId: string,
+  fields: FieldDiff,
+): Promise<{ status: "applied" | "failed" | "conflict"; message?: string; newHash?: string }> {
+  const { db, tenantId } = deps;
+  const itemId = baseItemIdOf(product.sku)!;
+  const settle = async (status: "applied" | "failed" | "conflict", message?: string) => {
+    await settleChangeTarget(db, tenantId, changeId, "base", status, message ?? null);
+    return { status, message };
+  };
+  let access: BaseItemAccess | null;
+  try {
+    access = await deps.baseItem(itemId);
+  } catch (err) {
+    return settle("failed", `BASE に接続できませんでした: ${(err as Error).message}`);
+  }
+  if (!access) return settle("failed", "BASE が接続されていません。");
+  try {
+    const remote = await access.getItem();
+    if (!remote) return settle("failed", "BASE にこの商品が見つかりません(削除された可能性があります)。");
+    if (baseItemHash(remote) !== product.contentHash) {
+      return settle(
+        "conflict",
+        "BASE 側で商品が先に変更されていたため、上書きしませんでした。数分後に BASE の内容が取り込まれてから、もう一度編集してください。",
+      );
+    }
+    const ja = japanesePart(fields);
+    await access.editItem({ title: ja.titleJa, detail: ja.descriptionJa, price: ja.priceJpy });
+    const newHash = await applyJapaneseEdit(db, tenantId, product.id, ja);
+    const settled = await settle("applied");
+    return { ...settled, newHash };
+  } catch (err) {
+    return settle("failed", `BASE への反映に失敗しました: ${(err as Error).message.slice(0, 300)}`);
+  }
+}
+
+/** Adds an eBay target to the change and queues the update. */
+async function sendToEbay(deps: ProductEditDeps, productId: string, changeId: string): Promise<void> {
+  await deps.db
+    .insert(productChangeTargets)
+    .values({ changeId, tenantId: deps.tenantId, productId, channel: "ebay" })
+    .onConflictDoNothing();
+  await deps.enqueueEbayUpdate(productId, changeId);
+}
+
+/** Applies one admin-screen edit. Throws ProductEditError for an edit that cannot be made at all. */
+export async function editProduct(deps: ProductEditDeps, productId: string, edit: ProductEdit): Promise<ProductEditResult> {
+  const { db, tenantId } = deps;
+  const product = await loadProduct(db, tenantId, productId);
+  const [draft] = await db
+    .select()
+    .from(aiListingDraft)
+    .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, productId)))
+    .orderBy(desc(aiListingDraft.createdAt))
+    .limit(1);
+
+  const fields = diffProductEdit(
+    {
+      titleJa: product.title,
+      descriptionJa: product.descriptionJa,
+      priceJpy: product.priceJpy,
+      titleEn: draft?.titleEn ?? null,
+      descriptionHtmlEn: draft?.descriptionHtmlEn ?? null,
+    },
+    edit,
+  );
+  if (Object.keys(fields).length === 0) return { changeId: null, fields };
+
+  const japaneseChanged = JAPANESE_FIELDS.some((f) => fields[f]);
+  const englishChanged = ENGLISH_FIELDS.some((f) => fields[f]);
+  if (englishChanged && !draft) throw new ProductEditError("no_draft", "英語の下書きがまだありません。下書きができてから編集してください。");
+  if (japaneseChanged && (product.sourceChannel !== "base" || !baseItemIdOf(product.sku))) {
+    throw new ProductEditError("not_a_base_product", "この商品は BASE の商品ではないため、日本語の内容は編集できません。");
+  }
+
+  const changeId = await recordProductChange(db, {
+    tenantId,
+    productId,
+    source: "admin",
+    actor: deps.actor,
+    fields,
+    baseContentHash: product.contentHash,
+    channels: japaneseChanged ? ["base"] : [],
+  });
+
+  const result: ProductEditResult = { changeId, fields };
+  let currentHash = product.contentHash;
+  let currentPrice = product.priceJpy;
+  let japaneseApplied = false;
+  if (japaneseChanged) {
+    const base = await applyToBase(deps, product, changeId, fields);
+    result.base = { status: base.status, ...(base.message ? { message: base.message } : {}) };
+    if (base.status === "applied") {
+      japaneseApplied = true;
+      currentHash = base.newHash!;
+      currentPrice = (fields.priceJpy?.after as number | undefined) ?? product.priceJpy;
+    }
+  }
+
+  if (englishChanged) {
+    // The merchant wrote the English for the product as it now is: the draft describes it, so
+    // the Japanese edit made in the same save does not send it back to the AI.
+    await applyEnglishEdit(
+      db,
+      tenantId,
+      draft!.id,
+      { titleEn: fields.titleEn?.after as string | undefined, descriptionHtmlEn: fields.descriptionHtmlEn?.after as string | undefined },
+      { contentHash: currentHash, priceJpy: currentPrice },
+      // Written for the Japanese as the merchant meant it in this save: kept through later
+      // regenerations while BASE holds that text.
+      {
+        title: (fields.titleJa?.after as string | undefined) ?? product.title,
+        descriptionJa: (fields.descriptionJa?.after as string | undefined) ?? product.descriptionJa,
+      },
+    );
+  }
+
+  if (await isEbayPublished(db, tenantId, productId)) {
+    const textChangedOnBase = japaneseApplied && (fields.titleJa || fields.descriptionJa);
+    if (englishChanged || (japaneseApplied && fields.priceJpy && !textChangedOnBase)) {
+      await sendToEbay(deps, productId, changeId);
+      result.ebay = { status: "queued" };
+    } else if (textChangedOnBase) {
+      // The eBay sync sees the English is now older than the Japanese and has it regenerated.
+      await deps.enqueueEbayUpdate(productId, null);
+      result.ebay = { status: "regenerating" };
+    }
+  } else if (englishChanged) {
+    result.ebay = { status: "not_listed" };
+  }
+  return result;
+}
+
+/** Retries a failed BASE target of an edit (eBay retries itself through its job). */
+export async function retryProductChange(deps: ProductEditDeps, changeId: string): Promise<ProductEditResult> {
+  const { db, tenantId } = deps;
+  const change = await getProductChange(db, tenantId, changeId);
+  if (!change) throw new ProductEditError("change_not_found", "変更の記録が見つかりません。");
+  if (!(await reopenFailedTarget(db, tenantId, changeId, "base"))) {
+    throw new ProductEditError("not_retryable", "やり直せるのは、BASE への反映に失敗した変更だけです。");
+  }
+  const product = await loadProduct(db, tenantId, change.productId);
+  const fields = change.fields as FieldDiff;
+  // BASE must still hold what it held when the edit was made, or a newer change would be lost.
+  const base = await applyToBase(deps, { ...product, contentHash: change.baseContentHash ?? product.contentHash }, changeId, fields);
+  const result: ProductEditResult = { changeId, fields, base: { status: base.status, ...(base.message ? { message: base.message } : {}) } };
+  if (base.status === "applied" && (await isEbayPublished(db, tenantId, product.id))) {
+    if (fields.titleJa || fields.descriptionJa) {
+      await deps.enqueueEbayUpdate(product.id, null);
+      result.ebay = { status: "regenerating" };
+    } else if (fields.priceJpy) {
+      await sendToEbay(deps, product.id, changeId);
+      result.ebay = { status: "queued" };
+    }
+  }
+  return result;
+}

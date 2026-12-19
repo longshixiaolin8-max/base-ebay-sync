@@ -33,7 +33,9 @@ function spend(): void {
   spent += 1;
 }
 
+const hasPendingChangeMock = vi.fn().mockResolvedValue(false);
 vi.mock("@ai-ec/db", () => ({
+  hasPendingChange: (...args: unknown[]) => hasPendingChangeMock(...args),
   syncJobs: { tenantId: "tenantId", type: "type", status: "status" },
   productMaster: { sku: "sku", tenantId: "tenantId", id: "id", contentHash: "contentHash", images: "images" },
   inventoryMaster: { productId: "productId", lastBaseSeq: "lastBaseSeq" },

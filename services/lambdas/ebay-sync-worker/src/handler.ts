@@ -46,6 +46,7 @@ import {
   productMaster,
   releaseMonthlyEbaySyncReservation,
   tryReserveMonthlyEbaySync,
+  settleChangeTarget,
 } from "@ai-ec/db";
 import {
   claimJobs,
@@ -140,6 +141,10 @@ interface EbaySyncMessage {
   /** Set only for ebay_tracking_upload -- see admin-api's SHIPPED-transition route, the only
    *  place that ever creates this job type. */
   orderId?: string;
+  /** V2 一元管理: an ebay_update sending one edit made in the admin screen. Its outcome is
+   *  recorded on that edit's eBay target, and it is part of the replay key: an edit of the
+   *  English text changes neither content_hash nor stock. */
+  changeId?: string;
 }
 
 /**
@@ -164,8 +169,17 @@ export function buildEbayUpdateIdempotencyKey(
   /** V15: an automatic price change or a loss pause changes neither content nor stock, so it
    *  is part of the key too (omitted when unset, keeping the keys of earlier updates). */
   priceState?: string,
+  /** V2: the admin edit this update sends (omitted otherwise, keeping earlier keys). */
+  changeId?: string,
 ): string {
-  return buildIdempotencyKey(tenantId, ["ebay_update", productId, contentHash, inventoryVersion, ...(priceState ? [priceState] : [])]);
+  return buildIdempotencyKey(tenantId, [
+    "ebay_update",
+    productId,
+    contentHash,
+    inventoryVersion,
+    ...(priceState || changeId ? [priceState ?? ""] : []),
+    ...(changeId ? [`change:${changeId}`] : []),
+  ]);
 }
 
 /** V15: the listing's price state for buildEbayUpdateIdempotencyKey. */
@@ -632,15 +646,22 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
           product.contentHash,
           inventory?.version ?? 0,
           listingPriceState(listing),
+          message.changeId,
         );
         await withIdempotency(idempotencyStore, key, () =>
           update(db, message.tenantId, adapter, accessToken, product.id, listing.externalId!),
         );
       }
+      if (message.changeId) await settleChangeTarget(db, message.tenantId, message.changeId, "ebay", "applied");
       await completeJob(db, job.id);
       processed++;
     } catch (err) {
       const error = err as Error;
+      // The admin screen shows each edit's eBay result. A later successful retry still moves
+      // it to "applied"; "failed" only records the latest attempt.
+      if (message.changeId && error.name !== "IdempotencyInProgressError" && !(error instanceof ImageMeasureDeferredError)) {
+        await settleChangeTarget(db, message.tenantId, message.changeId, "ebay", "failed", changeFailureMessage(error));
+      }
       if (error instanceof StaleDraftError) {
         // Waiting for the regenerated draft, which is not a sync failure: the listing keeps its
         // status (a live one stays "published"), and no attempt is spent. An update is done
@@ -775,6 +796,13 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
   }
 
   return { processed, failed };
+}
+
+/** What the admin screen shows for an edit eBay did not take: eBay's own message when it has one. */
+function changeFailureMessage(error: Error): string {
+  if (error instanceof EbayApiError && error.userMessage) return error.userMessage;
+  if (error instanceof PriceGuardHoldError) return priceHoldMessage(error.reasons);
+  return error.message;
 }
 
 export async function publish(

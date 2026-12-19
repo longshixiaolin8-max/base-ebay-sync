@@ -2,6 +2,7 @@ import { BaseAdapter } from "@ai-ec/adapter-base";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
 import { createAIModelClient, generateSnsScript, meterModelClient, suggestStaleProductImprovement } from "@ai-ec/ai";
 import { boundedDashboardLimit } from "./query-limits.js";
+import { editProduct, ProductEditError, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
   applyStandardAspectFallbacks,
   autoPublishReadiness,
@@ -120,6 +121,7 @@ import {
   traceSyncHistory,
   transitionOrderStatus,
   type Database,
+  listProductChanges,
   upsertSnsScript,
 } from "@ai-ec/db";
 import {
@@ -223,6 +225,41 @@ async function resolveLearnedMarginRatio(
     highDemand: stockoutRisk.highRisk,
   });
   return { targetMarginRatio: learned.targetMarginRatio, baselineSource: learned.baselineSource, adjustmentReason: learned.adjustmentReason };
+}
+
+/**
+ * What an admin-screen product edit needs: the tenant's BASE shop (connected on first use, so
+ * an English-only edit never touches BASE) and the eBay sync queue.
+ */
+function productEditDeps(db: Database, tenantId: string, actor: string): ProductEditDeps {
+  return {
+    db,
+    tenantId,
+    actor,
+    baseItem: async (itemId) => {
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "base");
+      if (!accountId) return null;
+      const creds = await getAppCredentials<{ clientId: string; clientSecret: string }>("base");
+      const adapter = new BaseAdapter(creds);
+      const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+      return {
+        getItem: () => adapter.getProduct(accessToken, itemId),
+        editItem: (fields) => adapter.editItem(accessToken, itemId, fields),
+      };
+    },
+    enqueueEbayUpdate: async (productId, changeId) => {
+      // One job per edit: a later edit is never dropped as a duplicate of an earlier one.
+      const dedupeKey = changeId
+        ? `${tenantId}:ebay-update:${productId}:change-${changeId}`
+        : `${tenantId}:ebay-update:${productId}:edit-${Date.now()}`;
+      await enqueue(getQueueUrls().ebaySync, { type: "ebay_update", tenantId, productId, ...(changeId ? { changeId } : {}) }, dedupeKey);
+    },
+  };
+}
+
+function productEditErrorResponse(err: ProductEditError): APIGatewayProxyResultV2 {
+  const status = err.code === "product_not_found" || err.code === "change_not_found" ? 404 : err.code === "invalid_edit" ? 400 : 409;
+  return json(status, { error: err.code, message: err.message });
 }
 
 function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
@@ -1234,6 +1271,57 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         inventory,
         draft: draft ? { ...draft, freshness: draftFreshness(draft, product) } : null,
       });
+    }
+
+    // V2 一元管理: edit a product here and have it reach BASE and eBay, with each edit's
+    // history and where it reached. See product-edit.ts.
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/edit$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const actor = actorFromEvent(event);
+      try {
+        const edit = validateProductEdit(event.body ? JSON.parse(event.body) : null);
+        const result = await editProduct(productEditDeps(db, tenantId, actor), id, edit);
+        if (result.changeId) {
+          await recordAuditLog(db, {
+            tenantId,
+            actor,
+            action: "product_edited",
+            entityType: "product",
+            entityId: id,
+            after: { changeId: result.changeId, fields: Object.keys(result.fields), base: result.base?.status, ebay: result.ebay?.status },
+          });
+        }
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError) return productEditErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
+    if (method === "GET" && /^\/admin\/products\/[^/]+\/changes$/.test(path)) {
+      const id = path.split("/")[3]!;
+      return json(200, { changes: await listProductChanges(db, tenantId, id) });
+    }
+
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/changes\/[^/]+\/retry$/.test(path)) {
+      const changeId = path.split("/")[5]!;
+      const actor = actorFromEvent(event);
+      try {
+        const result = await retryProductChange(productEditDeps(db, tenantId, actor), changeId);
+        await recordAuditLog(db, {
+          tenantId,
+          actor,
+          action: "product_edit_retried",
+          entityType: "product",
+          entityId: path.split("/")[3]!,
+          after: { changeId, base: result.base?.status, ebay: result.ebay?.status },
+        });
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError) return productEditErrorResponse(err);
+        throw err;
+      }
     }
 
     // Archive a sold product to free its slot under the plan's managed-product limit, or

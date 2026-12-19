@@ -17,6 +17,7 @@ import {
   type ImportSelection,
   recordProductCandidates,
   removeProductCandidates,
+  hasPendingChange,
 } from "@ai-ec/db";
 import {
   baseQuotaScope,
@@ -632,6 +633,10 @@ async function upsertKnownProduct(db: Database, tenantId: string, item: External
     }
     return null; // no other field changed since last import
   }
+
+  // V2 一元管理: an edit from the admin screen is being written to BASE right now. This read may
+  // predate it, so it must not put the old text or price back; the next poll reads the result.
+  if (existing && (await hasPendingChange(db, tenantId, existing.id, "base"))) return null;
 
   if (existing) {
     // The product-row update and the `${channel}_update` outbox rows it may need to enqueue

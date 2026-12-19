@@ -84,6 +84,19 @@ const getTenantBillingStatusMock = vi.fn().mockResolvedValue({ plan: "standard",
 const countProductsMock = vi.fn().mockResolvedValue(0);
 const countManagedProductsMock = vi.fn().mockResolvedValue(0);
 const archiveProductMock = vi.fn();
+const listProductChangesMock = vi.fn().mockResolvedValue([]);
+const editProductMock = vi.fn();
+const retryProductChangeMock = vi.fn();
+vi.mock("./product-edit.js", async (importOriginal) => {
+  // The real validation and error type; the edit itself (BASE, eBay, Postgres) is covered by
+  // product-edit.pg.test.ts.
+  const actual = await importOriginal<typeof import("./product-edit.js")>();
+  return {
+    ...actual,
+    editProduct: (...args: unknown[]) => editProductMock(...args),
+    retryProductChange: (...args: unknown[]) => retryProductChangeMock(...args),
+  };
+});
 const unarchiveProductMock = vi.fn();
 const countProductsByStatusMock = vi.fn().mockResolvedValue(0);
 const countChannelListingsByStatusMock = vi.fn().mockResolvedValue(0);
@@ -207,6 +220,7 @@ vi.mock("@ai-ec/db", () => ({
   countProducts: (...args: unknown[]) => countProductsMock(...args),
   countManagedProducts: (...args: unknown[]) => countManagedProductsMock(...args),
   archiveProduct: (...args: unknown[]) => archiveProductMock(...args),
+  listProductChanges: (...args: unknown[]) => listProductChangesMock(...args),
   unarchiveProduct: (...args: unknown[]) => unarchiveProductMock(...args),
   countProductsByStatus: (...args: unknown[]) => countProductsByStatusMock(...args),
   countChannelListingsByStatus: (...args: unknown[]) => countChannelListingsByStatusMock(...args),
@@ -460,6 +474,8 @@ describe("admin-api handler", () => {
     getScalingHistoryMock.mockReset().mockResolvedValue([]);
     enqueueMock.mockClear();
     recordAuditLogMock.mockClear();
+    editProductMock.mockReset();
+    retryProductChangeMock.mockReset();
     setMerchantAspectsMock.mockClear();
     finalizeOrderProfitMock.mockClear();
     findStaleProductsMock.mockClear();
@@ -3929,6 +3945,95 @@ describe("admin-api handler", () => {
       expect(body.aiCost).toMatchObject({ usedJpy: 2, budgetJpy: 700 });
       expect(body.ebaySyncs).toMatchObject({ used: 7, limit: 6000 });
       expect(typeof body.ebaySyncs.periodStart).toBe("string");
+    });
+
+    describe("product edit (V2 一元管理)", () => {
+      it("validates the edit, applies it, records it in the audit log and returns where it reached", async () => {
+        editProductMock.mockResolvedValueOnce({
+          changeId: "c-1",
+          fields: { titleJa: { before: "SEKIRO", after: "ストリートファイター6" } },
+          base: { status: "applied" },
+          ebay: { status: "regenerating" },
+        });
+        const res = await callHandler(makeEvent("POST", "/admin/products/p-1/edit", {}, { titleJa: "  ストリートファイター6 " }));
+        expect(res.statusCode).toBe(200);
+        expect(editProductMock).toHaveBeenCalledWith(
+          expect.objectContaining({ tenantId: TENANT_A, actor: "admin@example.com" }),
+          "p-1",
+          { titleJa: "ストリートファイター6" },
+        );
+        expect(JSON.parse(res.body!)).toMatchObject({ changeId: "c-1", base: { status: "applied" }, ebay: { status: "regenerating" } });
+        expect(recordAuditLogMock).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.objectContaining({ action: "product_edited", entityId: "p-1", after: { changeId: "c-1", fields: ["titleJa"], base: "applied", ebay: "regenerating" } }),
+        );
+      });
+
+      it("refuses an invalid edit (400, Japanese reason) without touching anything", async () => {
+        const res = await callHandler(makeEvent("POST", "/admin/products/p-1/edit", {}, { titleEn: "x".repeat(81) }));
+        expect(res.statusCode).toBe(400);
+        expect(JSON.parse(res.body!)).toMatchObject({ error: "invalid_edit", message: expect.stringContaining("80文字以内") });
+        expect(editProductMock).not.toHaveBeenCalled();
+      });
+
+      it("maps edit errors to 404 and 409, and writes no audit entry for an edit that changed nothing", async () => {
+        const { ProductEditError } = await import("./product-edit.js");
+        editProductMock.mockRejectedValueOnce(new ProductEditError("product_not_found", "商品が見つかりません。"));
+        expect((await callHandler(makeEvent("POST", "/admin/products/x/edit", {}, { priceJpy: 100 }))).statusCode).toBe(404);
+        editProductMock.mockRejectedValueOnce(new ProductEditError("no_draft", "英語の下書きがまだありません。"));
+        expect((await callHandler(makeEvent("POST", "/admin/products/p-1/edit", {}, { titleEn: "x" }))).statusCode).toBe(409);
+        recordAuditLogMock.mockClear();
+        editProductMock.mockResolvedValueOnce({ changeId: null, fields: {} });
+        expect((await callHandler(makeEvent("POST", "/admin/products/p-1/edit", {}, { priceJpy: 100 }))).statusCode).toBe(200);
+        expect(recordAuditLogMock).not.toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "product_edited" }));
+      });
+
+      it("queues one eBay update per edit, carrying the edit so its result is recorded", async () => {
+        editProductMock.mockImplementationOnce(async (deps: { enqueueEbayUpdate: (p: string, c: string | null) => Promise<void> }) => {
+          await deps.enqueueEbayUpdate("p-1", "c-1");
+          await deps.enqueueEbayUpdate("p-1", null);
+          return { changeId: "c-1", fields: { titleEn: { before: "a", after: "b" } }, ebay: { status: "queued" } };
+        });
+        await callHandler(makeEvent("POST", "/admin/products/p-1/edit", {}, { titleEn: "b" }));
+        expect(enqueueMock).toHaveBeenCalledWith(
+          "ebay-sync-url",
+          { type: "ebay_update", tenantId: TENANT_A, productId: "p-1", changeId: "c-1" },
+          `${TENANT_A}:ebay-update:p-1:change-c-1`,
+        );
+        expect(enqueueMock).toHaveBeenCalledWith(
+          "ebay-sync-url",
+          { type: "ebay_update", tenantId: TENANT_A, productId: "p-1" },
+          expect.stringMatching(new RegExp(`^${TENANT_A}:ebay-update:p-1:edit-\\d+$`)),
+        );
+      });
+
+      it("reports BASE as not connected instead of connecting to nothing", async () => {
+        listConnectedAccountIdsMock.mockResolvedValueOnce([]);
+        editProductMock.mockImplementationOnce(async (deps: { baseItem: (id: string) => Promise<unknown> }) => {
+          expect(await deps.baseItem("160273554")).toBeNull();
+          return { changeId: null, fields: {} };
+        });
+        await callHandler(makeEvent("POST", "/admin/products/p-1/edit", {}, { titleJa: "x" }));
+        expect(editProductMock).toHaveBeenCalled();
+      });
+
+      it("lists a product's edits and retries one", async () => {
+        listProductChangesMock.mockResolvedValueOnce([{ id: "c-1", targets: [{ channel: "base", status: "failed" }] }]);
+        const list = await callHandler(makeEvent("GET", "/admin/products/p-1/changes"));
+        expect(list.statusCode).toBe(200);
+        expect(listProductChangesMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, "p-1");
+        expect(JSON.parse(list.body!).changes).toHaveLength(1);
+
+        retryProductChangeMock.mockResolvedValueOnce({ changeId: "c-1", fields: {}, base: { status: "applied" } });
+        const retry = await callHandler(makeEvent("POST", "/admin/products/p-1/changes/c-1/retry"));
+        expect(retry.statusCode).toBe(200);
+        expect(retryProductChangeMock).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_A }), "c-1");
+        expect(recordAuditLogMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "product_edit_retried" }));
+
+        const { ProductEditError } = await import("./product-edit.js");
+        retryProductChangeMock.mockRejectedValueOnce(new ProductEditError("not_retryable", "やり直せるのは…"));
+        expect((await callHandler(makeEvent("POST", "/admin/products/p-1/changes/c-1/retry"))).statusCode).toBe(409);
+      });
     });
 
     it("archives a sold product and records it in the audit log", async () => {

@@ -239,6 +239,24 @@ export class BaseAdapter implements ChannelAdapter {
     });
   }
 
+  /**
+   * V2 一元管理: writes a merchant's edit made in this service back to their BASE item. Only
+   * the fields given are sent. The names are the ones BASE's item detail returns (title,
+   * detail, price -- see mapBaseItem). Throws BaseApiError when BASE refuses (status only in
+   * the message the caller shows).
+   */
+  async editItem(accessToken: string, externalId: string, fields: { title?: string; detail?: string; price?: number }): Promise<void> {
+    const payload: Record<string, unknown> = {};
+    if (fields.title !== undefined) payload.title = fields.title;
+    if (fields.detail !== undefined) payload.detail = fields.detail;
+    if (fields.price !== undefined) payload.price = fields.price;
+    if (Object.keys(payload).length === 0) return;
+    await this.authedFetch(accessToken, `/1/items/edit`, {
+      method: "POST",
+      body: JSON.stringify({ item_id: externalId, ...payload }),
+    });
+  }
+
   async delistProduct(accessToken: string, externalId: string): Promise<void> {
     await this.authedFetch(accessToken, `/1/items/edit`, {
       method: "POST",

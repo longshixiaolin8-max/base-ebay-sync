@@ -4,7 +4,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const applyBaseStockReportMock = vi.fn().mockResolvedValue({ applied: true, quantity: 5 });
 const getTenantBillingStatusMock = vi.fn().mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
 const countManagedProductsMock = vi.fn().mockResolvedValue(0);
+const hasPendingChangeMock = vi.fn().mockResolvedValue(false);
 vi.mock("@ai-ec/db", () => ({
+  hasPendingChange: (...args: unknown[]) => hasPendingChangeMock(...args),
   productMaster: { __table: "productMaster", sku: "sku" },
   inventoryMaster: { __table: "inventoryMaster" },
   channelListings: { __table: "channelListings", productId: "productId", channel: "channel" },
@@ -463,6 +465,18 @@ describe("upsertProduct", () => {
       payload: { type: "ebay_update", tenantId: TENANT_ID, productId: "existing-id" },
     });
     expect(jobsStore[0]!.idempotencyKey).toContain(`${TENANT_ID}:ebay-update:existing-id:`);
+  });
+
+  it("leaves the text and price alone while an admin-screen edit is being written to BASE", async () => {
+    const jobsStore: FakeJobRow[] = [];
+    const db = createFakeDb({ existingProduct: { id: "existing-id", contentHash: "stale-hash" }, ebayListing: { status: "published" }, jobsStore });
+    hasPendingChangeMock.mockResolvedValueOnce(true);
+
+    await upsertProduct(db, TENANT_ID, item, true);
+
+    expect(hasPendingChangeMock).toHaveBeenCalledWith(db, TENANT_ID, "existing-id", "base");
+    expect((db as unknown as { getProductUpdateCalls: () => unknown[] }).getProductUpdateCalls()).toHaveLength(0);
+    expect(jobsStore).toHaveLength(0);
   });
 
   it("同じcontentHashで重複jobなし: two overlapping upserts for the same change never create two outbox jobs", async () => {

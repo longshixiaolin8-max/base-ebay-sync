@@ -49,7 +49,9 @@ const getProfitPolicyMock = vi.fn();
 const loadGuardProductMock = vi.fn();
 const getFxQuoteMock = vi.fn();
 
-vi.mock("@ai-ec/db", () => ({
+vi.mock("@ai-ec/db", async (importOriginal) => ({
+  // The real rule for keeping the merchant's English through a regeneration.
+  keptHumanEnglish: (await importOriginal<typeof import("@ai-ec/db")>()).keptHumanEnglish,
   readTaxonomyCache: async (_db: unknown, key: string) => translationCache.get(key),
   writeTaxonomyCache: async (_db: unknown, key: string, value: string) => void translationCache.set(key, value),
   getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
@@ -122,6 +124,7 @@ function createFakeDb(product: Record<string, unknown> = PRODUCT) {
       from: () => ({
         where: () => ({
           limit: async () => [product],
+          orderBy: () => ({ limit: async () => [product] }),
         }),
       }),
     }),
@@ -392,7 +395,8 @@ describe("ai-generate-worker handler", () => {
 
     function sequencedSelect(results: unknown[][]) {
       let i = 0;
-      return () => ({ from: () => ({ where: () => ({ limit: async () => results[i++] ?? [] }) }) });
+      const next = async () => results[i++] ?? [];
+      return () => ({ from: () => ({ where: () => ({ limit: next, orderBy: () => ({ limit: next }) }) }) });
     }
 
     it("never overwrites a listing the merchant linked by hand with the first draft", async () => {
@@ -409,6 +413,30 @@ describe("ai-generate-worker handler", () => {
       fakeDb.select = sequencedSelect([[PRODUCT], [{ id: "old-draft" }], [{ status: "published", externalId: "base-1" }]]) as never;
       await handler();
       expect(enqueueMock).toHaveBeenCalledWith("ebay_sync", { type: "ebay_update", tenantId: "tenant-a", productId: "product-1" }, "tenant-a:ebay-update:product-1:hash-1");
+    });
+
+    it("keeps the merchant's own English through a regeneration until the Japanese it was written for changes", async () => {
+      const { japaneseBasis } = await vi.importActual<typeof import("@ai-ec/db")>("@ai-ec/db");
+      const human = { titleEn: "Merchant Title", basisJa: japaneseBasis({ title: PRODUCT.title, descriptionJa: PRODUCT.descriptionJa }) };
+      buildRuleDraftMock.mockResolvedValue({ ok: true, listing: RULE_LISTING });
+      const insertValuesMock = vi.fn((_v: Record<string, unknown>) => ({ onConflictDoNothing: async () => undefined }));
+      fakeDb.insert = vi.fn(() => ({ values: insertValuesMock })) as never;
+
+      // Only the price changed on BASE: the merchant's title stays, the rest is regenerated.
+      fakeDb.select = sequencedSelect([[PRODUCT], [{ id: "old-draft", human }], [{ status: "published", externalId: "base-1" }]]) as never;
+      await handler();
+      expect(insertValuesMock.mock.calls[0]![0]).toMatchObject({
+        titleEn: "Merchant Title",
+        descriptionHtmlEn: RULE_LISTING.descriptionHtmlEn,
+        humanCorrectedFields: human,
+      });
+
+      // The Japanese title changed: the English is written again from it.
+      insertValuesMock.mockClear();
+      claimJobsMock.mockResolvedValueOnce([job("tenant-a", "product-1", "job-2")]);
+      fakeDb.select = sequencedSelect([[{ ...PRODUCT, title: "New title" }], [{ id: "old-draft", human }], [{ status: "published", externalId: "base-1" }]]) as never;
+      await handler();
+      expect(insertValuesMock.mock.calls[0]![0]).toMatchObject({ titleEn: RULE_LISTING.titleEn, humanCorrectedFields: null });
     });
 
     it("retries an eBay outage instead of parking the product", async () => {

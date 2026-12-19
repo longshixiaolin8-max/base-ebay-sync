@@ -5276,3 +5276,83 @@ a.home-stat:hover {
   color: var(--fg-subtle);
   font-size: 0.85rem;
 }
+
+/* V2 一元管理: product edit panel and its history */
+.product-edit-form {
+  display: grid;
+  gap: 0.8rem;
+  margin-top: 0.6rem;
+}
+.product-edit-form fieldset {
+  display: grid;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0.8rem 0.9rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.product-edit-form legend {
+  padding: 0 0.3rem;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--fg-muted);
+}
+.product-edit-form textarea {
+  width: 100%;
+  font: inherit;
+  font-weight: 400;
+  font-size: 0.85rem;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  resize: vertical;
+}
+.product-edit-result {
+  margin-top: 0.6rem;
+  padding: 0.6rem 0.8rem;
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+  font-size: 0.85rem;
+}
+.product-edit-result p {
+  margin: 0.1rem 0;
+}
+.product-edit-change {
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--border);
+  font-size: 0.82rem;
+}
+.product-edit-change:first-of-type {
+  border-top: 0;
+}
+.product-edit-change-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem;
+  color: var(--fg-muted);
+}
+.product-edit-targets {
+  display: inline-flex;
+  gap: 0.3rem;
+}
+.product-edit-change ul {
+  margin: 0.35rem 0;
+  padding-left: 1.1rem;
+}
+.product-edit-error {
+  margin: 0.2rem 0 0.4rem;
+  color: var(--danger);
+}
+.badge.product-edit-badge-ok {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.badge.product-edit-badge-wait {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.badge.product-edit-badge-bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}

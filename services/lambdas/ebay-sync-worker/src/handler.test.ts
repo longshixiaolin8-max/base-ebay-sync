@@ -80,9 +80,11 @@ vi.mock("@ai-ec/db", () => ({
   markSyncJobFailed: (...args: unknown[]) => markSyncJobFailedMock(...args),
   getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
   loadGuardProduct: (...args: unknown[]) => loadGuardProductMock(...args),
+  settleChangeTarget: (...args: unknown[]) => settleChangeTargetMock(...args),
 }));
 
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
+const settleChangeTargetMock = vi.fn().mockResolvedValue(true);
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
 const fetchFxRateMock = vi.fn().mockResolvedValue({ fxRateUsdPerJpy: 0.0067, source: "test", fetchedAt: new Date() });
 const listConnectedAccountIdsMock = vi.fn().mockResolvedValue(["acct-1"]);
@@ -1230,6 +1232,10 @@ describe("V15 profit guard in publish/update", () => {
   });
 
   it("a reprice or a pause changes the update's idempotency key", () => {
+    // V2: an admin edit of the English text changes neither content nor stock, so its id is part of the key.
+    const edit = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, undefined, "chg-1");
+    expect(edit).not.toBe(buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1));
+    expect(edit).not.toBe(buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, undefined, "chg-2"));
     const base = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: null, pausedReason: null }));
     expect(base).toBe(buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1));
     const repriced = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: new Date(1), pausedReason: null }));
@@ -1451,6 +1457,31 @@ describe("handler", () => {
     expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-4");
     expect(failJobMock).not.toHaveBeenCalled();
     expect(result).toEqual({ processed: 1, failed: 0 });
+  });
+
+  it("records a failed admin edit on its eBay target, and still retries the job", async () => {
+    settleChangeTargetMock.mockClear();
+    listConnectedAccountIdsMock.mockResolvedValue([]);
+    claimJobsMock.mockResolvedValue([
+      { id: "job-6", type: "ebay_sync", payload: { type: "ebay_update", tenantId: TENANT_ID, productId: "p1", changeId: "chg-1" }, attempts: 0, maxAttempts: 5 },
+    ]);
+
+    await handler();
+
+    expect(settleChangeTargetMock).toHaveBeenCalledWith(handlerFakeDb, TENANT_ID, "chg-1", "ebay", "failed", expect.stringContaining("No eBay account connected"));
+    expect(failJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-6", expect.any(String));
+  });
+
+  it("leaves an admin edit's eBay target alone when the sync is only deferred", async () => {
+    settleChangeTargetMock.mockClear();
+    listConnectedAccountIdsMock.mockRejectedValue(new ImageMeasureDeferredError(20));
+    claimJobsMock.mockResolvedValue([
+      { id: "job-7", type: "ebay_sync", payload: { type: "ebay_update", tenantId: TENANT_ID, productId: "p1", changeId: "chg-2" }, attempts: 0, maxAttempts: 5 },
+    ]);
+
+    await handler();
+
+    expect(settleChangeTargetMock).not.toHaveBeenCalled();
   });
 
   it("defers a sync that ran out of fetch budget for measuring photos, spending no attempt", async () => {

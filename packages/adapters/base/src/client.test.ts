@@ -282,6 +282,20 @@ describe("BaseAdapter", () => {
     expect(sales).toEqual([]);
   });
 
+  it("editItem sends only the given fields to /1/items/edit, and nothing when none is given", async () => {
+    const fetchMock = mockFetchOnce({ item: {} });
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = new BaseAdapter(config);
+    await adapter.editItem("at", "160273554", { title: "ストリートファイター6", price: 3500 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://api.example-base.test/1/items/edit");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body)).toEqual({ item_id: "160273554", title: "ストリートファイター6", price: 3500 });
+    await adapter.editItem("at", "160273554", {});
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("throws BaseApiError on a non-2xx response", async () => {
     vi.stubGlobal("fetch", mockFetchOnce({ error: "unauthorized" }, 401));
     const adapter = new BaseAdapter(config);

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { ProductSlotActions } from "@/components/products/ProductSlotActions";
 import { EbayPageLink } from "@/components/products/EbayPageLink";
 import { ProductPhotos } from "@/components/products/ProductPhotos";
+import { ProductEditPanel } from "@/components/products/ProductEditPanel";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { CONFIDENCE_LABEL, FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
@@ -19,6 +20,7 @@ import { ReplenishmentPlanner } from "@/components/inventory/ReplenishmentPlanne
 interface ProductMasterRow {
   id: string;
   sku: string;
+  sourceChannel: string;
   title: string;
   descriptionJa: string;
   brand: string | null;
@@ -434,6 +436,17 @@ function ProductDetailInner() {
               )}
             </section>
 
+            <ProductEditPanel
+              key={product.id}
+              product={product}
+              draft={draft}
+              ebayPublished={listings.some((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId))}
+              onSaved={(message, ok) => {
+                notify(message, ok ? "success" : undefined);
+                void load();
+              }}
+            />
+
             {/* 仕入原価・価格設定(利益計算のもとになる値) */}
             <section className="card card-pad">
               <div className="section-eyebrow">仕入原価・価格設定</div>
@@ -510,7 +523,7 @@ function ProductDetailInner() {
                 <section className="card card-pad">
                   <div className="section-eyebrow">AIが生成した内容(eBay向け・英語)</div>
                   <p style={{ fontSize: "0.78rem", color: "var(--fg-subtle)", marginTop: "0.2rem" }}>
-                    タイトル・説明文は現時点では編集できません。内容に誤りがある場合は下書きのまま承認せず、BASE側の商品情報を修正してから再生成をお待ちください。
+                    タイトル・説明文は上の「商品を編集」から直せます。手で直した英語は、日本語の商品名・説明が変わるまで AI の作り直しで上書きされません。
                   </p>
                   <h3 style={{ marginBottom: "0.4rem" }}>{draft.titleEn}</h3>
                   <div
