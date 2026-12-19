@@ -12,10 +12,11 @@
  * - Every edit is recorded field by field with where it reached. A channel that took the edit
  *   is never sent it again; only a failed channel can be retried.
  */
-import { contentHash, type ExternalProduct } from "@ai-ec/core";
+import type { ExternalProduct } from "@ai-ec/core";
 import {
   aiListingDraft,
   applyEnglishEdit,
+  baseItemContentHash,
   applyJapaneseEdit,
   channelListings,
   diffProductEdit,
@@ -113,11 +114,6 @@ export function validateProductEdit(raw: unknown): ProductEdit {
   return edit;
 }
 
-/** Same hash product-fetch computes for a BASE item. */
-function baseItemHash(item: ExternalProduct): string {
-  return contentHash({ title: item.title, descriptionHtml: item.descriptionHtml, priceJpy: item.priceJpy, images: item.images });
-}
-
 function baseItemIdOf(sku: string): string | null {
   return sku.startsWith("base-") ? sku.slice("base-".length) : null;
 }
@@ -175,7 +171,7 @@ async function applyToBase(
   try {
     const remote = await access.getItem();
     if (!remote) return settle("failed", "BASE にこの商品が見つかりません(削除された可能性があります)。");
-    if (baseItemHash(remote) !== product.contentHash) {
+    if (baseItemContentHash(remote) !== product.contentHash) {
       return settle(
         "conflict",
         "BASE 側で商品が先に変更されていたため、上書きしませんでした。数分後に BASE の内容が取り込まれてから、もう一度編集してください。",

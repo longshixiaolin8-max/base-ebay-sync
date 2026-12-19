@@ -4,6 +4,18 @@ import { createAIModelClient, generateSnsScript, meterModelClient, suggestStaleP
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editProduct, ProductEditError, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
+  discardListing,
+  NewListingError,
+  newListingPhotoSlots,
+  newListingView,
+  publishNewListing,
+  saveNewListing,
+  startNewListing,
+  validateNewListingPatch,
+  type BaseShop,
+  type NewListingDeps,
+} from "./new-listing.js";
+import {
   applyStandardAspectFallbacks,
   autoPublishReadiness,
   type ItemAspectSpec,
@@ -77,6 +89,8 @@ import {
   countChannelListingsByStatus,
   archiveProduct,
   countManagedProducts,
+  getNewListing,
+  listNewListings,
   unarchiveProduct,
   countProductsByStatus,
   DEFAULT_NOTIFICATION_PREFERENCES,
@@ -125,6 +139,10 @@ import {
   upsertSnsScript,
 } from "@ai-ec/db";
 import {
+  baseQuotaScope,
+  hasSubrequestBudget,
+  runWithApiQuota,
+  supabasePhotoStorage,
   hasAppCredentials,
   admitAiProcessing,
   aiRefusalMessage,
@@ -227,6 +245,34 @@ async function resolveLearnedMarginRatio(
   return { targetMarginRatio: learned.targetMarginRatio, baselineSource: learned.baselineSource, adjustmentReason: learned.adjustmentReason };
 }
 
+/** The tenant's connected BASE shop and a token for it, or null when BASE is not connected. */
+async function connectBase(db: Database, tenantId: string): Promise<{ adapter: BaseAdapter; accessToken: string; quotaScope: string } | null> {
+  const [accountId] = await listConnectedAccountIds(db, tenantId, "base");
+  if (!accountId) return null;
+  const creds = await getAppCredentials<{ clientId: string; clientSecret: string }>("base");
+  const adapter = new BaseAdapter(creds);
+  const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+  return { adapter, accessToken, quotaScope: baseQuotaScope(accountId) };
+}
+
+/**
+ * Runs a seller's own BASE calls (edits, new listings) counted on the shop's API quota, with
+ * the whole of what is left (share 1): background work already keeps its own margin below the
+ * limit, so a seller's action is refused only when the shop's quota itself is spent.
+ */
+async function withBaseQuota<T>(db: Database, quotaScope: string, fn: () => Promise<T>): Promise<T> {
+  const run = await runWithApiQuota(db, quotaScope, fn, { share: 1 });
+  if (!run.ran) throw new BaseQuotaSpentError();
+  return run.value;
+}
+
+class BaseQuotaSpentError extends Error {
+  constructor() {
+    super("BASE API の1時間あたりの利用上限に達しました。毎時0分に回復するので、そのあとでもう一度お試しください。");
+    this.name = "BaseQuotaSpentError";
+  }
+}
+
 /**
  * What an admin-screen product edit needs: the tenant's BASE shop (connected on first use, so
  * an English-only edit never touches BASE) and the eBay sync queue.
@@ -237,14 +283,12 @@ function productEditDeps(db: Database, tenantId: string, actor: string): Product
     tenantId,
     actor,
     baseItem: async (itemId) => {
-      const [accountId] = await listConnectedAccountIds(db, tenantId, "base");
-      if (!accountId) return null;
-      const creds = await getAppCredentials<{ clientId: string; clientSecret: string }>("base");
-      const adapter = new BaseAdapter(creds);
-      const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+      const base = await connectBase(db, tenantId);
+      if (!base) return null;
+      const { adapter, accessToken, quotaScope } = base;
       return {
-        getItem: () => adapter.getProduct(accessToken, itemId),
-        editItem: (fields) => adapter.editItem(accessToken, itemId, fields),
+        getItem: () => withBaseQuota(db, quotaScope, () => adapter.getProduct(accessToken, itemId)),
+        editItem: (fields) => withBaseQuota(db, quotaScope, () => adapter.editItem(accessToken, itemId, fields)),
       };
     },
     enqueueEbayUpdate: async (productId, changeId) => {
@@ -257,7 +301,42 @@ function productEditDeps(db: Database, tenantId: string, actor: string): Product
   };
 }
 
-function productEditErrorResponse(err: ProductEditError): APIGatewayProxyResultV2 {
+/** What listing a new item from the admin screen needs (see new-listing.ts). */
+function newListingDeps(db: Database, tenantId: string): NewListingDeps {
+  return {
+    db,
+    tenantId,
+    storage: supabasePhotoStorage(),
+    withBase: async (fn) => {
+      const base = await connectBase(db, tenantId);
+      if (!base) throw new NewListingError("base_not_connected", "BASE が接続されていません。設定から BASE を接続してください。");
+      const { adapter, accessToken, quotaScope } = base;
+      const shop: BaseShop = {
+        addItem: (fields) => adapter.addItem(accessToken, fields),
+        addImage: (itemId, imageNo, url) => adapter.addImage(accessToken, itemId, imageNo, url),
+        showItem: (itemId) => adapter.editItem(accessToken, itemId, { visible: 1 }),
+        findItemIdByIdentifier: (identifier) => adapter.findItemIdByIdentifier(accessToken, identifier),
+        getItem: (itemId) => adapter.getProduct(accessToken, itemId),
+      };
+      try {
+        return await withBaseQuota(db, quotaScope, () => fn(shop));
+      } catch (err) {
+        if (err instanceof BaseQuotaSpentError) throw new NewListingError("base_quota", err.message);
+        throw err;
+      }
+    },
+    canCall: (n) => hasSubrequestBudget(n),
+  };
+}
+
+function newListingErrorResponse(err: NewListingError): APIGatewayProxyResultV2 {
+  const status =
+    err.code === "not_found" ? 404 : err.code === "invalid" ? 400 : err.code === "base_quota" ? 429 : err.code === "base_failed" ? 502 : 409;
+  return json(status, { error: err.code, message: err.message, ...(err.problems.length ? { problems: err.problems } : {}) });
+}
+
+function productEditErrorResponse(err: ProductEditError | BaseQuotaSpentError): APIGatewayProxyResultV2 {
+  if (err instanceof BaseQuotaSpentError) return json(429, { error: "base_quota", message: err.message });
   const status = err.code === "product_not_found" || err.code === "change_not_found" ? 404 : err.code === "invalid_edit" ? 400 : 409;
   return json(status, { error: err.code, message: err.message });
 }
@@ -1293,7 +1372,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         }
         return json(200, result);
       } catch (err) {
-        if (err instanceof ProductEditError) return productEditErrorResponse(err);
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
         if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
         throw err;
       }
@@ -1319,7 +1398,58 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         });
         return json(200, result);
       } catch (err) {
-        if (err instanceof ProductEditError) return productEditErrorResponse(err);
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        throw err;
+      }
+    }
+
+    // V2 直接出品: list a new item from here, to BASE only or to BASE and eBay. See new-listing.ts.
+    if (path === "/admin/new-listings" || path.startsWith("/admin/new-listings/")) {
+      const parts = path.split("/"); // ["", "admin", "new-listings", id?, action?]
+      const id = parts[3];
+      const action = parts[4];
+      const actor = actorFromEvent(event);
+      try {
+        if (!id) {
+          if (method === "GET") {
+            return json(200, { listings: (await listNewListings(db, tenantId, 30)).map((l) => newListingView(l)) });
+          }
+          if (method === "POST") return json(201, { listing: newListingView(await startNewListing({ db, tenantId })) });
+        } else if (!/^[0-9a-f-]{36}$/i.test(id) || parts.length > 5) {
+          return json(404, { error: "not_found" });
+        } else if (method === "GET" && !action) {
+          const row = await getNewListing(db, tenantId, id);
+          if (!row) return json(404, { error: "not_found" });
+          const urls = row.photos.length > 0 ? await supabasePhotoStorage().signedReadUrls(row.photos) : [];
+          return json(200, { listing: newListingView(row, urls) });
+        } else if (method === "POST" && !action) {
+          const patch = validateNewListingPatch(event.body ? JSON.parse(event.body) : null, tenantId, id);
+          return json(200, { listing: newListingView(await saveNewListing({ db, tenantId }, id, patch)) });
+        } else if (method === "POST" && action === "photos") {
+          const body = event.body ? (JSON.parse(event.body) as { count?: unknown }) : {};
+          const slots = await newListingPhotoSlots({ db, tenantId, storage: supabasePhotoStorage() }, id, Number(body.count));
+          return json(200, { slots });
+        } else if (method === "POST" && action === "publish") {
+          const result = await publishNewListing(newListingDeps(db, tenantId), id);
+          if (result.status === "published") {
+            await recordAuditLog(db, {
+              tenantId,
+              actor,
+              action: "product_listed_from_app",
+              entityType: "product",
+              entityId: result.productId,
+              after: { newListingId: id, ebay: result.ebay },
+            });
+          }
+          return json(200, result);
+        } else if (method === "POST" && action === "discard") {
+          await discardListing({ db, tenantId, storage: supabasePhotoStorage() }, id);
+          return json(200, { discarded: true });
+        }
+        return json(404, { error: "not_found" });
+      } catch (err) {
+        if (err instanceof NewListingError) return newListingErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
         throw err;
       }
     }
