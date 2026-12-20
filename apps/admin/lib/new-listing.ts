@@ -149,3 +149,73 @@ export function serverMessage(err: unknown): string {
   }
   return message;
 }
+
+/**
+ * 写真から下書き: what /admin/new-listings/{id}/photo-draft answers. Words only: the condition
+ * and the price are never in it, and a brand or model number the AI only guessed from the look
+ * of the item has already been removed on the server (it becomes a question instead).
+ */
+export interface PhotoDraft {
+  kind: string;
+  titleJa: string;
+  descriptionJa: string;
+  observationsJa: string[];
+  /** Flaws the photos show: a hint for choosing the condition, never chosen for the seller. */
+  visibleFlaws: string[];
+  questions: Array<{ field: string; question: string }>;
+  /** Facts read from a label in the photos or from the seller's notes. */
+  known: Record<string, string>;
+  skippedPhotos: number;
+  overLimit: number;
+}
+
+/** Photos the draft reads (the first ones): the server's PHOTO_ANALYSIS_MAX_IMAGES. */
+export const PHOTO_DRAFT_MAX_PHOTOS = 6;
+/** The longest "わかっていること" the server takes. */
+export const PHOTO_DRAFT_NOTES_MAX = 500;
+
+/**
+ * The draft's title and description go only into fields the seller left empty: what the seller
+ * typed is never replaced unless they press "置き換える" for that field.
+ */
+export function fillEmptyFromDraft<F extends { titleJa: string; descriptionJa: string }>(fields: F, draft: Pick<PhotoDraft, "titleJa" | "descriptionJa">): F {
+  return {
+    ...fields,
+    titleJa: fields.titleJa.trim() === "" && draft.titleJa.trim() !== "" ? draft.titleJa.trim() : fields.titleJa,
+    descriptionJa: fields.descriptionJa.trim() === "" && draft.descriptionJa.trim() !== "" ? draft.descriptionJa.trim() : fields.descriptionJa,
+  };
+}
+
+const ANSWER_LABELS: Record<string, string> = {
+  brand: "ブランド",
+  model: "型番",
+  size: "サイズ",
+  material: "素材",
+  color: "色",
+  authenticity: "購入先・確認できるもの",
+  condition: "状態",
+  accessories: "付属品",
+};
+
+/**
+ * The seller's answers to the draft's questions, added to the end of the description as
+ * "・サイズ: …" lines. Plain code, no AI: the seller's own words go in as they wrote them.
+ * Blank answers are skipped; an answer already in the description is not added twice.
+ */
+export function appendAnswers(description: string, answers: Array<{ field: string; answer: string }>): string {
+  const lines: string[] = [];
+  for (const { field, answer } of answers) {
+    const text = answer.trim().replace(/\s*\n\s*/g, " ");
+    if (!text) continue;
+    const line = `・${ANSWER_LABELS[field] ?? "補足"}: ${text}`;
+    if (!description.includes(line) && !lines.includes(line)) lines.push(line);
+  }
+  if (lines.length === 0) return description;
+  const base = description.replace(/\s+$/, "");
+  return base === "" ? lines.join("\n") : `${base}\n\n${lines.join("\n")}`;
+}
+
+/** Same photos, same draft: kept in the tab so a reload does not ask the AI again. */
+export function photoDraftCacheKey(listingId: string, photoPaths: string[]): string {
+  return `photo-draft:${listingId}:${photoPaths.join(",")}`;
+}

@@ -9,8 +9,10 @@ import { SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { CameraIcon } from "@/components/icons";
+import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
 import {
   CONDITIONS,
+  fillEmptyFromDraft,
   inBatches,
   type ListingProblem,
   type ListingTemplate,
@@ -419,6 +421,22 @@ function NewListingPage() {
           {failedCount > 0 && <p className="new-listing-field-error">送れなかった写真が{failedCount}枚あります。外してから選び直してください。</p>}
           {problemFor("photos") && <p className="new-listing-field-error">{problemFor("photos")}</p>}
         </section>
+
+        {editable && (
+          <PhotoDraftPanel
+            listingId={listingId}
+            photoPaths={photos.filter((p) => p.state === "ready" && p.path).map((p) => p.path!)}
+            disabled={uploading || publishing}
+            titleJa={fields.titleJa}
+            descriptionJa={fields.descriptionJa}
+            beforeDraft={async () => (listingId ? (await save(listingId, fields, photos)) !== null : false)}
+            onFillEmpty={(draft) => {
+              dirty.current = true;
+              setFields((f) => fillEmptyFromDraft(f, draft));
+            }}
+            onReplace={(field, value) => change(field, value)}
+          />
+        )}
 
         <section className="card card-pad new-listing-form">
           <label>

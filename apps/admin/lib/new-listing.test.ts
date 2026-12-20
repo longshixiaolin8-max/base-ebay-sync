@@ -2,7 +2,9 @@ import { NEW_LISTING_CONDITIONS, NEW_LISTING_MAX_PHOTOS, NEW_LISTING_TARGETS } f
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./supabase-client", () => ({ getSupabaseClient: () => ({}) }));
-const { CONDITIONS, fitSize, inBatches, MAX_PHOTOS, publishProgressText, serverMessage, TARGETS } = await import("./new-listing");
+const { appendAnswers, CONDITIONS, fillEmptyFromDraft, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, serverMessage, TARGETS } = await import(
+  "./new-listing"
+);
 
 describe("new listing screen helpers", () => {
   it("offers exactly the conditions and targets the server accepts", () => {
@@ -38,5 +40,33 @@ describe("new listing screen helpers", () => {
     expect(publishProgressText({ status: "published", productId: "p", ebay: "not_requested" }, 3)).toContain("写真 3 枚");
     expect(serverMessage(new Error(JSON.stringify({ error: "invalid", message: "商品名を入力してください。" })))).toBe("商品名を入力してください。");
     expect(serverMessage(new Error("plain"))).toBe("plain");
+  });
+
+  it("fills only the fields the seller left empty with the photo draft", () => {
+    const draft = { titleJa: " PS4 ストリートファイター6 ", descriptionJa: "PS4用ソフトです。" };
+    expect(fillEmptyFromDraft({ titleJa: "", descriptionJa: "  ", price: "3500" }, draft)).toEqual({
+      titleJa: "PS4 ストリートファイター6",
+      descriptionJa: "PS4用ソフトです。",
+      price: "3500",
+    });
+    expect(fillEmptyFromDraft({ titleJa: "自分の名前", descriptionJa: "自分の説明" }, draft)).toEqual({ titleJa: "自分の名前", descriptionJa: "自分の説明" });
+    expect(fillEmptyFromDraft({ titleJa: "", descriptionJa: "" }, { titleJa: "", descriptionJa: "" })).toEqual({ titleJa: "", descriptionJa: "" });
+  });
+
+  it("adds the seller's answers to the description as lines, in code, once each", () => {
+    const answers = [
+      { field: "size", answer: " 全長 18cm " },
+      { field: "brand", answer: "" },
+      { field: "accessories_note", answer: "箱\nあり" },
+    ];
+    expect(appendAnswers("シルバーのブレスレットです。\n", answers)).toBe("シルバーのブレスレットです。\n\n・サイズ: 全長 18cm\n・補足: 箱 あり");
+    expect(appendAnswers("", [{ field: "condition", answer: "動作確認済み" }])).toBe("・状態: 動作確認済み");
+    const once = appendAnswers("説明", [{ field: "size", answer: "M" }]);
+    expect(appendAnswers(once, [{ field: "size", answer: "M" }])).toBe(once);
+    expect(appendAnswers("説明", [{ field: "size", answer: "  " }])).toBe("説明");
+  });
+
+  it("keys a kept draft by the listing and its photos, so new photos ask again", () => {
+    expect(photoDraftCacheKey("l1", ["a.jpg", "b.jpg"])).not.toBe(photoDraftCacheKey("l1", ["a.jpg"]));
   });
 });

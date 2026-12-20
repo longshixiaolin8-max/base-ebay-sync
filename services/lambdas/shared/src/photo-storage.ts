@@ -25,8 +25,9 @@ export interface PhotoUploadSlot {
 
 export interface PhotoStorage {
   createUploadSlots(paths: string[]): Promise<PhotoUploadSlot[]>;
-  /** One signed read URL per path, same order; null for a photo that is not there. */
-  signedReadUrls(paths: string[]): Promise<Array<string | null>>;
+  /** One signed read URL per path, same order; null for a photo that is not there.
+   *  Valid for `seconds` (default SIGNED_READ_SECONDS). */
+  signedReadUrls(paths: string[], seconds?: number): Promise<Array<string | null>>;
   remove(paths: string[]): Promise<void>;
   /**
    * Removes every photo under a listing's folder (photoPathPrefix), including ones uploaded
@@ -81,9 +82,9 @@ export function supabasePhotoStorage(): PhotoStorage {
       }
       return slots;
     },
-    async signedReadUrls(paths) {
+    async signedReadUrls(paths, seconds = SIGNED_READ_SECONDS) {
       if (paths.length === 0) return [];
-      const { data, error } = await bucket().createSignedUrls(paths, SIGNED_READ_SECONDS);
+      const { data, error } = await bucket().createSignedUrls(paths, seconds);
       if (error) throw new Error(`photo links could not be made: ${error.message}`);
       return paths.map((p) => {
         const entry = data.find((d) => d.path === p);

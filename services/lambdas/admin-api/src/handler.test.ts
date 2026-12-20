@@ -289,8 +289,13 @@ class FakeAiCapacityError extends Error {
     super(`ai capacity: ${reason}`);
   }
 }
+class FakePhotoAnalysisValidationError extends Error {}
+const analyzeProductPhotosMock = vi.fn();
 vi.mock("@ai-ec/ai", () => ({
   AiCapacityError: FakeAiCapacityError,
+  PhotoAnalysisValidationError: FakePhotoAnalysisValidationError,
+  PHOTO_ANALYSIS_MAX_IMAGES: 6,
+  analyzeProductPhotos: (...args: unknown[]) => analyzeProductPhotosMock(...args),
   generateSnsScript: (...args: unknown[]) => generateSnsScriptMock(...args),
   suggestStaleProductImprovement: (...args: unknown[]) => suggestStaleProductImprovementMock(...args),
   meterModelClient: (client: unknown) => ({ client, calls: [] }),
@@ -4237,6 +4242,117 @@ describe("admin-api handler", () => {
         expect((await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/publish`))).statusCode).toBe(429);
         publishNewListingMock.mockRejectedValueOnce(new NewListingError("product_limit", "上限"));
         expect((await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/publish`))).statusCode).toBe(409);
+      });
+
+      describe("photo draft (写真から下書き)", () => {
+        const analysis = {
+          draft: {
+            kind: "media",
+            facts: {
+              itemType: { value: "ゲームソフト", evidence: "label", known: true },
+              brand: { value: "CAPCOM", evidence: "label", known: true },
+              model: { value: null, evidence: "none", known: false },
+              color: { value: null, evidence: "none", known: false },
+              material: { value: null, evidence: "none", known: false },
+              size: { value: null, evidence: "none", known: false },
+            },
+            condition: { grade: "good", known: false, visibleFlaws: ["ケースに小さな傷"] },
+            observationsJa: ["ディスクとケースが写っています"],
+            baseTitleJa: "PS4 ストリートファイター6",
+            baseDescriptionJa: "PS4用ソフトです。",
+            ebayTitleEn: "Street Fighter 6 PS4",
+            ebayDescriptionEn: "PS4 game.",
+            questions: [{ field: "condition", question: "ディスクの傷はありますか?" }],
+            corrections: [],
+          },
+          skippedPhotos: 0,
+          overLimit: 0,
+        };
+
+        it("sends short-lived links to the listing's own photos, settles the AI use, and returns words only", async () => {
+          getNewListingMock.mockResolvedValueOnce(row);
+          signedReadUrlsMock.mockClear();
+          analyzeProductPhotosMock.mockResolvedValueOnce(analysis);
+          recordAuditLogMock.mockClear();
+          const res = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photo-draft`, {}, { notes: " 動作確認済み " }));
+          expect(res.statusCode).toBe(200);
+          expect(signedReadUrlsMock).toHaveBeenCalledWith([`${TENANT_A}/${ID}/a.jpg`], 600);
+          expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "standard", process.env);
+          expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, "standard", "photo");
+          expect(analyzeProductPhotosMock).toHaveBeenCalledWith(expect.anything(), {
+            photoUrls: [`https://storage.test/${TENANT_A}/${ID}/a.jpg`],
+            photoUrlHosts: ["storage.test"],
+            sellerNotes: "動作確認済み",
+          });
+          expect(settleAiCallsMock).toHaveBeenCalled();
+          const { draft } = JSON.parse(res.body!);
+          expect(draft).toMatchObject({
+            titleJa: "PS4 ストリートファイター6",
+            descriptionJa: "PS4用ソフトです。",
+            visibleFlaws: ["ケースに小さな傷"],
+            questions: [{ field: "condition", question: "ディスクの傷はありますか?" }],
+            known: { itemType: "ゲームソフト", brand: "CAPCOM" },
+          });
+          // The condition and price stay the seller's: no grade or price is returned.
+          expect(draft).not.toHaveProperty("conditionKey");
+          expect(draft).not.toHaveProperty("priceJpy");
+          expect(recordAuditLogMock.mock.calls.at(-1)?.[1]).toMatchObject({ action: "listing_photo_draft_made", entityId: ID, tenantId: TENANT_A });
+        });
+
+        it("asks for a photo first, and never reserves AI use for a listing without one or of another shop", async () => {
+          admitAiProcessingMock.mockClear();
+          analyzeProductPhotosMock.mockClear();
+          getNewListingMock.mockResolvedValueOnce({ ...row, photos: [] });
+          const none = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photo-draft`));
+          expect(none.statusCode).toBe(400);
+          expect(JSON.parse(none.body!).message).toContain("写真");
+          getNewListingMock.mockResolvedValueOnce(null);
+          expect((await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photo-draft`))).statusCode).toBe(404);
+          expect(getNewListingMock.mock.calls.at(-1)?.slice(1)).toEqual([TENANT_A, ID]);
+          const long = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photo-draft`, {}, { notes: "あ".repeat(501) }));
+          expect(long.statusCode).toBe(400);
+          getNewListingMock.mockResolvedValueOnce({ ...row, baseItemId: "123" });
+          expect((await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photo-draft`))).statusCode).toBe(409);
+          expect(admitAiProcessingMock).not.toHaveBeenCalled();
+          expect(analyzeProductPhotosMock).not.toHaveBeenCalled();
+        });
+
+        it("gives the use back when the AI is busy or its answer cannot be read, and refuses past the plan's limit", async () => {
+          getNewListingMock.mockResolvedValueOnce(row);
+          releaseAiProcessingMock.mockClear();
+          analyzeProductPhotosMock.mockRejectedValueOnce(new FakeAiCapacityError("busy", new Date("2026-12-20T03:01:00.000Z")));
+          const busy = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photo-draft`));
+          expect(busy.statusCode).toBe(429);
+          expect(JSON.parse(busy.body!)).toMatchObject({ error: "ai_capacity", reason: "busy" });
+          expect(releaseAiProcessingMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION);
+
+          getNewListingMock.mockResolvedValueOnce(row);
+          releaseAiProcessingMock.mockClear();
+          analyzeProductPhotosMock.mockRejectedValueOnce(new FakePhotoAnalysisValidationError("bad"));
+          const unreadable = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photo-draft`));
+          expect(unreadable.statusCode).toBe(502);
+          expect(JSON.parse(unreadable.body!).error).toBe("ai_unreadable");
+          expect(releaseAiProcessingMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION);
+
+          // No AI key on the Worker yet: a clear "not ready" answer, nothing reserved.
+          getNewListingMock.mockResolvedValueOnce(row);
+          admitAiProcessingMock.mockClear();
+          createPlatformAiClientMock.mockImplementationOnce(() => {
+            throw new Error("GEMINI_API_KEY is required for AI");
+          });
+          const notReady = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photo-draft`));
+          expect(notReady.statusCode).toBe(503);
+          expect(JSON.parse(notReady.body!)).toMatchObject({ error: "ai_not_configured", message: expect.stringContaining("準備中") });
+          expect(admitAiProcessingMock).not.toHaveBeenCalled();
+
+          getNewListingMock.mockResolvedValueOnce(row);
+          analyzeProductPhotosMock.mockClear();
+          admitAiProcessingMock.mockResolvedValueOnce({ ok: false, reason: "monthly_limit" });
+          const limited = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photo-draft`));
+          expect(limited.statusCode).toBe(429);
+          expect(JSON.parse(limited.body!)).toMatchObject({ error: "ai_quota_exceeded", reason: "monthly_limit" });
+          expect(analyzeProductPhotosMock).not.toHaveBeenCalled();
+        });
       });
 
       it("gives photo slots, discards, and refuses malformed ids", async () => {

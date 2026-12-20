@@ -5798,3 +5798,74 @@ a.home-stat:hover {
 .base-sale-profit[data-loss="true"] strong {
   color: var(--danger);
 }
+
+/* 写真から下書き (/products/new) */
+.photo-draft {
+  display: grid;
+  gap: 0.6rem;
+}
+.photo-draft p {
+  margin: 0;
+}
+.photo-draft-notes,
+.photo-draft-questions label {
+  display: grid;
+  gap: 0.3rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+.photo-draft-notes textarea,
+.photo-draft-questions input {
+  width: 100%;
+  padding: 0.5rem 0.65rem;
+  font: inherit;
+  font-weight: 400;
+  font-size: 0.9rem;
+  color: var(--fg);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+.photo-draft-result {
+  display: grid;
+  gap: 0.7rem;
+}
+.photo-draft-field {
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+.photo-draft-field-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.86rem;
+}
+.photo-draft-text {
+  margin-top: 0.35rem !important;
+  white-space: pre-wrap;
+  font-size: 0.9rem;
+}
+.photo-draft-flaws {
+  font-size: 0.86rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-md);
+  background: var(--warn-soft);
+}
+.photo-draft-questions {
+  display: grid;
+  gap: 0.55rem;
+}
+.photo-draft-questions h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+.photo-draft-questions button {
+  justify-self: start;
+}
+.photo-draft-again {
+  justify-self: start;
+  font-size: 0.82rem;
+}

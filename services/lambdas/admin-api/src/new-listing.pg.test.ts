@@ -11,6 +11,7 @@ import {
   NewListingError,
   newListingPhotoSlots,
   newListingView,
+  photoDraftInput,
   publishNewListing,
   startNewListing,
   validateNewListingPatch,
@@ -113,7 +114,9 @@ class FakeStorage implements PhotoStorage {
   async createUploadSlots(paths: string[]) {
     return paths.map((path) => ({ path, token: `tok-${path}`, signedUrl: `https://storage.test/upload/${path}` }));
   }
-  async signedReadUrls(paths: string[]) {
+  lastLinkSeconds: number | undefined;
+  async signedReadUrls(paths: string[], seconds?: number) {
+    this.lastLinkSeconds = seconds;
     return paths.map((p) => (this.stored.has(p) ? `https://storage.test/read/${p}` : null));
   }
   async remove(paths: string[]) {
@@ -196,6 +199,26 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
     }
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
     await db.$client.end();
+  });
+
+  it("drafts from photos with short links to the first six saved photos of this shop's own listing only", async () => {
+    const id = await readyListing("base", 8);
+    const input = await photoDraftInput({ db, tenantId, storage }, id, "  CAPCOM のソフト ");
+    expect(input.photoUrls).toHaveLength(6);
+    expect(input.photoUrls!.every((u) => u.startsWith(`https://storage.test/read/${tenantId}/${id}/`))).toBe(true);
+    expect(input).toMatchObject({ photoUrlHosts: ["storage.test"], sellerNotes: "CAPCOM のソフト" });
+    expect(storage.lastLinkSeconds).toBe(600);
+
+    // Another shop cannot draft this listing, and a listing already on BASE is not drafted.
+    await expect(photoDraftInput({ db, tenantId: otherTenantId, storage }, id, null)).rejects.toMatchObject({ code: "not_found" });
+    await publishNewListing(deps(), id);
+    await expect(photoDraftInput({ db, tenantId, storage }, id, null)).rejects.toMatchObject({ code: "not_editable" });
+
+    // Photos whose upload never finished give no link: nothing would be sent.
+    const empty = await startNewListing({ db, tenantId });
+    const [slot] = await newListingPhotoSlots({ db, tenantId, storage }, empty.id, 1);
+    await updateNewListing(db, tenantId, empty.id, { photos: [slot!.path] });
+    await expect(photoDraftInput({ db, tenantId, storage }, empty.id, "")).rejects.toMatchObject({ code: "photos_missing" });
   });
 
   it("lists to BASE and eBay: hidden item, photos in order, shown, product made, eBay draft queued, photos deleted", async () => {

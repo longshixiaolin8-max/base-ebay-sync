@@ -1,6 +1,13 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
-import { AiCapacityError, generateSnsScript, meterModelClient, suggestStaleProductImprovement } from "@ai-ec/ai";
+import {
+  AiCapacityError,
+  analyzeProductPhotos,
+  generateSnsScript,
+  meterModelClient,
+  PhotoAnalysisValidationError,
+  suggestStaleProductImprovement,
+} from "@ai-ec/ai";
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
@@ -9,6 +16,8 @@ import {
   NewListingError,
   newListingPhotoSlots,
   newListingView,
+  photoDraftInput,
+  photoDraftView,
   publishNewListing,
   saveNewListing,
   startNewListing,
@@ -1517,6 +1526,44 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             });
           }
           return json(200, result);
+        } else if (method === "POST" && action === "photo-draft") {
+          // 写真から下書き: only when the seller presses the button, never on its own. The photos
+          // go to the AI as short-lived links (the Worker never downloads them); the answer is
+          // shown, not saved, and fills nothing the seller typed unless they choose to use it.
+          const body = event.body ? (JSON.parse(event.body) as { notes?: unknown }) : {};
+          const input = await photoDraftInput({ db, tenantId, storage: supabasePhotoStorage() }, id, body.notes);
+          if ((await getServiceState(db)).serviceMode === "protect") return json(503, AI_PAUSED_BODY);
+          const draftBilling = await getTenantBillingStatus(db, tenantId);
+          const draftPlan = draftBilling?.plan ?? "standard";
+          let draftClient;
+          try {
+            // Makes no call: only fails when no AI key is configured (nothing is reserved then).
+            draftClient = createPlatformAiClient(db, process.env, draftPlan, "photo");
+          } catch {
+            return json(503, {
+              error: "ai_not_configured",
+              message: "写真から下書きを作る機能は準備中です。商品名と説明はそのまま入力して出品できます。",
+            });
+          }
+          const admission = await admitAiProcessing(db, tenantId, draftPlan, process.env);
+          if (!admission.ok) {
+            return json(429, { error: "ai_quota_exceeded", reason: admission.reason, message: aiRefusalMessage(admission.reason) });
+          }
+          let result;
+          try {
+            const metered = meterModelClient(draftClient);
+            result = await analyzeProductPhotos(metered.client, input);
+            await settleAiCalls(db, admission.reservation, metered.calls, process.env);
+          } catch (err) {
+            await releaseAiProcessing(db, admission.reservation);
+            if (err instanceof AiCapacityError) return aiCapacityResponse(err);
+            if (err instanceof PhotoAnalysisValidationError) {
+              return json(502, { error: "ai_unreadable", message: "AIの答えを読み取れませんでした。もう一度押してください(回数は減りません)。" });
+            }
+            throw err;
+          }
+          await recordAuditLog(db, { tenantId, actor, action: "listing_photo_draft_made", entityType: "new_listing", entityId: id });
+          return json(200, { draft: photoDraftView(result) });
         } else if (method === "POST" && action === "discard") {
           await discardListing({ db, tenantId, storage: supabasePhotoStorage() }, id);
           return json(200, { discarded: true });

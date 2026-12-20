@@ -52,6 +52,7 @@ import {
   updateNewListing,
   type Database,
 } from "@ai-ec/db";
+import { PHOTO_ANALYSIS_MAX_IMAGES, type PhotoAnalysisInput, type PhotoAnalysisResult } from "@ai-ec/ai";
 import { newPhotoPath, ownsPhotoPath, photoPathPrefix, type PhotoStorage, type PhotoUploadSlot } from "@ai-ec/lambda-shared";
 
 /** The tenant's BASE shop, already authorized. */
@@ -234,6 +235,63 @@ export async function newListingPhotoSlots(deps: Pick<NewListingDeps, "db" | "te
   }
   const paths = Array.from({ length: count }, () => newPhotoPath(deps.tenantId, id));
   return deps.storage.createUploadSlots(paths);
+}
+
+/** How long the AI provider may fetch a photo through its link: the call takes seconds. */
+export const PHOTO_DRAFT_LINK_SECONDS = 10 * 60;
+/** What the seller may type for the AI ("わかっていること"), in characters. */
+export const PHOTO_DRAFT_NOTES_MAX = 500;
+
+/**
+ * What the photo draft (写真から下書き) sends to the AI for this listing: short-lived links to
+ * the listing's own saved photos, first ones first, and the seller's notes. The photos were
+ * redrawn in the browser before upload (shrinkPhoto), so they hold no location or device data,
+ * and the Worker never downloads them. Only a listing still editable can be drafted.
+ */
+export async function photoDraftInput(
+  deps: Pick<NewListingDeps, "db" | "tenantId" | "storage">,
+  id: string,
+  rawNotes: unknown,
+): Promise<PhotoAnalysisInput> {
+  if (rawNotes !== undefined && rawNotes !== null && typeof rawNotes !== "string") {
+    throw new NewListingError("invalid", "わかっていることは文字で入力してください。");
+  }
+  const notes = (rawNotes ?? "").trim();
+  if (notes.length > PHOTO_DRAFT_NOTES_MAX) throw new NewListingError("invalid", `わかっていることは${PHOTO_DRAFT_NOTES_MAX}文字までです。`);
+  const row = await editableListing(deps, id);
+  const photos = row.photos.slice(0, PHOTO_ANALYSIS_MAX_IMAGES);
+  if (photos.length === 0) throw new NewListingError("invalid", "先に写真を1枚以上追加してください。");
+  const links = (await deps.storage.signedReadUrls(photos, PHOTO_DRAFT_LINK_SECONDS)).filter((u): u is string => u !== null);
+  if (links.length === 0) throw new NewListingError("photos_missing", "写真のアップロードが終わっていません。少し待ってからもう一度押してください。");
+  // The links come from this service's own storage, never from the request.
+  const hosts = [...new Set(links.map((u) => new URL(u).hostname))];
+  return { photoUrls: links, photoUrlHosts: hosts, sellerNotes: notes || null };
+}
+
+/**
+ * The draft as the seller sees it. Only words for the title and description, and the
+ * questions to answer: the condition and the price stay the seller's own choice, and nothing
+ * is saved until the seller chooses to use it.
+ */
+export function photoDraftView(result: PhotoAnalysisResult) {
+  const { draft } = result;
+  return {
+    kind: draft.kind,
+    titleJa: draft.baseTitleJa,
+    descriptionJa: draft.baseDescriptionJa,
+    observationsJa: draft.observationsJa,
+    /** Flaws the photos show, as a hint for choosing the condition (never chosen for the seller). */
+    visibleFlaws: draft.condition.visibleFlaws,
+    questions: draft.questions,
+    /** Facts read from a label or the seller's notes; guesses are never included. */
+    known: Object.fromEntries(
+      Object.entries(draft.facts)
+        .filter(([, f]) => f.known && f.value)
+        .map(([k, f]) => [k, f.value]),
+    ),
+    skippedPhotos: result.skippedPhotos,
+    overLimit: result.overLimit,
+  };
 }
 
 /**
