@@ -124,12 +124,14 @@ export class FakeWorld {
     }
     if (path === "/1/items/edit") {
       this.count("base:item_edit");
+      // Like the real BASE (docs.thebase.in/api/ 「リクエスト」): POST parameters are read only as
+      // application/x-www-form-urlencoded; any other body is not read, so item_id is missing.
       const raw = await req.text();
-      let body;
-      try {
-        body = JSON.parse(raw);
-      } catch {
-        body = Object.fromEntries(new URLSearchParams(raw));
+      const isForm = (req.headers.get("content-type") ?? "").startsWith("application/x-www-form-urlencoded");
+      const body = isForm ? Object.fromEntries(new URLSearchParams(raw)) : {};
+      if (!/^\d+$/.test(String(body.item_id ?? ""))) {
+        this.count("base:item_edit_rejected");
+        return json({ error: "validation_error", error_description: "item_idは自然数で指定してください。" }, 400);
       }
       const item = shop.items.get(String(body.item_id));
       if (item && body.stock !== undefined) {
