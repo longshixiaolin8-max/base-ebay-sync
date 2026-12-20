@@ -5,7 +5,7 @@
  * and (unless the seller chose BASE only) the job that drafts its eBay listing.
  */
 import { contentHash, type ExternalProduct } from "@ai-ec/core";
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { channelListings, inventoryMaster, jobs, productMaster, syncJobs } from "./schema.js";
 
@@ -79,21 +79,98 @@ export async function insertImportedBaseProduct(tx: Tx, tenantId: string, item: 
     lastSyncedAt: new Date(),
   });
 
-  if (opts.ebayDraft) {
-    const payload = { type: "ai_generate", tenantId, productId };
-    // The outbox row doubles as the duplicate guard: one draft job per product, ever.
-    await tx
-      .insert(syncJobs)
-      .values({
-        tenantId,
-        type: "ai_generate",
-        idempotencyKey: `${tenantId}:ai-generate:${productId}`,
-        productId,
-        payload,
-        status: opts.queueNow ? "completed" : "pending",
-      })
-      .onConflictDoNothing({ target: [syncJobs.tenantId, syncJobs.idempotencyKey] });
-    if (opts.queueNow) await tx.insert(jobs).values({ type: "ai_generate", payload });
-  }
+  if (opts.ebayDraft) await queueListingDraft(tx, tenantId, productId, opts.queueNow ?? false);
   return productId;
+}
+
+/**
+ * The job that drafts a product's eBay listing (rules first, AI only for what rules cannot
+ * fill). The outbox row doubles as the duplicate guard: one draft job per product, ever, so a
+ * retried step never queues a second one. `queueNow` puts it on the queue in this same
+ * transaction; otherwise the import's own dispatcher sends it.
+ */
+export async function queueListingDraft(tx: Tx, tenantId: string, productId: string, queueNow: boolean): Promise<void> {
+  const payload = { type: "ai_generate", tenantId, productId };
+  const [inserted] = await tx
+    .insert(syncJobs)
+    .values({
+      tenantId,
+      type: "ai_generate",
+      idempotencyKey: `${tenantId}:ai-generate:${productId}`,
+      productId,
+      payload,
+      status: queueNow ? "completed" : "pending",
+    })
+    .onConflictDoNothing({ target: [syncJobs.tenantId, syncJobs.idempotencyKey] })
+    .returning({ id: syncJobs.id });
+  if (queueNow && inserted) await tx.insert(jobs).values({ type: "ai_generate", payload });
+}
+
+export interface AppEbayProductFields {
+  sku: string;
+  title: string;
+  /** The Japanese description, condition line included (the rules read the condition from it). */
+  descriptionJa: string;
+  priceJpy: number;
+  quantity: number;
+  costJpy: number | null;
+}
+
+/**
+ * A product listed from this app on eBay alone (V2「eBay のみ」): its home is eBay, it has no
+ * BASE item, and it starts with no photos (they are added one by one as eBay takes them, see
+ * addAppProductImage). Its eBay draft is queued once every photo is on eBay. Call inside the
+ * quota transaction.
+ */
+export async function insertAppEbayProduct(tx: Tx, tenantId: string, fields: AppEbayProductFields): Promise<string> {
+  const [inserted] = await tx
+    .insert(productMaster)
+    .values({
+      tenantId,
+      sku: fields.sku,
+      sourceChannel: "ebay",
+      title: fields.title,
+      descriptionJa: fields.descriptionJa,
+      priceJpy: fields.priceJpy,
+      images: [],
+      status: "draft",
+      contentHash: appProductContentHash({ ...fields, images: [] }),
+      ...(fields.costJpy !== null ? { costJpy: fields.costJpy, purchasedAt: new Date() } : {}),
+    })
+    .returning({ id: productMaster.id });
+  const productId = inserted!.id;
+  await tx.insert(inventoryMaster).values({ tenantId, productId, quantity: fields.quantity, version: 0, soldOut: fields.quantity === 0 });
+  return productId;
+}
+
+export function appProductContentHash(p: { title: string; descriptionJa: string; priceJpy: number; images: string[] }): string {
+  return contentHash({ title: p.title, descriptionHtml: p.descriptionJa, priceJpy: p.priceJpy, images: p.images });
+}
+
+/**
+ * Sets photo number `position` (0-based) of an app product. Written by position, so a step
+ * repeated after a lost answer replaces the same photo instead of adding it twice.
+ */
+export async function setAppProductImage(tx: Tx, tenantId: string, productId: string, position: number, url: string): Promise<void> {
+  const [row] = await tx
+    .select({ images: productMaster.images })
+    .from(productMaster)
+    .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)))
+    .limit(1);
+  if (!row) throw new Error(`product ${productId} not found`);
+  const images = [...row.images.slice(0, position), url];
+  await tx.update(productMaster).set({ images, updatedAt: new Date() }).where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)));
+}
+
+/** Every photo is on eBay: the product's content is final, and its eBay draft is queued. */
+export async function finishAppEbayProduct(tx: Tx, tenantId: string, productId: string): Promise<void> {
+  const [row] = await tx
+    .select()
+    .from(productMaster)
+    .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)))
+    .limit(1);
+  if (!row) throw new Error(`product ${productId} not found`);
+  const hash = appProductContentHash({ title: row.title, descriptionJa: row.descriptionJa, priceJpy: row.priceJpy, images: row.images });
+  await tx.update(productMaster).set({ contentHash: hash, updatedAt: new Date() }).where(eq(productMaster.id, productId));
+  await queueListingDraft(tx, tenantId, productId, true);
 }

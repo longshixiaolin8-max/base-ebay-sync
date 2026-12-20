@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { IMPLEMENTED_CHANNELS, otherChannels } from "./channel.js";
+import { draftChannels, IMPLEMENTED_CHANNELS, otherChannels } from "./channel.js";
 
 describe("otherChannels", () => {
   it("returns every implemented channel except the one given, with today's 3 implemented channels", () => {
@@ -19,5 +19,12 @@ describe("otherChannels", () => {
 
   it("returns an empty array when the channel is the only one in the list", () => {
     expect(otherChannels("base", ["base"])).toEqual([]);
+  });
+});
+
+describe("draftChannels", () => {
+  it("drafts a BASE product for every other channel, and an eBay-home product for eBay only", () => {
+    expect(draftChannels("base")).toEqual(otherChannels("base"));
+    expect(draftChannels("ebay")).toEqual(["ebay"]);
   });
 });

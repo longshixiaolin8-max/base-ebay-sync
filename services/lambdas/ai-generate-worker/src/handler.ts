@@ -16,7 +16,7 @@ import {
   type ChannelType,
   evaluateAutoPublish,
   guardPrice,
-  otherChannels,
+  draftChannels,
   RULE_ENGINE_VERSION,
   type RuleGap,
   withIdempotency,
@@ -238,9 +238,10 @@ async function saveDraftAndAdvance(db: Db, tenantId: string, product: ProductRow
   });
   await clearListingHold(db, product.id);
 
-  // One pending_approval row per other implemented channel this draft could be published
-  // to -- not hardcoded to "ebay" (see docs/adding-a-channel.md and otherChannels()).
-  for (const channel of otherChannels(product.sourceChannel as ChannelType)) {
+  // One pending_approval row per channel this draft could be published to -- not hardcoded
+  // to "ebay" (see docs/adding-a-channel.md and draftChannels(): every other channel for a
+  // BASE product, eBay itself for a product listed from this app on eBay alone).
+  for (const channel of draftChannels(product.sourceChannel as ChannelType)) {
     await db
       .insert(channelListings)
       .values({ tenantId, productId: product.id, channel, status: "pending_approval" })
@@ -267,7 +268,7 @@ async function saveDraftAndAdvance(db: Db, tenantId: string, product: ProductRow
 
 /** Publishes or updates on eBay after a draft is saved (see autoPublishIfApproved). */
 async function afterDraft(db: Db, tenantId: string, product: ProductRow, listing: AIGeneratedListing, firstDraft: boolean): Promise<void> {
-  if (!otherChannels(product.sourceChannel as ChannelType).includes("ebay")) return;
+  if (!draftChannels(product.sourceChannel as ChannelType).includes("ebay")) return;
   if (await isLiveOnEbay(db, product.id)) {
     if (firstDraft) {
       // Live on eBay before this platform ever drafted it: a listing the merchant linked by

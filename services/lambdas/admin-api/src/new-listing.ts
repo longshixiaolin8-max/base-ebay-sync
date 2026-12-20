@@ -26,6 +26,8 @@ import {
   jstDayWindowStart,
   NEW_LISTING_MAX_PHOTOS,
   NEW_LISTING_TARGETS,
+  newListingAppSku,
+  newListingChannels,
   newListingIdentifier,
   preflightNewListing,
   type PreflightProblem,
@@ -37,9 +39,11 @@ import {
   countReservedListingSlots,
   createNewListing,
   discardNewListing,
+  finishAppEbayProduct,
   finishNewListing,
   getNewListing,
   getTenantBillingStatus,
+  insertAppEbayProduct,
   insertImportedBaseProduct,
   listListingTemplates,
   listNewListings,
@@ -48,6 +52,7 @@ import {
   type NewListingRow,
   pauseNewListing,
   recordNewListingProgress,
+  setAppProductImage,
   tenantSyncCapabilities,
   updateNewListing,
   type Database,
@@ -64,6 +69,12 @@ export interface BaseShop {
   getItem(itemId: string): Promise<ExternalProduct | null>;
 }
 
+/** The tenant's eBay account, as far as listing from this app needs it. */
+export interface EbayPhotoUploader {
+  /** Puts one photo on eBay's picture servers and returns the URL to list it with. */
+  uploadImage(image: Uint8Array, mimeType: string, fileName: string): Promise<string>;
+}
+
 export interface NewListingDeps {
   db: Database;
   tenantId: string;
@@ -73,6 +84,17 @@ export interface NewListingDeps {
    * NewListingError("base_not_connected") or ("base_quota").
    */
   withBase<T>(fn: (shop: BaseShop) => Promise<T>): Promise<T>;
+  /**
+   * Runs `fn` with the tenant's eBay account (for "eBay のみ"). Throws
+   * NewListingError("ebay_not_connected").
+   */
+  withEbay<T>(fn: (ebay: EbayPhotoUploader) => Promise<T>): Promise<T>;
+  /**
+   * Whether an eBay account is connected. For 「BASE と eBay」 by a seller without eBay, the
+   * BASE listing still goes out (channels are independent); the eBay draft waits until eBay
+   * is connected instead of being built (and AI spent) for nothing.
+   */
+  ebayConnected(): Promise<boolean>;
   /** True while this request may still make `n` more outside calls. */
   canCall(n: number): boolean;
   now?: () => Date;
@@ -95,7 +117,9 @@ export class NewListingError extends Error {
       | "photos_missing"
       | "base_not_connected"
       | "base_quota"
-      | "base_failed",
+      | "base_failed"
+      | "ebay_not_connected"
+      | "ebay_failed",
     message: string,
     readonly problems: PreflightProblem[] = [],
   ) {
@@ -105,7 +129,7 @@ export class NewListingError extends Error {
 }
 
 export type PublishResult =
-  | { status: "published"; productId: string; ebay: "drafting" | "not_requested" }
+  | { status: "published"; productId: string; ebay: "drafting" | "not_requested" | "waiting_for_ebay" }
   /** Stopped for this request; publish again to carry on (nothing failed). */
   | { status: "continuing"; imagesAdded: number; photoCount: number };
 
@@ -129,10 +153,15 @@ export function newListingView(row: NewListingRow, photoUrls?: Array<string | nu
     productId: row.productId,
     lastError: row.lastError,
     // Once the BASE item exists the entries are fixed: the item is edited on its product page.
-    editable: (row.status === "draft" || row.status === "failed") && row.baseItemId === null,
+    editable: notStarted(row) && (row.status === "draft" || row.status === "failed"),
     problems: preflightNewListing(fieldsOf(row)),
     updatedAt: row.updatedAt,
   };
+}
+
+/** Nothing is on any site yet: no BASE item, and (eBay only) no product made for eBay. */
+function notStarted(row: NewListingRow): boolean {
+  return row.baseItemId === null && row.productId === null;
 }
 
 function fieldsOf(row: NewListingRow) {
@@ -214,8 +243,8 @@ export async function startNewListing(deps: Pick<NewListingDeps, "db" | "tenantI
 async function editableListing(deps: Pick<NewListingDeps, "db" | "tenantId">, id: string): Promise<NewListingRow> {
   const row = await getNewListing(deps.db, deps.tenantId, id);
   if (!row) throw new NewListingError("not_found", "出品が見つかりません。");
-  if (!((row.status === "draft" || row.status === "failed") && row.baseItemId === null)) {
-    throw new NewListingError("not_editable", "この出品はすでに BASE に登録されたため、ここでは変更できません。商品ページで編集してください。");
+  if (!((row.status === "draft" || row.status === "failed") && notStarted(row))) {
+    throw new NewListingError("not_editable", "この出品はすでに登録が始まっているため、ここでは変更できません。商品ページで編集してください。");
   }
   return row;
 }
@@ -341,18 +370,18 @@ export async function publishNewListing(deps: NewListingDeps, id: string): Promi
   const before = await getNewListing(db, tenantId, id);
   if (!before) throw new NewListingError("not_found", "出品が見つかりません。");
   if (before.status === "published" && before.productId) {
-    return { status: "published", productId: before.productId, ebay: before.target === "both" ? "drafting" : "not_requested" };
+    return { status: "published", productId: before.productId, ebay: ebayOutcome(before.target) };
   }
 
-  if (before.baseItemId === null) {
+  if (notStarted(before)) {
     const problems = preflightNewListing(fieldsOf(before));
     if (problems.length > 0) throw new NewListingError("invalid", problems[0]!.message, problems);
   }
 
   const claimed = await db.transaction(async (tx) => {
     await lockProductQuota(tx, tenantId);
-    // A listing already on BASE holds its slot; a new one needs a free slot and a day's room.
-    if (before.baseItemId === null) {
+    // A listing already started holds its slot; a new one needs a free slot (and, for BASE, a day's room).
+    if (notStarted(before)) {
       const billing = await getTenantBillingStatus(tx as unknown as Database, tenantId);
       const can = billing
         ? tenantSyncCapabilities({ status: billing.status, marketplaceOffboardedAt: null, trialEndsAt: billing.trialEndsAt }).onboardNewProducts
@@ -363,7 +392,8 @@ export async function publishNewListing(deps: NewListingDeps, id: string): Promi
       if (used >= limit) {
         throw new NewListingError("product_limit", `プランの商品数の上限(${limit}件)に達しています。売れた商品を整理するか、プランを変更してください。`);
       }
-      if ((await countBaseItemsCreatedSince(tx, tenantId, jstDayWindowStart(now))) >= BASE_DAILY_NEW_ITEMS) {
+      const toBase = newListingChannels(before.target).includes("base");
+      if (toBase && (await countBaseItemsCreatedSince(tx, tenantId, jstDayWindowStart(now))) >= BASE_DAILY_NEW_ITEMS) {
         throw new NewListingError("daily_limit", `BASE に新しく登録できるのは1日${BASE_DAILY_NEW_ITEMS}件までです。明日また出品してください。`);
       }
     }
@@ -372,23 +402,114 @@ export async function publishNewListing(deps: NewListingDeps, id: string): Promi
   if (!claimed) {
     const row = await getNewListing(db, tenantId, id);
     if (row?.status === "published" && row.productId) {
-      return { status: "published", productId: row.productId, ebay: row.target === "both" ? "drafting" : "not_requested" };
+      return { status: "published", productId: row.productId, ebay: ebayOutcome(row.target) };
     }
     throw new NewListingError("busy", "この出品は今まさに登録中です。少し待ってから画面を更新してください。");
   }
 
   try {
-    return await runPublish(deps, claimed, before.status !== "draft");
+    return claimed.target === "ebay" ? await runPublishEbayOnly(deps, claimed) : await runPublish(deps, claimed, before.status !== "draft");
   } catch (err) {
-    if (err instanceof NewListingError && (err.code === "base_not_connected" || err.code === "base_quota" || err.code === "photos_missing")) {
+    const waits: NewListingError["code"][] = ["base_not_connected", "base_quota", "photos_missing", "ebay_not_connected"];
+    if (err instanceof NewListingError && waits.includes(err.code)) {
       // Nothing went wrong with the listing itself: it waits, unchanged, to be published again.
       await pauseNewListing(db, tenantId, id);
       throw err;
+    }
+    if (claimed.target === "ebay") {
+      const message = err instanceof NewListingError ? err.message : ebayFailureMessage(err);
+      // The product (and the photos eBay already has) stay: publishing again carries on.
+      await finishNewListing(db, tenantId, id, { status: "failed", error: message });
+      throw err instanceof NewListingError ? err : new NewListingError("ebay_failed", message);
     }
     const message = err instanceof NewListingError ? err.message : baseFailureMessage(err);
     await finishNewListing(db, tenantId, id, { status: "failed", error: message });
     throw err instanceof NewListingError ? err : new NewListingError("base_failed", message);
   }
+}
+
+function ebayOutcome(target: string): "drafting" | "not_requested" {
+  return newListingChannels(target).includes("ebay") ? "drafting" : "not_requested";
+}
+
+/** Why eBay refused a photo, for the seller (no tokens or internals). */
+export function ebayFailureMessage(err: unknown): string {
+  const msg = err instanceof Error ? err.message : String(err);
+  const status = /eBay API error (\d{3})/.exec(msg)?.[1] ?? null;
+  if (status === "401" || status === "403") return "eBay との接続が切れています。設定から eBay を接続し直してください。";
+  if (status === "429") return "eBay への送信が多すぎるため止まりました。少し待ってから続きから出品してください。";
+  if (status && status.startsWith("5")) return "eBay が一時的に応答しませんでした。少し待ってからもう一度出品してください。";
+  if (status === "400") return "eBay が写真を受け付けませんでした。写真を撮り直すか、別の写真にしてください。";
+  return "eBay への写真の登録が途中で止まりました。もう一度出品すると続きから再開します。";
+}
+
+/**
+ * 「eBay のみ」: nothing goes to BASE. The product is made first (its home is eBay, so its
+ * eBay draft is for eBay itself); each photo is then put on eBay's picture servers and the URL
+ * eBay gives is recorded on the product at once; when every photo is there, the eBay draft is
+ * queued (rules first, AI only for what rules cannot fill) and goes through the same review,
+ * profit check and publishing as every other eBay listing. Safe to repeat at any step.
+ */
+async function runPublishEbayOnly(deps: NewListingDeps, listing: NewListingRow): Promise<PublishResult> {
+  const { db, tenantId } = deps;
+  const id = listing.id;
+  const photos = listing.photos;
+  let added = listing.imagesAdded;
+  const pause = async (): Promise<PublishResult> => {
+    await pauseNewListing(db, tenantId, id);
+    return { status: "continuing", imagesAdded: added, photoCount: photos.length };
+  };
+
+  // 1. The product, with the seller's entries and the condition line the eBay rules read.
+  let productId = listing.productId;
+  if (!productId) {
+    productId = await db.transaction(async (tx) => {
+      await lockProductQuota(tx, tenantId);
+      const created = await insertAppEbayProduct(tx, tenantId, {
+        sku: newListingAppSku(id),
+        title: listing.titleJa.trim(),
+        descriptionJa: buildBaseDescription(listing.descriptionJa, listing.conditionKey),
+        priceJpy: listing.priceJpy!,
+        quantity: listing.stock,
+        costJpy: listing.costJpy,
+      });
+      await recordNewListingProgress(tx, tenantId, id, { productId: created });
+      return created;
+    });
+  }
+
+  // 2. Photos, one at a time: read from storage, sent to eBay, recorded by position.
+  if (added < photos.length) {
+    const product = productId;
+    await deps.withEbay(async (ebay) => {
+      while (added < photos.length && deps.canCall(2)) {
+        const bytes = await deps.storage.download(photos[added]!);
+        if (!bytes) throw new NewListingError("photos_missing", "アップロードが終わっていない写真があります。写真を選び直してから出品してください。");
+        const url = await ebay.uploadImage(bytes, "image/jpeg", `${added + 1}.jpg`);
+        await setAppProductImage(db, tenantId, product, added, url);
+        added += 1;
+        await recordNewListingProgress(db, tenantId, id, { imagesAdded: added });
+      }
+    });
+    if (added < photos.length) return pause();
+  }
+
+  // 3. The content is final: queue its eBay draft (once, whatever happens next).
+  await db.transaction((tx) => finishAppEbayProduct(tx, tenantId, productId));
+
+  // 4. eBay has its own copies: the stored photos go. A failure here is left to the cleanup.
+  let photosLeft = photos;
+  if (deps.canCall(1)) {
+    try {
+      await deps.storage.removeFolder(photoPathPrefix(tenantId, id));
+      photosLeft = [];
+    } catch {
+      // listListingPhotoCleanup picks up published listings that still have photos.
+    }
+  }
+  await recordNewListingProgress(db, tenantId, id, { photos: photosLeft });
+  await finishNewListing(db, tenantId, id, { status: "published" });
+  return { status: "published", productId, ebay: "drafting" };
 }
 
 async function runPublish(deps: NewListingDeps, listing: NewListingRow, mayAlreadyExist: boolean): Promise<PublishResult> {
@@ -462,12 +583,14 @@ async function runPublish(deps: NewListingDeps, listing: NewListingRow, mayAlrea
   if (!item) throw new NewListingError("base_failed", "BASE に登録した商品が見つかりませんでした。BASE の管理画面をご確認ください。");
 
   // 5. The product, with the eBay draft queued now when the seller wants eBay too.
-  const ebayDraft = listing.target === "both";
+  // Without eBay connected the draft is only recorded (product-fetch sends it out once eBay is).
+  const ebayDraft = newListingChannels(listing.target).includes("ebay");
+  const ebayNow = ebayDraft && (await deps.ebayConnected());
   let productId = listing.productId;
   if (!productId) {
     productId = await db.transaction(async (tx) => {
       await lockProductQuota(tx, tenantId);
-      const created = await insertImportedBaseProduct(tx, tenantId, item, { ebayDraft, queueNow: true, costJpy: listing.costJpy });
+      const created = await insertImportedBaseProduct(tx, tenantId, item, { ebayDraft, queueNow: ebayNow, costJpy: listing.costJpy });
       await recordNewListingProgress(tx, tenantId, id, { productId: created });
       return created;
     });
@@ -485,5 +608,5 @@ async function runPublish(deps: NewListingDeps, listing: NewListingRow, mayAlrea
   }
   await recordNewListingProgress(db, tenantId, id, { photos: photosLeft });
   await finishNewListing(db, tenantId, id, { status: "published" });
-  return { status: "published", productId, ebay: ebayDraft ? "drafting" : "not_requested" };
+  return { status: "published", productId, ebay: !ebayDraft ? "not_requested" : ebayNow ? "drafting" : "waiting_for_ebay" };
 }

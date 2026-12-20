@@ -37,6 +37,31 @@ describe("EbayAdapter", () => {
     expect(url.searchParams.get("redirect_uri")).toBe("my-ru-name");
   });
 
+  it("uploads a photo to eBay's picture servers as multipart with the file in the \"image\" part", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({ imageUrl: "https://i.ebayimg.com/images/g/abc/s-l1600.jpg", expirationDate: "2027-01-20T00:00:00.000Z" }, 201),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = new EbayAdapter(config);
+    const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+    const result = await adapter.uploadImage("tok", bytes, "image/jpeg", "1.jpg");
+    expect(result).toEqual({ imageUrl: "https://i.ebayimg.com/images/g/abc/s-l1600.jpg", expiresAt: "2027-01-20T00:00:00.000Z" });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://api.example-ebay.test/commerce/media/v1_beta/image/create_image_from_file");
+    expect(init.method).toBe("POST");
+    expect(init.headers).toEqual({ Authorization: "Bearer tok" });
+    const form = init.body as FormData;
+    const file = form.get("image") as File;
+    expect(file.type).toBe("image/jpeg");
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(bytes);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockResolvedValueOnce(jsonResponse({ errors: [{ errorId: 190203 }] }, 400));
+    await expect(adapter.uploadImage("tok", bytes, "image/jpeg", "1.jpg")).rejects.toBeInstanceOf(EbayApiError);
+    fetchMock.mockResolvedValueOnce(jsonResponse({}, 201));
+    await expect(adapter.uploadImage("tok", bytes, "image/jpeg", "1.jpg")).rejects.toThrow(/no picture URL/);
+  });
+
   it("creates an inventory item, offer, and publishes it", async () => {
     const fetchMock = vi
       .fn()

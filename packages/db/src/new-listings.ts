@@ -152,7 +152,7 @@ export async function finishNewListing(
     .where(and(eq(newListings.tenantId, tenantId), eq(newListings.id, id)));
 }
 
-/** A listing can be thrown away until its BASE item exists. Returns its photos to remove, or null. */
+/** A listing can be thrown away until its BASE item or product exists. Returns its photos to remove, or null. */
 export async function discardNewListing(db: Database, tenantId: string, id: string): Promise<string[] | null> {
   const [row] = await db
     .delete(newListings)
@@ -162,6 +162,8 @@ export async function discardNewListing(db: Database, tenantId: string, id: stri
         eq(newListings.id, id),
         ne(newListings.status, "publishing"),
         sql`${newListings.baseItemId} is null`,
+        // An eBay-only listing has its product from its first step: it is finished, not thrown away.
+        sql`${newListings.productId} is null`,
       ),
     )
     .returning({ photos: newListings.photos });
@@ -197,7 +199,12 @@ export async function listListingPhotoCleanup(
     .from(newListings)
     .where(
       or(
-        and(inArray(newListings.status, ["draft", "failed"]), sql`${newListings.baseItemId} is null`, lt(newListings.updatedAt, cutoff)),
+        and(
+          inArray(newListings.status, ["draft", "failed"]),
+          sql`${newListings.baseItemId} is null`,
+          sql`${newListings.productId} is null`,
+          lt(newListings.updatedAt, cutoff),
+        ),
         and(eq(newListings.status, "published"), sql`${newListings.photos} <> '[]'::jsonb`, lt(newListings.updatedAt, new Date(now.getTime() - 3_600_000))),
       ),
     )
@@ -211,7 +218,9 @@ export async function settleListingPhotoCleanup(db: Database, row: { id: string;
   if (row.kind === "published") {
     await db.update(newListings).set({ photos: [] }).where(and(where, eq(newListings.status, "published")));
   } else {
-    await db.delete(newListings).where(and(where, inArray(newListings.status, ["draft", "failed"]), sql`${newListings.baseItemId} is null`));
+    await db
+      .delete(newListings)
+      .where(and(where, inArray(newListings.status, ["draft", "failed"]), sql`${newListings.baseItemId} is null`, sql`${newListings.productId} is null`));
   }
 }
 

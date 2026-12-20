@@ -344,13 +344,29 @@ function newListingDeps(db: Database, tenantId: string): NewListingDeps {
         throw err;
       }
     },
+    withEbay: async (fn) => {
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+      if (!accountId) throw new NewListingError("ebay_not_connected", "eBay が接続されていません。設定から eBay を接続してください。");
+      const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+      const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+      return fn({ uploadImage: async (image, mimeType, fileName) => (await adapter.uploadImage(accessToken, image, mimeType, fileName)).imageUrl });
+    },
+    ebayConnected: async () => (await listConnectedAccountIds(db, tenantId, "ebay")).length > 0,
     canCall: (n) => hasSubrequestBudget(n),
   };
 }
 
 function newListingErrorResponse(err: NewListingError): APIGatewayProxyResultV2 {
   const status =
-    err.code === "not_found" ? 404 : err.code === "invalid" ? 400 : err.code === "base_quota" ? 429 : err.code === "base_failed" ? 502 : 409;
+    err.code === "not_found"
+      ? 404
+      : err.code === "invalid"
+        ? 400
+        : err.code === "base_quota"
+          ? 429
+          : err.code === "base_failed" || err.code === "ebay_failed"
+            ? 502
+            : 409;
   return json(status, { error: err.code, message: err.message, ...(err.problems.length ? { problems: err.problems } : {}) });
 }
 

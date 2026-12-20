@@ -30,9 +30,14 @@ describe("decideGate", () => {
     expect(decideGate("canceled_grace", { base: false, ebay: false }, page)).toEqual({ decision: "ok", cacheable: false });
   });
 
-  it("sends a usable tenant missing a channel to onboarding, except on onboarding itself", () => {
-    expect(decideGate("active", { base: true, ebay: false }, page).decision).toBe("onboarding");
-    expect(decideGate("active", { base: true, ebay: false }, { onOnboardingPage: true })).toEqual({ decision: "ok", cacheable: false });
+  it("sends a usable tenant with no channel at all to onboarding, except on onboarding itself", () => {
+    expect(decideGate("active", { base: false, ebay: false }, page).decision).toBe("onboarding");
+    expect(decideGate("active", { base: false, ebay: false }, { onOnboardingPage: true })).toEqual({ decision: "ok", cacheable: false });
+  });
+
+  it("lets a BASE-only or eBay-only seller in, and remembers the pass", () => {
+    expect(decideGate("active", { base: true, ebay: false }, page)).toEqual({ decision: "ok", cacheable: true });
+    expect(decideGate("trialing", { base: false, ebay: true }, page)).toEqual({ decision: "ok", cacheable: true });
   });
 
   it("fails open (but remembers nothing) when billing or oauth can't be read", () => {

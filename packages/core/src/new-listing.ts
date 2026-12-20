@@ -1,6 +1,6 @@
 /**
- * V2 直接出品 (spec 2B and 5): a product the seller lists from this app, on BASE alone or on
- * BASE and eBay. Pure rules shared by the API and the screen: the condition choices, the
+ * V2 直接出品 (spec 2B and 5): a product the seller lists from this app, on BASE alone, on
+ * eBay alone (no BASE involved at all), or on BASE and eBay. Pure rules shared by the API and the screen: the condition choices, the
  * BASE description they produce, and the checks run before anything is sent (spec 7).
  *
  * No AI here. The condition the seller picks is written into the BASE description in the
@@ -8,13 +8,31 @@
  * the seller's own choice rather than guessed from photos.
  */
 
-export const NEW_LISTING_TARGETS = ["base", "both"] as const;
+export const NEW_LISTING_TARGETS = ["base", "both", "ebay"] as const;
 export type NewListingTarget = (typeof NEW_LISTING_TARGETS)[number];
 
 export const NEW_LISTING_TARGET_LABELS: Record<NewListingTarget, string> = {
   base: "BASE のみ",
   both: "BASE と eBay",
+  ebay: "eBay のみ",
 };
+
+/** The sales channels a listing goes to. */
+export function newListingChannels(target: string): Array<"base" | "ebay"> {
+  if (target === "base") return ["base"];
+  if (target === "ebay") return ["ebay"];
+  if (target === "both") return ["base", "ebay"];
+  return [];
+}
+
+/**
+ * The product code of an item listed on eBay alone from this app (product_master.sku and the
+ * eBay inventory item SKU): unique per listing, never "base-…", so the BASE import can never
+ * mistake it for a BASE item. eBay SKUs allow up to 50 characters.
+ */
+export function newListingAppSku(listingId: string): string {
+  return `app-${newListingIdentifier(listingId)}`;
+}
 
 /** The grades Japanese second-hand sellers already use; `phrase` is what goes into the description. */
 export const NEW_LISTING_CONDITIONS = [
@@ -89,9 +107,11 @@ export interface PreflightProblem {
 export function preflightNewListing(f: NewListingFields): PreflightProblem[] {
   const problems: PreflightProblem[] = [];
   const title = f.titleJa.trim();
+  // BASE refuses emoji; eBay's English text is written separately, so only BASE needs this.
+  const toBase = newListingChannels(f.target).includes("base");
   if (!title) problems.push({ field: "titleJa", message: "商品名を入力してください。" });
-  else if (hasFourByteChar(title)) problems.push({ field: "titleJa", message: "商品名に絵文字などの特殊な文字は使えません(BASE が受け付けません)。" });
-  if (hasFourByteChar(f.descriptionJa)) {
+  else if (toBase && hasFourByteChar(title)) problems.push({ field: "titleJa", message: "商品名に絵文字などの特殊な文字は使えません(BASE が受け付けません)。" });
+  if (toBase && hasFourByteChar(f.descriptionJa)) {
     problems.push({ field: "descriptionJa", message: "商品説明に絵文字などの特殊な文字は使えません(BASE が受け付けません)。" });
   }
   if (!conditionPhrase(f.conditionKey)) problems.push({ field: "conditionKey", message: "商品の状態を選んでください。" });

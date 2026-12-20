@@ -2,7 +2,7 @@ import { NEW_LISTING_CONDITIONS, NEW_LISTING_MAX_PHOTOS, NEW_LISTING_TARGETS } f
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./supabase-client", () => ({ getSupabaseClient: () => ({}) }));
-const { appendAnswers, CONDITIONS, fillEmptyFromDraft, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, serverMessage, TARGETS } = await import(
+const { appendAnswers, CONDITIONS, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, serverMessage, TARGETS } = await import(
   "./new-listing"
 );
 
@@ -38,6 +38,9 @@ describe("new listing screen helpers", () => {
     expect(publishProgressText({ status: "continuing", imagesAdded: 2, photoCount: 5 }, 5)).toContain("2 / 5");
     expect(publishProgressText({ status: "published", productId: "p", ebay: "drafting" }, 3)).toContain("確認待ち");
     expect(publishProgressText({ status: "published", productId: "p", ebay: "not_requested" }, 3)).toContain("写真 3 枚");
+    expect(publishProgressText({ status: "continuing", imagesAdded: 1, photoCount: 4 }, 4, "ebay")).toBe("写真を eBay に送っています(1 / 4 枚)…");
+    expect(publishProgressText({ status: "published", productId: "p", ebay: "drafting" }, 4, "ebay")).not.toContain("BASE");
+    expect(publishProgressText(null, 4, "ebay")).not.toContain("BASE");
     expect(serverMessage(new Error(JSON.stringify({ error: "invalid", message: "商品名を入力してください。" })))).toBe("商品名を入力してください。");
     expect(serverMessage(new Error("plain"))).toBe("plain");
   });
@@ -68,5 +71,21 @@ describe("new listing screen helpers", () => {
 
   it("keys a kept draft by the listing and its photos, so new photos ask again", () => {
     expect(photoDraftCacheKey("l1", ["a.jpg", "b.jpg"])).not.toBe(photoDraftCacheKey("l1", ["a.jpg"]));
+  });
+});
+
+describe("出品先 by connected channels", () => {
+  it("starts on the channel the seller actually uses", () => {
+    expect(defaultTarget({ base: true, ebay: false })).toBe("base");
+    expect(defaultTarget({ base: false, ebay: true })).toBe("ebay");
+    expect(defaultTarget({ base: true, ebay: true })).toBe("both");
+    expect(defaultTarget(null)).toBe("both");
+  });
+
+  it("names the channels a target still needs", () => {
+    expect(missingChannels("both", { base: true, ebay: false })).toEqual(["eBay"]);
+    expect(missingChannels("base", { base: true, ebay: false })).toEqual([]);
+    expect(missingChannels("ebay", { base: true, ebay: false })).toEqual(["eBay"]);
+    expect(missingChannels("ebay", null)).toEqual([]);
   });
 });

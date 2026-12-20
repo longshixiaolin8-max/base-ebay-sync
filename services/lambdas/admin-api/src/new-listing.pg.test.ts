@@ -7,6 +7,7 @@ import {
   baseFailureMessage,
   type BaseShop,
   discardListing,
+  type EbayPhotoUploader,
   type NewListingDeps,
   NewListingError,
   newListingPhotoSlots,
@@ -40,7 +41,8 @@ describe("validateNewListingPatch", () => {
     expect(() => validateNewListingPatch({ photos: [`99999999-9999-9999-9999-999999999999/${L}/a.jpg`] }, T, L)).toThrow(/この出品の写真ではない/);
     expect(() => validateNewListingPatch({ photos: [`${T}/${L}/../x.jpg`] }, T, L)).toThrow(/この出品の写真ではない/);
     expect(() => validateNewListingPatch({ photos: [`${T}/${L}/a.jpg`, `${T}/${L}/a.jpg`] }, T, L)).toThrow(/2回/);
-    expect(() => validateNewListingPatch({ target: "ebay" }, T, L)).toThrow(/出品先/);
+    expect(() => validateNewListingPatch({ target: "amazon" }, T, L)).toThrow(/出品先/);
+    expect(validateNewListingPatch({ target: "ebay" }, T, L)).toEqual({ target: "ebay" });
     expect(() => validateNewListingPatch({ conditionKey: "mint" }, T, L)).toThrow(/状態/);
     expect(() => validateNewListingPatch({ priceJpy: 0 }, T, L)).toThrow(/1以上の整数/);
     expect(() => validateNewListingPatch({ stock: 1.5 }, T, L)).toThrow(/1以上の整数/);
@@ -108,6 +110,21 @@ class FakeBase implements BaseShop {
   }
 }
 
+/** eBay's picture servers: each photo uploaded gets its own URL. `failOn` refuses the n-th upload once. */
+class FakeEbay implements EbayPhotoUploader {
+  uploads: string[] = [];
+  failOn: number | null = null;
+  async uploadImage(image: Uint8Array, mimeType: string, fileName: string) {
+    if (this.failOn === this.uploads.length + 1) {
+      this.failOn = null;
+      throw new Error('eBay API error 503: {"errors":[]}');
+    }
+    expect(mimeType).toBe("image/jpeg");
+    this.uploads.push(new TextDecoder().decode(image));
+    return `https://i.ebayimg.test/${this.uploads.length}-${fileName}`;
+  }
+}
+
 class FakeStorage implements PhotoStorage {
   stored = new Set<string>();
   removedFolders: string[] = [];
@@ -118,6 +135,9 @@ class FakeStorage implements PhotoStorage {
   async signedReadUrls(paths: string[], seconds?: number) {
     this.lastLinkSeconds = seconds;
     return paths.map((p) => (this.stored.has(p) ? `https://storage.test/read/${p}` : null));
+  }
+  async download(path: string) {
+    return this.stored.has(path) ? new TextEncoder().encode(`jpeg:${path}`) : null;
   }
   async remove(paths: string[]) {
     for (const p of paths) this.stored.delete(p);
@@ -134,6 +154,8 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
   let otherTenantId: string;
   let base: FakeBase;
   let storage: FakeStorage;
+  let ebay: FakeEbay;
+  let ebayConnected: boolean;
   let budget: number;
 
   const deps = (overrides: Partial<NewListingDeps> = {}): NewListingDeps => ({
@@ -141,12 +163,17 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
     tenantId,
     storage,
     withBase: async (fn) => fn(base),
+    withEbay: async (fn) => {
+      if (!ebayConnected) throw new NewListingError("ebay_not_connected", "eBay が接続されていません。");
+      return fn(ebay);
+    },
+    ebayConnected: async () => ebayConnected,
     canCall: (n) => budget >= n && ((budget -= 1), true),
     ...overrides,
   });
 
   /** A listing ready to publish, with `n` uploaded photos. */
-  async function readyListing(target: "base" | "both", n = 3): Promise<string> {
+  async function readyListing(target: "base" | "both" | "ebay", n = 3): Promise<string> {
     const l = await startNewListing({ db, tenantId });
     const slots = await newListingPhotoSlots({ db, tenantId, storage }, l.id, n);
     for (const s of slots) storage.stored.add(s.path);
@@ -177,6 +204,8 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
   beforeEach(async () => {
     base = new FakeBase();
     storage = new FakeStorage();
+    ebay = new FakeEbay();
+    ebayConnected = true;
     budget = Infinity;
     const scoped = sql`tenant_id IN (${tenantId}, ${otherTenantId})`;
     await db.execute(sql`DELETE FROM new_listings WHERE ${scoped}`);
@@ -247,6 +276,82 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
     expect(base.calls).toEqual([]);
   });
 
+  it("lists to eBay alone: nothing goes to BASE, photos go to eBay in order, product's home is eBay, eBay draft queued", async () => {
+    const id = await readyListing("ebay");
+    const result = await publishNewListing(deps(), id);
+    expect(result).toMatchObject({ status: "published", ebay: "drafting" });
+    expect(base.calls).toEqual([]);
+    expect(ebay.uploads.every((u, i) => u.startsWith("jpeg:") && u.endsWith(".jpg") && i < 3)).toBe(true);
+    expect(ebay.uploads).toHaveLength(3);
+
+    const productId = (result as { productId: string }).productId;
+    const [p] = await db.execute<{ sku: string; source_channel: string; images: string[]; description_ja: string; status: string; cost_jpy: number }>(
+      sql`SELECT sku, source_channel, images, description_ja, status, cost_jpy FROM product_master WHERE id = ${productId}`,
+    );
+    expect(p).toMatchObject({ source_channel: "ebay", status: "draft", cost_jpy: 1200 });
+    expect(p!.sku).toMatch(/^app-NL[0-9A-F]{16}$/);
+    expect(p!.images).toEqual(["https://i.ebayimg.test/1-1.jpg", "https://i.ebayimg.test/2-2.jpg", "https://i.ebayimg.test/3-3.jpg"]);
+    // The condition the seller chose, in the words the eBay rules read.
+    expect(p!.description_ja).toBe("動作確認済みです。\n\n【商品の状態】目立った傷や汚れなし");
+    const [inv] = await db.execute<{ quantity: number }>(sql`SELECT quantity FROM inventory_master WHERE product_id = ${productId}`);
+    expect(inv!.quantity).toBe(1);
+    expect(await count("channel_listings", sql`product_id = ${productId} AND channel = 'base'`)).toBe(0);
+    expect(await count("jobs", sql`payload->>'tenantId' = ${tenantId} AND type = 'ai_generate'`)).toBe(1);
+    expect(storage.stored.size).toBe(0);
+
+    // Publishing again does nothing more.
+    expect(await publishNewListing(deps(), id)).toEqual({ status: "published", productId, ebay: "drafting" });
+    expect(ebay.uploads).toHaveLength(3);
+    expect(await count("jobs", sql`payload->>'tenantId' = ${tenantId} AND type = 'ai_generate'`)).toBe(1);
+  });
+
+  it("eBay alone: carries on after a stop or an eBay failure without a second product, photo or draft job", async () => {
+    const id = await readyListing("ebay", 4);
+    // Room for the product and one photo only (each photo needs 2 calls).
+    budget = 2;
+    expect(await publishNewListing(deps(), id)).toEqual({ status: "continuing", imagesAdded: 1, photoCount: 4 });
+    const mid = (await getNewListing(db, tenantId, id))!;
+    expect(mid).toMatchObject({ status: "draft", imagesAdded: 1 });
+    expect(mid.productId).not.toBeNull();
+    expect(newListingView(mid).editable).toBe(false);
+    expect(await count("jobs", sql`payload->>'tenantId' = ${tenantId} AND type = 'ai_generate'`)).toBe(0);
+
+    // eBay fails on the 3rd photo: the listing fails and keeps the two eBay already has.
+    budget = Infinity;
+    ebay.failOn = 3;
+    await expect(publishNewListing(deps(), id)).rejects.toMatchObject({ code: "ebay_failed", message: expect.stringContaining("eBay が一時的に応答しませんでした") });
+    expect((await getNewListing(db, tenantId, id))!).toMatchObject({ status: "failed", imagesAdded: 2 });
+
+    // Publishing again finishes it: one product, four photos, one draft job.
+    const done = await publishNewListing(deps(), id);
+    expect(done).toMatchObject({ status: "published" });
+    expect(await count("product_master")).toBe(1);
+    const [p] = await db.execute<{ images: string[] }>(sql`SELECT images FROM product_master WHERE id = ${mid.productId}`);
+    expect(p!.images).toHaveLength(4);
+    expect(await count("jobs", sql`payload->>'tenantId' = ${tenantId} AND type = 'ai_generate'`)).toBe(1);
+    // A started eBay listing cannot be thrown away (its product exists).
+    await expect(discardListing({ db, tenantId, storage }, id)).rejects.toMatchObject({ code: "not_editable" });
+  });
+
+  it("eBay alone: waits without failing when eBay is not connected, and BASE's daily limit does not apply", async () => {
+    const id = await readyListing("ebay", 1);
+    ebayConnected = false;
+    await expect(publishNewListing(deps(), id)).rejects.toMatchObject({ code: "ebay_not_connected" });
+    const waiting = (await getNewListing(db, tenantId, id))!;
+    expect(waiting.status).toBe("draft");
+    ebayConnected = true;
+    expect(await publishNewListing(deps(), id)).toMatchObject({ status: "published" });
+    expect(base.calls).toEqual([]);
+  });
+
+  it("eBay alone: emoji are allowed (BASE's rule), and another shop's eBay listing is out of reach", async () => {
+    const id = await readyListing("ebay", 1);
+    await updateNewListing(db, tenantId, id, { titleJa: "限定 ✨ フィギュア" });
+    expect((await getNewListing(db, tenantId, id))!.titleJa).toContain("✨");
+    await expect(publishNewListing(deps({ tenantId: otherTenantId }), id)).rejects.toMatchObject({ code: "not_found" });
+    expect(await publishNewListing(deps(), id)).toMatchObject({ status: "published" });
+  });
+
   it("adds the shop's BASE template after the condition, unless the seller turned it off", async () => {
     await saveListingTemplate(db, tenantId, "base", "", "発送は3営業日以内です。");
     const id = await readyListing("base", 1);
@@ -267,6 +372,17 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
     expect(await count("product_master")).toBe(1);
     expect(await count("jobs", sql`payload->>'tenantId' = ${tenantId}`)).toBe(0);
     expect(await count("sync_jobs")).toBe(0);
+  });
+
+  it("BASE と eBay by a BASE-only seller: lists on BASE now, the eBay draft waits (no AI) for eBay to be connected", async () => {
+    ebayConnected = false;
+    const id = await readyListing("both", 1);
+    expect(await publishNewListing(deps(), id)).toMatchObject({ status: "published", ebay: "waiting_for_ebay" });
+    expect(base.calls).toEqual(["add", "image1", "show", "get"]);
+    expect(ebay.uploads).toEqual([]);
+    // Recorded for later, not sent: product-fetch dispatches it once eBay is connected.
+    expect(await count("sync_jobs", sql`tenant_id = ${tenantId} AND type = 'ai_generate' AND status = 'pending'`)).toBe(1);
+    expect(await count("jobs", sql`payload->>'tenantId' = ${tenantId}`)).toBe(0);
   });
 
   it("carries on where it stopped when the request's allowance of calls runs out", async () => {
