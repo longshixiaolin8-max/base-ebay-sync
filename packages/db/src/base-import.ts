@@ -174,3 +174,65 @@ export async function finishAppEbayProduct(tx: Tx, tenantId: string, productId: 
   await tx.update(productMaster).set({ contentHash: hash, updatedAt: new Date() }).where(eq(productMaster.id, productId));
   await queueListingDraft(tx, tenantId, productId, true);
 }
+
+/**
+ * A product of this service's own (「BASE と eBay」 sent to each site directly) going live on
+ * BASE: its BASE item exists, hidden, with its photos. Under the product's stock row lock --
+ * the same lock writeSoldElsewhereToBase and every sale wait on -- the stock BASE should show
+ * is read, `show` writes it to BASE and shows the item, and the item becomes the product's
+ * BASE listing. eBay sales before this moment are already in that number (their pending count
+ * is cleared); sales after it reach BASE through the usual stock push. If `show` fails nothing
+ * is recorded and the step can simply run again.
+ */
+export async function publishAppProductOnBase(
+  db: Pick<Database, "transaction">,
+  tenantId: string,
+  productId: string,
+  itemId: string,
+  show: (quantity: number) => Promise<void>,
+): Promise<{ quantity: number }> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ quantity: inventoryMaster.quantity, buffer: inventoryMaster.safetyStockBuffer, sourceChannel: productMaster.sourceChannel })
+      .from(inventoryMaster)
+      .innerJoin(productMaster, eq(productMaster.id, inventoryMaster.productId))
+      .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, productId)))
+      .for("update", { of: inventoryMaster })
+      .limit(1);
+    if (!row) throw new Error(`inventory_master row missing for product ${productId}`);
+    const quantity = row.sourceChannel === "base" ? row.quantity : Math.max(0, row.quantity - row.buffer);
+    await show(quantity);
+    await tx
+      .update(inventoryMaster)
+      .set({ ebaySoldSinceBaseSync: 0, updatedAt: new Date() })
+      .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, productId)));
+    const now = new Date();
+    await tx
+      .insert(channelListings)
+      .values({ tenantId, productId, channel: "base", externalId: itemId, status: "published", lastSyncedAt: now, publishedAt: now })
+      .onConflictDoUpdate({
+        target: [channelListings.productId, channelListings.channel],
+        set: { externalId: itemId, status: "published", lastError: null, lastSyncedAt: now, publishedAt: now, updatedAt: now },
+      });
+    return { quantity };
+  });
+}
+
+/** Records why a product's BASE listing did not go live (shown per site; retried from the listing). */
+export async function recordAppProductBaseFailure(
+  db: Pick<Database, "insert">,
+  tenantId: string,
+  productId: string,
+  message: string | null,
+  status: "failed" | "waiting" = "failed",
+): Promise<void> {
+  const now = new Date();
+  await db
+    .insert(channelListings)
+    .values({ tenantId, productId, channel: "base", status, lastError: message })
+    .onConflictDoUpdate({
+      target: [channelListings.productId, channelListings.channel],
+      set: { status, lastError: message, updatedAt: now },
+      where: sql`${channelListings.status} <> 'published'`,
+    });
+}

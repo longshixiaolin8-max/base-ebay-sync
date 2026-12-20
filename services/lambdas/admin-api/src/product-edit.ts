@@ -15,7 +15,7 @@
  *   item: the product record itself is the master, so the Japanese edit is written there and
  *   reaches eBay the same way (English regenerated from it, or the price sent).
  */
-import type { ExternalProduct } from "@ai-ec/core";
+import { appendBaseTemplate, type ExternalProduct, pickTemplate } from "@ai-ec/core";
 import {
   aiListingDraft,
   applyEnglishEdit,
@@ -27,6 +27,7 @@ import {
   ENGLISH_FIELDS,
   getProductChange,
   JAPANESE_FIELDS,
+  listListingTemplates,
   productChangeTargets,
   productMaster,
   recordProductChange,
@@ -208,6 +209,57 @@ async function applyToBase(
   }
 }
 
+/** The BASE item a product of this service's own is listed as on BASE, if it is. */
+export async function baseListingIdOf(db: Database, tenantId: string, productId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ status: channelListings.status, externalId: channelListings.externalId })
+    .from(channelListings)
+    .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, productId), eq(channelListings.channel, "base")))
+    .limit(1);
+  return row?.status === "published" && row.externalId ? row.externalId : null;
+}
+
+/**
+ * Writes a product of this service's own to its BASE listing: this service holds the content,
+ * so BASE is sent the product's current Japanese fields that the change touched (a retry sends
+ * what is current then, never an older value). The shop's BASE template stays at the end of
+ * the description when the item has it.
+ */
+async function applyToAppBase(
+  deps: ProductEditDeps,
+  productId: string,
+  itemId: string,
+  changeId: string,
+  changed: string[],
+): Promise<{ status: "applied" | "failed"; message?: string }> {
+  const { db, tenantId } = deps;
+  const settle = async (status: "applied" | "failed", message?: string) => {
+    await settleChangeTarget(db, tenantId, changeId, "base", status, message ?? null);
+    return { status, ...(message ? { message } : {}) };
+  };
+  try {
+    const access = await deps.baseItem(itemId);
+    if (!access) return settle("failed", "BASE が接続されていません。");
+    const product = await loadProduct(db, tenantId, productId);
+    let detail: string | undefined;
+    if (changed.includes("descriptionJa")) {
+      const remote = await access.getItem();
+      if (!remote) return settle("failed", "BASE にこの商品が見つかりません(削除された可能性があります)。");
+      const template = pickTemplate(await listListingTemplates(db, tenantId, "base"), null)?.body;
+      const hadTemplate = Boolean(template && appendBaseTemplate(remote.descriptionHtml, template) === remote.descriptionHtml);
+      detail = hadTemplate ? appendBaseTemplate(product.descriptionJa, template) : product.descriptionJa;
+    }
+    await access.editItem({
+      ...(changed.includes("titleJa") ? { title: product.title } : {}),
+      ...(detail !== undefined ? { detail } : {}),
+      ...(changed.includes("priceJpy") ? { price: product.priceJpy } : {}),
+    });
+    return settle("applied");
+  } catch (err) {
+    return settle("failed", `BASE への反映に失敗しました: ${(err as Error).message.slice(0, 300)}`);
+  }
+}
+
 /** Adds an eBay target to the change and queues the update. */
 export async function sendToEbay(deps: ProductEditDeps, productId: string, changeId: string): Promise<void> {
   await deps.db
@@ -247,6 +299,8 @@ export async function editProduct(deps: ProductEditDeps, productId: string, edit
   if (japaneseChanged && !home) {
     throw new ProductEditError("not_a_base_product", "この商品は BASE の商品ではないため、日本語の内容は編集できません。");
   }
+  // A product of this service's own that is also listed on BASE (sent there directly).
+  const appBaseItem = home === "app" && japaneseChanged ? await baseListingIdOf(db, tenantId, productId) : null;
 
   const changeId = await recordProductChange(db, {
     tenantId,
@@ -255,7 +309,7 @@ export async function editProduct(deps: ProductEditDeps, productId: string, edit
     actor: deps.actor,
     fields,
     baseContentHash: product.contentHash,
-    channels: japaneseChanged && home === "base" ? ["base"] : [],
+    channels: japaneseChanged && (home === "base" || appBaseItem) ? ["base"] : [],
   });
 
   const result: ProductEditResult = { changeId, fields };
@@ -267,6 +321,10 @@ export async function editProduct(deps: ProductEditDeps, productId: string, edit
     currentHash = await applyJapaneseEdit(db, tenantId, productId, japanesePart(fields));
     currentPrice = (fields.priceJpy?.after as number | undefined) ?? product.priceJpy;
     japaneseApplied = true;
+    if (appBaseItem) {
+      const base = await applyToAppBase(deps, productId, appBaseItem, changeId, Object.keys(fields));
+      result.base = { status: base.status, ...(base.message ? { message: base.message } : {}) };
+    }
   } else if (japaneseChanged) {
     const base = await applyToBase(deps, product, changeId, fields);
     result.base = { status: base.status, ...(base.message ? { message: base.message } : {}) };
@@ -325,6 +383,16 @@ export async function retryProductChange(deps: ProductEditDeps, changeId: string
   }
   const product = await loadProduct(db, tenantId, change.productId);
   const fields = change.fields as FieldDiff;
+  if (productHome(product) === "app") {
+    // This service holds the content (eBay already has it): BASE is sent what is current now.
+    const itemId = await baseListingIdOf(db, tenantId, product.id);
+    if (!itemId) {
+      await settleChangeTarget(db, tenantId, changeId, "base", "failed", "この商品は BASE に出品されていません。");
+      return { changeId, fields, base: { status: "failed", message: "この商品は BASE に出品されていません。" } };
+    }
+    const base = await applyToAppBase(deps, product.id, itemId, changeId, Object.keys(fields));
+    return { changeId, fields, base: { status: base.status, ...(base.message ? { message: base.message } : {}) } };
+  }
   // BASE must still hold what it held when the edit was made, or a newer change would be lost.
   const base = await applyToBase(deps, { ...product, contentHash: change.baseContentHash ?? product.contentHash }, changeId, fields);
   const result: ProductEditResult = { changeId, fields, base: { status: base.status, ...(base.message ? { message: base.message } : {}) } };

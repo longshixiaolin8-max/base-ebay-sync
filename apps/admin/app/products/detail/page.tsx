@@ -11,6 +11,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { CONFIDENCE_LABEL, FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
+import { channelStatusList } from "@/lib/channel-status";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -70,6 +71,7 @@ interface ChannelListing {
   status: string;
   externalId: string | null;
   lastSyncedAt: string | null;
+  lastError?: string | null;
 }
 
 interface AiListingDraft {
@@ -616,13 +618,14 @@ function ProductDetailInner() {
                         .join(" / ")}
                     </p>
                   )}
-                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.4rem" }}>
-                    {listings.map((l) => (
-                      <span key={l.channel} className="badge">
-                        {l.channel.toUpperCase()}: {l.status}
-                      </span>
+                  <ul className="channel-status-list">
+                    {channelStatusList(listings).map((v) => (
+                      <li key={v.site}>
+                        <span className={`badge ${v.tone === "ok" ? "ok" : v.tone === "bad" ? "error" : "warn"}`}>{v.site}</span> {v.label}
+                        {v.detail && <span className="inventory-detail-hint"> — {v.detail}</span>}
+                      </li>
                     ))}
-                  </div>
+                  </ul>
                   {listings.some((l) => l.channel === "ebay" && l.externalId) && <EbayPageLink productId={product.id} />}
                 </section>
 

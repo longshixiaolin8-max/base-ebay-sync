@@ -5869,3 +5869,14 @@ a.home-stat:hover {
   justify-self: start;
   font-size: 0.82rem;
 }
+
+/* Where the product stands on each site (product page). */
+.channel-status-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  font-size: 0.88rem;
+}

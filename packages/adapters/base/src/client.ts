@@ -265,9 +265,10 @@ export class BaseAdapter implements ChannelAdapter {
   async editItem(
     accessToken: string,
     externalId: string,
-    fields: { title?: string; detail?: string; price?: number; visible?: 0 | 1 },
+    fields: { title?: string; detail?: string; price?: number; visible?: 0 | 1; stock?: number },
   ): Promise<void> {
     const payload: Record<string, string | number> = {};
+    if (fields.stock !== undefined) payload.stock = fields.stock;
     if (fields.title !== undefined) payload.title = fields.title;
     if (fields.detail !== undefined) payload.detail = fields.detail;
     if (fields.price !== undefined) payload.price = fields.price;

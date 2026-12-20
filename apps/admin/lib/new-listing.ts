@@ -28,7 +28,7 @@ export const CONDITIONS = [
 ] as const;
 
 export const TARGETS = [
-  { key: "both", label: "BASE と eBay", hint: "BASE に出品し、eBay 用の英語の下書きも作ります(eBay へは確認後に出品)。" },
+  { key: "both", label: "BASE と eBay", hint: "BASE と eBay にそれぞれ直接送ります(eBay へは英語の下書きを確認してから出品)。片方が止まっても、もう片方はそのまま進みます。" },
   { key: "base", label: "BASE のみ", hint: "BASE にだけ出品します。eBay を使っていなくても出品できます。" },
   { key: "ebay", label: "eBay のみ", hint: "BASE を通さず、写真を eBay に直接送って英語の下書きを作ります(eBay へは確認後に出品)。BASE を使っていなくても出品できます。" },
 ] as const;
@@ -99,6 +99,8 @@ export interface ListingTemplate {
 
 export type PublishResult =
   | { status: "published"; productId: string; ebay: "drafting" | "not_requested" | "waiting_for_ebay" }
+  /** 「BASE と eBay」: one site through, the other failed or waiting; publishing again redoes only the other. */
+  | { status: "partial"; productId: string; base: ChannelProgress; ebay: ChannelProgress }
   | { status: "continuing"; imagesAdded: number; photoCount: number };
 
 export interface UploadSlot {
@@ -156,12 +158,33 @@ export async function inBatches<T>(items: T[], limit: number, work: (item: T, in
   await Promise.all(runners);
 }
 
+export interface ChannelProgress {
+  state: "done" | "continuing" | "waiting" | "failed";
+  message?: string;
+}
+
+/** One line per site for a 「BASE と eBay」 listing that is through on one site only. */
+export function partialLines(r: Extract<PublishResult, { status: "partial" }>): string[] {
+  const line = (site: string, p: ChannelProgress) =>
+    p.state === "done"
+      ? `${site}: 出品しました。`
+      : p.state === "waiting"
+        ? `${site}: 待機中です。${p.message ?? ""}`
+        : `${site}: 止まりました。${p.message ?? ""}`;
+  return [line("BASE", r.base), line("eBay", r.ebay)];
+}
+
 /** Where publishing got to, in a sentence. */
 export function publishProgressText(r: PublishResult | null, photoCount: number, target: ListingTarget = "both"): string {
   if (target === "ebay") {
     if (!r) return "eBay に送る準備をしています…";
     if (r.status === "continuing") return `写真を eBay に送っています(${r.imagesAdded} / ${r.photoCount} 枚)…`;
     return `商品を登録し、写真 ${photoCount} 枚を eBay に送りました。eBay 用の英語の下書きを作っています(できあがると「確認待ち」に出ます)。`;
+  }
+  if (r?.status === "partial") return partialLines(r).join(" ");
+  if (target === "both") {
+    if (!r) return "BASE と eBay にそれぞれ送っています…";
+    if (r.status === "continuing") return `写真を BASE と eBay に送っています(${r.imagesAdded} / ${r.photoCount})…`;
   }
   if (!r) return "BASE に登録しています…";
   if (r.status === "continuing") return `写真を BASE に送っています(${r.imagesAdded} / ${r.photoCount} 枚)…`;
