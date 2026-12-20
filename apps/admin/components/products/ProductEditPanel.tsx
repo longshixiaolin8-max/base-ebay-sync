@@ -8,9 +8,9 @@ import { apiGet, apiPost, ApiError } from "@/lib/api-client";
 const EBAY_TITLE_MAX = 80;
 
 const FIELD_LABEL: Record<string, string> = {
-  titleJa: "商品名(BASE)",
-  descriptionJa: "商品説明(BASE)",
-  priceJpy: "価格(BASE)",
+  titleJa: "商品名(日本語)",
+  descriptionJa: "商品説明(日本語)",
+  priceJpy: "価格(円)",
   titleEn: "英語タイトル(eBay)",
   descriptionHtmlEn: "英語説明(eBay)",
   stock: "在庫数",
@@ -128,6 +128,9 @@ export function ProductEditPanel({
   onSaved: (message: string, ok: boolean) => void;
 }) {
   const isBase = (product.sourceChannel ?? "base") === "base" && product.sku.startsWith("base-");
+  // Listed from this service to eBay alone: no BASE item, this service holds the Japanese and the stock.
+  const isApp = product.sourceChannel === "ebay" && product.sku.startsWith("app-");
+  const ownsJapanese = isBase || isApp;
   const [open, setOpen] = useState(false);
   const [titleJa, setTitleJa] = useState(product.title);
   const [descriptionJa, setDescriptionJa] = useState(product.descriptionJa);
@@ -168,13 +171,13 @@ export function ProductEditPanel({
   }, [loadChanges]);
 
   const edit: Record<string, string | number> = {};
-  if (isBase && titleJa.trim() !== product.title) edit.titleJa = titleJa;
-  if (isBase && descriptionJa !== product.descriptionJa) edit.descriptionJa = descriptionJa;
-  if (isBase && price.trim() !== String(product.priceJpy)) edit.priceJpy = Number(price.trim());
+  if (ownsJapanese && titleJa.trim() !== product.title) edit.titleJa = titleJa;
+  if (ownsJapanese && descriptionJa !== product.descriptionJa) edit.descriptionJa = descriptionJa;
+  if (ownsJapanese && price.trim() !== String(product.priceJpy)) edit.priceJpy = Number(price.trim());
   if (draft && titleEn.trim() !== draft.titleEn) edit.titleEn = titleEn;
   if (draft && descriptionEn !== draft.descriptionHtmlEn) edit.descriptionHtmlEn = descriptionEn;
   const changedKeys = Object.keys(edit);
-  const writesBase = changedKeys.some((k) => k === "titleJa" || k === "descriptionJa" || k === "priceJpy");
+  const writesBase = isBase && changedKeys.some((k) => k === "titleJa" || k === "descriptionJa" || k === "priceJpy");
   const writesEbay = ebayPublished && changedKeys.length > 0;
 
   async function save() {
@@ -227,7 +230,7 @@ export function ProductEditPanel({
   async function saveStock() {
     if (stock === null || !stockChanged) return;
     const next = Number(stockTrimmed);
-    const to = ebayPublished ? "BASE と eBay" : "BASE";
+    const to = isApp ? (ebayPublished ? "このサービスと eBay" : "このサービス") : ebayPublished ? "BASE と eBay" : "BASE";
     if (!window.confirm(`${to} の在庫数を ${stock}個 → ${next}個 に変えます。よろしいですか?`)) return;
     setSavingStock(true);
     setError(null);
@@ -237,8 +240,9 @@ export function ProductEditPanel({
       const lines = describeEditResult(r);
       if (r.base?.status === "applied") lines[0] = `在庫数を ${r.quantity ?? next}個 にしました(BASE に反映済み)。`;
       if (r.base?.status === "failed") lines[0] = `BASE への在庫の反映に失敗しました。在庫数は変わっていません。${r.base.message ?? ""}`;
+      if (!r.base) lines.unshift(`在庫数を ${r.quantity ?? next}個 にしました。`);
       setResult(lines);
-      onSaved(lines.join(" ") || "在庫数を保存しました。", r.base?.status === "applied");
+      onSaved(lines.join(" ") || "在庫数を保存しました。", !r.base || r.base.status === "applied");
       await loadChanges();
     } catch (err) {
       setError(serverMessage(err));
@@ -275,14 +279,16 @@ export function ProductEditPanel({
         )}
       </div>
       <p className="inventory-detail-hint" style={{ marginTop: "0.2rem" }}>
-        ここで直すと、日本語は BASE に、英語は eBay にそのまま反映されます。BASE 側で先に変更されていた場合は上書きしません。
+        {isApp
+          ? "この商品は BASE を通さず eBay に出品したものです。日本語・価格・在庫はこのサービスで管理し、eBay に反映されます(日本語を直すと英語の出品文を作り直します)。"
+          : "ここで直すと、日本語は BASE に、英語は eBay にそのまま反映されます。BASE 側で先に変更されていた場合は上書きしません。"}
       </p>
 
       {open && (
         <div className="product-edit-form">
-          {isBase ? (
+          {ownsJapanese ? (
             <fieldset>
-              <legend>BASE(日本語)</legend>
+              <legend>{isBase ? "BASE(日本語)" : "日本語(このサービスで管理)"}</legend>
               <label className="specifics-field">
                 <span>商品名</span>
                 <input type="text" value={titleJa} onChange={(e) => setTitleJa(e.target.value)} />
@@ -298,7 +304,7 @@ export function ProductEditPanel({
             </fieldset>
           ) : null}
 
-          {isBase && stock !== null ? (
+          {ownsJapanese && stock !== null ? (
             <fieldset className="product-edit-stock">
               <legend>在庫数</legend>
               <div className="product-edit-stock-row">
@@ -319,12 +325,14 @@ export function ProductEditPanel({
               <p className="inventory-detail-hint">
                 {stockTrimmed !== "" && !stockValid
                   ? "0〜9999 の整数で入れてください。"
-                  : `在庫は上の内容とは別に、このボタンで BASE${ebayPublished ? "・eBay" : ""} に反映します。売れて数が変わっていたら保存せずにお知らせします。`}
+                  : isApp
+                    ? `在庫は上の内容とは別に、このボタンで保存${ebayPublished ? "し、eBay に反映" : ""}します。売れて数が変わっていたら保存せずにお知らせします。`
+                    : `在庫は上の内容とは別に、このボタンで BASE${ebayPublished ? "・eBay" : ""} に反映します。売れて数が変わっていたら保存せずにお知らせします。`}
               </p>
             </fieldset>
           ) : null}
 
-          {isBase ? null : (
+          {ownsJapanese ? null : (
             <p className="inventory-detail-hint">この商品は BASE の商品ではないため、日本語の内容と在庫数はここでは編集できません。</p>
           )}
 

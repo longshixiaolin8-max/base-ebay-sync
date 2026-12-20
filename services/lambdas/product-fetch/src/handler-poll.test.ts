@@ -195,6 +195,19 @@ describe("product-fetch handler", () => {
     expect(upsertSpy.mock.calls.at(-1)?.[2]).toHaveLength(4);
   });
 
+  it("skips BASE items that are another product's BASE listing (sent there from this service): no detail call, no import", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    listProductsMock.mockResolvedValue({ items: [product("7", 6), product("8", 6)], nextCursor: undefined });
+    baseItemsToLeaveAloneMock.mockResolvedValue(new Set(["7"]));
+
+    await handler();
+
+    expect(getProductMock.mock.calls.map((c) => c[1])).toEqual(["8", "8"]); // once per tenant
+    expect(upsertSpy.mock.calls.at(-1)?.[2].map((p: ExternalProduct) => p.externalId)).toEqual(["8"]);
+    baseItemsToLeaveAloneMock.mockResolvedValue(new Set());
+  });
+
   it("does not fetch details of new products the plan has no room for", async () => {
     listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
     getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });

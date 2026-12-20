@@ -352,13 +352,15 @@ export async function applyBaseStockReport(
  * eBay sale processed in the meantime) is kept: it comes off the new number rather than
  * being overwritten. `baseSeq` is BASE's `modified` as read just before the edit: reports
  * read before the edit are then stale and never put the old number back. Recorded as a
- * stock report (an absolute value reconstructInventory() replays from).
+ * stock report (an absolute value reconstructInventory() replays from). A product with no
+ * BASE item (listed from this service to eBay alone) has no baseSeq: its stock lives here,
+ * and the report is recorded under `channel` (eBay).
  */
 export async function applySellerStockEdit(
   db: Database,
   tenantId: string,
   productId: string,
-  input: { seenQuantity: number; newQuantity: number; baseSeq: Date },
+  input: { seenQuantity: number; newQuantity: number; baseSeq?: Date; channel?: ChannelType },
   maxRetries = 5,
 ): Promise<{ quantity: number }> {
   for (let attempt = 0; attempt < maxRetries; attempt += 1) {
@@ -371,7 +373,9 @@ export async function applySellerStockEdit(
 
     const soldMeanwhile = Math.max(0, input.seenQuantity - current.quantity);
     const quantity = Math.max(0, input.newQuantity - soldMeanwhile);
-    const lastBaseSeq = current.lastBaseSeq && current.lastBaseSeq.getTime() > input.baseSeq.getTime() ? current.lastBaseSeq : input.baseSeq;
+    // Without baseSeq (a product with no BASE item: its stock lives here) BASE's mark is untouched.
+    const baseSeq = input.baseSeq ?? null;
+    const lastBaseSeq = !baseSeq || (current.lastBaseSeq && current.lastBaseSeq.getTime() > baseSeq.getTime()) ? current.lastBaseSeq : baseSeq;
     const updated = await db
       .update(inventoryMaster)
       .set({ quantity, soldOut: quantity === 0, version: current.version + 1, lastBaseSeq, updatedAt: new Date() })
@@ -381,7 +385,7 @@ export async function applySellerStockEdit(
       await db.insert(inventoryEvents).values({
         tenantId,
         productId,
-        channel: "base",
+        channel: input.channel ?? "base",
         eventType: "base_stock_report",
         sequenceAt: new Date(),
         absoluteQuantity: input.newQuantity,

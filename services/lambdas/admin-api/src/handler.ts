@@ -333,7 +333,7 @@ function newListingDeps(db: Database, tenantId: string): NewListingDeps {
       const shop: BaseShop = {
         addItem: (fields) => adapter.addItem(accessToken, fields),
         addImage: (itemId, imageNo, url) => adapter.addImage(accessToken, itemId, imageNo, url),
-        showItem: (itemId) => adapter.editItem(accessToken, itemId, { visible: 1 }),
+        showItem: (itemId, stock) => adapter.editItem(accessToken, itemId, { visible: 1, ...(stock !== undefined ? { stock } : {}) }),
         findItemIdByIdentifier: (identifier) => adapter.findItemIdByIdentifier(accessToken, identifier),
         getItem: (itemId) => adapter.getProduct(accessToken, itemId),
       };

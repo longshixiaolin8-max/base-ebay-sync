@@ -2,7 +2,7 @@ import { NEW_LISTING_CONDITIONS, NEW_LISTING_MAX_PHOTOS, NEW_LISTING_TARGETS } f
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./supabase-client", () => ({ getSupabaseClient: () => ({}) }));
-const { appendAnswers, CONDITIONS, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, serverMessage, TARGETS } = await import(
+const { partialLines, appendAnswers, CONDITIONS, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, serverMessage, TARGETS } = await import(
   "./new-listing"
 );
 
@@ -87,5 +87,14 @@ describe("出品先 by connected channels", () => {
     expect(missingChannels("base", { base: true, ebay: false })).toEqual([]);
     expect(missingChannels("ebay", { base: true, ebay: false })).toEqual(["eBay"]);
     expect(missingChannels("ebay", null)).toEqual([]);
+  });
+});
+
+describe("「BASE と eBay」 sent to each site", () => {
+  it("says which site is through and why the other is not", () => {
+    const r = { status: "partial" as const, productId: "p", base: { state: "done" as const }, ebay: { state: "waiting" as const, message: "eBay が接続されていません。" } };
+    expect(partialLines(r)).toEqual(["BASE: 出品しました。", "eBay: 待機中です。eBay が接続されていません。"]);
+    expect(publishProgressText(r, 1, "both")).toContain("BASE: 出品しました。");
+    expect(publishProgressText({ status: "continuing", imagesAdded: 3, photoCount: 4 }, 2, "both")).toContain("BASE と eBay");
   });
 });

@@ -45,6 +45,8 @@ import {
   getTenantBillingStatus,
   insertAppEbayProduct,
   insertImportedBaseProduct,
+  publishAppProductOnBase,
+  recordAppProductBaseFailure,
   listListingTemplates,
   listNewListings,
   lockProductQuota,
@@ -55,8 +57,11 @@ import {
   setAppProductImage,
   tenantSyncCapabilities,
   updateNewListing,
+  channelListings,
+  productMaster,
   type Database,
 } from "@ai-ec/db";
+import { and, eq } from "drizzle-orm";
 import { PHOTO_ANALYSIS_MAX_IMAGES, type PhotoAnalysisInput, type PhotoAnalysisResult } from "@ai-ec/ai";
 import { newPhotoPath, ownsPhotoPath, photoPathPrefix, type PhotoStorage, type PhotoUploadSlot } from "@ai-ec/lambda-shared";
 
@@ -64,7 +69,8 @@ import { newPhotoPath, ownsPhotoPath, photoPathPrefix, type PhotoStorage, type P
 export interface BaseShop {
   addItem(fields: { title: string; detail: string; price: number; stock: number; identifier: string; visible: 0 | 1 }): Promise<string>;
   addImage(itemId: string, imageNo: number, imageUrl: string): Promise<void>;
-  showItem(itemId: string): Promise<void>;
+  /** Shows the item; with `stock`, sets its stock in the same call. */
+  showItem(itemId: string, stock?: number): Promise<void>;
   findItemIdByIdentifier(identifier: string): Promise<string | null>;
   getItem(itemId: string): Promise<ExternalProduct | null>;
 }
@@ -128,8 +134,19 @@ export class NewListingError extends Error {
   }
 }
 
+/** Where one site got to, for 「BASE と eBay」 sent to each site directly. */
+export interface ChannelProgress {
+  state: "done" | "continuing" | "waiting" | "failed";
+  message?: string;
+}
+
 export type PublishResult =
   | { status: "published"; productId: string; ebay: "drafting" | "not_requested" | "waiting_for_ebay" }
+  /**
+   * 「BASE と eBay」: one site is through and the other is not (failed, or waiting for its
+   * connection). What went through stays; publishing again carries on with the other only.
+   */
+  | { status: "partial"; productId: string; base: ChannelProgress; ebay: ChannelProgress }
   /** Stopped for this request; publish again to carry on (nothing failed). */
   | { status: "continuing"; imagesAdded: number; photoCount: number };
 
@@ -408,7 +425,13 @@ export async function publishNewListing(deps: NewListingDeps, id: string): Promi
   }
 
   try {
-    return claimed.target === "ebay" ? await runPublishEbayOnly(deps, claimed) : await runPublish(deps, claimed, before.status !== "draft");
+    if (claimed.target === "ebay") return await runPublishEbayOnly(deps, claimed);
+    // 「BASE と eBay」 goes to each site directly, unless it was started before that existed
+    // (its BASE item made first, no product yet): that one finishes the way it began.
+    if (claimed.target === "both" && !(claimed.baseItemId !== null && claimed.productId === null)) {
+      return await runPublishBoth(deps, claimed, before.status !== "draft");
+    }
+    return await runPublish(deps, claimed, before.status !== "draft");
   } catch (err) {
     const waits: NewListingError["code"][] = ["base_not_connected", "base_quota", "photos_missing", "ebay_not_connected"];
     if (err instanceof NewListingError && waits.includes(err.code)) {
@@ -461,36 +484,11 @@ async function runPublishEbayOnly(deps: NewListingDeps, listing: NewListingRow):
   };
 
   // 1. The product, with the seller's entries and the condition line the eBay rules read.
-  let productId = listing.productId;
-  if (!productId) {
-    productId = await db.transaction(async (tx) => {
-      await lockProductQuota(tx, tenantId);
-      const created = await insertAppEbayProduct(tx, tenantId, {
-        sku: newListingAppSku(id),
-        title: listing.titleJa.trim(),
-        descriptionJa: buildBaseDescription(listing.descriptionJa, listing.conditionKey),
-        priceJpy: listing.priceJpy!,
-        quantity: listing.stock,
-        costJpy: listing.costJpy,
-      });
-      await recordNewListingProgress(tx, tenantId, id, { productId: created });
-      return created;
-    });
-  }
+  const productId = await ensureAppProduct(deps, listing);
 
   // 2. Photos, one at a time: read from storage, sent to eBay, recorded by position.
   if (added < photos.length) {
-    const product = productId;
-    await deps.withEbay(async (ebay) => {
-      while (added < photos.length && deps.canCall(2)) {
-        const bytes = await deps.storage.download(photos[added]!);
-        if (!bytes) throw new NewListingError("photos_missing", "アップロードが終わっていない写真があります。写真を選び直してから出品してください。");
-        const url = await ebay.uploadImage(bytes, "image/jpeg", `${added + 1}.jpg`);
-        await setAppProductImage(db, tenantId, product, added, url);
-        added += 1;
-        await recordNewListingProgress(db, tenantId, id, { imagesAdded: added });
-      }
-    });
+    added = await sendPhotosToEbay(deps, listing, productId, added, (n) => recordNewListingProgress(db, tenantId, id, { imagesAdded: n }));
     if (added < photos.length) return pause();
   }
 
@@ -498,18 +496,188 @@ async function runPublishEbayOnly(deps: NewListingDeps, listing: NewListingRow):
   await db.transaction((tx) => finishAppEbayProduct(tx, tenantId, productId));
 
   // 4. eBay has its own copies: the stored photos go. A failure here is left to the cleanup.
-  let photosLeft = photos;
+  await dropStoredPhotos(deps, listing);
+  await finishNewListing(db, tenantId, id, { status: "published" });
+  return { status: "published", productId, ebay: "drafting" };
+}
+
+/** The product of a listing sent from this service (its home is here, not BASE): made once. */
+async function ensureAppProduct(deps: NewListingDeps, listing: NewListingRow): Promise<string> {
+  if (listing.productId) return listing.productId;
+  const { db, tenantId } = deps;
+  return db.transaction(async (tx) => {
+    await lockProductQuota(tx, tenantId);
+    const created = await insertAppEbayProduct(tx, tenantId, {
+      sku: newListingAppSku(listing.id),
+      title: listing.titleJa.trim(),
+      descriptionJa: buildBaseDescription(listing.descriptionJa, listing.conditionKey),
+      priceJpy: listing.priceJpy!,
+      quantity: listing.stock,
+      costJpy: listing.costJpy,
+    });
+    await recordNewListingProgress(tx, tenantId, listing.id, { productId: created });
+    return created;
+  });
+}
+
+/** Puts the listing's photos on eBay from number `from` on, each recorded on the product at once. */
+async function sendPhotosToEbay(
+  deps: NewListingDeps,
+  listing: NewListingRow,
+  productId: string,
+  from: number,
+  onEach: (added: number) => Promise<void>,
+): Promise<number> {
+  const { db, tenantId } = deps;
+  const photos = listing.photos;
+  let added = from;
+  await deps.withEbay(async (ebay) => {
+    while (added < photos.length && deps.canCall(2)) {
+      const bytes = await deps.storage.download(photos[added]!);
+      if (!bytes) throw new NewListingError("photos_missing", "アップロードが終わっていない写真があります。写真を選び直してから出品してください。");
+      const url = await ebay.uploadImage(bytes, "image/jpeg", `${added + 1}.jpg`);
+      await setAppProductImage(db, tenantId, productId, added, url);
+      added += 1;
+      await onEach(added);
+    }
+  });
+  return added;
+}
+
+/** Every site has its own copies: the stored photos go. A failure is left to the daily cleanup. */
+async function dropStoredPhotos(deps: NewListingDeps, listing: NewListingRow): Promise<void> {
+  let photosLeft = listing.photos;
   if (deps.canCall(1)) {
     try {
-      await deps.storage.removeFolder(photoPathPrefix(tenantId, id));
+      await deps.storage.removeFolder(photoPathPrefix(deps.tenantId, listing.id));
       photosLeft = [];
     } catch {
       // listListingPhotoCleanup picks up published listings that still have photos.
     }
   }
-  await recordNewListingProgress(db, tenantId, id, { photos: photosLeft });
-  await finishNewListing(db, tenantId, id, { status: "published" });
-  return { status: "published", productId, ebay: "drafting" };
+  await recordNewListingProgress(deps.db, deps.tenantId, listing.id, { photos: photosLeft });
+}
+
+/** Codes that mean "not now" (a connection or a quota), not "this went wrong". */
+const WAIT_CODES: ReadonlyArray<NewListingError["code"]> = ["base_not_connected", "base_quota", "ebay_not_connected"];
+
+/** Runs one site's part; its failure is that site's alone, never the other's. */
+async function channelStep(step: () => Promise<ChannelProgress>, explain: (err: unknown) => string): Promise<ChannelProgress> {
+  try {
+    return await step();
+  } catch (err) {
+    if (err instanceof NewListingError) return { state: WAIT_CODES.includes(err.code) ? "waiting" : "failed", message: err.message };
+    return { state: "failed", message: explain(err) };
+  }
+}
+
+/**
+ * 「BASE と eBay」, sent to each site directly (the 2026-12-20 direction: new listings do not go
+ * through BASE). The product is made here first (its home is this service). Then two parts run
+ * side by side and never wait on each other:
+ * - eBay: each photo goes to eBay's picture servers (Media API), then the eBay draft is queued
+ *   and goes through the usual review, profit check and publishing;
+ * - BASE: the item is made hidden, its photos added, then -- under the stock lock -- given the
+ *   current stock, shown, and recorded as the product's BASE listing (so sales on either site
+ *   reach the other from then on).
+ * A part that fails or waits (not connected, quota) leaves the other's result in place; the
+ * listing stays open and publishing again redoes only what is missing. The stored photos are
+ * kept until both sites have theirs.
+ */
+async function runPublishBoth(deps: NewListingDeps, listing: NewListingRow, mayAlreadyExist: boolean): Promise<PublishResult> {
+  const { db, tenantId } = deps;
+  const id = listing.id;
+  const photos = listing.photos;
+  const productId = await ensureAppProduct(deps, listing);
+
+  const [product] = await db
+    .select({ images: productMaster.images })
+    .from(productMaster)
+    .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)))
+    .limit(1);
+  let ebayAdded = product?.images.length ?? 0;
+  let baseAdded = listing.imagesAdded;
+
+  const ebayStep = async (): Promise<ChannelProgress> => {
+    if (ebayAdded < photos.length) {
+      ebayAdded = await sendPhotosToEbay(deps, listing, productId, ebayAdded, async () => undefined);
+      if (ebayAdded < photos.length) return { state: "continuing" };
+    }
+    await db.transaction((tx) => finishAppEbayProduct(tx, tenantId, productId));
+    return { state: "done" };
+  };
+
+  const baseStep = async (): Promise<ChannelProgress> => {
+    const [onBase] = await db
+      .select({ status: channelListings.status })
+      .from(channelListings)
+      .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, productId), eq(channelListings.channel, "base")))
+      .limit(1);
+    if (onBase?.status === "published") return { state: "done" };
+
+    let urls: Array<string | null> = [];
+    if (baseAdded < photos.length) {
+      if (!deps.canCall(1)) return { state: "continuing" };
+      urls = await deps.storage.signedReadUrls(photos);
+      if (urls.slice(baseAdded).some((u) => u === null)) {
+        throw new NewListingError("photos_missing", "アップロードが終わっていない写真があります。写真を選び直してから出品してください。");
+      }
+    }
+
+    let itemId = listing.baseItemId;
+    if (itemId === null) {
+      if (!deps.canCall(2)) return { state: "continuing" };
+      const identifier = newListingIdentifier(id);
+      const template = listing.useTemplate ? pickTemplate(await listListingTemplates(db, tenantId, "base"), null)?.body : null;
+      const detail = appendBaseTemplate(buildBaseDescription(listing.descriptionJa, listing.conditionKey), template);
+      itemId = await deps.withBase(async (shop) => {
+        // An earlier attempt may have created it and lost the answer: never create it twice.
+        if (mayAlreadyExist) {
+          const found = await shop.findItemIdByIdentifier(identifier);
+          if (found) return found;
+        }
+        // Hidden, so its stock is set again when it is shown (a sale on eBay may come first).
+        return shop.addItem({ title: listing.titleJa.trim(), detail, price: listing.priceJpy!, stock: listing.stock, identifier, visible: 0 });
+      });
+      await recordNewListingProgress(db, tenantId, id, { baseItemId: itemId });
+    }
+
+    const item = itemId;
+    if (baseAdded < photos.length) {
+      await deps.withBase(async (shop) => {
+        while (baseAdded < photos.length && deps.canCall(1)) {
+          await shop.addImage(item, baseAdded + 1, urls[baseAdded]!);
+          baseAdded += 1;
+          await recordNewListingProgress(db, tenantId, id, { imagesAdded: baseAdded });
+        }
+      });
+      if (baseAdded < photos.length) return { state: "continuing" };
+    }
+
+    if (!deps.canCall(1)) return { state: "continuing" };
+    await deps.withBase((shop) => publishAppProductOnBase(db, tenantId, productId, item, (quantity) => shop.showItem(item, quantity)));
+    return { state: "done" };
+  };
+
+  const [ebay, base] = await Promise.all([channelStep(ebayStep, ebayFailureMessage), channelStep(baseStep, baseFailureMessage)]);
+  if (base.state === "failed" || base.state === "waiting") await recordAppProductBaseFailure(db, tenantId, productId, base.message ?? null, base.state);
+
+  if (ebay.state === "done" && base.state === "done") {
+    await dropStoredPhotos(deps, listing);
+    await finishNewListing(db, tenantId, id, { status: "published" });
+    return { status: "published", productId, ebay: "drafting" };
+  }
+  if (ebay.state === "continuing" || base.state === "continuing") {
+    // Out of this request's allowance: carry on next time (a failed part is tried again then too).
+    await pauseNewListing(db, tenantId, id);
+    return { status: "continuing", imagesAdded: ebayAdded + baseAdded, photoCount: photos.length * 2 };
+  }
+  const reasons = [
+    base.state !== "done" ? `BASE: ${base.message ?? "止まりました。"}` : null,
+    ebay.state !== "done" ? `eBay: ${ebay.message ?? "止まりました。"}` : null,
+  ].filter((r): r is string => r !== null);
+  await finishNewListing(db, tenantId, id, { status: "failed", error: reasons.join(" / ") });
+  return { status: "partial", productId, base, ebay };
 }
 
 async function runPublish(deps: NewListingDeps, listing: NewListingRow, mayAlreadyExist: boolean): Promise<PublishResult> {

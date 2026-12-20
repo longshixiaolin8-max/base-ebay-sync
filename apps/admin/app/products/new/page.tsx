@@ -20,6 +20,7 @@ import {
   type ListingTemplate,
   MAX_PHOTOS,
   missingChannels,
+  partialLines,
   type NewListing,
   type PublishResult,
   publishProgressText,
@@ -293,6 +294,13 @@ function NewListingPage() {
           setDone(result);
           return;
         }
+        if (result.status === "partial") {
+          // One site is through and stays so; the other is shown with why, to carry on later.
+          setError(`一部のサイトだけ出品できました。${partialLines(result).join(" ")} 「続きから出品する」で、止まったサイトだけをやり直します。`);
+          const r = await apiGet<{ listing: NewListing }>(`/admin/new-listings/${listing.id}`);
+          setListing(r.listing);
+          return;
+        }
       }
       setError("時間がかかっています。少し待ってからもう一度「出品する」を押すと続きから再開します。");
     } catch (err) {
@@ -379,7 +387,9 @@ function NewListingPage() {
 
         {listing && !listing.editable && listing.status !== "published" && (
           <div className="card card-pad new-listing-note">
-            {listing.target === "ebay" ? "eBay" : "BASE"} への登録が途中まで進んでいます(写真 {listing.imagesAdded} / {listing.photos.length} 枚)。「続きから出品する」で残りを登録します。内容の変更は出品後に商品ページで行えます。
+            {listing.target === "both" && listing.productId
+              ? "BASE と eBay への登録が途中まで進んでいます(出品できたサイトはそのままです)。"
+              : `${listing.target === "ebay" ? "eBay" : "BASE"} への登録が途中まで進んでいます(写真 ${listing.imagesAdded} / ${listing.photos.length} 枚)。`}「続きから出品する」で残りを登録します。内容の変更は出品後に商品ページで行えます。
             {listing.lastError && <p className="new-listing-field-error">前回止まった理由: {listing.lastError}</p>}
           </div>
         )}
