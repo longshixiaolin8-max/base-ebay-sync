@@ -1,8 +1,8 @@
 import { contentHash, type ExternalProduct } from "@ai-ec/core";
 import { applySale, channelListings, createDbClient, inventoryMaster, listProductChanges, productMaster, type Database } from "@ai-ec/db";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { type BaseItemAccess, retryProductChange, restoreProductChange } from "./product-edit.js";
+import { type BaseItemAccess, editProduct, retryProductChange, restoreProductChange } from "./product-edit.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 
 describe("validateStockEdit", () => {
@@ -126,5 +126,69 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
     expect(await inventory()).toMatchObject({ quantity: 2 });
     expect(enqueueEbayUpdate).not.toHaveBeenCalled();
     await expect(editStock(deps(otherTenantId), productId, { seen: 2, stock: 5 })).rejects.toMatchObject({ code: "product_not_found" });
+  });
+
+  describe("a product listed from this service to eBay alone (no BASE item)", () => {
+    let appId: string;
+    const noBase = vi.fn();
+    const appDeps = () => ({ ...deps(), baseItem: async () => (noBase(), null) });
+    const appInventory = async () => (await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, appId)))[0]!;
+
+    beforeEach(async () => {
+      noBase.mockReset();
+      const images = ["https://i.ebayimg.test/1.jpg"];
+      const [p] = await db
+        .insert(productMaster)
+        .values({ tenantId, sku: "app-NL0123456789ABCDEF", sourceChannel: "ebay", title: "時計", descriptionJa: "動作品", priceJpy: 8000, images, contentHash: contentHash({ title: "時計", descriptionHtml: "動作品", priceJpy: 8000, images }) })
+        .returning({ id: productMaster.id });
+      appId = p!.id;
+      await db.insert(inventoryMaster).values({ tenantId, productId: appId, quantity: 1 });
+      await db.insert(channelListings).values({ tenantId, productId: appId, channel: "ebay", status: "published", externalId: "app-NL0123456789ABCDEF" });
+    });
+
+    it("sets the stock here and sends it to eBay, without BASE, recorded in the history", async () => {
+      const r = await editStock(appDeps(), appId, { seen: 1, stock: 3 });
+      expect(r).toMatchObject({ ebay: { status: "queued" }, quantity: 3 });
+      expect(r.base).toBeUndefined();
+      expect(noBase).not.toHaveBeenCalled();
+      expect(setStock).not.toHaveBeenCalled();
+      expect(enqueueEbayUpdate).toHaveBeenCalledWith(appId, r.changeId);
+      expect(await appInventory()).toMatchObject({ quantity: 3, soldOut: false, lastBaseSeq: null });
+      const [change] = await listProductChanges(db, tenantId, appId);
+      expect(change!.targets.map((t) => [t.channel, t.status])).toEqual([["ebay", "pending"]]);
+      const [ev] = await db.execute<{ channel: string; absolute_quantity: number }>(
+        sql`SELECT channel, absolute_quantity FROM inventory_events WHERE product_id = ${appId} AND event_type = 'base_stock_report'`,
+      );
+      expect(ev).toEqual({ channel: "ebay", absolute_quantity: 3 });
+    });
+
+    it("refuses a stale number, but an eBay sale (which never goes to BASE) does not block it", async () => {
+      await applySale(db, tenantId, appId, 1, { channel: "ebay", externalEventId: "app-o1" });
+      await expect(editStock(appDeps(), appId, { seen: 1, stock: 3 })).rejects.toMatchObject({ code: "stock_changed", message: expect.stringContaining("0 個") });
+      const r = await editStock(appDeps(), appId, { seen: 0, stock: 2 });
+      expect(r.quantity).toBe(2);
+      expect(await appInventory()).toMatchObject({ quantity: 2, soldOut: false });
+    });
+
+    it("edits the Japanese here (no BASE): the English is regenerated, a price alone goes to eBay", async () => {
+      const text = await editProduct(appDeps(), appId, { titleJa: "腕時計 セイコー" });
+      expect(text).toMatchObject({ ebay: { status: "regenerating" } });
+      expect(text.base).toBeUndefined();
+      expect(noBase).not.toHaveBeenCalled();
+      const [p] = await db.select().from(productMaster).where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, appId)));
+      expect(p).toMatchObject({ title: "腕時計 セイコー" });
+      expect(p!.contentHash).toBe(contentHash({ title: "腕時計 セイコー", descriptionHtml: "動作品", priceJpy: 8000, images: p!.images }));
+      expect(enqueueEbayUpdate).toHaveBeenLastCalledWith(appId, null);
+
+      const price = await editProduct(appDeps(), appId, { priceJpy: 9000 });
+      expect(price).toMatchObject({ ebay: { status: "queued" } });
+      expect(enqueueEbayUpdate).toHaveBeenLastCalledWith(appId, price.changeId);
+      const [after] = await db.select().from(productMaster).where(eq(productMaster.id, appId));
+      expect(after!.priceJpy).toBe(9000);
+
+      // And it can be undone like any edit.
+      const undo = await restoreProductChange(appDeps(), appId, price.changeId!);
+      expect(undo.fields).toMatchObject({ priceJpy: { before: 9000, after: 8000 } });
+    });
   });
 });

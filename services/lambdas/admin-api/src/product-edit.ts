@@ -11,6 +11,9 @@
  *   usual path: the English is regenerated from the new Japanese before eBay is updated.
  * - Every edit is recorded field by field with where it reached. A channel that took the edit
  *   is never sent it again; only a failed channel can be retried.
+ * - A product listed from this service to eBay alone (its home is eBay, not BASE) has no BASE
+ *   item: the product record itself is the master, so the Japanese edit is written there and
+ *   reaches eBay the same way (English regenerated from it, or the price sent).
  */
 import type { ExternalProduct } from "@ai-ec/core";
 import {
@@ -125,6 +128,17 @@ export function baseItemIdOf(sku: string): string | null {
   return sku.startsWith("base-") ? sku.slice("base-".length) : null;
 }
 
+/**
+ * Where a product's own content lives: "base" for a BASE item (BASE holds it), "app" for a
+ * product made here for eBay alone (this service holds it), null for anything else (a product
+ * from another channel, edited there).
+ */
+export function productHome(product: { sourceChannel: string; sku: string }): "base" | "app" | null {
+  if (product.sourceChannel === "base" && baseItemIdOf(product.sku)) return "base";
+  if (product.sourceChannel === "ebay" && product.sku.startsWith("app-")) return "app";
+  return null;
+}
+
 export async function loadProduct(db: Database, tenantId: string, productId: string) {
   const [product] = await db
     .select()
@@ -229,7 +243,8 @@ export async function editProduct(deps: ProductEditDeps, productId: string, edit
   const japaneseChanged = JAPANESE_FIELDS.some((f) => fields[f]);
   const englishChanged = ENGLISH_FIELDS.some((f) => fields[f]);
   if (englishChanged && !draft) throw new ProductEditError("no_draft", "英語の下書きがまだありません。下書きができてから編集してください。");
-  if (japaneseChanged && (product.sourceChannel !== "base" || !baseItemIdOf(product.sku))) {
+  const home = productHome(product);
+  if (japaneseChanged && !home) {
     throw new ProductEditError("not_a_base_product", "この商品は BASE の商品ではないため、日本語の内容は編集できません。");
   }
 
@@ -240,14 +255,19 @@ export async function editProduct(deps: ProductEditDeps, productId: string, edit
     actor: deps.actor,
     fields,
     baseContentHash: product.contentHash,
-    channels: japaneseChanged ? ["base"] : [],
+    channels: japaneseChanged && home === "base" ? ["base"] : [],
   });
 
   const result: ProductEditResult = { changeId, fields };
   let currentHash = product.contentHash;
   let currentPrice = product.priceJpy;
   let japaneseApplied = false;
-  if (japaneseChanged) {
+  if (japaneseChanged && home === "app") {
+    // No BASE behind it: this service's record is the product's content.
+    currentHash = await applyJapaneseEdit(db, tenantId, productId, japanesePart(fields));
+    currentPrice = (fields.priceJpy?.after as number | undefined) ?? product.priceJpy;
+    japaneseApplied = true;
+  } else if (japaneseChanged) {
     const base = await applyToBase(deps, product, changeId, fields);
     result.base = { status: base.status, ...(base.message ? { message: base.message } : {}) };
     if (base.status === "applied") {
@@ -276,11 +296,11 @@ export async function editProduct(deps: ProductEditDeps, productId: string, edit
   }
 
   if (await isEbayPublished(db, tenantId, productId)) {
-    const textChangedOnBase = japaneseApplied && (fields.titleJa || fields.descriptionJa);
-    if (englishChanged || (japaneseApplied && fields.priceJpy && !textChangedOnBase)) {
+    const textChanged = japaneseApplied && (fields.titleJa || fields.descriptionJa);
+    if (englishChanged || (japaneseApplied && fields.priceJpy && !textChanged)) {
       await sendToEbay(deps, productId, changeId);
       result.ebay = { status: "queued" };
-    } else if (textChangedOnBase) {
+    } else if (textChanged) {
       // The eBay sync sees the English is now older than the Japanese and has it regenerated.
       await deps.enqueueEbayUpdate(productId, null);
       result.ebay = { status: "regenerating" };
