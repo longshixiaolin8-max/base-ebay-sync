@@ -88,7 +88,10 @@ export default function OnboardingPage() {
   // always restarting at step 0 -- confirmed live as a real complaint ("毎回最初から").
   useEffect(() => {
     if (stepInitialized || !status) return;
-    if (!baseDone || !ebayDone) setStep(0);
+    // BASE and eBay are independent: one connected channel is a working setup. The eBay
+    // steps (policies, location, linking) only apply once eBay is connected.
+    if (!baseDone && !ebayDone) setStep(0);
+    else if (!ebayDone) setStep(4);
     else if (!policiesConfigured) setStep(1);
     else if (!locationConfigured) setStep(2);
     else setStep(3);
@@ -219,7 +222,7 @@ export default function OnboardingPage() {
           <div>
             <h1>導入設定</h1>
             <p className="page-lead">
-              BASEとeBayを接続し、eBayの出品に必要な事業者ポリシーを設定します。既存のeBay出品がある場合は紐付けも行います。
+              BASE と eBay は、どちらか一方だけでも使えます。使うほうを接続してください。eBay を使う場合は、出品に必要な事業者ポリシーの設定と、既存の eBay 出品の紐付けも行います。
             </p>
           </div>
         </div>
@@ -323,7 +326,7 @@ export default function OnboardingPage() {
               </div>
 
               <div className="page-actions" style={{ position: "static", background: "none", border: "none", padding: 0 }}>
-                <button type="button" onClick={() => setStep(1)} disabled={!baseDone || !ebayDone}>
+                <button type="button" onClick={() => setStep(ebayDone ? 1 : 4)} disabled={!baseDone && !ebayDone}>
                   次へ
                 </button>
               </div>
@@ -477,8 +480,11 @@ export default function OnboardingPage() {
               <div className="card card-pad">
                 <h3 style={{ margin: 0 }}>初回出品</h3>
                 <p style={{ margin: "0.4rem 0 0.8rem", color: "var(--fg-muted)", fontSize: "0.85rem", lineHeight: 1.6 }}>
-                  BASEの商品は次回の自動取込(最短15分以内)で取り込まれます。取り込まれた商品はAIが出品ドラフトを作成し、
-                  「商品マスター」画面で内容を確認・承認するとeBayへの出品が始まります。
+                  {baseDone && ebayDone
+                    ? "BASEの商品は次回の自動取込(最短15分以内)で取り込まれます。取り込まれた商品はeBay用の出品ドラフトが作られ、「商品マスター」画面で内容を確認・承認するとeBayへの出品が始まります。"
+                    : baseDone
+                      ? "BASEの商品は次回の自動取込(最短15分以内)で取り込まれ、在庫と内容をこのサービスでまとめて管理できます。eBay を使わない場合、eBay 用の下書きは作られません。あとから eBay を接続すると、その時点から下書きづくりが始まります。"
+                      : "eBay だけで使えます。「出品する」から写真と内容を入れると、BASE を通さずに eBay 用の下書きが作られ、確認・承認すると eBay に出品されます。"}
                 </p>
                 {pendingApprovalCount !== null && pendingApprovalCount > 0 && (
                   <span className="badge warn">承認待ちの商品 {pendingApprovalCount}件</span>
@@ -497,7 +503,7 @@ export default function OnboardingPage() {
                 </Link>
               </div>
               <div className="page-actions" style={{ position: "static", background: "none", border: "none", padding: 0 }}>
-                <button type="button" className="secondary" onClick={() => setStep(3)}>
+                <button type="button" className="secondary" onClick={() => setStep(ebayDone ? 3 : 0)}>
                   ← 戻る
                 </button>
               </div>

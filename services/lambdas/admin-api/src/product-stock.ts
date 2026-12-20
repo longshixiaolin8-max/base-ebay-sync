@@ -12,9 +12,28 @@
  * (applySellerStockEdit). A stock edit is recorded in the product's history but is not
  * retried or undone later: by then sales may have moved the number.
  */
-import { applySellerStockEdit, type Database, type FieldDiff, inventoryMaster, recordProductChange, settleChangeTarget } from "@ai-ec/db";
+import {
+  applySellerStockEdit,
+  calculateChannelAvailableQuantity,
+  type Database,
+  type FieldDiff,
+  inventoryMaster,
+  recordProductChange,
+  settleChangeTarget,
+} from "@ai-ec/db";
 import { and, eq } from "drizzle-orm";
-import { baseItemIdOf, isEbayPublished, loadProduct, type ProductEditDeps, ProductEditError, type ProductEditResult, sendToEbay } from "./product-edit.js";
+import {
+  type BaseItemAccess,
+  baseItemIdOf,
+  baseListingIdOf,
+  isEbayPublished,
+  loadProduct,
+  productHome,
+  type ProductEditDeps,
+  ProductEditError,
+  type ProductEditResult,
+  sendToEbay,
+} from "./product-edit.js";
 
 export const STOCK_MAX = 9_999;
 
@@ -44,8 +63,9 @@ function changed(now: number): ProductEditError {
 export async function editStock(deps: ProductEditDeps, productId: string, edit: StockEdit): Promise<StockEditResult> {
   const { db, tenantId } = deps;
   const product = await loadProduct(db, tenantId, productId);
+  const home = productHome(product);
   const itemId = baseItemIdOf(product.sku);
-  if (product.sourceChannel !== "base" || !itemId) {
+  if (!home || (home === "base" && !itemId)) {
     throw new ProductEditError("not_a_base_product", "この商品は BASE の商品ではないため、ここでは在庫を変えられません。");
   }
   const [inventory] = await (db as Database)
@@ -54,13 +74,14 @@ export async function editStock(deps: ProductEditDeps, productId: string, edit: 
     .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, productId)))
     .limit(1);
   if (!inventory) throw new ProductEditError("product_not_found", "この商品の在庫の記録がまだありません。取り込みが終わってからもう一度試してください。");
+  if (home === "app") return editAppStock(deps, productId, product, inventory, edit);
   if (inventory.ebaySoldSinceBaseSync > 0) {
     throw new ProductEditError("stock_busy", "eBay で売れた分を BASE に反映しているところです。数分後にもう一度試してください。");
   }
   if (inventory.quantity !== edit.seen) throw changed(inventory.quantity);
   if (edit.stock === edit.seen) return { changeId: null, fields: {}, quantity: inventory.quantity };
 
-  const access = await deps.baseItem(itemId);
+  const access = await deps.baseItem(itemId!);
   if (!access) throw new ProductEditError("base_not_connected", "BASE が接続されていません。設定から BASE を接続してください。");
   const remote = await access.getItem();
   if (!remote) throw new ProductEditError("product_not_found", "BASE にこの商品が見つかりません(削除された可能性があります)。");
@@ -89,6 +110,70 @@ export async function editStock(deps: ProductEditDeps, productId: string, edit: 
   const { quantity } = await applySellerStockEdit(db, tenantId, productId, { seenQuantity: edit.seen, newQuantity: edit.stock, baseSeq: remote.updatedAt });
   await settleChangeTarget(db, tenantId, changeId, "base", "applied");
   const result: StockEditResult = { changeId, fields, base: { status: "applied" }, quantity };
+  if (await isEbayPublished(db, tenantId, productId)) {
+    await sendToEbay(deps, productId, changeId);
+    result.ebay = { status: "queued" };
+  }
+  return result;
+}
+
+/**
+ * A product listed from this service to eBay alone: no BASE item, so this service's number is
+ * the stock. Same rule as for BASE (refused when a sale moved it since the seller looked; a
+ * sale applied in between still comes off), then eBay gets the new number through its update.
+ */
+async function editAppStock(
+  deps: ProductEditDeps,
+  productId: string,
+  product: { contentHash: string; sourceChannel: string },
+  inventory: { quantity: number; safetyStockBuffer: number; ebaySoldSinceBaseSync: number },
+  edit: StockEdit,
+): Promise<StockEditResult> {
+  const { db, tenantId } = deps;
+  if (inventory.quantity !== edit.seen) throw changed(inventory.quantity);
+  if (edit.stock === edit.seen) return { changeId: null, fields: {}, quantity: inventory.quantity };
+
+  // Also listed on BASE (sent there directly): BASE must show what this service expects, or a
+  // BASE sale is still on its way here; then BASE is given the new number first, as for a BASE
+  // product, so a failure there changes nothing.
+  const baseItemId = await baseListingIdOf(db, tenantId, productId);
+  const onBase = (n: number) => calculateChannelAvailableQuantity(n, inventory.safetyStockBuffer, "base", product.sourceChannel);
+  let access: BaseItemAccess | null = null;
+  if (baseItemId) {
+    if (inventory.ebaySoldSinceBaseSync > 0) {
+      throw new ProductEditError("stock_busy", "eBay で売れた分を BASE に反映しているところです。数分後にもう一度試してください。");
+    }
+    access = await deps.baseItem(baseItemId);
+    if (!access) throw new ProductEditError("base_not_connected", "BASE が接続されていません。設定から BASE を接続してください。");
+    const remote = await access.getItem();
+    if (!remote) throw new ProductEditError("product_not_found", "BASE にこの商品が見つかりません(削除された可能性があります)。");
+    if (remote.quantity !== onBase(edit.seen)) throw changed(remote.quantity);
+  }
+
+  const fields = { stock: { before: edit.seen, after: edit.stock } } as unknown as FieldDiff;
+  const changeId = await recordProductChange(db, {
+    tenantId,
+    productId,
+    source: "admin",
+    actor: deps.actor,
+    fields,
+    baseContentHash: product.contentHash,
+    channels: access ? ["base"] : [],
+  });
+  const result: StockEditResult = { changeId, fields };
+  if (access) {
+    try {
+      await access.setStock(onBase(edit.stock));
+    } catch (err) {
+      const message = `BASE への反映に失敗しました: ${(err as Error).message.slice(0, 300)}`;
+      await settleChangeTarget(db, tenantId, changeId, "base", "failed", message);
+      return { changeId, fields, base: { status: "failed", message } };
+    }
+    await settleChangeTarget(db, tenantId, changeId, "base", "applied");
+    result.base = { status: "applied" };
+  }
+  const { quantity } = await applySellerStockEdit(db, tenantId, productId, { seenQuantity: edit.seen, newQuantity: edit.stock, channel: "ebay" });
+  result.quantity = quantity;
   if (await isEbayPublished(db, tenantId, productId)) {
     await sendToEbay(deps, productId, changeId);
     result.ebay = { status: "queued" };

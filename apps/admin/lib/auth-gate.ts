@@ -18,8 +18,9 @@ export const GATE_STALE_MS = 30 * 60_000;
 const KEY_PREFIX = "gate:v1:";
 
 /**
- * Same rules as before: billing that can't be read fails open; onboarding is only enforced
- * once billing is confirmed usable, and never on the onboarding page itself.
+ * Billing that can't be read fails open; onboarding is only enforced once billing is
+ * confirmed usable, never on the onboarding page itself, and only while no sales channel
+ * (BASE or eBay) is connected yet.
  */
 export function decideGate(
   billing: BillingStatus | null,
@@ -29,9 +30,12 @@ export function decideGate(
   if (billing !== null) {
     const usable = billing === "active" || billing === "trialing";
     if (!usable && billing !== "canceled_grace") return { decision: "billing", cacheable: false };
-    if (usable && !opts.onOnboardingPage && oauth && (!oauth.base || !oauth.ebay)) return { decision: "onboarding", cacheable: false };
-    // Only a fully confirmed pass is remembered: usable billing and both channels connected.
-    return { decision: "ok", cacheable: usable && !!oauth?.base && !!oauth?.ebay };
+    // BASE and eBay are independent channels: a seller who uses only one of them is fully
+    // set up once that one is connected. Onboarding is only forced while neither is.
+    const anyChannel = !!oauth?.base || !!oauth?.ebay;
+    if (usable && !opts.onOnboardingPage && oauth && !anyChannel) return { decision: "onboarding", cacheable: false };
+    // Only a confirmed pass is remembered: usable billing and at least one channel connected.
+    return { decision: "ok", cacheable: usable && anyChannel };
   }
   return { decision: "ok", cacheable: false };
 }

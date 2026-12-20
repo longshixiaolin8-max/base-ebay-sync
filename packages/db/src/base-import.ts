@@ -5,7 +5,7 @@
  * and (unless the seller chose BASE only) the job that drafts its eBay listing.
  */
 import { contentHash, type ExternalProduct } from "@ai-ec/core";
-import { sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { channelListings, inventoryMaster, jobs, productMaster, syncJobs } from "./schema.js";
 
@@ -79,21 +79,160 @@ export async function insertImportedBaseProduct(tx: Tx, tenantId: string, item: 
     lastSyncedAt: new Date(),
   });
 
-  if (opts.ebayDraft) {
-    const payload = { type: "ai_generate", tenantId, productId };
-    // The outbox row doubles as the duplicate guard: one draft job per product, ever.
-    await tx
-      .insert(syncJobs)
-      .values({
-        tenantId,
-        type: "ai_generate",
-        idempotencyKey: `${tenantId}:ai-generate:${productId}`,
-        productId,
-        payload,
-        status: opts.queueNow ? "completed" : "pending",
-      })
-      .onConflictDoNothing({ target: [syncJobs.tenantId, syncJobs.idempotencyKey] });
-    if (opts.queueNow) await tx.insert(jobs).values({ type: "ai_generate", payload });
-  }
+  if (opts.ebayDraft) await queueListingDraft(tx, tenantId, productId, opts.queueNow ?? false);
   return productId;
+}
+
+/**
+ * The job that drafts a product's eBay listing (rules first, AI only for what rules cannot
+ * fill). The outbox row doubles as the duplicate guard: one draft job per product, ever, so a
+ * retried step never queues a second one. `queueNow` puts it on the queue in this same
+ * transaction; otherwise the import's own dispatcher sends it.
+ */
+export async function queueListingDraft(tx: Tx, tenantId: string, productId: string, queueNow: boolean): Promise<void> {
+  const payload = { type: "ai_generate", tenantId, productId };
+  const [inserted] = await tx
+    .insert(syncJobs)
+    .values({
+      tenantId,
+      type: "ai_generate",
+      idempotencyKey: `${tenantId}:ai-generate:${productId}`,
+      productId,
+      payload,
+      status: queueNow ? "completed" : "pending",
+    })
+    .onConflictDoNothing({ target: [syncJobs.tenantId, syncJobs.idempotencyKey] })
+    .returning({ id: syncJobs.id });
+  if (queueNow && inserted) await tx.insert(jobs).values({ type: "ai_generate", payload });
+}
+
+export interface AppEbayProductFields {
+  sku: string;
+  title: string;
+  /** The Japanese description, condition line included (the rules read the condition from it). */
+  descriptionJa: string;
+  priceJpy: number;
+  quantity: number;
+  costJpy: number | null;
+}
+
+/**
+ * A product listed from this app on eBay alone (V2「eBay のみ」): its home is eBay, it has no
+ * BASE item, and it starts with no photos (they are added one by one as eBay takes them, see
+ * addAppProductImage). Its eBay draft is queued once every photo is on eBay. Call inside the
+ * quota transaction.
+ */
+export async function insertAppEbayProduct(tx: Tx, tenantId: string, fields: AppEbayProductFields): Promise<string> {
+  const [inserted] = await tx
+    .insert(productMaster)
+    .values({
+      tenantId,
+      sku: fields.sku,
+      sourceChannel: "ebay",
+      title: fields.title,
+      descriptionJa: fields.descriptionJa,
+      priceJpy: fields.priceJpy,
+      images: [],
+      status: "draft",
+      contentHash: appProductContentHash({ ...fields, images: [] }),
+      ...(fields.costJpy !== null ? { costJpy: fields.costJpy, purchasedAt: new Date() } : {}),
+    })
+    .returning({ id: productMaster.id });
+  const productId = inserted!.id;
+  await tx.insert(inventoryMaster).values({ tenantId, productId, quantity: fields.quantity, version: 0, soldOut: fields.quantity === 0 });
+  return productId;
+}
+
+export function appProductContentHash(p: { title: string; descriptionJa: string; priceJpy: number; images: string[] }): string {
+  return contentHash({ title: p.title, descriptionHtml: p.descriptionJa, priceJpy: p.priceJpy, images: p.images });
+}
+
+/**
+ * Sets photo number `position` (0-based) of an app product. Written by position, so a step
+ * repeated after a lost answer replaces the same photo instead of adding it twice.
+ */
+export async function setAppProductImage(tx: Tx, tenantId: string, productId: string, position: number, url: string): Promise<void> {
+  const [row] = await tx
+    .select({ images: productMaster.images })
+    .from(productMaster)
+    .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)))
+    .limit(1);
+  if (!row) throw new Error(`product ${productId} not found`);
+  const images = [...row.images.slice(0, position), url];
+  await tx.update(productMaster).set({ images, updatedAt: new Date() }).where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)));
+}
+
+/** Every photo is on eBay: the product's content is final, and its eBay draft is queued. */
+export async function finishAppEbayProduct(tx: Tx, tenantId: string, productId: string): Promise<void> {
+  const [row] = await tx
+    .select()
+    .from(productMaster)
+    .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)))
+    .limit(1);
+  if (!row) throw new Error(`product ${productId} not found`);
+  const hash = appProductContentHash({ title: row.title, descriptionJa: row.descriptionJa, priceJpy: row.priceJpy, images: row.images });
+  await tx.update(productMaster).set({ contentHash: hash, updatedAt: new Date() }).where(eq(productMaster.id, productId));
+  await queueListingDraft(tx, tenantId, productId, true);
+}
+
+/**
+ * A product of this service's own (「BASE と eBay」 sent to each site directly) going live on
+ * BASE: its BASE item exists, hidden, with its photos. Under the product's stock row lock --
+ * the same lock writeSoldElsewhereToBase and every sale wait on -- the stock BASE should show
+ * is read, `show` writes it to BASE and shows the item, and the item becomes the product's
+ * BASE listing. eBay sales before this moment are already in that number (their pending count
+ * is cleared); sales after it reach BASE through the usual stock push. If `show` fails nothing
+ * is recorded and the step can simply run again.
+ */
+export async function publishAppProductOnBase(
+  db: Pick<Database, "transaction">,
+  tenantId: string,
+  productId: string,
+  itemId: string,
+  show: (quantity: number) => Promise<void>,
+): Promise<{ quantity: number }> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ quantity: inventoryMaster.quantity, buffer: inventoryMaster.safetyStockBuffer, sourceChannel: productMaster.sourceChannel })
+      .from(inventoryMaster)
+      .innerJoin(productMaster, eq(productMaster.id, inventoryMaster.productId))
+      .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, productId)))
+      .for("update", { of: inventoryMaster })
+      .limit(1);
+    if (!row) throw new Error(`inventory_master row missing for product ${productId}`);
+    const quantity = row.sourceChannel === "base" ? row.quantity : Math.max(0, row.quantity - row.buffer);
+    await show(quantity);
+    await tx
+      .update(inventoryMaster)
+      .set({ ebaySoldSinceBaseSync: 0, updatedAt: new Date() })
+      .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, productId)));
+    const now = new Date();
+    await tx
+      .insert(channelListings)
+      .values({ tenantId, productId, channel: "base", externalId: itemId, status: "published", lastSyncedAt: now, publishedAt: now })
+      .onConflictDoUpdate({
+        target: [channelListings.productId, channelListings.channel],
+        set: { externalId: itemId, status: "published", lastError: null, lastSyncedAt: now, publishedAt: now, updatedAt: now },
+      });
+    return { quantity };
+  });
+}
+
+/** Records why a product's BASE listing did not go live (shown per site; retried from the listing). */
+export async function recordAppProductBaseFailure(
+  db: Pick<Database, "insert">,
+  tenantId: string,
+  productId: string,
+  message: string | null,
+  status: "failed" | "waiting" = "failed",
+): Promise<void> {
+  const now = new Date();
+  await db
+    .insert(channelListings)
+    .values({ tenantId, productId, channel: "base", status, lastError: message })
+    .onConflictDoUpdate({
+      target: [channelListings.productId, channelListings.channel],
+      set: { status, lastError: message, updatedAt: now },
+      where: sql`${channelListings.status} <> 'published'`,
+    });
 }

@@ -187,9 +187,16 @@ export async function dispatchPendingOutboxJobs(
     .from(syncJobs)
     .where(and(eq(syncJobs.tenantId, tenantId), inArray(syncJobs.type, OUTBOX_JOB_TYPES), inArray(syncJobs.status, ["pending", "failed"])));
 
+  // BASE and eBay are independent channels: a BASE-only seller (no eBay connected) uses the
+  // app without eBay at all. Their imported products' eBay drafts stay pending here -- no
+  // draft is built, no AI is spent -- and go out on the first poll after eBay is connected.
+  const needsEbay = jobs.some((j) => j.type === "ai_generate");
+  const ebayConnected = needsEbay ? (await listConnectedAccountIds(db, tenantId, "ebay")).length > 0 : false;
+
   for (const job of jobs) {
     const queueUrl = queueUrlForJobType(queues, job.type);
     if (!queueUrl) continue;
+    if (job.type === "ai_generate" && !ebayConnected) continue;
 
     try {
       await enqueue(queueUrl, job.payload, job.idempotencyKey);
@@ -420,9 +427,15 @@ async function pollShop(
     if (!hasSubrequestBudget(MIN_FETCHES_TO_START_PAGE)) return offset;
     const { items, nextCursor } = await adapter.listProducts(accessToken, { cursor });
     const known = await loadKnownProducts(db, tenantId, items.map((i) => skuOf(i.externalId)));
+    // Items that are the BASE listing of a product of this service's own (listed from here to
+    // each site directly) or that a listing is still making: not products of their own, so
+    // not worth a detail call every cycle. The import's own check (insertNewProducts) stays.
+    const unknown = items.filter((i) => !known.has(skuOf(i.externalId)));
+    const notOurs = unknown.length > 0 ? await baseItemsToLeaveAlone(db, tenantId, unknown) : new Set<string>();
     const page: ExternalProduct[] = [];
     let stop: "budget" | "quota" | undefined;
     for (const item of items) {
+      if (notOurs.has(item.externalId)) continue;
       const sku = skuOf(item.externalId);
       const decision = resolveListedItem(item, known.get(sku), verifySlotOf(sku) === verifySlot);
       if (decision.kind === "unchanged") continue;

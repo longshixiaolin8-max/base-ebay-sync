@@ -28,9 +28,36 @@ export const CONDITIONS = [
 ] as const;
 
 export const TARGETS = [
-  { key: "both", label: "BASE と eBay", hint: "BASE に出品し、eBay 用の英語の下書きも作ります(eBay へは確認後に出品)。" },
-  { key: "base", label: "BASE のみ", hint: "BASE にだけ出品します。" },
+  { key: "both", label: "BASE と eBay", hint: "BASE と eBay にそれぞれ直接送ります(eBay へは英語の下書きを確認してから出品)。片方が止まっても、もう片方はそのまま進みます。" },
+  { key: "base", label: "BASE のみ", hint: "BASE にだけ出品します。eBay を使っていなくても出品できます。" },
+  { key: "ebay", label: "eBay のみ", hint: "BASE を通さず、写真を eBay に直接送って英語の下書きを作ります(eBay へは確認後に出品)。BASE を使っていなくても出品できます。" },
 ] as const;
+
+export type ListingTarget = (typeof TARGETS)[number]["key"];
+
+/** Which sales channels a target needs. */
+export function targetChannels(target: ListingTarget): Array<"base" | "ebay"> {
+  return target === "both" ? ["base", "ebay"] : [target];
+}
+
+/**
+ * The first choice for a new listing: wherever the seller actually sells. A BASE-only seller
+ * starts on 「BASE のみ」, an eBay-only one on 「eBay のみ」; unknown connections keep "both".
+ */
+export function defaultTarget(connected: { base: boolean; ebay: boolean } | null): ListingTarget {
+  if (!connected) return "both";
+  if (connected.base && !connected.ebay) return "base";
+  if (connected.ebay && !connected.base) return "ebay";
+  return "both";
+}
+
+/** The channels a target needs that are not connected yet, by name. */
+export function missingChannels(target: ListingTarget, connected: { base: boolean; ebay: boolean } | null): string[] {
+  if (!connected) return [];
+  return targetChannels(target)
+    .filter((c) => !connected[c])
+    .map((c) => (c === "base" ? "BASE" : "eBay"));
+}
 
 export interface ListingProblem {
   field: "titleJa" | "descriptionJa" | "conditionKey" | "priceJpy" | "stock" | "target" | "photos";
@@ -40,7 +67,7 @@ export interface ListingProblem {
 export interface NewListing {
   id: string;
   status: "draft" | "publishing" | "published" | "failed";
-  target: "base" | "both";
+  target: ListingTarget;
   titleJa: string;
   descriptionJa: string;
   conditionKey: string | null;
@@ -71,7 +98,9 @@ export interface ListingTemplate {
 }
 
 export type PublishResult =
-  | { status: "published"; productId: string; ebay: "drafting" | "not_requested" }
+  | { status: "published"; productId: string; ebay: "drafting" | "not_requested" | "waiting_for_ebay" }
+  /** 「BASE と eBay」: one site through, the other failed or waiting; publishing again redoes only the other. */
+  | { status: "partial"; productId: string; base: ChannelProgress; ebay: ChannelProgress }
   | { status: "continuing"; imagesAdded: number; photoCount: number };
 
 export interface UploadSlot {
@@ -129,10 +158,37 @@ export async function inBatches<T>(items: T[], limit: number, work: (item: T, in
   await Promise.all(runners);
 }
 
+export interface ChannelProgress {
+  state: "done" | "continuing" | "waiting" | "failed";
+  message?: string;
+}
+
+/** One line per site for a 「BASE と eBay」 listing that is through on one site only. */
+export function partialLines(r: Extract<PublishResult, { status: "partial" }>): string[] {
+  const line = (site: string, p: ChannelProgress) =>
+    p.state === "done"
+      ? `${site}: 出品しました。`
+      : p.state === "waiting"
+        ? `${site}: 待機中です。${p.message ?? ""}`
+        : `${site}: 止まりました。${p.message ?? ""}`;
+  return [line("BASE", r.base), line("eBay", r.ebay)];
+}
+
 /** Where publishing got to, in a sentence. */
-export function publishProgressText(r: PublishResult | null, photoCount: number): string {
+export function publishProgressText(r: PublishResult | null, photoCount: number, target: ListingTarget = "both"): string {
+  if (target === "ebay") {
+    if (!r) return "eBay に送る準備をしています…";
+    if (r.status === "continuing") return `写真を eBay に送っています(${r.imagesAdded} / ${r.photoCount} 枚)…`;
+    return `商品を登録し、写真 ${photoCount} 枚を eBay に送りました。eBay 用の英語の下書きを作っています(できあがると「確認待ち」に出ます)。`;
+  }
+  if (r?.status === "partial") return partialLines(r).join(" ");
+  if (target === "both") {
+    if (!r) return "BASE と eBay にそれぞれ送っています…";
+    if (r.status === "continuing") return `写真を BASE と eBay に送っています(${r.imagesAdded} / ${r.photoCount})…`;
+  }
   if (!r) return "BASE に登録しています…";
   if (r.status === "continuing") return `写真を BASE に送っています(${r.imagesAdded} / ${r.photoCount} 枚)…`;
+  if (r.ebay === "waiting_for_ebay") return `BASE に出品しました(写真 ${photoCount} 枚)。eBay はまだ接続されていないため、接続すると eBay 用の下書きづくりが始まります。`;
   return r.ebay === "drafting"
     ? "BASE に出品しました。eBay 用の英語の下書きを作っています(できあがると「確認待ち」に出ます)。"
     : `BASE に出品しました(写真 ${photoCount} 枚)。`;

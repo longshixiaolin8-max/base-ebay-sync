@@ -28,6 +28,9 @@ export interface PhotoStorage {
   /** One signed read URL per path, same order; null for a photo that is not there.
    *  Valid for `seconds` (default SIGNED_READ_SECONDS). */
   signedReadUrls(paths: string[], seconds?: number): Promise<Array<string | null>>;
+  /** The stored file, or null when it is not there. For sending a photo on to a channel
+   *  that takes the file itself (eBay's picture upload). */
+  download(path: string): Promise<Uint8Array | null>;
   remove(paths: string[]): Promise<void>;
   /**
    * Removes every photo under a listing's folder (photoPathPrefix), including ones uploaded
@@ -90,6 +93,11 @@ export function supabasePhotoStorage(): PhotoStorage {
         const entry = data.find((d) => d.path === p);
         return entry && !entry.error ? (entry.signedUrl ?? entry.signedURL) : null;
       });
+    },
+    async download(path) {
+      const { data, error } = await bucket().download(path);
+      if (error || !data) return null;
+      return new Uint8Array(await data.arrayBuffer());
     },
     async remove(paths) {
       if (paths.length === 0) return;

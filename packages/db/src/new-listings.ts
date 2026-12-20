@@ -11,7 +11,7 @@ import { and, desc, eq, gte, inArray, isNotNull, lt, ne, or, sql } from "drizzle
 import type { Database } from "./client.js";
 import { v2TableReady } from "./v2-tables.js";
 import { baseSku } from "./base-import.js";
-import { newListings, productMaster } from "./schema.js";
+import { channelListings, newListings, productMaster } from "./schema.js";
 
 export type NewListingRow = typeof newListings.$inferSelect;
 export type NewListingStatus = "draft" | "publishing" | "published" | "failed";
@@ -152,7 +152,7 @@ export async function finishNewListing(
     .where(and(eq(newListings.tenantId, tenantId), eq(newListings.id, id)));
 }
 
-/** A listing can be thrown away until its BASE item exists. Returns its photos to remove, or null. */
+/** A listing can be thrown away until its BASE item or product exists. Returns its photos to remove, or null. */
 export async function discardNewListing(db: Database, tenantId: string, id: string): Promise<string[] | null> {
   const [row] = await db
     .delete(newListings)
@@ -162,6 +162,8 @@ export async function discardNewListing(db: Database, tenantId: string, id: stri
         eq(newListings.id, id),
         ne(newListings.status, "publishing"),
         sql`${newListings.baseItemId} is null`,
+        // An eBay-only listing has its product from its first step: it is finished, not thrown away.
+        sql`${newListings.productId} is null`,
       ),
     )
     .returning({ photos: newListings.photos });
@@ -197,7 +199,12 @@ export async function listListingPhotoCleanup(
     .from(newListings)
     .where(
       or(
-        and(inArray(newListings.status, ["draft", "failed"]), sql`${newListings.baseItemId} is null`, lt(newListings.updatedAt, cutoff)),
+        and(
+          inArray(newListings.status, ["draft", "failed"]),
+          sql`${newListings.baseItemId} is null`,
+          sql`${newListings.productId} is null`,
+          lt(newListings.updatedAt, cutoff),
+        ),
         and(eq(newListings.status, "published"), sql`${newListings.photos} <> '[]'::jsonb`, lt(newListings.updatedAt, new Date(now.getTime() - 3_600_000))),
       ),
     )
@@ -211,18 +218,22 @@ export async function settleListingPhotoCleanup(db: Database, row: { id: string;
   if (row.kind === "published") {
     await db.update(newListings).set({ photos: [] }).where(and(where, eq(newListings.status, "published")));
   } else {
-    await db.delete(newListings).where(and(where, inArray(newListings.status, ["draft", "failed"]), sql`${newListings.baseItemId} is null`));
+    await db
+      .delete(newListings)
+      .where(and(where, inArray(newListings.status, ["draft", "failed"]), sql`${newListings.baseItemId} is null`, sql`${newListings.productId} is null`));
   }
 }
 
 /**
  * Of these BASE items, the ones the BASE import must leave alone, read inside its quota lock:
- * - items a listing from this app is still finishing (the listing knows whether the seller
- *   wanted eBay too). Matched by BASE item id once the listing has it, and by the 商品コード
- *   the listing gave the item, which also covers the moment between BASE creating the item
- *   and the listing recording its id;
+ * - items a listing from this app made or is making. Matched by BASE item id once the listing
+ *   has it, and by the 商品コード the listing gave the item, which also covers the moment
+ *   between BASE creating the item and the listing recording its id. An item a listing put on
+ *   BASE for a product of this service's own (「BASE と eBay」 sent to each site directly) is
+ *   that product's BASE listing, never a product of its own;
  * - items that became a product after the import read its list (a listing finished in
- *   between). Importing either would make a second product of the same item.
+ *   between), and items that are another product's BASE listing. Importing any of them would
+ *   make a second product of the same item.
  */
 export async function baseItemsToLeaveAlone(
   db: Pick<Database, "select" | "execute">,
@@ -231,11 +242,19 @@ export async function baseItemsToLeaveAlone(
 ): Promise<Set<string>> {
   if (items.length === 0) return new Set();
   // Before migration 0039 no listing from this app exists; the product check still runs.
+  // Unfinished listings, and every listing that put an item on BASE: a finished old-style
+  // listing's item is a BASE product anyway (the sku check below), a finished direct one's is
+  // the BASE listing of a product of this service.
   const open = (await v2TableReady(db, "new_listings"))
     ? await db
         .select({ id: newListings.id, baseItemId: newListings.baseItemId })
         .from(newListings)
-        .where(and(eq(newListings.tenantId, tenantId), sql`${newListings.productId} is null`))
+        .where(
+          and(
+            eq(newListings.tenantId, tenantId),
+            or(sql`${newListings.productId} is null`, ne(newListings.status, "published"), isNotNull(newListings.baseItemId)),
+          ),
+        )
     : [];
   const openItemIds = new Set(open.map((l) => l.baseItemId).filter((id): id is string => id !== null));
   const openIdentifiers = new Set(open.map((l) => newListingIdentifier(l.id)));
@@ -244,13 +263,28 @@ export async function baseItemsToLeaveAlone(
     .from(productMaster)
     .where(and(eq(productMaster.tenantId, tenantId), inArray(productMaster.sku, items.map((i) => baseSku(i.externalId)))));
   const productSkus = new Set(products.map((p) => p.sku));
+  const listed = await db
+    .select({ externalId: channelListings.externalId })
+    .from(channelListings)
+    .where(
+      and(
+        eq(channelListings.tenantId, tenantId),
+        eq(channelListings.channel, "base"),
+        inArray(
+          channelListings.externalId,
+          items.map((i) => i.externalId),
+        ),
+      ),
+    );
+  const listedIds = new Set(listed.map((l) => l.externalId));
   return new Set(
     items
       .filter(
         (i) =>
           openItemIds.has(i.externalId) ||
           (i.identifier !== undefined && openIdentifiers.has(i.identifier)) ||
-          productSkus.has(baseSku(i.externalId)),
+          productSkus.has(baseSku(i.externalId)) ||
+          listedIds.has(i.externalId),
       )
       .map((i) => i.externalId),
   );
