@@ -34,3 +34,14 @@ export const IMPLEMENTED_CHANNELS: ChannelType[] = ["base", "ebay", "shopify"];
 export function otherChannels(channel: ChannelType, allChannels: ChannelType[] = IMPLEMENTED_CHANNELS): ChannelType[] {
   return allChannels.filter((c) => c !== channel);
 }
+
+/**
+ * The channels a product's listing drafts are made for. A product imported from BASE is
+ * drafted for every other channel (the existing BASE → eBay flow). A product whose home is
+ * eBay was listed from this app for eBay itself: its draft is for eBay, and nothing is drafted
+ * for BASE or any other channel unless the seller chooses it.
+ */
+export function draftChannels(sourceChannel: ChannelType): ChannelType[] {
+  if (sourceChannel === "ebay") return ["ebay"];
+  return otherChannels(sourceChannel);
+}

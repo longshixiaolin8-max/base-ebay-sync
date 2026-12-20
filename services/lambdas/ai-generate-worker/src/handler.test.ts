@@ -503,6 +503,18 @@ describe("ai-generate-worker handler", () => {
     expect(insertValuesMock).not.toHaveBeenCalledWith(expect.objectContaining({ channel: "base" }));
   });
 
+  it("drafts a product listed from this app on eBay alone for eBay itself, never for BASE", async () => {
+    fakeDb = createFakeDb({ ...PRODUCT, sourceChannel: "ebay", sku: "app-NL0123456789ABCDEF" });
+    const insertValuesMock = vi.fn(() => ({ onConflictDoNothing: async () => undefined }));
+    fakeDb.insert = vi.fn(() => ({ values: insertValuesMock }));
+
+    await handler();
+
+    expect(insertValuesMock).toHaveBeenCalledWith(expect.objectContaining({ channel: "ebay", status: "pending_approval", productId: "product-1" }));
+    expect(insertValuesMock).not.toHaveBeenCalledWith(expect.objectContaining({ channel: "base" }));
+    expect(insertValuesMock).not.toHaveBeenCalledWith(expect.objectContaining({ channel: "shopify" }));
+  });
+
   it("still generates when the reservation succeeds (just under the plan's limits)", async () => {
     await handler();
 

@@ -221,14 +221,15 @@ const PHOTO_URL_TYPES: Record<string, PromptImageType> = {
  * 10 MB a photo; Google accepts up to 15 MB). The file is sent as the channel already serves it
  * to anyone: the 9 BASE photos checked on 2026-12-19 had no location data.
  */
-export function publicPhotoImage(rawUrl: string): PromptImage | null {
+export function publicPhotoImage(rawUrl: string, extraHosts: readonly string[] = []): PromptImage | null {
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" || !PUBLIC_PHOTO_HOSTS.includes(url.hostname) || url.username || url.password) return null;
+  const allowed = PUBLIC_PHOTO_HOSTS.includes(url.hostname) || extraHosts.includes(url.hostname);
+  if (url.protocol !== "https:" || !allowed || url.username || url.password) return null;
   const ext = /\.([a-z]+)$/i.exec(url.pathname)?.[1]?.toLowerCase();
   const mimeType = ext ? PHOTO_URL_TYPES[ext] : undefined;
   return mimeType ? { mimeType, url: url.toString() } : null;
@@ -239,6 +240,12 @@ export interface PhotoAnalysisInput {
   photos?: Uint8Array[];
   /** Public photo URLs of a product already on a sales channel (e.g. BASE). Sent as URLs, never downloaded here. */
   photoUrls?: string[];
+  /**
+   * Hosts besides PUBLIC_PHOTO_HOSTS whose photoUrls may be sent: the app's own photo storage,
+   * whose short-lived signed links the caller made itself (photos the browser already redrew,
+   * so they carry no location or device data). Never a host taken from a request.
+   */
+  photoUrlHosts?: readonly string[];
   /** Whatever the seller typed (optional): brand, size, where bought, flaws... */
   sellerNotes?: string | null;
 }
@@ -268,7 +275,7 @@ export function buildPhotoAnalysisPrompt(input: PhotoAnalysisInput): PreparedPho
     images.push({ mimeType: clean.mimeType, data: clean.bytes });
   }
   for (const rawUrl of input.photoUrls ?? []) {
-    const image = publicPhotoImage(rawUrl);
+    const image = publicPhotoImage(rawUrl, input.photoUrlHosts);
     if (!image) {
       skippedPhotos++;
       continue;

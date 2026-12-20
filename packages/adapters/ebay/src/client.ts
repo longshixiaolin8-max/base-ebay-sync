@@ -672,6 +672,33 @@ export class EbayAdapter implements ChannelAdapter {
     return { marketplaceId, paymentsProgramType, status: res.status, body };
   }
 
+  /**
+   * Puts one photo on eBay's own picture servers (EPS) and returns the URL to list it with.
+   * Media API v1_beta createImageFromFile (developer.ebay.com, checked 2026-12-20):
+   * POST /commerce/media/v1_beta/image/create_image_from_file, multipart/form-data with the
+   * file in the part named "image", scope sell.inventory, 201 with { imageUrl, expirationDate }
+   * in the body. eBay keeps an image that is not used in a listing only until expirationDate.
+   * For a listing made here without BASE ("eBay のみ"), so eBay never depends on another
+   * site's copy of the photo. Not retried: a lost answer leaves at most one unused image,
+   * which eBay lets expire.
+   */
+  async uploadImage(accessToken: string, image: Uint8Array, mimeType: string, fileName: string): Promise<{ imageUrl: string; expiresAt: string | null }> {
+    const form = new FormData();
+    form.append("image", new Blob([image], { type: mimeType }), fileName);
+    const res = await fetchWithRetry(
+      `${this.apiBaseUrl}/commerce/media/v1_beta/image/create_image_from_file`,
+      // No Content-Type here: the multipart boundary is set from the form.
+      { method: "POST", headers: { Authorization: `Bearer ${accessToken}` }, body: form },
+      { timeoutMs: 60_000 },
+    );
+    if (!res.ok) throw new EbayApiError(res.status, await res.text());
+    const body = (await res.json()) as { imageUrl?: unknown; expirationDate?: unknown };
+    if (typeof body.imageUrl !== "string" || !body.imageUrl.startsWith("https://")) {
+      throw new Error("eBay accepted the photo but returned no picture URL");
+    }
+    return { imageUrl: body.imageUrl, expiresAt: typeof body.expirationDate === "string" ? body.expirationDate : null };
+  }
+
   async createListing(accessToken: string, input: CreateListingInput): Promise<{ externalId: string }> {
     await this.authedFetch(accessToken, `/sell/inventory/v1/inventory_item/${input.sku}`, {
       method: "PUT",

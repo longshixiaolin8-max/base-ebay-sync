@@ -81,6 +81,7 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
     const photoStorage = {
       createUploadSlots: vi.fn(),
       signedReadUrls: vi.fn(),
+      download: vi.fn(),
       remove: vi.fn(),
       removeFolder: vi.fn(async (prefix: string) => {
         removed.push(prefix);

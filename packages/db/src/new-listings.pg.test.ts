@@ -158,6 +158,21 @@ describe.skipIf(!DATABASE_URL)("new listings (real Postgres)", () => {
     const productId = await db.transaction((tx) => insertImportedBaseProduct(tx, tenantId, item, { ebayDraft: false }));
     await recordNewListingProgress(db, tenantId, l.id, { productId });
     expect(await baseItemsToLeaveAlone(db, tenantId, ids("555", "556"))).toEqual(new Set(["555"]));
+    // Sent to each site directly: the item is the BASE listing of a product of this service
+    // (its sku is app-…), during publishing and after.
+    const direct = await createNewListing(db, tenantId);
+    await recordNewListingProgress(db, tenantId, direct.id, { productId, baseItemId: "559" });
+    expect(await baseItemsToLeaveAlone(db, tenantId, ids("559"))).toEqual(new Set(["559"]));
+    await db.execute(sql`UPDATE new_listings SET status = 'published' WHERE id = ${direct.id}`);
+    expect(await baseItemsToLeaveAlone(db, tenantId, ids("559"))).toEqual(new Set(["559"]));
+    // And any item that already is a product's BASE listing, whatever made it.
+    await db.execute(sql`DELETE FROM new_listings WHERE id = ${direct.id}`);
+    const [app] = await db.execute<{ id: string }>(
+      sql`INSERT INTO product_master (tenant_id, sku, source_channel, title, price_jpy, status, content_hash) VALUES (${tenantId}, 'app-NLTEST', 'ebay', 't', 1000, 'draft', 'h') RETURNING id`,
+    );
+    await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status) VALUES (${tenantId}, ${app!.id}, 'base', '561', 'published')`);
+    expect(await baseItemsToLeaveAlone(db, tenantId, ids("559", "561", "562"))).toEqual(new Set(["561"]));
+    expect(await baseItemsToLeaveAlone(db, otherTenantId, ids("561"))).toEqual(new Set());
   });
 
   it("imports a BASE item as a product, with or without its eBay draft", async () => {

@@ -76,6 +76,16 @@ describe("public photo URLs", () => {
     }
   });
 
+  it("sends a signed link of the app's own photo storage only when the caller names that host", () => {
+    const signed = "https://proj.supabase.co/storage/v1/object/sign/listing-photos/t/l/a.jpg?token=abc.def";
+    expect(publicPhotoImage(signed)).toBeNull();
+    expect(publicPhotoImage(signed, ["proj.supabase.co"])).toEqual({ mimeType: "image/jpeg", url: signed });
+    expect(publicPhotoImage(signed.replace("https:", "http:"), ["proj.supabase.co"])).toBeNull();
+    const r = buildPhotoAnalysisPrompt({ photoUrls: [signed, "https://other.supabase.co/a.jpg"], photoUrlHosts: ["proj.supabase.co"] });
+    expect(r.prompt.images).toEqual([{ mimeType: "image/jpeg", url: signed }]);
+    expect(r.skippedPhotos).toBe(1);
+  });
+
   it("skips URLs that are not public product photos and caps uploads and URLs together", () => {
     const uploads = Array.from({ length: PHOTO_ANALYSIS_MAX_IMAGES - 1 }, () => photo("photo-480x360.jpg"));
     const r = buildPhotoAnalysisPrompt({ photos: uploads, photoUrls: ["https://example.com/a.jpg", BASE_PHOTO, BASE_PHOTO] });

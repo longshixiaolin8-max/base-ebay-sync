@@ -28,9 +28,36 @@ export const CONDITIONS = [
 ] as const;
 
 export const TARGETS = [
-  { key: "both", label: "BASE と eBay", hint: "BASE に出品し、eBay 用の英語の下書きも作ります(eBay へは確認後に出品)。" },
-  { key: "base", label: "BASE のみ", hint: "BASE にだけ出品します。" },
+  { key: "both", label: "BASE と eBay", hint: "BASE と eBay にそれぞれ直接送ります(eBay へは英語の下書きを確認してから出品)。片方が止まっても、もう片方はそのまま進みます。" },
+  { key: "base", label: "BASE のみ", hint: "BASE にだけ出品します。eBay を使っていなくても出品できます。" },
+  { key: "ebay", label: "eBay のみ", hint: "BASE を通さず、写真を eBay に直接送って英語の下書きを作ります(eBay へは確認後に出品)。BASE を使っていなくても出品できます。" },
 ] as const;
+
+export type ListingTarget = (typeof TARGETS)[number]["key"];
+
+/** Which sales channels a target needs. */
+export function targetChannels(target: ListingTarget): Array<"base" | "ebay"> {
+  return target === "both" ? ["base", "ebay"] : [target];
+}
+
+/**
+ * The first choice for a new listing: wherever the seller actually sells. A BASE-only seller
+ * starts on 「BASE のみ」, an eBay-only one on 「eBay のみ」; unknown connections keep "both".
+ */
+export function defaultTarget(connected: { base: boolean; ebay: boolean } | null): ListingTarget {
+  if (!connected) return "both";
+  if (connected.base && !connected.ebay) return "base";
+  if (connected.ebay && !connected.base) return "ebay";
+  return "both";
+}
+
+/** The channels a target needs that are not connected yet, by name. */
+export function missingChannels(target: ListingTarget, connected: { base: boolean; ebay: boolean } | null): string[] {
+  if (!connected) return [];
+  return targetChannels(target)
+    .filter((c) => !connected[c])
+    .map((c) => (c === "base" ? "BASE" : "eBay"));
+}
 
 export interface ListingProblem {
   field: "titleJa" | "descriptionJa" | "conditionKey" | "priceJpy" | "stock" | "target" | "photos";
@@ -40,7 +67,7 @@ export interface ListingProblem {
 export interface NewListing {
   id: string;
   status: "draft" | "publishing" | "published" | "failed";
-  target: "base" | "both";
+  target: ListingTarget;
   titleJa: string;
   descriptionJa: string;
   conditionKey: string | null;
@@ -71,7 +98,9 @@ export interface ListingTemplate {
 }
 
 export type PublishResult =
-  | { status: "published"; productId: string; ebay: "drafting" | "not_requested" }
+  | { status: "published"; productId: string; ebay: "drafting" | "not_requested" | "waiting_for_ebay" }
+  /** 「BASE と eBay」: one site through, the other failed or waiting; publishing again redoes only the other. */
+  | { status: "partial"; productId: string; base: ChannelProgress; ebay: ChannelProgress }
   | { status: "continuing"; imagesAdded: number; photoCount: number };
 
 export interface UploadSlot {
@@ -129,10 +158,37 @@ export async function inBatches<T>(items: T[], limit: number, work: (item: T, in
   await Promise.all(runners);
 }
 
+export interface ChannelProgress {
+  state: "done" | "continuing" | "waiting" | "failed";
+  message?: string;
+}
+
+/** One line per site for a 「BASE と eBay」 listing that is through on one site only. */
+export function partialLines(r: Extract<PublishResult, { status: "partial" }>): string[] {
+  const line = (site: string, p: ChannelProgress) =>
+    p.state === "done"
+      ? `${site}: 出品しました。`
+      : p.state === "waiting"
+        ? `${site}: 待機中です。${p.message ?? ""}`
+        : `${site}: 止まりました。${p.message ?? ""}`;
+  return [line("BASE", r.base), line("eBay", r.ebay)];
+}
+
 /** Where publishing got to, in a sentence. */
-export function publishProgressText(r: PublishResult | null, photoCount: number): string {
+export function publishProgressText(r: PublishResult | null, photoCount: number, target: ListingTarget = "both"): string {
+  if (target === "ebay") {
+    if (!r) return "eBay に送る準備をしています…";
+    if (r.status === "continuing") return `写真を eBay に送っています(${r.imagesAdded} / ${r.photoCount} 枚)…`;
+    return `商品を登録し、写真 ${photoCount} 枚を eBay に送りました。eBay 用の英語の下書きを作っています(できあがると「確認待ち」に出ます)。`;
+  }
+  if (r?.status === "partial") return partialLines(r).join(" ");
+  if (target === "both") {
+    if (!r) return "BASE と eBay にそれぞれ送っています…";
+    if (r.status === "continuing") return `写真を BASE と eBay に送っています(${r.imagesAdded} / ${r.photoCount})…`;
+  }
   if (!r) return "BASE に登録しています…";
   if (r.status === "continuing") return `写真を BASE に送っています(${r.imagesAdded} / ${r.photoCount} 枚)…`;
+  if (r.ebay === "waiting_for_ebay") return `BASE に出品しました(写真 ${photoCount} 枚)。eBay はまだ接続されていないため、接続すると eBay 用の下書きづくりが始まります。`;
   return r.ebay === "drafting"
     ? "BASE に出品しました。eBay 用の英語の下書きを作っています(できあがると「確認待ち」に出ます)。"
     : `BASE に出品しました(写真 ${photoCount} 枚)。`;
@@ -148,4 +204,74 @@ export function serverMessage(err: unknown): string {
     // not JSON
   }
   return message;
+}
+
+/**
+ * 写真から下書き: what /admin/new-listings/{id}/photo-draft answers. Words only: the condition
+ * and the price are never in it, and a brand or model number the AI only guessed from the look
+ * of the item has already been removed on the server (it becomes a question instead).
+ */
+export interface PhotoDraft {
+  kind: string;
+  titleJa: string;
+  descriptionJa: string;
+  observationsJa: string[];
+  /** Flaws the photos show: a hint for choosing the condition, never chosen for the seller. */
+  visibleFlaws: string[];
+  questions: Array<{ field: string; question: string }>;
+  /** Facts read from a label in the photos or from the seller's notes. */
+  known: Record<string, string>;
+  skippedPhotos: number;
+  overLimit: number;
+}
+
+/** Photos the draft reads (the first ones): the server's PHOTO_ANALYSIS_MAX_IMAGES. */
+export const PHOTO_DRAFT_MAX_PHOTOS = 6;
+/** The longest "わかっていること" the server takes. */
+export const PHOTO_DRAFT_NOTES_MAX = 500;
+
+/**
+ * The draft's title and description go only into fields the seller left empty: what the seller
+ * typed is never replaced unless they press "置き換える" for that field.
+ */
+export function fillEmptyFromDraft<F extends { titleJa: string; descriptionJa: string }>(fields: F, draft: Pick<PhotoDraft, "titleJa" | "descriptionJa">): F {
+  return {
+    ...fields,
+    titleJa: fields.titleJa.trim() === "" && draft.titleJa.trim() !== "" ? draft.titleJa.trim() : fields.titleJa,
+    descriptionJa: fields.descriptionJa.trim() === "" && draft.descriptionJa.trim() !== "" ? draft.descriptionJa.trim() : fields.descriptionJa,
+  };
+}
+
+const ANSWER_LABELS: Record<string, string> = {
+  brand: "ブランド",
+  model: "型番",
+  size: "サイズ",
+  material: "素材",
+  color: "色",
+  authenticity: "購入先・確認できるもの",
+  condition: "状態",
+  accessories: "付属品",
+};
+
+/**
+ * The seller's answers to the draft's questions, added to the end of the description as
+ * "・サイズ: …" lines. Plain code, no AI: the seller's own words go in as they wrote them.
+ * Blank answers are skipped; an answer already in the description is not added twice.
+ */
+export function appendAnswers(description: string, answers: Array<{ field: string; answer: string }>): string {
+  const lines: string[] = [];
+  for (const { field, answer } of answers) {
+    const text = answer.trim().replace(/\s*\n\s*/g, " ");
+    if (!text) continue;
+    const line = `・${ANSWER_LABELS[field] ?? "補足"}: ${text}`;
+    if (!description.includes(line) && !lines.includes(line)) lines.push(line);
+  }
+  if (lines.length === 0) return description;
+  const base = description.replace(/\s+$/, "");
+  return base === "" ? lines.join("\n") : `${base}\n\n${lines.join("\n")}`;
+}
+
+/** Same photos, same draft: kept in the tab so a reload does not ask the AI again. */
+export function photoDraftCacheKey(listingId: string, photoPaths: string[]): string {
+  return `photo-draft:${listingId}:${photoPaths.join(",")}`;
 }

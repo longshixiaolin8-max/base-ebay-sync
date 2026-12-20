@@ -47,7 +47,7 @@
 3. **秘密情報を Worker に登録する。**(2026-12-08 実施済み。Claude が Vercel の値を `wrangler secret bulk` で登録)
    - 登録済み(13件):`DATABASE_URL`、`ENCRYPTION_MASTER_KEY`、`SUPABASE_URL`、`SUPABASE_SERVICE_ROLE_KEY`、`CRON_SECRET`、`OPERATOR_EMAIL`、`PLATFORM_ENV`、`EMAIL_FROM_ADDRESS`、`RESEND_API_KEY`、`AI_PROVIDER`、`STRIPE_APP_CREDENTIALS`、`SIGNUP_OTP_APP_CREDENTIALS`、`ADMIN_APP_URL`(`https://base-ebay-sync.<サブドメイン>.workers.dev`)。
    - `SIGNUP_OTP_APP_CREDENTIALS` は Vercel で「Sensitive」(読み出し不可)だったため、新しい `otpPepper` を生成した。切り替えの瞬間に送信済みだった確認コードだけが無効になる。
-   - **`GEMINI_API_KEY` は未登録。** Vercel の API が値を伏せ字で返したため。運営者が Cloudflare のダッシュボード(Worker → Settings → Variables and Secrets → Add → 種類 Secret)で入れる。入れるまで AI 下書きは失敗する。
+   - `GEMINI_API_KEY`(無料枠のプロジェクトのキー)と `AI_PROVIDER_BILLING=free` は、2026-12-20 に運営者が Cloudflare のダッシュボード(Worker → Settings → Variables and Secrets、種類 Secret)で登録した。Text 型の変数は GitHub からのデプロイで消える設定(wrangler.jsonc に vars なし)なので、どちらも Secret 型で入れる。値は誰も読み出せないため、本番で実際に AI が動くかは最初の利用で確かめる。
    - `NEXT_PUBLIC_API_BASE_URL` は設定しない(空なら同じオリジンを使う)。
 4. **デプロイする。** GitHub Actions の `Deploy to Cloudflare`(`.github/workflows/deploy-cloudflare.yml`)が、main への反映ごとに `pnpm run cf:deploy` を実行する。Actions タブから手動でも実行できる。
    - 必要なのはリポジトリのシークレット `CLOUDFLARE_API_TOKEN` だけ(Settings → Secrets and variables → Actions)。`NEXT_PUBLIC_*` とアカウント ID は公開値なので、ワークフローに既定値として書いてある。

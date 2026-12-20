@@ -1,6 +1,13 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
-import { AiCapacityError, generateSnsScript, meterModelClient, suggestStaleProductImprovement } from "@ai-ec/ai";
+import {
+  AiCapacityError,
+  analyzeProductPhotos,
+  generateSnsScript,
+  meterModelClient,
+  PhotoAnalysisValidationError,
+  suggestStaleProductImprovement,
+} from "@ai-ec/ai";
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
@@ -9,6 +16,8 @@ import {
   NewListingError,
   newListingPhotoSlots,
   newListingView,
+  photoDraftInput,
+  photoDraftView,
   publishNewListing,
   saveNewListing,
   startNewListing,
@@ -324,7 +333,7 @@ function newListingDeps(db: Database, tenantId: string): NewListingDeps {
       const shop: BaseShop = {
         addItem: (fields) => adapter.addItem(accessToken, fields),
         addImage: (itemId, imageNo, url) => adapter.addImage(accessToken, itemId, imageNo, url),
-        showItem: (itemId) => adapter.editItem(accessToken, itemId, { visible: 1 }),
+        showItem: (itemId, stock) => adapter.editItem(accessToken, itemId, { visible: 1, ...(stock !== undefined ? { stock } : {}) }),
         findItemIdByIdentifier: (identifier) => adapter.findItemIdByIdentifier(accessToken, identifier),
         getItem: (itemId) => adapter.getProduct(accessToken, itemId),
       };
@@ -335,13 +344,29 @@ function newListingDeps(db: Database, tenantId: string): NewListingDeps {
         throw err;
       }
     },
+    withEbay: async (fn) => {
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+      if (!accountId) throw new NewListingError("ebay_not_connected", "eBay が接続されていません。設定から eBay を接続してください。");
+      const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+      const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+      return fn({ uploadImage: async (image, mimeType, fileName) => (await adapter.uploadImage(accessToken, image, mimeType, fileName)).imageUrl });
+    },
+    ebayConnected: async () => (await listConnectedAccountIds(db, tenantId, "ebay")).length > 0,
     canCall: (n) => hasSubrequestBudget(n),
   };
 }
 
 function newListingErrorResponse(err: NewListingError): APIGatewayProxyResultV2 {
   const status =
-    err.code === "not_found" ? 404 : err.code === "invalid" ? 400 : err.code === "base_quota" ? 429 : err.code === "base_failed" ? 502 : 409;
+    err.code === "not_found"
+      ? 404
+      : err.code === "invalid"
+        ? 400
+        : err.code === "base_quota"
+          ? 429
+          : err.code === "base_failed" || err.code === "ebay_failed"
+            ? 502
+            : 409;
   return json(status, { error: err.code, message: err.message, ...(err.problems.length ? { problems: err.problems } : {}) });
 }
 
@@ -1517,6 +1542,44 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             });
           }
           return json(200, result);
+        } else if (method === "POST" && action === "photo-draft") {
+          // 写真から下書き: only when the seller presses the button, never on its own. The photos
+          // go to the AI as short-lived links (the Worker never downloads them); the answer is
+          // shown, not saved, and fills nothing the seller typed unless they choose to use it.
+          const body = event.body ? (JSON.parse(event.body) as { notes?: unknown }) : {};
+          const input = await photoDraftInput({ db, tenantId, storage: supabasePhotoStorage() }, id, body.notes);
+          if ((await getServiceState(db)).serviceMode === "protect") return json(503, AI_PAUSED_BODY);
+          const draftBilling = await getTenantBillingStatus(db, tenantId);
+          const draftPlan = draftBilling?.plan ?? "standard";
+          let draftClient;
+          try {
+            // Makes no call: only fails when no AI key is configured (nothing is reserved then).
+            draftClient = createPlatformAiClient(db, process.env, draftPlan, "photo");
+          } catch {
+            return json(503, {
+              error: "ai_not_configured",
+              message: "写真から下書きを作る機能は準備中です。商品名と説明はそのまま入力して出品できます。",
+            });
+          }
+          const admission = await admitAiProcessing(db, tenantId, draftPlan, process.env);
+          if (!admission.ok) {
+            return json(429, { error: "ai_quota_exceeded", reason: admission.reason, message: aiRefusalMessage(admission.reason) });
+          }
+          let result;
+          try {
+            const metered = meterModelClient(draftClient);
+            result = await analyzeProductPhotos(metered.client, input);
+            await settleAiCalls(db, admission.reservation, metered.calls, process.env);
+          } catch (err) {
+            await releaseAiProcessing(db, admission.reservation);
+            if (err instanceof AiCapacityError) return aiCapacityResponse(err);
+            if (err instanceof PhotoAnalysisValidationError) {
+              return json(502, { error: "ai_unreadable", message: "AIの答えを読み取れませんでした。もう一度押してください(回数は減りません)。" });
+            }
+            throw err;
+          }
+          await recordAuditLog(db, { tenantId, actor, action: "listing_photo_draft_made", entityType: "new_listing", entityId: id });
+          return json(200, { draft: photoDraftView(result) });
         } else if (method === "POST" && action === "discard") {
           await discardListing({ db, tenantId, storage: supabasePhotoStorage() }, id);
           return json(200, { discarded: true });

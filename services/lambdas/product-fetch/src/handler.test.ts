@@ -33,7 +33,9 @@ const recordProductCandidatesMock = vi.fn(async (..._args: unknown[]) => undefin
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
+const listConnectedAccountIdsMock = vi.fn(async (..._args: unknown[]) => ["ebay-account"]);
 vi.mock("@ai-ec/lambda-shared", () => ({
+  listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
@@ -670,6 +672,31 @@ describe("dispatchPendingOutboxJobs", () => {
 
     expect(job.status).toBe("completed");
     expect(enqueueMock).toHaveBeenLastCalledWith(queues.aiGenerate, job.payload, job.idempotencyKey);
+  });
+
+  it("keeps a BASE-only seller's eBay drafts waiting (no AI) until eBay is connected", async () => {
+    const job: FakeJobRow = {
+      id: "job-1",
+      tenantId: TENANT_ID,
+      type: "ai_generate",
+      idempotencyKey: `${TENANT_ID}:ai-generate:p1`,
+      productId: "p1",
+      payload: { type: "ai_generate", tenantId: TENANT_ID, productId: "p1" },
+      status: "pending",
+      attempts: 0,
+    };
+    const db = createFakeDb({ existingProduct: null, jobsStore: [job] });
+
+    listConnectedAccountIdsMock.mockResolvedValueOnce([]);
+    await dispatchPendingOutboxJobs(db, queues, TENANT_ID);
+    expect(enqueueMock).not.toHaveBeenCalled();
+    expect(job.status).toBe("pending");
+    expect(listConnectedAccountIdsMock).toHaveBeenLastCalledWith(db, TENANT_ID, "ebay");
+
+    // eBay connected later: the same waiting draft goes out on the next pass.
+    await dispatchPendingOutboxJobs(db, queues, TENANT_ID);
+    expect(job.status).toBe("completed");
+    expect(enqueueMock).toHaveBeenCalledWith(queues.aiGenerate, job.payload, job.idempotencyKey);
   });
 
   it("dispatches an ebay_update job to the eBay sync queue and a ai_generate job to the AI generate queue", async () => {

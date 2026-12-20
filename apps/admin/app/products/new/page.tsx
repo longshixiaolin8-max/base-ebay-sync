@@ -9,12 +9,18 @@ import { SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { CameraIcon } from "@/components/icons";
+import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
 import {
   CONDITIONS,
+  defaultTarget,
+  fillEmptyFromDraft,
   inBatches,
   type ListingProblem,
+  type ListingTarget,
   type ListingTemplate,
   MAX_PHOTOS,
+  missingChannels,
+  partialLines,
   type NewListing,
   type PublishResult,
   publishProgressText,
@@ -41,7 +47,7 @@ interface Photo {
 }
 
 interface Fields {
-  target: "base" | "both";
+  target: ListingTarget;
   titleJa: string;
   descriptionJa: string;
   conditionKey: string | null;
@@ -106,6 +112,9 @@ function NewListingPage() {
   const [done, setDone] = useState<Extract<PublishResult, { status: "published" }> | null>(null);
   /** The shop's BASE template (専用テンプレート); undefined while it is being read. */
   const [baseTemplate, setBaseTemplate] = useState<ListingTemplate | null | undefined>(undefined);
+  /** Connected sales channels; null while unknown (nothing is hidden then). */
+  const [connected, setConnected] = useState<{ base: boolean; ebay: boolean } | null>(null);
+  const connectedRef = useRef<{ base: boolean; ebay: boolean } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const dirty = useRef(false);
   /** The listing already on screen: the id in the address changing to it reloads nothing. */
@@ -129,10 +138,10 @@ function NewListingPage() {
           setFields(fieldsOf(l));
           setPhotos(l.photos.map((path, i) => ({ key: path, path, preview: l.photoUrls?.[i] ?? null, state: "ready" })));
           setProblems([]);
-          if (l.status === "published" && l.productId) setDone({ status: "published", productId: l.productId, ebay: l.target === "both" ? "drafting" : "not_requested" });
+          if (l.status === "published" && l.productId) setDone({ status: "published", productId: l.productId, ebay: l.target === "base" ? "not_requested" : "drafting" });
         } else {
           setListing(null);
-          setFields(EMPTY_FIELDS);
+          setFields(connectedRef.current ? { ...EMPTY_FIELDS, target: defaultTarget(connectedRef.current) } : EMPTY_FIELDS);
           setPhotos([]);
           setDone(null);
           setProgress(null);
@@ -149,6 +158,21 @@ function NewListingPage() {
       cancelled = true;
     };
   }, [ready, idParam]);
+
+  // Which channels are connected: a BASE-only or eBay-only seller starts on their own channel,
+  // and a choice that needs an unconnected one says so before publishing.
+  useEffect(() => {
+    if (!ready) return;
+    apiGet<{ base: boolean; ebay: boolean }>("/admin/oauth/status")
+      .then((c) => {
+        const conn = { base: !!c.base, ebay: !!c.ebay };
+        connectedRef.current = conn;
+        setConnected(conn);
+        // Only a fresh, untouched form follows the connections; a saved draft keeps its choice.
+        if (!dirty.current) setFields((f) => (f === EMPTY_FIELDS ? { ...f, target: defaultTarget(conn) } : f));
+      })
+      .catch(() => setConnected(null));
+  }, [ready]);
 
   // The shop's BASE template, read once, to show what will be added to the description.
   useEffect(() => {
@@ -270,6 +294,13 @@ function NewListingPage() {
           setDone(result);
           return;
         }
+        if (result.status === "partial") {
+          // One site is through and stays so; the other is shown with why, to carry on later.
+          setError(`一部のサイトだけ出品できました。${partialLines(result).join(" ")} 「続きから出品する」で、止まったサイトだけをやり直します。`);
+          const r = await apiGet<{ listing: NewListing }>(`/admin/new-listings/${listing.id}`);
+          setListing(r.listing);
+          return;
+        }
       }
       setError("時間がかかっています。少し待ってからもう一度「出品する」を押すと続きから再開します。");
     } catch (err) {
@@ -320,7 +351,7 @@ function NewListingPage() {
         <div className="page new-listing">
           <div className="card card-pad new-listing-done" role="status">
             <h1>出品しました</h1>
-            <p>{publishProgressText(done, listing?.imagesAdded ?? photos.length)}</p>
+            <p>{publishProgressText(done, listing?.imagesAdded ?? photos.length, listing?.target ?? fields.target)}</p>
             <div className="new-listing-actions">
               <Link href={`/products/detail?id=${done.productId}`} className="button secondary">
                 商品ページを見る
@@ -342,7 +373,7 @@ function NewListingPage() {
     <>
       <Topbar />
       <div className="page new-listing">
-        <PageHeader title="出品する" lead="写真と、写真だけでは分からないこと(状態・価格)を入れるだけで BASE に出品できます。" />
+        <PageHeader title="出品する" lead="写真と、写真だけでは分からないこと(状態・価格)を入れるだけで、BASE にも eBay にも出品できます。" />
 
         {error && (
           <p className="new-listing-error" role="alert">
@@ -356,7 +387,9 @@ function NewListingPage() {
 
         {listing && !listing.editable && listing.status !== "published" && (
           <div className="card card-pad new-listing-note">
-            BASE への登録が途中まで進んでいます(写真 {listing.imagesAdded} / {listing.photos.length} 枚)。「続きから出品する」で残りを登録します。内容の変更は出品後に商品ページで行えます。
+            {listing.target === "both" && listing.productId
+              ? "BASE と eBay への登録が途中まで進んでいます(出品できたサイトはそのままです)。"
+              : `${listing.target === "ebay" ? "eBay" : "BASE"} への登録が途中まで進んでいます(写真 ${listing.imagesAdded} / ${listing.photos.length} 枚)。`}「続きから出品する」で残りを登録します。内容の変更は出品後に商品ページで行えます。
             {listing.lastError && <p className="new-listing-field-error">前回止まった理由: {listing.lastError}</p>}
           </div>
         )}
@@ -419,6 +452,22 @@ function NewListingPage() {
           {failedCount > 0 && <p className="new-listing-field-error">送れなかった写真が{failedCount}枚あります。外してから選び直してください。</p>}
           {problemFor("photos") && <p className="new-listing-field-error">{problemFor("photos")}</p>}
         </section>
+
+        {editable && (
+          <PhotoDraftPanel
+            listingId={listingId}
+            photoPaths={photos.filter((p) => p.state === "ready" && p.path).map((p) => p.path!)}
+            disabled={uploading || publishing}
+            titleJa={fields.titleJa}
+            descriptionJa={fields.descriptionJa}
+            beforeDraft={async () => (listingId ? (await save(listingId, fields, photos)) !== null : false)}
+            onFillEmpty={(draft) => {
+              dirty.current = true;
+              setFields((f) => fillEmptyFromDraft(f, draft));
+            }}
+            onReplace={(field, value) => change(field, value)}
+          />
+        )}
 
         <section className="card card-pad new-listing-form">
           <label>
@@ -483,15 +532,23 @@ function NewListingPage() {
 
           <fieldset disabled={!editable}>
             <legend>出品先</legend>
-            {TARGETS.map((t) => (
-              <label key={t.key} className="new-listing-target">
-                <input type="radio" name="target" checked={fields.target === t.key} onChange={() => change("target", t.key)} />
-                <span>
-                  <strong>{t.label}</strong>
-                  <small>{t.hint}</small>
-                </span>
-              </label>
-            ))}
+            {TARGETS.map((t) => {
+              const missing = missingChannels(t.key, connected);
+              return (
+                <label key={t.key} className="new-listing-target">
+                  <input type="radio" name="target" checked={fields.target === t.key} onChange={() => change("target", t.key)} />
+                  <span>
+                    <strong>{t.label}</strong>
+                    <small>{t.hint}</small>
+                    {missing.length > 0 && (
+                      <small className="new-listing-field-error">
+                        {missing.join(" と ")} がまだ接続されていません。<Link href="/onboarding/">接続する</Link>まで、この出品先は待機になります。
+                      </small>
+                    )}
+                  </span>
+                </label>
+              );
+            })}
           </fieldset>
 
           <label>
@@ -503,7 +560,7 @@ function NewListingPage() {
         <div className="new-listing-submit">
           {publishing && (
             <p className="new-listing-progress" role="status">
-              {publishProgressText(progress, readyCount)}
+              {publishProgressText(progress, readyCount, fields.target)}
             </p>
           )}
           <button type="button" disabled={!listing || publishing || uploading || failedCount > 0} onClick={() => void publish()}>
@@ -526,7 +583,7 @@ function NewListingPage() {
                   <Link href={`/products/new?id=${l.id}`}>
                     {l.titleJa || "(商品名なし)"}
                     <span className="inventory-detail-hint">
-                      {l.onBase ? "BASE 登録の途中" : l.status === "failed" ? "出品できませんでした" : `写真 ${l.photos.length} 枚`}
+                      {l.onBase || (l.productId && l.status !== "published") ? "登録の途中" : l.status === "failed" ? "出品できませんでした" : `写真 ${l.photos.length} 枚`}
                     </span>
                   </Link>
                 </li>
