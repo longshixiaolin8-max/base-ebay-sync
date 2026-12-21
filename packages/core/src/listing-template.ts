@@ -95,7 +95,9 @@ export function checkTemplate(channel: TemplateChannel, body: string): string[] 
   if (mentionsCondition(body)) {
     problems.push("商品の状態を表す言葉(新品・傷あり など)が入っています。状態は商品ごとに選ぶので、定型文からは外してください。");
   }
-  if (channel === "ebay" && /[^\x09\x0a\x0d\x20-\x7e\u00a0-\u024f\u2018-\u201d\u2022\u2026]/.test(body)) {
+  const blank = body.match(/〔[^〕]{1,30}〕/u);
+  if (blank) problems.push(`〔 〕の部分(${blank[0]})をお店の内容に書き換えてください。`);
+  else if (channel === "ebay" && /[^\x09\x0a\x0d\x20-\x7e\u00a0-\u024f\u2018-\u201d\u2022\u2026]/.test(body)) {
     problems.push("eBay の定型文は英語(半角の英数字と記号)で書いてください。");
   }
   return problems;

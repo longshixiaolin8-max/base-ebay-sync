@@ -7,6 +7,7 @@ import { SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { type ListingTemplate, serverMessage } from "@/lib/new-listing";
+import { EbayLearnButton, WritingStyleSection } from "@/components/templates/WritingStyleSection";
 
 /**
  * V2 専用テンプレート: the shop's fixed text (shipping, payment, care notes) added to every
@@ -35,6 +36,7 @@ function TemplateEditor({
   onDelete,
   error,
   saved,
+  fill,
   children,
 }: {
   title: string;
@@ -47,10 +49,15 @@ function TemplateEditor({
   /** The last save of this template: refused (why) or done, shown under the box. */
   error?: string | null;
   saved?: string | null;
+  /** Text put into the box from elsewhere on the page (a learned or proposed text); n changes each time. */
+  fill?: { text: string; n: number } | null;
   children?: (fill: (text: string) => void) => React.ReactNode;
 }) {
   const [body, setBody] = useState(initial);
   useEffect(() => setBody(initial), [initial]);
+  useEffect(() => {
+    if (fill) setBody(fill.text);
+  }, [fill]);
   const changed = body.trim() !== initial.trim();
   return (
     <section className="card card-pad templates-section">
@@ -94,6 +101,8 @@ export default function TemplatesPage() {
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null);
   const [suggesting, setSuggesting] = useState(false);
   const [newCategory, setNewCategory] = useState("");
+  const [baseFill, setBaseFill] = useState<{ text: string; n: number } | null>(null);
+  const [ebayFill, setEbayFill] = useState<{ text: string; n: number } | null>(null);
   /** A refused save, kept with the template it was for ("base:", "ebay:139973"). */
   const [saveError, setSaveError] = useState<{ key: string; message: string } | null>(null);
   const [savedNote, setSavedNote] = useState<{ key: string; message: string } | null>(null);
@@ -176,7 +185,7 @@ export default function TemplatesPage() {
     <>
       <Topbar />
       <div className="page templates-page">
-        <PageHeader title="定型文" lead="送料・発送・支払いの案内など、毎回同じ文を登録しておくと商品説明の最後に自動で付きます。商品の状態(新品・傷あり など)は商品ごとに選ぶので、ここには書きません。" />
+        <PageHeader title="定型文と書き方" lead="商品説明の並べ方(書き方)と、送料・発送・支払いの案内など毎回同じ文(定型文)を、お店ごとに登録できます。いつもの説明から学ぶことも、はじめての方はおすすめから選ぶこともできます。商品の状態(新品・傷あり など)は商品ごとに選ぶので、定型文には書きません。" />
 
         {error && (
           <p className="new-listing-error" role="alert">
@@ -189,8 +198,14 @@ export default function TemplatesPage() {
           </p>
         )}
 
+        <WritingStyleSection
+          fillClosing={(text) => setBaseFill((f) => ({ text, n: (f?.n ?? 0) + 1 }))}
+          fillEbay={(text) => setEbayFill((f) => ({ text, n: (f?.n ?? 0) + 1 }))}
+        />
+
         <TemplateEditor
           title="BASE の定型文(日本語)"
+          fill={baseFill}
           hint="このアプリから出品するとき、説明と【商品の状態】の後に付きます。出品画面で商品ごとに外すこともできます。"
           initial={base?.body ?? ""}
           placeholder={"例:\nご覧いただきありがとうございます。\n発送はご入金確認後3営業日以内に行います。"}
@@ -247,7 +262,10 @@ export default function TemplatesPage() {
           error={errorFor("ebay", "")}
           saved={savedFor("ebay", "")}
           onDelete={ebayGeneral ? () => void remove(ebayGeneral) : undefined}
-        />
+          fill={ebayFill}
+        >
+          {(fill) => <EbayLearnButton fill={fill} />}
+        </TemplateEditor>
 
         {ebayByCategory.map((t) => (
           <TemplateEditor

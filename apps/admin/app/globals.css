@@ -5687,6 +5687,10 @@ a.home-stat:hover {
 .templates-actions > span {
   margin-right: auto;
 }
+.templates-actions > button {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .templates-suggest {
   display: grid;
   gap: 0.5rem;
@@ -5879,4 +5883,58 @@ a.home-stat:hover {
   flex-direction: column;
   gap: 0.35rem;
   font-size: 0.88rem;
+}
+
+/* 商品説明の書き方 */
+.writing-style-ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+.writing-style-ways details {
+  flex-basis: 100%;
+}
+.writing-style-ways details textarea {
+  width: 100%;
+  margin: 6px 0;
+}
+.writing-style-preview {
+  justify-self: stretch;
+  white-space: pre-wrap;
+  font-family: inherit;
+  font-size: 0.86rem;
+  background: var(--bg-subtle, #f7f7f5);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 6px 0;
+}
+.writing-style-closing {
+  color: var(--fg-subtle);
+}
+.writing-style-proposals {
+  display: grid;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.writing-style-proposal {
+  border: 1px solid var(--border, #e5e5e2);
+  border-radius: 10px;
+  padding: 12px;
+}
+.writing-style-proposal h3 {
+  margin: 0 0 4px;
+  font-size: 0.95rem;
+}
+.new-listing-tidy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 6px 0;
+}
+.new-listing-tidy p {
+  flex-basis: 100%;
+  margin: 0;
 }
