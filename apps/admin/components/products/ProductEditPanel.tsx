@@ -49,7 +49,7 @@ interface EditResult {
   changeId: string | null;
   fields: Record<string, unknown>;
   base?: { status: string; message?: string };
-  ebay?: { status: "queued" | "regenerating" | "not_listed" };
+  ebay?: { status: "queued" | "regenerating" | "not_listed" | "rechecking" };
 }
 
 export interface EditableProduct {
@@ -108,6 +108,7 @@ export function describeEditResult(r: EditResult): string[] {
   }
   if (r.ebay?.status === "queued") lines.push("eBay に送信しました(反映結果は下の履歴に出ます)。");
   if (r.ebay?.status === "regenerating") lines.push("新しい日本語から英語の出品文を作り直してから、eBay を更新します。");
+  if (r.ebay?.status === "rechecking") lines.push("eBay の英語の下書きを、直した日本語からもう一度作ります(数分で「確認待ち」に出ます)。");
   if (r.ebay?.status === "not_listed") lines.push("英語の下書きを更新しました(eBay にはまだ出品されていません)。");
   return lines;
 }

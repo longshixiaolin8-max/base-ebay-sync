@@ -333,6 +333,10 @@ function productEditDeps(db: Database, tenantId: string, actor: string): Product
         : `${tenantId}:ebay-update:${productId}:edit-${Date.now()}`;
       await enqueue(getQueueUrls().ebaySync, { type: "ebay_update", tenantId, productId, ...(changeId ? { changeId } : {}) }, dedupeKey);
     },
+    recheckHold: async (productId) => {
+      const retry = new Date().toISOString();
+      await enqueue(getQueueUrls().aiGenerate, { type: "ai_generate", tenantId, productId, retry }, `${tenantId}:ai-generate:${productId}:retry:${retry}`);
+    },
   };
 }
 

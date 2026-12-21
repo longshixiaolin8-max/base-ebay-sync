@@ -96,8 +96,32 @@ function headingText(mark: HeadingMark, label: string): string {
 }
 
 const PLACEHOLDER = /\{(本文|ブランド|型番|サイズ|素材|色|付属品|状態|補足)\}/gu;
-/** A fact only the seller knows, left for them to fill in: 〔発送までの日数〕. */
-export const SELLER_BLANK = /〔[^〕]{1,30}〕/u;
+/** A fact only the seller knows, left for them to fill in: 〔発送までの日数〕 (or an emptied 〔〕). */
+export const SELLER_BLANK = /〔[^〕]{0,30}〕/u;
+
+/** What each blank of the proposals asks for, with an example the seller can copy. */
+const BLANK_HELP: Record<string, string> = {
+  発送方法: "使っている発送方法(例: ゆうパケット、日本郵便の EMS)",
+  発送までの日数: "注文から発送までの日数(例: 3日)",
+  "shipping method": "使っている発送方法を英語で(例: Japan Post EMS、FedEx)",
+  "handling days": "注文から発送までの日数を数字で(例: 3)",
+};
+
+/**
+ * What to do about the 〔…〕 left in a text, in Japanese; null when none is left.
+ * Says what goes in each blank, and that the 〔 〕 marks themselves go too.
+ */
+export function blankProblem(text: string): string | null {
+  const blanks = [...new Set([...text.matchAll(new RegExp(SELLER_BLANK.source, "gu"))].map((m) => m[0]))];
+  if (blanks.length === 0) return null;
+  const parts = blanks.map((b) => {
+    const name = b.slice(1, -1).trim();
+    if (!name) return "中身のない〔〕が残っています。消してください";
+    const help = BLANK_HELP[name];
+    return help ? `${b}を${help}に書き換えてください` : `${b}をあなたのお店の内容に書き換えてください`;
+  });
+  return `${parts.join("。")}。〔 〕の記号も消してください(お店の名前を入れる場所ではありません)。`;
+}
 
 export function layoutFields(layout: string): LayoutField[] {
   return [...new Set([...layout.matchAll(PLACEHOLDER)].map((m) => m[1] as LayoutField))];
@@ -327,7 +351,8 @@ export function checkLayout(layout: string): string[] {
   if (!layoutFields(text).includes("本文")) problems.push("商品ごとの説明を入れる場所 {本文} を入れてください。");
   const unknown = [...text.matchAll(/\{([^}]{1,10})\}/gu)].map((m) => m[1]!).filter((n) => !(LAYOUT_FIELDS as readonly string[]).includes(n));
   if (unknown.length) problems.push(`使えない差し込み項目があります: ${[...new Set(unknown)].map((n) => `{${n}}`).join(" ")}(使えるのは ${LAYOUT_FIELDS.map((f) => `{${f}}`).join(" ")})`);
-  if (SELLER_BLANK.test(text)) problems.push(`〔 〕の部分(${text.match(SELLER_BLANK)![0]})をお店の内容に書き換えてください。`);
+  const blank = blankProblem(text);
+  if (blank) problems.push(blank);
   return problems;
 }
 
