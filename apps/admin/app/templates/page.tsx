@@ -8,6 +8,7 @@ import { Topbar } from "@/components/Topbar";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { type ListingTemplate, serverMessage } from "@/lib/new-listing";
 import { EbayLearnButton, WritingStyleSection } from "@/components/templates/WritingStyleSection";
+import { blankHint } from "@/lib/seller-blank";
 
 /**
  * V2 専用テンプレート: the shop's fixed text (shipping, payment, care notes) added to every
@@ -54,6 +55,8 @@ function TemplateEditor({
   children?: (fill: (text: string) => void) => React.ReactNode;
 }) {
   const [body, setBody] = useState(initial);
+  // The text the last save was tried with: its refusal is shown only until the text changes.
+  const [tried, setTried] = useState<string | null>(null);
   useEffect(() => setBody(initial), [initial]);
   useEffect(() => {
     if (fill) setBody(fill.text);
@@ -65,7 +68,8 @@ function TemplateEditor({
       <p className="inventory-detail-hint">{hint}</p>
       {children?.(setBody)}
       <textarea rows={6} value={body} placeholder={placeholder} onChange={(e) => setBody(e.target.value)} aria-label={title} />
-      {error && (
+      {blankHint(body) && <p className="inventory-detail-hint">{blankHint(body)}</p>}
+      {error && (tried === null || tried === body) && (
         <p className="new-listing-field-error" role="alert">
           {error}
         </p>
@@ -84,7 +88,11 @@ function TemplateEditor({
             削除
           </button>
         )}
-        <button type="button" disabled={saving || !changed || body.trim() === ""} onClick={() => onSave(body)}>
+        <button type="button" disabled={saving || !changed || body.trim() === ""} onClick={() => {
+            setTried(body);
+            onSave(body);
+          }}
+        >
           {saving ? "保存しています…" : "保存"}
         </button>
       </div>

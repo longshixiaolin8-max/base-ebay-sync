@@ -33,6 +33,7 @@ import {
   recordProductChange,
   reopenFailedTarget,
   settleChangeTarget,
+  listingHolds,
   type Database,
   type FieldDiff,
   type ProductEdit,
@@ -55,6 +56,11 @@ export interface ProductEditDeps {
   baseItem: (externalItemId: string) => Promise<BaseItemAccess | null>;
   /** Queues an eBay update. With a changeId its outcome is recorded on that edit. */
   enqueueEbayUpdate: (productId: string, changeId: string | null) => Promise<void>;
+  /**
+   * Has a product whose eBay draft is held evaluated again (the same as 再判定). Without it, a
+   * held product edited here stays held until the merchant presses 再判定.
+   */
+  recheckHold?: (productId: string) => Promise<void>;
 }
 
 export const EBAY_TITLE_MAX = 80;
@@ -88,7 +94,7 @@ export interface ProductEditResult {
   fields: FieldDiff;
   base?: { status: TargetOutcome; message?: string };
   /** "queued": sent to eBay, result recorded later. "regenerating": the English is rewritten from the new Japanese first. */
-  ebay?: { status: "queued" | "regenerating" | "not_listed" };
+  ebay?: { status: "queued" | "regenerating" | "not_listed" | "rechecking" };
 }
 
 /** Checks and normalizes the edit. Throws ProductEditError("invalid_edit") with a Japanese reason. */
@@ -363,10 +369,25 @@ export async function editProduct(deps: ProductEditDeps, productId: string, edit
       await deps.enqueueEbayUpdate(productId, null);
       result.ebay = { status: "regenerating" };
     }
+  } else if (japaneseApplied && (fields.titleJa || fields.descriptionJa) && deps.recheckHold && (await isHeld(db, tenantId, productId))) {
+    // Not on eBay because its draft was held (the first real listing: the description said 新品
+    // while the photos showed wear). The merchant fixed the Japanese here, so it is evaluated
+    // again from the new text, as BASE products are when their BASE text changes.
+    await deps.recheckHold(productId);
+    result.ebay = { status: "rechecking" };
   } else if (englishChanged) {
     result.ebay = { status: "not_listed" };
   }
   return result;
+}
+
+async function isHeld(db: Database, tenantId: string, productId: string): Promise<boolean> {
+  const rows = await db
+    .select({ id: listingHolds.productId })
+    .from(listingHolds)
+    .where(and(eq(listingHolds.tenantId, tenantId), eq(listingHolds.productId, productId)))
+    .limit(1);
+  return rows.length > 0;
 }
 
 /** Retries a failed BASE target of an edit (eBay retries itself through its job). */

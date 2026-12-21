@@ -1,5 +1,5 @@
 import { contentHash, type ExternalProduct } from "@ai-ec/core";
-import { aiListingDraft, channelListings, createDbClient, japaneseBasis, listProductChanges, productMaster, recordChangeFromBase, type Database } from "@ai-ec/db";
+import { aiListingDraft, channelListings, createDbClient, japaneseBasis, listingHolds, listProductChanges, productMaster, recordChangeFromBase, type Database } from "@ai-ec/db";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type BaseItemAccess, editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit } from "./product-edit.js";
@@ -74,6 +74,7 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
     await db.execute(sql`DELETE FROM product_change_targets WHERE tenant_id = ${tenantId}`);
     await db.execute(sql`DELETE FROM product_changes WHERE tenant_id = ${tenantId}`);
     await db.execute(sql`DELETE FROM channel_listings WHERE tenant_id = ${tenantId}`);
+    await db.execute(sql`DELETE FROM listing_holds WHERE tenant_id = ${tenantId}`);
     await db.execute(sql`DELETE FROM ai_listing_draft WHERE tenant_id = ${tenantId}`);
     await db.execute(sql`DELETE FROM product_master WHERE tenant_id = ${tenantId}`);
     remote = { externalId: "160273554", title: "SEKIRO", descriptionHtml: "SEKIRO ps4", priceJpy: 3000, quantity: 1, images, updatedAt: new Date() };
@@ -109,7 +110,7 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
 
   afterAll(async () => {
     if (!db) return;
-    for (const table of ["product_change_targets", "product_changes", "channel_listings", "ai_listing_draft", "product_master"]) {
+    for (const table of ["product_change_targets", "product_changes", "channel_listings", "listing_holds", "ai_listing_draft", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
     }
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
@@ -130,6 +131,29 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
     const [change] = await listProductChanges(db, tenantId, productId);
     expect(change!.fields).toEqual({ titleJa: { before: "SEKIRO", after: "PS4 ストリートファイター6" } });
     expect(change!.targets.map((t) => [t.channel, t.status])).toEqual([["base", "applied"]]);
+  });
+
+  it("has a held eBay draft evaluated again when the Japanese is fixed here, and only then", async () => {
+    // The first real listing: on BASE, held for eBay because the text said 新品 but showed wear.
+    await db.execute(sql`DELETE FROM channel_listings WHERE tenant_id = ${tenantId}`);
+    const recheckHold = vi.fn<(productId: string) => Promise<void>>().mockResolvedValue(undefined);
+
+    // Not held: nothing to evaluate again.
+    const plain = await editProduct({ ...deps(), recheckHold }, productId, { descriptionJa: "SEKIRO ps4 ディスクに小傷" });
+    expect(plain.ebay).toBeUndefined();
+    expect(recheckHold).not.toHaveBeenCalled();
+
+    await db.insert(listingHolds).values({ productId, tenantId, contentHash: "x", gaps: ["ambiguous_condition"], reason: "needs_merchant" });
+    const fixed = await editProduct({ ...deps(), recheckHold }, productId, { descriptionJa: "SEKIRO ps4 ディスクに小傷\n\n【商品の状態】やや傷や汚れあり" });
+    expect(fixed.base).toEqual({ status: "applied" });
+    expect(fixed.ebay).toEqual({ status: "rechecking" });
+    expect(recheckHold).toHaveBeenCalledWith(productId);
+    expect(enqueueEbayUpdate).not.toHaveBeenCalled();
+
+    // A price-only edit does not change what the draft is made from.
+    recheckHold.mockClear();
+    await editProduct({ ...deps(), recheckHold }, productId, { priceJpy: 3500 });
+    expect(recheckHold).not.toHaveBeenCalled();
   });
 
   it("sends an English edit to eBay with the change recorded, without touching BASE", async () => {

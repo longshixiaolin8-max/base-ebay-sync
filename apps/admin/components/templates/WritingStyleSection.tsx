@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { apiDelete, apiGet, apiPost } from "@/lib/api-client";
 import { previewLayout, type LayoutProposal, type LayoutView } from "@/lib/writing-style";
 import { serverMessage } from "@/lib/new-listing";
+import { blankHint } from "@/lib/seller-blank";
 
 /**
  * 商品説明の書き方: the shop's own layout for BASE descriptions, with blanks ({サイズ} …) the
@@ -183,10 +184,14 @@ export function WritingStyleSection(props: {
           <textarea
             rows={8}
             value={layout}
-            onChange={(e) => setLayout(e.target.value)}
+            onChange={(e) => {
+              setLayout(e.target.value);
+              setError(null);
+            }}
             aria-label="商品説明の書き方"
             placeholder={"例:\n{本文}\n\n【サイズ】\n{サイズ}\n【素材】\n{素材}\n【状態】\n{状態}"}
           />
+          {blankHint(layout) && <p className="inventory-detail-hint">{blankHint(layout)}</p>}
           {error && (
             <p className="new-listing-field-error" role="alert">
               {error}

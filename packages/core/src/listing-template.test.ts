@@ -38,7 +38,14 @@ describe("checkTemplate", () => {
     expect(mentionsCondition("ジャンク品")).toBe(true);
     // A proposal's blanks for the shop's own facts must be filled before saving.
     expect(checkTemplate("base", "〔発送方法〕で発送します。")[0]).toContain("〔発送方法〕");
-    expect(checkTemplate("ebay", "Ships within 〔handling days〕 days.")).toEqual(["〔 〕の部分(〔handling days〕)をお店の内容に書き換えてください。"]);
+    expect(checkTemplate("ebay", "Ships within 〔handling days〕 days.")).toEqual([
+      "〔handling days〕を注文から発送までの日数を数字で(例: 3)に書き換えてください。〔 〕の記号も消してください(お店の名前を入れる場所ではありません)。",
+    ]);
+    // The first real try: the words inside were deleted but the marks were left.
+    const left = checkTemplate("ebay", "Ships from Japan with tracking by 〔〕, within 〔handling days〕 business days.")[0]!;
+    expect(left).toContain("中身のない〔〕");
+    expect(left).toContain("〔handling days〕");
+    expect(checkTemplate("ebay", "Ships from Japan with tracking by Japan Post EMS, within 3 business days.")).toEqual([]);
   });
 });
 
