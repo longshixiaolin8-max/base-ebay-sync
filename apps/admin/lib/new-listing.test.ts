@@ -2,7 +2,7 @@ import { NEW_LISTING_CONDITIONS, NEW_LISTING_MAX_PHOTOS, NEW_LISTING_TARGETS } f
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./supabase-client", () => ({ getSupabaseClient: () => ({}) }));
-const { partialLines, appendAnswers, CONDITIONS, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, serverMessage, TARGETS } = await import(
+const { partialLines, answerLines, appendAnswers, CONDITIONS, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, serverMessage, TARGETS } = await import(
   "./new-listing"
 );
 
@@ -67,6 +67,27 @@ describe("new listing screen helpers", () => {
     const once = appendAnswers("説明", [{ field: "size", answer: "M" }]);
     expect(appendAnswers(once, [{ field: "size", answer: "M" }])).toBe(once);
     expect(appendAnswers("説明", [{ field: "size", answer: "  " }])).toBe("説明");
+  });
+
+  it("writes the first real listing's answers the way shoppers read them", () => {
+    // What was typed on 2026-12-21, with the questions the panel showed.
+    const answers = [
+      { field: "brand", question: "ブランド名がわかれば教えてください（タグやロゴの写真があれば追加してください）。", answer: "925ある" },
+      { field: "material", question: "素材がわかれば教えてください。", answer: "925" },
+      { field: "authenticity", question: "正規品であることを確認できるもの（購入店・レシート・シリアル番号など）はありますか？", answer: "ビンテージ" },
+      { field: "function", question: "留め具はきちんと閉まりますか？", answer: "はい" },
+      { field: "condition", question: "写真に写っていない傷・汚れ・におい・動作の不具合はありますか？", answer: "ない" },
+    ];
+    expect(answerLines(answers)).toEqual({
+      lines: ["・素材: シルバー925(SV925)", "・購入先・確認できるもの: ビンテージ", "・写真に写っていない傷・汚れ・におい・動作の不具合: なし"],
+      unclear: ["留め具はきちんと閉まりますか？"],
+    });
+    for (const hallmark of ["SV925", "silver925", "シルバー925", "925刻印あり", "スターリングシルバー", "ｓｖ９２５"]) {
+      expect(answerLines([{ field: "material", answer: hallmark }]).lines).toEqual(["・素材: シルバー925(SV925)"]);
+    }
+    expect(answerLines([{ field: "function", question: "動作確認はしましたか？", answer: "はい" }]).lines).toEqual(["・動作確認: 済み"]);
+    // A number that is not a hallmark stays as typed.
+    expect(answerLines([{ field: "size", answer: "925mm" }]).lines).toEqual(["・サイズ: 925mm"]);
   });
 
   it("keys a kept draft by the listing and its photos, so new photos ask again", () => {

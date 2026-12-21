@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { productOriginLabel } from "@/lib/channel-status";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
@@ -315,7 +316,7 @@ function ProductsPageInner() {
                           </td>
                           <td>{r.sku}</td>
                           <td>
-                            <Badge tone="neutral">{r.sourceChannel === "base" ? "BASE" : r.sourceChannel === "ebay" ? "eBay" : r.sourceChannel}</Badge>
+                            <Badge tone="neutral">{r.sku.startsWith("app-") ? "このサービス" : productOriginLabel(r)}</Badge>
                           </td>
                           <td>{formatJpy(r.priceJpy)}</td>
                           <td>{r.costJpy != null ? formatJpy(r.costJpy) : "—"}</td>

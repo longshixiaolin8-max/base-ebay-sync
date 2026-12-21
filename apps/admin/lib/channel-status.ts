@@ -46,8 +46,39 @@ export function channelStatusView(l: ChannelListingLike): ChannelStatusView {
   };
 }
 
-/** BASE first, then eBay, then any other site. */
-export function channelStatusList(listings: ChannelListingLike[]): ChannelStatusView[] {
+/** What the product page knows about eBay before eBay has a listing row for it. */
+export interface EbayBeforeListing {
+  /** The rules held the English draft for the seller: why, in Japanese. */
+  hold?: { reasons: string[] } | null;
+  /** An English draft exists and waits for approval. */
+  hasDraft?: boolean;
+}
+
+/**
+ * BASE first, then eBay, then any other site. A product with no eBay row yet still gets an
+ * eBay line when its English draft is held for the seller or waits for approval, so the seller
+ * sees why it is not on eBay instead of nothing.
+ */
+export function channelStatusList(listings: ChannelListingLike[], ebay: EbayBeforeListing = {}): ChannelStatusView[] {
   const order = (c: string) => (c === "base" ? 0 : c === "ebay" ? 1 : 2);
-  return [...listings].sort((a, b) => order(a.channel) - order(b.channel)).map(channelStatusView);
+  const views = [...listings].sort((a, b) => order(a.channel) - order(b.channel)).map(channelStatusView);
+  if (listings.some((l) => l.channel === "ebay")) return views;
+  const ebayView: ChannelStatusView | null = ebay.hold
+    ? { site: "eBay", label: "確認が必要(英語の下書きを作れません)", tone: "bad", detail: ebay.hold.reasons.join(" / ") || null }
+    : ebay.hasDraft
+      ? { site: "eBay", label: "確認待ち(英語の下書きを承認すると出品されます)", tone: "wait", detail: null }
+      : null;
+  return ebayView ? [...views, ebayView] : views;
+}
+
+/**
+ * Where a product came from, for the "元チャネル" line. A product made in this app is listed
+ * from here to each site directly; it is stored with source "ebay" for the stock rules, which
+ * must not show as "came from eBay".
+ */
+export function productOriginLabel(p: { sku: string; sourceChannel: string }): string {
+  if (p.sku.startsWith("app-")) return "このサービス(BASE・eBay へ直接出品)";
+  if (p.sourceChannel === "base") return "BASE";
+  if (p.sourceChannel === "ebay") return "eBay";
+  return p.sourceChannel;
 }

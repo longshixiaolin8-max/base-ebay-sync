@@ -8,6 +8,8 @@
  * the seller's own choice rather than guessed from photos.
  */
 
+import { detectCondition } from "./rule-listing.js";
+
 export const NEW_LISTING_TARGETS = ["base", "both", "ebay"] as const;
 export type NewListingTarget = (typeof NEW_LISTING_TARGETS)[number];
 
@@ -75,6 +77,30 @@ export function buildBaseDescription(descriptionJa: string, conditionKey: string
   return body ? `${body}\n\n${CONDITION_HEADING}${phrase}` : `${CONDITION_HEADING}${phrase}`;
 }
 
+const NEW_CONDITION_KEYS: ReadonlySet<string> = new Set(["new_sealed", "new_unused"]);
+
+/**
+ * The description says the item is used (使用感, 傷, 中古...) while the chosen condition is new,
+ * or the other way round. Read with the same rules the eBay draft uses (detectCondition), so
+ * what this check lets through is never held there for a contradiction. Null when they agree,
+ * when the description states no condition, or when it contradicts itself (the eBay step
+ * holds that one for the seller).
+ */
+export function conditionConflict(descriptionJa: string, conditionKey: string | null | undefined): string | null {
+  const phrase = conditionPhrase(conditionKey);
+  if (!phrase || !conditionKey) return null;
+  const body = descriptionJa
+    .split("\n")
+    .filter((line) => !line.startsWith(CONDITION_HEADING))
+    .join("\n");
+  const said = detectCondition("", body);
+  if (said.condition === null) return null;
+  const saysNew = said.condition === "NEW" || said.condition === "NEW_OTHER";
+  if (saysNew === NEW_CONDITION_KEYS.has(conditionKey)) return null;
+  const words = [...new Set(said.evidence)].slice(0, 2).map((w) => `「${w}」`).join("");
+  return `商品説明に${words}とありますが、商品の状態は「${phrase}」になっています。どちらかを直してください。`;
+}
+
 /** BASE refuses 4-byte characters (emoji) in title and detail (docs.thebase.in items/add). */
 export function hasFourByteChar(text: string): boolean {
   return /[\u{10000}-\u{10FFFF}]/u.test(text);
@@ -115,6 +141,10 @@ export function preflightNewListing(f: NewListingFields): PreflightProblem[] {
     problems.push({ field: "descriptionJa", message: "商品説明に絵文字などの特殊な文字は使えません(BASE が受け付けません)。" });
   }
   if (!conditionPhrase(f.conditionKey)) problems.push({ field: "conditionKey", message: "商品の状態を選んでください。" });
+  else {
+    const conflict = conditionConflict(f.descriptionJa, f.conditionKey);
+    if (conflict) problems.push({ field: "conditionKey", message: conflict });
+  }
   if (f.priceJpy === null || !Number.isInteger(f.priceJpy) || f.priceJpy < 1) {
     problems.push({ field: "priceJpy", message: "価格(円)を1以上の整数で入力してください。" });
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { channelStatusList, channelStatusView } from "./channel-status";
+import { channelStatusList, channelStatusView, productOriginLabel } from "./channel-status";
 
 describe("channelStatusView", () => {
   it("says where each site is, and why it is not through", () => {
@@ -16,5 +16,24 @@ describe("channelStatusView", () => {
 
   it("lists BASE before eBay", () => {
     expect(channelStatusList([{ channel: "ebay", status: "published" }, { channel: "base", status: "published" }]).map((v) => v.site)).toEqual(["BASE", "eBay"]);
+  });
+
+  it("shows why a product is not on eBay yet when there is no eBay row (the first real listing)", () => {
+    const base = [{ channel: "base", status: "published" }];
+    const held = channelStatusList(base, { hold: { reasons: ["商品の状態の記載が矛盾しています（新品と中古の両方など）"] } });
+    expect(held.map((v) => [v.site, v.tone])).toEqual([["BASE", "ok"], ["eBay", "bad"]]);
+    expect(held[1]!.detail).toMatch(/矛盾/);
+    expect(channelStatusList(base, { hasDraft: true })[1]).toMatchObject({ site: "eBay", tone: "wait" });
+    // Nothing known about eBay: nothing invented. A real eBay row always wins.
+    expect(channelStatusList(base)).toHaveLength(1);
+    expect(channelStatusList([...base, { channel: "ebay", status: "published" }], { hold: { reasons: ["x"] } })[1]).toMatchObject({ label: "出品中" });
+  });
+});
+
+describe("productOriginLabel", () => {
+  it("never says a product made in this app came from eBay", () => {
+    expect(productOriginLabel({ sku: "app-NL38EC2897E4FA4D1F", sourceChannel: "ebay" })).toMatch(/^このサービス/);
+    expect(productOriginLabel({ sku: "base-155939715", sourceChannel: "base" })).toBe("BASE");
+    expect(productOriginLabel({ sku: "EB-1", sourceChannel: "ebay" })).toBe("eBay");
   });
 });

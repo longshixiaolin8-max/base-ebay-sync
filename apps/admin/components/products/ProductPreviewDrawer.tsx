@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiGet } from "@/lib/api-client";
+import { productOriginLabel } from "@/lib/channel-status";
 import { useToast } from "@/components/Toast";
 import { SkeletonRows } from "@/components/Skeleton";
 import { Drawer } from "@/components/ui/Drawer";
@@ -83,6 +84,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
   const [listings, setListings] = useState<ChannelListingRow[]>([]);
   const [draft, setDraft] = useState<AiListingDraftRow | null>(null);
   const [inventory, setInventory] = useState<InventoryBreakdown | null>(null);
+  const [hold, setHold] = useState<{ reasons: string[] } | null>(null);
   const [tab, setTab] = useState("basic");
 
   useEffect(() => {
@@ -90,13 +92,16 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
     setLoading(true);
     setTab("basic");
     Promise.all([
-      apiGet<{ product: ProductMasterRow; listings: ChannelListingRow[]; draft: AiListingDraftRow | null }>(`/admin/products/${productId}`),
+      apiGet<{ product: ProductMasterRow; listings: ChannelListingRow[]; draft: AiListingDraftRow | null; hold?: { reasons: string[] } | null }>(
+        `/admin/products/${productId}`,
+      ),
       apiGet<InventoryBreakdown | null>(`/admin/products/${productId}/inventory-breakdown`).catch(() => null),
     ])
       .then(([detail, inv]) => {
         setProduct(detail.product);
         setListings(detail.listings);
         setDraft(detail.draft);
+        setHold(detail.hold ?? null);
         setInventory(inv);
       })
       .catch((err) => notify(`商品情報の取得に失敗しました: ${(err as Error).message}`))
@@ -131,7 +136,9 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
 
           <div className="drawer-product-badges">
             <Badge tone={product.status === "active" ? "ok" : product.status === "sold_out" ? "error" : "neutral"}>
-              {PRODUCT_STATUS_LABEL[product.status] ?? product.status}
+              {product.status === "draft" && product.sku.startsWith("app-")
+                ? "英語の下書き前"
+                : (PRODUCT_STATUS_LABEL[product.status] ?? product.status)}
             </Badge>
             {baseListing && <Badge tone="neutral">BASE</Badge>}
             {ebayListing && (
@@ -142,7 +149,13 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                 eBay: {CHANNEL_LISTING_LABEL[ebayListing.status] ?? ebayListing.status}
               </Badge>
             )}
+            {!ebayListing && hold && <Badge tone="error">eBay: 確認が必要</Badge>}
           </div>
+          {!ebayListing && hold && (
+            <p className="new-listing-field-error" role="alert">
+              英語の下書きを作れませんでした: {hold.reasons.join(" / ")}。「詳細を編集」で直すと、作り直します。
+            </p>
+          )}
 
           <div className="drawer-product-sku">SKU: {product.sku}</div>
 
@@ -177,7 +190,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                 </div>
                 <div>
                   <dt>元チャネル</dt>
-                  <dd>{product.sourceChannel === "base" ? "BASE" : product.sourceChannel === "ebay" ? "eBay" : product.sourceChannel}</dd>
+                  <dd>{productOriginLabel(product)}</dd>
                 </div>
                 <div>
                   <dt>商品説明</dt>

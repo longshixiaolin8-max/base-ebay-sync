@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildBaseDescription,
+  conditionConflict,
   hasFourByteChar,
   NEW_LISTING_CONDITIONS,
   newListingAppSku,
@@ -60,6 +61,23 @@ describe("new listing rules", () => {
     expect(preflightNewListing({ ...OK, priceJpy: 99.5 }).map((p) => p.field)).toEqual(["priceJpy"]);
     expect(preflightNewListing({ ...OK, photoCount: 21 }).map((p) => p.field)).toEqual(["photos"]);
     expect(hasFourByteChar("限定★モデル♪")).toBe(false);
+  });
+
+  it("refuses a condition the description contradicts (the first real listing: used text, 新品・未開封 chosen)", () => {
+    const used = "ベルトのデザインが施されたバングルです。全体的に使用感があり、細かい傷や変色が見られます。";
+    const problems = preflightNewListing({ ...OK, descriptionJa: used, conditionKey: "new_sealed" });
+    expect(problems.map((p) => p.field)).toEqual(["conditionKey"]);
+    expect(problems[0]!.message).toBe("商品説明に「使用感」とありますが、商品の状態は「新品・未開封」になっています。どちらかを直してください。");
+    // The same text with a used grade is fine, and so is the condition line the app adds itself.
+    expect(preflightNewListing({ ...OK, descriptionJa: used, conditionKey: "minor_marks" })).toEqual([]);
+    expect(conditionConflict(`${used}\n\n【商品の状態】新品・未開封`, "minor_marks")).toBeNull();
+    // New text, used grade.
+    expect(conditionConflict("未開封のまま保管していました。", "marks")).toMatch(/「未開封」.*「傷や汚れあり」/);
+    // Nothing stated, or text that contradicts itself (the eBay step holds that one): no verdict here.
+    expect(conditionConflict("ディスクに傷なし。", "new_sealed")).toBeNull();
+    expect(conditionConflict("新品ですが使用感あり", "new_sealed")).toBeNull();
+    // Whatever this check accepts, the eBay draft's own reading agrees with.
+    expect(detectCondition("", buildBaseDescription(used, "minor_marks")).condition).not.toBeNull();
   });
 
   it("makes a BASE item code without spaces, unique per listing", () => {

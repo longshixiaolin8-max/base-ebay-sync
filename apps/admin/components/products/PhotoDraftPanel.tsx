@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { apiPost } from "@/lib/api-client";
-import { appendAnswers, type PhotoDraft, PHOTO_DRAFT_MAX_PHOTOS, PHOTO_DRAFT_NOTES_MAX, photoDraftCacheKey, serverMessage } from "@/lib/new-listing";
+import { answerLines, appendAnswers, type PhotoDraft, PHOTO_DRAFT_MAX_PHOTOS, PHOTO_DRAFT_NOTES_MAX, photoDraftCacheKey, serverMessage } from "@/lib/new-listing";
 
 /**
  * 写真から下書き on /products/new. The AI is asked only when the seller presses the button, once
@@ -27,6 +27,7 @@ export function PhotoDraftPanel(props: {
   const [notes, setNotes] = useState("");
   const [draft, setDraft] = useState<PhotoDraft | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [unclear, setUnclear] = useState<string[]>([]);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -50,6 +51,7 @@ export function PhotoDraftPanel(props: {
       const { draft: made } = await apiPost<{ draft: PhotoDraft }>(`/admin/new-listings/${listingId}/photo-draft`, { notes });
       setDraft(made);
       setAnswers({});
+      setUnclear([]);
       try {
         sessionStorage.setItem(cacheKey, JSON.stringify(made));
       } catch {
@@ -77,12 +79,13 @@ export function PhotoDraftPanel(props: {
 
   function addAnswers() {
     if (!draft) return;
-    const next = appendAnswers(
-      props.descriptionJa,
-      draft.questions.map((q) => ({ field: q.field, answer: answers[q.field] ?? "" })),
-    );
+    const given = draft.questions.map((q) => ({ field: q.field, question: q.question, answer: answers[q.field] ?? "" }));
+    const next = appendAnswers(props.descriptionJa, given);
     if (next !== props.descriptionJa) props.onReplace("descriptionJa", next);
-    setAnswers({});
+    // Answers that could not be written stay in their boxes, with a note, for the seller to reword.
+    const { unclear: left } = answerLines(given);
+    setUnclear(left);
+    setAnswers(Object.fromEntries(draft.questions.filter((q) => left.includes(q.question)).map((q) => [q.field, answers[q.field] ?? ""])));
   }
 
   if (photoPaths.length === 0) return null;
@@ -145,7 +148,7 @@ export function PhotoDraftPanel(props: {
           {draft.questions.length > 0 && (
             <div className="photo-draft-questions">
               <h3>写真だけではわからないこと</h3>
-              <p className="inventory-detail-hint">答えると説明の最後に追加します。わからない項目は空欄のままで大丈夫です。</p>
+              <p className="inventory-detail-hint">答えると説明の最後に追加します。わからない項目は空欄のままで大丈夫です。刻印の「925」などは「シルバー925(SV925)」と書きます。</p>
               {draft.questions.map((q) => (
                 <label key={q.field}>
                   {q.question}
@@ -157,6 +160,12 @@ export function PhotoDraftPanel(props: {
                   />
                 </label>
               ))}
+              {unclear.length > 0 && (
+                <p className="new-listing-field-error" role="alert">
+                  「はい」「いいえ」だけでは説明に書けない答えがありました。中身を書いてください(例: 「留め具は問題なく閉まります」):{" "}
+                  {unclear.join(" / ")}
+                </p>
+              )}
               <button type="button" className="secondary" disabled={props.disabled || !answered} onClick={addAnswers}>
                 答えを説明に追加
               </button>

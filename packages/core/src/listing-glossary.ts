@@ -118,6 +118,10 @@ export const BUILTIN_GLOSSARY: Readonly<Record<string, string>> = {
   ストーン: "Stone",
   天然石: "Natural Stone",
   // --- metals / materials ---
+  // "〜カラー" is a colour, not the metal: a silver-coloured bangle is not silver. Listed so
+  // the longest match wins and シルバー alone never makes it "Silver".
+  シルバーカラー: "Silver Tone",
+  ゴールドカラー: "Gold Tone",
   シルバー: "Silver",
   純銀: "Pure Silver",
   銀: "Silver",
@@ -249,6 +253,7 @@ export const BUILTIN_GLOSSARY: Readonly<Record<string, string>> = {
   キャップ: "Cap",
   ハット: "Hat",
   ベルト: "Belt",
+  モチーフ: "Motif",
   サングラス: "Sunglasses",
   メガネ: "Eyeglasses",
   眼鏡: "Eyeglasses",

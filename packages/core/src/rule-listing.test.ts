@@ -31,6 +31,11 @@ describe("translateJa", () => {
     expect(translateJa("Ｔシャツ メンズ").words).toEqual(["T-Shirt", "Men's"]);
   });
 
+  it("reads 〜カラー as a colour, never as the metal", () => {
+    expect(translateJa("ベルトモチーフ バングル シルバーカラー")).toEqual({ words: ["Belt", "Motif", "Bangle", "Silver Tone"], untranslated: [] });
+    expect(translateJa("ゴールドカラー リング").words).toEqual(["Gold Tone", "Ring"]);
+  });
+
   it("reports Japanese it cannot translate instead of guessing", () => {
     const t = translateJa("ネクタイ");
     expect(t.untranslated.length).toBeGreaterThan(0);
