@@ -253,19 +253,75 @@ const ANSWER_LABELS: Record<string, string> = {
   accessories: "付属品",
 };
 
+/** 925 / SV925 / シルバー925 / スターリングシルバー, with or without "刻印あり" after it. */
+const SILVER_925 =
+  /^(?:(?:silver|シルバー|sv|銀|スターリング(?:シルバー)?|sterling(?: silver)?)\s*)?925(?:\s*(?:silver|シルバー|銀))?(?:\s*の?\s*刻印)?\s*(?:が|も)?\s*(?:ある|あり|有り|有|です|あります)?$|^(?:スターリングシルバー|sterling silver)$/iu;
+const YES = /^(?:はい|ある|あり|有り|有|あります|yes|y|うん|した|しました|済み|済)$/iu;
+const NO = /^(?:いいえ|ない|なし|無し|無|ありません|no|n|いや|していない|してない|未)$/iu;
+
+/** "目立つ傷はありますか？" → "目立つ傷" (and the words for yes/no): null for other questions. */
+function yesNoQuestion(question: string): { label: string; yes: string; no: string } | null {
+  const q = question
+    .normalize("NFKC")
+    .replace(/\([^)]*\)/g, "")
+    .replace(/[?。\s]+$/u, "")
+    .trim();
+  const has = q.match(/^(.+?)(?:は|が)(?:あります|ございます|見られます|ある)か$/u);
+  if (has) return { label: has[1]!.trim(), yes: "あり", no: "なし" };
+  const done = q.match(/^(.+?)(?:は|を)(?:しました|されています|済んでいます|済みです)か$/u);
+  if (done) return { label: done[1]!.trim(), yes: "済み", no: "未確認" };
+  return null;
+}
+
+export interface AnswerLines {
+  lines: string[];
+  /** Questions answered only "はい" / "いいえ" where that cannot be written into a description. */
+  unclear: string[];
+}
+
+/**
+ * The seller's answers as description lines, by plain rules (no AI):
+ * - a silver hallmark ("925", "925ある", "SV925") is written the way shoppers search for it,
+ *   "シルバー925(SV925)", as the material even when it was typed as the brand;
+ * - a bare yes/no is written with the words of its question ("…はありますか？" + "ない" →
+ *   "・…: なし"); when the question cannot carry it, the answer is left out and reported;
+ * - everything else goes in as the seller wrote it.
+ */
+export function answerLines(answers: Array<{ field: string; answer: string; question?: string }>): AnswerLines {
+  const lines: string[] = [];
+  const unclear: string[] = [];
+  for (const { field, answer, question } of answers) {
+    const text = answer
+      .normalize("NFKC")
+      .trim()
+      .replace(/\s*\n\s*/g, " ")
+      .replace(/[。.]+$/u, "");
+    if (!text) continue;
+    let line: string;
+    if (SILVER_925.test(text)) {
+      line = "・素材: シルバー925(SV925)";
+    } else if (YES.test(text) || NO.test(text)) {
+      const yn = question ? yesNoQuestion(question) : null;
+      if (!yn) {
+        unclear.push(question ?? ANSWER_LABELS[field] ?? field);
+        continue;
+      }
+      line = `・${yn.label}: ${YES.test(text) ? yn.yes : yn.no}`;
+    } else {
+      line = `・${ANSWER_LABELS[field] ?? "補足"}: ${text}`;
+    }
+    if (!lines.includes(line)) lines.push(line);
+  }
+  return { lines, unclear };
+}
+
 /**
  * The seller's answers to the draft's questions, added to the end of the description as
- * "・サイズ: …" lines. Plain code, no AI: the seller's own words go in as they wrote them.
- * Blank answers are skipped; an answer already in the description is not added twice.
+ * "・サイズ: …" lines (see answerLines). Blank answers are skipped; a line already in the
+ * description is not added twice.
  */
-export function appendAnswers(description: string, answers: Array<{ field: string; answer: string }>): string {
-  const lines: string[] = [];
-  for (const { field, answer } of answers) {
-    const text = answer.trim().replace(/\s*\n\s*/g, " ");
-    if (!text) continue;
-    const line = `・${ANSWER_LABELS[field] ?? "補足"}: ${text}`;
-    if (!description.includes(line) && !lines.includes(line)) lines.push(line);
-  }
+export function appendAnswers(description: string, answers: Array<{ field: string; answer: string; question?: string }>): string {
+  const lines = answerLines(answers).lines.filter((line) => !description.includes(line));
   if (lines.length === 0) return description;
   const base = description.replace(/\s+$/, "");
   return base === "" ? lines.join("\n") : `${base}\n\n${lines.join("\n")}`;

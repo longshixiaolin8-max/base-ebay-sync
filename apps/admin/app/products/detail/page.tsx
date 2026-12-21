@@ -157,6 +157,7 @@ function ProductDetailInner() {
   const [orders, setOrders] = useState<OrderSummary[] | null>(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnosticsLoaded, setDiagnosticsLoaded] = useState(false);
+  const [hold, setHold] = useState<{ reasons: string[] } | null>(null);
   const [safetyStock, setSafetyStock] = useState<SafetyStockRecommendation | null>(null);
   const [syncTrace, setSyncTrace] = useState<SyncTraceEntry[] | null>(null);
   const [reconstructPreview, setReconstructPreview] = useState<ReconstructPreview | null>(null);
@@ -169,12 +170,15 @@ function ProductDetailInner() {
     setLoadError(null);
     try {
       const [detail, breakdown] = await Promise.all([
-        apiGet<{ product: ProductMasterRow; listings: ChannelListing[]; draft: AiListingDraft | null }>(`/admin/products/${id}`),
+        apiGet<{ product: ProductMasterRow; listings: ChannelListing[]; draft: AiListingDraft | null; hold?: { reasons: string[] } | null }>(
+          `/admin/products/${id}`,
+        ),
         apiGet<InventoryBreakdown | null>(`/admin/products/${id}/inventory-breakdown`).catch(() => null),
       ]);
       setProduct(detail.product);
       setListings(detail.listings);
       setDraft(detail.draft);
+      setHold(detail.hold ?? null);
       setInventory(breakdown);
       setCostJpyInput(detail.product.costJpy !== null ? String(detail.product.costJpy) : "");
       setShippingUsdInput(detail.product.shippingCostUsdCents !== null ? (detail.product.shippingCostUsdCents / 100).toString() : "");
@@ -619,7 +623,7 @@ function ProductDetailInner() {
                     </p>
                   )}
                   <ul className="channel-status-list">
-                    {channelStatusList(listings).map((v) => (
+                    {channelStatusList(listings, { hold, hasDraft: draft !== null }).map((v) => (
                       <li key={v.site}>
                         <span className={`badge ${v.tone === "ok" ? "ok" : v.tone === "bad" ? "error" : "warn"}`}>{v.site}</span> {v.label}
                         {v.detail && <span className="inventory-detail-hint"> — {v.detail}</span>}

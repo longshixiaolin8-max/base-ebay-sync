@@ -1395,6 +1395,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, id)))
         .orderBy(desc(aiListingDraft.createdAt))
         .limit(1);
+      // Why there is no eBay draft yet, when the rules held it for the seller (the drafts
+      // page has the full form; the product page says what to fix).
+      const [hold] = await db
+        .select({ gaps: listingHolds.gaps, missingAspects: listingHolds.missingAspects })
+        .from(listingHolds)
+        .where(and(eq(listingHolds.tenantId, tenantId), eq(listingHolds.productId, id)))
+        .limit(1);
       // "price_changed" is not a mismatch: the draft's text still fits and the sync workers
       // reprice it on the way out (draftFreshness). Only "stale" needs a regenerated draft.
       return json(200, {
@@ -1402,6 +1409,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         listings,
         inventory,
         draft: draft ? { ...draft, freshness: draftFreshness(draft, product) } : null,
+        hold: hold
+          ? {
+              reasons: hold.gaps.map((g) => RULE_GAP_LABELS[g as RuleGap] ?? g),
+              missingAspects: hold.missingAspects,
+            }
+          : null,
       });
     }
 
