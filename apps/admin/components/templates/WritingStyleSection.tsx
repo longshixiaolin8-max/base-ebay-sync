@@ -139,11 +139,11 @@ export function WritingStyleSection(props: {
 
           {found && (
             <div className="templates-suggest-result">
-              <p className="inventory-detail-hint">{found.from}から見つけた書き方です。</p>
+              <p className="inventory-detail-hint">{found.from}から見つけた書き方です。入れただけでは保存されません。</p>
               {found.layout && <pre className="writing-style-preview">{found.layout}</pre>}
               {found.layout && (
                 <button type="button" className="secondary" onClick={() => setLayout(found.layout!)}>
-                  この書き方を入れる(保存はまだしません)
+                  この書き方を入れる
                 </button>
               )}
               {found.closing && (
@@ -151,7 +151,7 @@ export function WritingStyleSection(props: {
                   <p className="inventory-detail-hint">毎回同じ文(BASE の定型文に入れて、説明の最後に付けます):</p>
                   <pre className="writing-style-preview">{found.closing}</pre>
                   <button type="button" className="secondary" onClick={() => props.fillClosing(found.closing!)}>
-                    BASE の定型文に入れる(保存はまだしません)
+                    BASE の定型文に入れる
                   </button>
                 </>
               )}
