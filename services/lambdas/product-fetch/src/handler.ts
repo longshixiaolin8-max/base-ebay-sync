@@ -1,5 +1,5 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
-import { type ChannelType, type ExternalProduct, getPlanLimits, otherChannels } from "@ai-ec/core";
+import { baseSideEdit, type ChannelType, type ExternalProduct, getPlanLimits, otherChannels, pickTemplate } from "@ai-ec/core";
 import {
   type ApplyBaseStockReportResult,
   applyBaseStockReport,
@@ -23,6 +23,8 @@ import {
   baseItemsToLeaveAlone,
   insertImportedBaseProduct,
   lockProductQuota,
+  applyJapaneseEdit,
+  listListingTemplates,
 } from "@ai-ec/db";
 import {
   baseQuotaScope,
@@ -41,7 +43,7 @@ import {
   type BaseAppCredentials,
   type QuotaGrant,
 } from "@ai-ec/lambda-shared";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, like } from "drizzle-orm";
 
 /** Structural subset of Database a Drizzle transaction's `tx` handle also satisfies --
  *  mirrors InventoryWriteDb in packages/db/src/inventory.ts's own Phase-4 outbox helper. */
@@ -432,6 +434,9 @@ async function pollShop(
     // not worth a detail call every cycle. The import's own check (insertNewProducts) stays.
     const unknown = items.filter((i) => !known.has(skuOf(i.externalId)));
     const notOurs = unknown.length > 0 ? await baseItemsToLeaveAlone(db, tenantId, unknown) : new Set<string>();
+    // Their BASE listings are still read from this list (no extra call): a change the seller
+    // made on BASE itself comes into this service.
+    await pollDeps.reconcileAppBaseItems(db, tenantId, items.filter((i) => notOurs.has(i.externalId)));
     const page: ExternalProduct[] = [];
     let stop: "budget" | "quota" | undefined;
     for (const item of items) {
@@ -474,7 +479,77 @@ async function pollShop(
 /** Seam for the poll-level tests, which check fetch planning without a database. */
 export const pollDeps = {
   upsertProducts: (...args: Parameters<typeof upsertProducts>) => upsertProducts(...args),
+  reconcileAppBaseItems: (...args: Parameters<typeof reconcileAppBaseItems>) => reconcileAppBaseItems(...args),
 };
+
+/**
+ * 独立直接出品: a product of this service's own (made here, sent to BASE directly) whose BASE
+ * item the seller then changed on BASE itself. The change comes into this service -- the
+ * product, its history ("BASE で変更") and its eBay listing -- and is never written back to
+ * BASE, so nothing goes round in a loop. Read from the list BASE already returned: no extra
+ * API call.
+ *
+ * Safe against stale reads: only a BASE item newer than this service's last write of the
+ * product counts (an older read must not put back what an edit made here replaced), and an
+ * edit being written to BASE right now is waited for. Title, description and price only:
+ * stock goes through the sales and stock paths, photos are not compared (the list holds 5).
+ */
+export async function reconcileAppBaseItems(db: Database, tenantId: string, items: ExternalProduct[]): Promise<number> {
+  if (items.length === 0) return 0;
+  const rows = await db
+    .select({ externalId: channelListings.externalId, product: productMaster })
+    .from(channelListings)
+    .innerJoin(productMaster, eq(productMaster.id, channelListings.productId))
+    .where(
+      and(
+        eq(channelListings.tenantId, tenantId),
+        eq(channelListings.channel, "base"),
+        eq(channelListings.status, "published"),
+        inArray(
+          channelListings.externalId,
+          items.map((i) => i.externalId),
+        ),
+        eq(productMaster.tenantId, tenantId),
+        eq(productMaster.sourceChannel, "ebay"),
+        like(productMaster.sku, "app-%"),
+      ),
+    );
+  if (rows.length === 0) return 0;
+  const template = pickTemplate(await listListingTemplates(db, tenantId, "base"), null)?.body ?? null;
+  let changed = 0;
+  for (const { externalId, product } of rows) {
+    const item = items.find((i) => i.externalId === externalId);
+    if (!item || item.updatedAt.getTime() <= product.updatedAt.getTime()) continue;
+    const edit = baseSideEdit(product, item, template);
+    if (!edit) continue;
+    if (await hasPendingChange(db, tenantId, product.id, "base")) continue;
+    const before = { title: product.title, descriptionJa: product.descriptionJa, priceJpy: product.priceJpy };
+    await db.transaction(async (tx) => {
+      const hash = await applyJapaneseEdit(tx, tenantId, product.id, edit);
+      await recordChangeFromBase(tx, {
+        tenantId,
+        productId: product.id,
+        before,
+        after: {
+          title: edit.titleJa ?? product.title,
+          descriptionJa: edit.descriptionJa ?? product.descriptionJa,
+          priceJpy: edit.priceJpy ?? product.priceJpy,
+        },
+        baseContentHash: hash,
+      });
+      for (const channel of otherChannels("base")) {
+        if (!(await isListingPublished(tx, product.id, channel))) continue;
+        await insertOutboxJob(tx, tenantId, `${channel}_update`, `${tenantId}:${channel}-update:${product.id}:${hash}`, product.id, {
+          type: `${channel}_update`,
+          tenantId,
+          productId: product.id,
+        });
+      }
+    });
+    changed += 1;
+  }
+  return changed;
+}
 
 function skuOf(externalId: string): string {
   return `base-${externalId}`;

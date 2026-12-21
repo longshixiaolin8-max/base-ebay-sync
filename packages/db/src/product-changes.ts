@@ -340,7 +340,7 @@ export async function hasPendingChange(db: Db, tenantId: string, productId: stri
  * content hash BASE will now report, so the next poll sees no change and sends nothing again.
  */
 export async function applyJapaneseEdit(
-  db: Db,
+  db: Pick<Db, "select" | "update">,
   tenantId: string,
   productId: string,
   edit: Pick<ProductEdit, "titleJa" | "descriptionJa" | "priceJpy">,

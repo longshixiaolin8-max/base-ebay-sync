@@ -98,6 +98,8 @@ vi.mock("@ai-ec/adapter-base", () => ({
 const handlerModule = await import("./handler.js");
 const { handler, resolveListedItem, parseProductFetchCursor, formatProductFetchCursor, pollDeps } = handlerModule;
 const upsertSpy = vi.spyOn(pollDeps, "upsertProducts").mockResolvedValue(undefined);
+// Reading the BASE listings of this service's own products is tested on Postgres (app-base-edits.pg.test.ts).
+const reconcileSpy = vi.spyOn(pollDeps, "reconcileAppBaseItems").mockResolvedValue(0);
 
 const T0 = new Date("2026-12-01T00:00:00Z");
 function product(id: string, images: number, updatedAt = T0): ExternalProduct {
@@ -205,6 +207,8 @@ describe("product-fetch handler", () => {
 
     expect(getProductMock.mock.calls.map((c) => c[1])).toEqual(["8", "8"]); // once per tenant
     expect(upsertSpy.mock.calls.at(-1)?.[2].map((p: ExternalProduct) => p.externalId)).toEqual(["8"]);
+    // The listing's item still goes to the check for changes the seller made on BASE itself.
+    expect(reconcileSpy.mock.calls.at(-1)?.[2].map((p: ExternalProduct) => p.externalId)).toEqual(["7"]);
     baseItemsToLeaveAloneMock.mockResolvedValue(new Set());
   });
 
