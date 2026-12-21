@@ -36,6 +36,9 @@ describe("checkTemplate", () => {
     expect(checkTemplate("ebay", "日本から発送")[0]).toContain("英語");
     expect(checkTemplate("ebay", "x".repeat(2001))[0]).toContain("2000文字");
     expect(mentionsCondition("ジャンク品")).toBe(true);
+    // A proposal's blanks for the shop's own facts must be filled before saving.
+    expect(checkTemplate("base", "〔発送方法〕で発送します。")[0]).toContain("〔発送方法〕");
+    expect(checkTemplate("ebay", "Ships within 〔handling days〕 days.")).toEqual(["〔 〕の部分(〔handling days〕)をお店の内容に書き換えてください。"]);
   });
 });
 

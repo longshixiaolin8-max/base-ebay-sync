@@ -1120,11 +1120,12 @@ export class EbayAdapter implements ChannelAdapter {
 function mapEbayInventoryItem(item: EbayInventoryItem): ExternalProduct {
   return {
     externalId: item.sku,
-    title: item.product.title,
-    descriptionHtml: item.product.description,
+    // An inventory item can be saved without product details or availability yet.
+    title: item.product?.title ?? "",
+    descriptionHtml: item.product?.description ?? "",
     priceJpy: 0, // eBay does not track JPY; price lives on the offer in USD, not on the item.
-    quantity: item.availability.shipToLocationAvailability.quantity,
-    images: item.product.imageUrls,
+    quantity: item.availability?.shipToLocationAvailability?.quantity ?? 0,
+    images: item.product?.imageUrls ?? [],
     updatedAt: new Date(),
   };
 }

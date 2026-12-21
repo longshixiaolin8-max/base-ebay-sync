@@ -3,7 +3,7 @@
  * listing_templates table). Every function is scoped to one tenant.
  */
 import type { TemplateChannel } from "@ai-ec/core";
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, desc, eq, like, ne } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { isUndefinedTable } from "./product-changes.js";
 import { listingTemplates, productMaster } from "./schema.js";
@@ -80,6 +80,75 @@ export async function recentBaseDescriptions(db: Database, tenantId: string, lim
     .select({ d: productMaster.descriptionJa })
     .from(productMaster)
     .where(and(eq(productMaster.tenantId, tenantId), ne(productMaster.descriptionJa, "")))
+    .orderBy(desc(productMaster.updatedAt))
+    .limit(limit);
+  return rows.map((r) => r.d);
+}
+
+/**
+ * 商品説明の書き方 (writing-style.ts): the shop's BASE layout with blanks, kept in the same
+ * table as its 定型文 under its own channel value, one per shop. Never read as a 定型文: every
+ * 定型文 reader asks for "base" or "ebay".
+ */
+export const LAYOUT_CHANNEL = "base_layout";
+
+export async function getBaseLayout(db: Pick<Database, "select">, tenantId: string): Promise<ListingTemplateRow | null> {
+  try {
+    const [row] = await db
+      .select()
+      .from(listingTemplates)
+      .where(and(eq(listingTemplates.tenantId, tenantId), eq(listingTemplates.channel, LAYOUT_CHANNEL), eq(listingTemplates.ebayCategoryId, "")))
+      .limit(1);
+    return row ?? null;
+  } catch (err) {
+    if (isUndefinedTable(err)) return null;
+    throw err;
+  }
+}
+
+export async function saveBaseLayout(db: Database, tenantId: string, body: string, now = new Date()): Promise<ListingTemplateRow> {
+  const [row] = await db
+    .insert(listingTemplates)
+    .values({ tenantId, channel: LAYOUT_CHANNEL, ebayCategoryId: "", body, createdAt: now, updatedAt: now })
+    .onConflictDoUpdate({
+      target: [listingTemplates.tenantId, listingTemplates.channel, listingTemplates.ebayCategoryId],
+      set: { body, updatedAt: now },
+    })
+    .returning();
+  return row!;
+}
+
+export async function deleteBaseLayout(db: Database, tenantId: string): Promise<boolean> {
+  const rows = await db
+    .delete(listingTemplates)
+    .where(and(eq(listingTemplates.tenantId, tenantId), eq(listingTemplates.channel, LAYOUT_CHANNEL)))
+    .returning({ id: listingTemplates.id });
+  return rows.length > 0;
+}
+
+/**
+ * Which of these layouts another shop has already saved, so a proposal never hands one shop
+ * the layout another uses. Only the matching bodies come back (never whose they are).
+ */
+export async function layoutsUsedByOtherShops(db: Pick<Database, "select">, tenantId: string, bodies: string[]): Promise<Set<string>> {
+  const used = new Set<string>();
+  for (const body of new Set(bodies)) {
+    const [row] = await db
+      .select({ id: listingTemplates.id })
+      .from(listingTemplates)
+      .where(and(eq(listingTemplates.channel, LAYOUT_CHANNEL), eq(listingTemplates.body, body), ne(listingTemplates.tenantId, tenantId)))
+      .limit(1);
+    if (row) used.add(body);
+  }
+  return used;
+}
+
+/** The shop's own BASE descriptions (products imported from BASE, not ones made here). */
+export async function recentImportedBaseDescriptions(db: Database, tenantId: string, limit = 200): Promise<string[]> {
+  const rows = await db
+    .select({ d: productMaster.descriptionJa })
+    .from(productMaster)
+    .where(and(eq(productMaster.tenantId, tenantId), ne(productMaster.descriptionJa, ""), like(productMaster.sku, "base-%")))
     .orderBy(desc(productMaster.updatedAt))
     .limit(limit);
   return rows.map((r) => r.d);

@@ -25,7 +25,23 @@ import {
   type BaseShop,
   type NewListingDeps,
 } from "./new-listing.js";
-import { removeTemplate, saveTemplate, suggestBaseTemplate, TemplateError, templateView, validateTemplateInput } from "./templates.js";
+import {
+  applyLayout,
+  getLayout,
+  isTemplateRow,
+  layoutFromPasted,
+  layoutProposals,
+  learnLayoutFromShop,
+  removeLayout,
+  removeTemplate,
+  saveLayout,
+  saveTemplate,
+  suggestBaseTemplate,
+  suggestEbayTemplate,
+  TemplateError,
+  templateView,
+  validateTemplateInput,
+} from "./templates.js";
 import {
   applyStandardAspectFallbacks,
   autoPublishReadiness,
@@ -1605,12 +1621,58 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
     }
 
+    // 商品説明の書き方: the shop's own layout (templates.ts, writing-style.ts in core).
+    if (path === "/admin/templates/layout" || path.startsWith("/admin/templates/layout/") || path === "/admin/templates/ebay-suggestion") {
+      try {
+        const body = () => (event.body ? (JSON.parse(event.body) as unknown) : null);
+        if (path === "/admin/templates/layout" && method === "GET") return json(200, { layout: await getLayout(db, tenantId) });
+        if (path === "/admin/templates/layout" && method === "POST") {
+          const saved = await saveLayout(db, tenantId, body());
+          await recordAuditLog(db, {
+            tenantId,
+            actor: actorFromEvent(event),
+            action: "listing_layout_saved",
+            entityType: "listing_template",
+            entityId: tenantId,
+            after: { fields: saved.fields, length: saved.layout.length },
+          });
+          return json(200, { layout: saved });
+        }
+        if (path === "/admin/templates/layout" && method === "DELETE") {
+          await removeLayout(db, tenantId);
+          await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "listing_layout_deleted", entityType: "listing_template", entityId: tenantId });
+          return json(200, { deleted: true });
+        }
+        if (path === "/admin/templates/layout/from-sample" && method === "POST") return json(200, layoutFromPasted(body()));
+        if (path === "/admin/templates/layout/apply" && method === "POST") return json(200, await applyLayout(db, tenantId, body()));
+        if (path === "/admin/templates/layout/learn" && method === "GET") return json(200, await learnLayoutFromShop(db, tenantId));
+        if (path === "/admin/templates/layout/proposals" && method === "GET") return json(200, { proposals: await layoutProposals(db, tenantId) });
+        if (path === "/admin/templates/ebay-suggestion" && method === "GET") {
+          // One read of the shop's eBay inventory (up to 100 listings): its own English text.
+          const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+          if (!accountId) return json(409, { error: "ebay_not_connected", message: "eBay が接続されていません。設定から eBay を接続してください。" });
+          const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+          const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+          const page = await adapter.listProducts(accessToken, {});
+          return json(200, suggestEbayTemplate(page.items.map((i) => ({ sku: i.externalId, descriptionHtml: i.descriptionHtml }))));
+        }
+        return json(404, { error: "not_found" });
+      } catch (err) {
+        if (err instanceof TemplateError) {
+          const status = err.code === "not_found" ? 404 : err.code === "invalid" ? 400 : 409;
+          return json(status, { error: err.code, message: err.message, ...(err.problems.length ? { problems: err.problems } : {}) });
+        }
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
     // V2 専用テンプレート: the shop's fixed text per channel (and eBay category). See templates.ts.
     if (path === "/admin/templates" || path.startsWith("/admin/templates/")) {
       const id = path.split("/")[3];
       try {
         if (!id && method === "GET") {
-          return json(200, { templates: (await listListingTemplates(db, tenantId)).map(templateView) });
+          return json(200, { templates: (await listListingTemplates(db, tenantId)).filter(isTemplateRow).map(templateView) });
         }
         if (id === "suggestion" && method === "GET") return json(200, await suggestBaseTemplate(db, tenantId));
         if (!id && method === "POST") {

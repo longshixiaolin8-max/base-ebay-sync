@@ -1,7 +1,19 @@
-import { createDbClient, type Database } from "@ai-ec/db";
+import { createDbClient, type Database, listListingTemplates } from "@ai-ec/db";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { removeTemplate, saveTemplate, suggestBaseTemplate, validateTemplateInput } from "./templates.js";
+import {
+  applyLayout,
+  getLayout,
+  layoutFromPasted,
+  layoutProposals,
+  learnLayoutFromShop,
+  removeTemplate,
+  saveLayout,
+  saveTemplate,
+  suggestBaseTemplate,
+  suggestEbayTemplate,
+  validateTemplateInput,
+} from "./templates.js";
 
 describe("validateTemplateInput", () => {
   it("accepts a shop note per channel, and an eBay category's own", () => {
@@ -73,5 +85,104 @@ describe.skipIf(!DATABASE_URL)("templates (real Postgres)", () => {
     expect(b.body).toBe("二");
     await removeTemplate(db, tenantId, a.id);
     await expect(removeTemplate(db, tenantId, a.id)).rejects.toMatchObject({ code: "not_found" });
+  });
+});
+
+const LAYOUT_A = "layout-test-a";
+const LAYOUT_B = "layout-test-b";
+
+describe.skipIf(!DATABASE_URL)("商品説明の書き方 (real Postgres)", () => {
+  let db: Database;
+  let shopA: string;
+  let shopB: string;
+
+  beforeAll(async () => {
+    db = createDbClient({ connectionString: DATABASE_URL! });
+    shopA = (await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES (${LAYOUT_A}) RETURNING id`))[0]!.id;
+    shopB = (await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES (${LAYOUT_B}) RETURNING id`))[0]!.id;
+  });
+
+  afterAll(async () => {
+    if (!db) return;
+    const scoped = sql`tenant_id IN (SELECT id FROM tenants WHERE name IN (${LAYOUT_A}, ${LAYOUT_B}))`;
+    await db.execute(sql`DELETE FROM listing_templates WHERE ${scoped}`);
+    await db.execute(sql`DELETE FROM product_master WHERE ${scoped}`);
+    await db.execute(sql`DELETE FROM tenants WHERE name IN (${LAYOUT_A}, ${LAYOUT_B})`);
+    await db.$client.end();
+  });
+
+  it("learns a layout from a pasted template, saves it apart from the 定型文, and tidies a listing with it", async () => {
+    const learned = layoutFromPasted({ sample: "お気に入りのリングです。\n\n【サイズ】\n13号\n【素材】\nシルバー925\n【状態】\n小傷あり\n\n【発送】\nゆうパケットで発送します。" });
+    expect(learned.layout).toBe("{本文}\n\n【サイズ】\n{サイズ}\n\n【素材】\n{素材}\n\n【状態】\n{状態}");
+    expect(learned.closing).toBe("【発送】\nゆうパケットで発送します。");
+
+    expect(await getLayout(db, shopA)).toBeNull();
+    await saveLayout(db, shopA, { layout: learned.layout });
+    await saveTemplate(db, shopA, validateTemplateInput({ channel: "base", body: learned.closing }));
+    // The 定型文 list and the BASE 定型文 used at publish are unchanged by the layout row.
+    const base = await listListingTemplates(db, shopA, "base");
+    expect(base.map((t) => t.body)).toEqual([learned.closing]);
+
+    const tidy = await applyLayout(db, shopA, {
+      description: "ベルトのバングルです。使用感があります。\n\n・素材: シルバー925(SV925)\n・サイズ: 内径 約6.5cm",
+      conditionKey: "minor_marks",
+    });
+    expect(tidy.description).toBe("ベルトのバングルです。使用感があります。\n\n【サイズ】\n内径 約6.5cm\n\n【素材】\nシルバー925(SV925)\n\n【状態】\nやや傷や汚れあり");
+    // Tidying again changes nothing; choosing another grade replaces the old one.
+    expect((await applyLayout(db, shopA, { description: tidy.description, conditionKey: "minor_marks" })).description).toBe(tidy.description);
+    expect((await applyLayout(db, shopA, { description: tidy.description, conditionKey: "marks" })).description).toBe(
+      tidy.description.replace("やや傷や汚れあり", "傷や汚れあり"),
+    );
+    await expect(applyLayout(db, shopB, { description: "x", conditionKey: "marks" })).rejects.toThrow(/書き方がまだ/);
+  });
+
+  it("refuses a layout with blanks the seller has not filled or no place for the item's own text", async () => {
+    await expect(saveLayout(db, shopB, { layout: "【サイズ】\n{サイズ}" })).rejects.toThrow(/\{本文\}/);
+    await expect(saveLayout(db, shopB, { layout: "{本文}\n〔発送方法〕" })).rejects.toThrow(/〔 〕/);
+    expect(() => layoutFromPasted({ sample: "ただの文章です。" })).toThrow(/見つかりませんでした/);
+  });
+
+  it("learns the layout and shared text from the shop's own imported BASE descriptions only", async () => {
+    const d = (body: string) => `${body}\n\n■サイズ\n約20cm\n■素材\n真鍮\n\n送料無料でお届けします。\nご覧いただきありがとうございます。`;
+    for (const [i, body] of ["ネックレスです。", "ブレスレットです。", "ピアスです。"].entries()) {
+      await db.execute(
+        sql`INSERT INTO product_master (tenant_id, sku, title, description_ja, price_jpy, source_channel, content_hash) VALUES (${shopB}, ${`base-${i}`}, 't', ${d(body)}, 100, 'base', 'h')`,
+      );
+    }
+    // A product made in this app is not the shop's own writing.
+    await db.execute(
+      sql`INSERT INTO product_master (tenant_id, sku, title, description_ja, price_jpy, source_channel, content_hash) VALUES (${shopB}, 'app-NL1', 't', '【状態】\n未使用', 100, 'ebay', 'h')`,
+    );
+    const learned = await learnLayoutFromShop(db, shopB);
+    expect(learned).toEqual({
+      descriptions: 3,
+      structured: 3,
+      layout: "{本文}\n\n■サイズ\n{サイズ}\n\n■素材\n{素材}",
+      closing: "送料無料でお届けします。\nご覧いただきありがとうございます。",
+    });
+  });
+
+  it("never proposes a layout another shop already saved", async () => {
+    const forB = await layoutProposals(db, shopB);
+    expect(forB).toHaveLength(3);
+    // Shop A takes shop B's first proposal; B is then offered another in its place.
+    await saveLayout(db, shopA, { layout: forB[0]!.layout });
+    const again = await layoutProposals(db, shopB);
+    expect(again).toHaveLength(3);
+    expect(again.map((p) => p.layout)).not.toContain(forB[0]!.layout);
+  });
+
+  it("finds the shop's usual English text in its own eBay listings, not in ones this service wrote", () => {
+    const html = (body: string) => `<p>${body}</p><p>Ships from Japan with tracking.</p><p>Thank you for looking!</p>`;
+    expect(
+      suggestEbayTemplate([
+        { sku: "MY-1", descriptionHtml: html("Vintage ring") },
+        { sku: "MY-2", descriptionHtml: html("Silver bangle") },
+        { sku: "MY-3", descriptionHtml: html("Brass necklace") },
+        { sku: "base-155939715", descriptionHtml: html("ours") },
+        { sku: "app-NL1", descriptionHtml: html("ours too") },
+      ]),
+    ).toEqual({ listings: 3, body: "Ships from Japan with tracking.\nThank you for looking!" });
+    expect(suggestEbayTemplate([{ sku: "base-1", descriptionHtml: "x" }])).toEqual({ listings: 0, body: null });
   });
 });

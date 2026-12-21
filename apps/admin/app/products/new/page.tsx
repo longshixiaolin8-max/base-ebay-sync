@@ -112,6 +112,11 @@ function NewListingPage() {
   const [done, setDone] = useState<Extract<PublishResult, { status: "published" }> | null>(null);
   /** The shop's BASE template (専用テンプレート); undefined while it is being read. */
   const [baseTemplate, setBaseTemplate] = useState<ListingTemplate | null | undefined>(undefined);
+  /** The shop's 書き方 (layout), when it has one: the description can be tidied into it. */
+  const [hasLayout, setHasLayout] = useState(false);
+  const [tidying, setTidying] = useState(false);
+  const [tidyNote, setTidyNote] = useState<string | null>(null);
+  const [beforeTidy, setBeforeTidy] = useState<string | null>(null);
   /** Connected sales channels; null while unknown (nothing is hidden then). */
   const [connected, setConnected] = useState<{ base: boolean; ebay: boolean } | null>(null);
   const connectedRef = useRef<{ base: boolean; ebay: boolean } | null>(null);
@@ -180,6 +185,9 @@ function NewListingPage() {
     apiGet<{ templates: ListingTemplate[] }>("/admin/templates")
       .then(({ templates }) => setBaseTemplate(templates.find((t) => t.channel === "base") ?? null))
       .catch(() => setBaseTemplate(null));
+    apiGet<{ layout: { layout: string } | null }>("/admin/templates/layout")
+      .then(({ layout }) => setHasLayout(layout !== null))
+      .catch(() => setHasLayout(false));
   }, [ready]);
 
   const editable = listing ? listing.editable : true;
@@ -215,6 +223,34 @@ function NewListingPage() {
     dirty.current = true;
     setFields((f) => ({ ...f, [key]: value }));
     setProblems((ps) => ps.filter((p) => !(key === "price" ? p.field === "priceJpy" : key === "stock" ? p.field === "stock" : p.field === key)));
+  }
+
+  /** The description put into the shop's 書き方 by the server's rules; the seller can undo it. */
+  async function tidy() {
+    setTidying(true);
+    setTidyNote(null);
+    try {
+      const before = fields.descriptionJa;
+      const { description } = await apiPost<{ description: string }>("/admin/templates/layout/apply", {
+        description: before,
+        conditionKey: fields.conditionKey,
+      });
+      if (description === before) {
+        setTidyNote("もう書き方どおりです。");
+      } else {
+        change("descriptionJa", description);
+        setBeforeTidy(before);
+        setTidyNote(
+          fields.conditionKey
+            ? "お店の書き方に合わせました。内容を確かめてください。"
+            : "お店の書き方に合わせました。商品の状態を選んでから、もう一度押すと「状態」にも入ります。",
+        );
+      }
+    } catch (err) {
+      setTidyNote(serverMessage(err));
+    } finally {
+      setTidying(false);
+    }
   }
 
   async function ensureListing(): Promise<string> {
@@ -512,7 +548,33 @@ function NewListingPage() {
             <textarea rows={4} value={fields.descriptionJa} disabled={!editable} onChange={(e) => change("descriptionJa", e.target.value)} placeholder="付属品、動作確認の有無、気になる点など" />
           </label>
           {problemFor("descriptionJa") && <p className="new-listing-field-error">{problemFor("descriptionJa")}</p>}
-          <p className="inventory-detail-hint">選んだ状態は「【商品の状態】…」として説明の最後に入ります。</p>
+          {hasLayout ? (
+            <div className="new-listing-tidy">
+              <button type="button" className="secondary" disabled={!editable || tidying || !fields.descriptionJa.trim()} onClick={() => void tidy()}>
+                {tidying ? "整えています…" : "お店の書き方に合わせて整える"}
+              </button>
+              {beforeTidy !== null && (
+                <button
+                  type="button"
+                  className="ghost"
+                  disabled={!editable}
+                  onClick={() => {
+                    change("descriptionJa", beforeTidy);
+                    setBeforeTidy(null);
+                    setTidyNote(null);
+                  }}
+                >
+                  元に戻す
+                </button>
+              )}
+              {tidyNote && <p className="inventory-detail-hint">{tidyNote}</p>}
+            </div>
+          ) : (
+            <p className="inventory-detail-hint">
+              説明の並べ方(書き方)を <Link href="/templates">定型文と書き方</Link> で決めておくと、ボタン一つで整えられます。
+            </p>
+          )}
+          <p className="inventory-detail-hint">選んだ状態は「【商品の状態】…」として説明の最後に入ります(書き方に「状態」があるときはそこに入ります)。</p>
           {baseTemplate ? (
             <div className="new-listing-template">
               <label className="new-listing-check">

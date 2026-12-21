@@ -9,6 +9,7 @@
  */
 
 import { detectCondition } from "./rule-listing.js";
+import { statesConditionLine } from "./writing-style.js";
 
 export const NEW_LISTING_TARGETS = ["base", "both", "ebay"] as const;
 export type NewListingTarget = (typeof NEW_LISTING_TARGETS)[number];
@@ -74,6 +75,8 @@ export function buildBaseDescription(descriptionJa: string, conditionKey: string
     .trim();
   const phrase = conditionPhrase(conditionKey);
   if (!phrase) return body;
+  // The shop's layout already has a 状態 section stating it: not said twice.
+  if (statesConditionLine(body, phrase)) return body;
   return body ? `${body}\n\n${CONDITION_HEADING}${phrase}` : `${CONDITION_HEADING}${phrase}`;
 }
 
