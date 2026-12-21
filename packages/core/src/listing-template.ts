@@ -118,6 +118,44 @@ export function appendBaseTemplate(description: string, template: string | null 
   return description.trim() ? `${description.trimEnd()}\n\n${t}` : t;
 }
 
+/** The description without the shop's template at its end (as appendBaseTemplate put it there). */
+export function stripBaseTemplate(description: string, template: string | null | undefined): string {
+  const t = template?.trim();
+  const text = description.replace(/\r\n?/g, "\n").trimEnd();
+  if (!t || !text.endsWith(t)) return text;
+  return text.slice(0, text.length - t.length).trimEnd();
+}
+
+/** Two descriptions read the same: line endings and trailing spaces aside (BASE may change those). */
+function sameText(a: string, b: string): boolean {
+  const norm = (t: string) =>
+    t
+      .replace(/\r\n?/g, "\n")
+      .split("\n")
+      .map((l) => l.trimEnd())
+      .join("\n")
+      .trim();
+  return norm(a) === norm(b);
+}
+
+/**
+ * What the seller changed on BASE itself, for a product of this service's own listed there:
+ * the fields of the BASE item that no longer match this service's record, or null when none
+ * does. The shop's template at the end of the BASE description is not part of the product.
+ */
+export function baseSideEdit(
+  product: { title: string; descriptionJa: string; priceJpy: number },
+  item: { title: string; descriptionHtml: string; priceJpy: number },
+  template: string | null | undefined,
+): { titleJa?: string; descriptionJa?: string; priceJpy?: number } | null {
+  const edit: { titleJa?: string; descriptionJa?: string; priceJpy?: number } = {};
+  if (item.title.trim() && item.title.trim() !== product.title.trim()) edit.titleJa = item.title.trim();
+  const description = stripBaseTemplate(item.descriptionHtml, template);
+  if (!sameText(description, product.descriptionJa)) edit.descriptionJa = description;
+  if (Number.isInteger(item.priceJpy) && item.priceJpy > 0 && item.priceJpy !== product.priceJpy) edit.priceJpy = item.priceJpy;
+  return Object.keys(edit).length > 0 ? edit : null;
+}
+
 function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }

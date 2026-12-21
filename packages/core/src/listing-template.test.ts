@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendBaseTemplate, appendEbayTemplate, checkTemplate, mentionsCondition, pickTemplate, suggestBoilerplate } from "./listing-template.js";
+import { appendBaseTemplate, appendEbayTemplate, baseSideEdit, checkTemplate, mentionsCondition, pickTemplate, stripBaseTemplate, suggestBoilerplate } from "./listing-template.js";
 
 const footer = ["ご覧いただきありがとうございます。", "発送は3営業日以内に行います。", "※即購入OKです。"];
 
@@ -76,5 +76,25 @@ describe("appending", () => {
     expect(pickTemplate(ts, "1")!.body).toBe("general");
     expect(pickTemplate(ts, null)!.body).toBe("general");
     expect(pickTemplate([], "1")).toBeNull();
+  });
+});
+
+describe("baseSideEdit", () => {
+  const T = "【発送について】\nゆうパケットで発送します。";
+  const product = { title: "バングル", descriptionJa: "説明です。\n\n【商品の状態】新品・未開封", priceJpy: 98600 };
+
+  it("finds nothing when BASE holds what was sent, template and line endings aside", () => {
+    expect(baseSideEdit(product, { title: "バングル", descriptionHtml: appendBaseTemplate(product.descriptionJa, T), priceJpy: 98600 }, T)).toBeNull();
+    expect(baseSideEdit(product, { title: "バングル ", descriptionHtml: "説明です。 \r\n\r\n【商品の状態】新品・未開封", priceJpy: 98600 }, T)).toBeNull();
+  });
+
+  it("returns only the fields changed on BASE, the description without the template", () => {
+    const item = { title: "バングル", descriptionHtml: appendBaseTemplate("説明です。\n\n【商品の状態】やや傷や汚れあり", T), priceJpy: 89000 };
+    expect(baseSideEdit(product, item, T)).toEqual({ descriptionJa: "説明です。\n\n【商品の状態】やや傷や汚れあり", priceJpy: 89000 });
+  });
+
+  it("keeps a template the seller moved into the middle (it is then the seller's text)", () => {
+    expect(stripBaseTemplate(`${T}\n\n説明です。`, T)).toBe(`${T}\n\n説明です。`);
+    expect(stripBaseTemplate(`説明です。\r\n\r\n${T}\n`, T)).toBe("説明です。");
   });
 });
