@@ -557,6 +557,10 @@ V14.4 から、これらは**プログラム(ルール・辞書・対応表・�
     - **未確認:** eBay が実際に通知を送ってくるか(本番でオンにして確かめる。旧方式の通知を OAuth のトークンで申し込むのに eBay の許可が要るかは、公式ページが開けず確かめていない)。通知が数秒で届くか。BASE で売れたことを知らせる仕組みは BASE の開発者向け資料に見当たらず、BASE の売上は今までどおり毎分の確認。
     - 確認: 本物の Postgres での試験(記録とメール・同じ注文は1回・設定オフでメールなし・送信失敗でも記録は残る・今日の集計の件数)、やることの並び、一覧の表示、通知のあとに動かす処理の試験。全体の試験 1,805件・型・lint・ビルド・Worker のサイズ(gzip 1,804 KiB、上限の59%)が通った。DB の変更はない。
 
+86. **eBay がテスト環境(Sandbox)につながっているときは、画面にはっきり出す(2026-12-22)。** 本番の商品の写真の URL が eBay の Sandbox の画像サーバー(`i.sandbox.ebayimg.com`)だった(eBay の Media API が返した URL。読み取りで確認)。本番の eBay の鍵が Sandbox 用(`EBAY_APP_SANDBOX=true`)である可能性が高い。鍵の値は読めないので断定はしない。`/admin/oauth/status` に `ebaySandbox`(鍵の設定の sandbox の値だけ。鍵そのものは読まない)を足し、ホームと「BASE・eBay の接続」に「テスト環境: ここで出品しても実際の eBay には出ず、売れることもありません」と出す。
+    - **本物の eBay に切り替えるには(運営者の作業):** eBay の開発者サイトで本番用の鍵(Client ID・Client Secret・RuName)を取り、Cloudflare の Worker の設定で `EBAY_APP_CLIENT_ID`・`EBAY_APP_CLIENT_SECRET`・`EBAY_APP_RU_NAME`(または `EBAY_APP_CREDENTIALS`)を本番の値にし、`EBAY_APP_SANDBOX` を消す。そのあと、お店は eBay をつなぎ直し、配送・支払・返品のポリシーと発送元の住所を本物の eBay で設定し直す。Sandbox で「出品済み」になっている商品は本物の eBay には無いので、出し直しが要る(未対応)。
+    - 確認: 状態 API の試験(Sandbox の鍵なら true、鍵がなければ false)、手元の画面(偽の API)でホームの表示。全体の試験 1,806件・型・lint・ビルド・Worker のサイズ(gzip 1,805 KiB、上限の59%)。DB の変更はない。
+
 ## Pricing Registry
 
 `packages/core/src/pricing-registry.ts`(Stripe live 値は 2026-12-08 に読み取りで確認)

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { getCurrentUser } from "@/lib/supabase-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
+import { EbaySandboxNotice } from "@/components/EbaySandboxNotice";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { BoxIcon, CartIcon, CheckIcon, PlugIcon } from "@/components/icons";
@@ -15,6 +16,7 @@ interface OAuthStatus {
   ebay: boolean;
   ebayPoliciesConfigured: boolean;
   ebayLocationConfigured: boolean;
+  ebaySandbox?: boolean;
 }
 
 interface EbayInventoryLocation {
@@ -237,6 +239,7 @@ export default function OnboardingPage() {
         </div>
 
         <div style={{ maxWidth: "640px" }}>
+          {status && <EbaySandboxNotice sandbox={Boolean(status.ebaySandbox)} />}
           <OnboardingStepper current={step} />
 
           {step === 0 && (
