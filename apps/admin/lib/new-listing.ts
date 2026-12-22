@@ -27,6 +27,44 @@ export const CONDITIONS = [
   { key: "junk", label: "ジャンク品(動作未確認)" },
 ] as const;
 
+/** The words each condition is written with in the description (the same as the server's). */
+export const CONDITION_PHRASES: Record<(typeof CONDITIONS)[number]["key"], string> = {
+  new_sealed: "新品・未開封",
+  new_unused: "未使用",
+  like_new: "未使用に近い",
+  no_marks: "目立った傷や汚れなし",
+  minor_marks: "やや傷や汚れあり",
+  marks: "傷や汚れあり",
+  poor: "全体的に状態が悪い",
+  junk: "ジャンク品・動作未確認",
+};
+
+const CONDITION_HEADING = "【商品の状態】";
+
+/** The condition the description's 【商品の状態】 line states, or null when it has none (or an unknown one). */
+export function conditionInDescription(description: string): (typeof CONDITIONS)[number]["key"] | null {
+  const line = description
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.startsWith(CONDITION_HEADING))
+    .at(-1);
+  if (!line) return null;
+  const phrase = line.slice(CONDITION_HEADING.length).trim();
+  const found = CONDITIONS.find((c) => CONDITION_PHRASES[c.key] === phrase);
+  return found ? found.key : null;
+}
+
+/** The description with its 【商品の状態】 line set to this condition (one line, at the end). */
+export function withCondition(description: string, key: (typeof CONDITIONS)[number]["key"]): string {
+  const body = description
+    .split("\n")
+    .filter((l) => !l.trim().startsWith(CONDITION_HEADING))
+    .join("\n")
+    .trim();
+  const line = `${CONDITION_HEADING}${CONDITION_PHRASES[key]}`;
+  return body ? `${body}\n\n${line}` : line;
+}
+
 export const TARGETS = [
   { key: "both", label: "BASE と eBay", hint: "BASE と eBay にそれぞれ直接送ります(eBay へは英語の下書きを確認してから出品)。片方が止まっても、もう片方はそのまま進みます。" },
   { key: "base", label: "BASE のみ", hint: "BASE にだけ出品します。eBay を使っていなくても出品できます。" },

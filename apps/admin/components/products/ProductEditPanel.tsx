@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, ApiError } from "@/lib/api-client";
+import { CONDITIONS, conditionInDescription, withCondition } from "@/lib/new-listing";
 
 /** V2 一元管理: edit a product once here; it reaches BASE (Japanese) and eBay (English). */
 
@@ -117,12 +118,15 @@ export function ProductEditPanel({
   product,
   draft,
   ebayPublished,
+  baseListed = false,
   stock,
   onSaved,
 }: {
   product: EditableProduct;
   draft: EditableDraft | null;
   ebayPublished: boolean;
+  /** A product of this service's own that is also listed on BASE (sent there directly). */
+  baseListed?: boolean;
   /** Stock on hand in this service (BASE is its source); null when there is no record yet. */
   stock: number | null;
   /** After a save: the outcome in a sentence, and whether every part of it went through. */
@@ -280,9 +284,11 @@ export function ProductEditPanel({
         )}
       </div>
       <p className="inventory-detail-hint" style={{ marginTop: "0.2rem" }}>
-        {isApp
-          ? "この商品は BASE を通さず eBay に出品したものです。日本語・価格・在庫はこのサービスで管理し、eBay に反映されます(日本語を直すと英語の出品文を作り直します)。"
-          : "ここで直すと、日本語は BASE に、英語は eBay にそのまま反映されます。BASE 側で先に変更されていた場合は上書きしません。"}
+        {isApp && baseListed
+          ? "このサービスで作って BASE に出品した商品です。日本語・価格・在庫はここで管理し、BASE に反映されます。eBay の英語の出品文も、直した日本語から作り直します。"
+          : isApp
+            ? "この商品は BASE を通さず eBay に出品したものです。日本語・価格・在庫はこのサービスで管理し、eBay に反映されます(日本語を直すと英語の出品文を作り直します)。"
+            : "ここで直すと、日本語は BASE に、英語は eBay にそのまま反映されます。BASE 側で先に変更されていた場合は上書きしません。"}
       </p>
 
       {open && (
@@ -298,6 +304,28 @@ export function ProductEditPanel({
                 <span>価格(円)</span>
                 <input type="text" inputMode="numeric" value={price} onChange={(e) => setPrice(e.target.value)} />
               </label>
+              <label className="specifics-field">
+                <span>商品の状態</span>
+                <select
+                  value={conditionInDescription(descriptionJa) ?? ""}
+                  onChange={(e) => {
+                    const key = e.target.value as (typeof CONDITIONS)[number]["key"];
+                    if (key) setDescriptionJa(withCondition(descriptionJa, key));
+                  }}
+                >
+                  <option value="" disabled>
+                    選んでください(説明に書かれていません)
+                  </option>
+                  {CONDITIONS.map((c) => (
+                    <option key={c.key} value={c.key}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="inventory-detail-hint">
+                選ぶと、説明の最後の「【商品の状態】」の行が変わります。eBay の状態(新品・中古など)もこの行から決まります。
+              </p>
               <label className="specifics-field">
                 <span>商品説明</span>
                 <textarea rows={5} value={descriptionJa} onChange={(e) => setDescriptionJa(e.target.value)} />
