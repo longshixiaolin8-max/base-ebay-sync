@@ -1,4 +1,5 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
+import { movePhotosOffEbaySandbox, type SandboxPhotoDeps } from "./sandbox-photos.js";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
 import {
   AiCapacityError,
@@ -178,6 +179,7 @@ import {
   listProductChanges,
   isUndefinedTable,
   upsertSnsScript,
+  replaceAppProductImages,
 } from "@ai-ec/db";
 import {
   baseQuotaScope,
@@ -318,6 +320,36 @@ class BaseQuotaSpentError extends Error {
     super("BASE API の1時間あたりの利用上限に達しました。毎時0分に回復するので、そのあとでもう一度お試しください。");
     this.name = "BaseQuotaSpentError";
   }
+}
+
+/** What movePhotosOffEbaySandbox reads and writes for one product. */
+function sandboxPhotoDeps(db: Database, tenantId: string, productId: string): SandboxPhotoDeps {
+  return {
+    ebaySandbox: () => ebayIsSandbox(),
+    product: async () => {
+      const [row] = await db
+        .select({ sku: productMaster.sku, images: productMaster.images })
+        .from(productMaster)
+        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)))
+        .limit(1);
+      return row ?? null;
+    },
+    baseItemId: async () => {
+      const [row] = await db
+        .select({ externalId: channelListings.externalId })
+        .from(channelListings)
+        .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, productId), eq(channelListings.channel, "base")))
+        .limit(1);
+      return row?.externalId ?? null;
+    },
+    baseImages: async (itemId) => {
+      const base = await connectBase(db, tenantId);
+      if (!base) return null;
+      const item = await withBaseQuota(db, base.quotaScope, () => base.adapter.getProduct(base.accessToken, itemId));
+      return item ? item.images : null;
+    },
+    replace: (expected, next) => replaceAppProductImages(db, tenantId, productId, expected, next),
+  };
 }
 
 /**
@@ -1870,6 +1902,27 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!ebayListing) return json(404, { error: "no_ebay_draft_for_product" });
       if (ebayListing.status === "published") return json(409, { error: "already_published" });
+
+      // Photos uploaded while this service was on eBay's Sandbox live only there: send BASE's
+      // copies of the same photos to the real eBay instead, or say why the listing can't go.
+      let photos: Awaited<ReturnType<typeof movePhotosOffEbaySandbox>>;
+      try {
+        photos = await movePhotosOffEbaySandbox(sandboxPhotoDeps(db, tenantId, id));
+      } catch (err) {
+        if (err instanceof BaseQuotaSpentError) return json(503, { error: "base_quota", message: err.message });
+        throw err;
+      }
+      if (photos.kind === "blocked") return json(409, { error: "photos_only_on_ebay_sandbox", message: photos.message });
+      if (photos.kind === "replaced") {
+        await recordAuditLog(db, {
+          tenantId,
+          actor: actorFromEvent(event),
+          action: "product_photos_moved_off_ebay_sandbox",
+          entityType: "product",
+          entityId: id,
+          after: { photos: photos.count },
+        });
+      }
 
       const queues = getQueueUrls();
       await enqueue(queues.ebaySync, { type: "ebay_publish", tenantId, productId: id }, `${tenantId}:ebay-publish:${id}`);
