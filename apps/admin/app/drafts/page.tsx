@@ -16,6 +16,7 @@ import { DraftComparisonPanel } from "@/components/drafts/DraftComparisonPanel";
 import { DraftHistoryPanel } from "@/components/drafts/DraftHistoryPanel";
 import { SeoKeywordsEditor } from "@/components/drafts/SeoKeywordsEditor";
 import { ListingHoldsPanel } from "@/components/drafts/ListingHoldsPanel";
+import type { ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import type {
   AiListingDraftRow,
   ChannelListingRow,
@@ -31,6 +32,12 @@ interface DraftDetail {
   product: ProductDetailRow;
   listings: ChannelListingRow[];
   draft: AiListingDraftRow;
+}
+
+function initialPrice(draft: AiListingDraftRow, profit: ProfitPreviewData | null): string {
+  if (draft.priceSetBy === "merchant" && draft.suggestedPriceUsd != null) return (draft.suggestedPriceUsd / 100).toFixed(2);
+  if (profit?.ok) return (profit.targetUsdCents / 100).toFixed(2);
+  return draft.suggestedPriceUsd != null ? (draft.suggestedPriceUsd / 100).toFixed(2) : "";
 }
 
 export default function DraftsPage() {
@@ -57,6 +64,8 @@ export default function DraftsPage() {
   const [itemSpecifics, setItemSpecifics] = useState<Record<string, string | null>>({});
   const [condition, setCondition] = useState("");
   const [priceInput, setPriceInput] = useState("");
+  const [initialPriceInput, setInitialPriceInput] = useState("");
+  const [profitPreview, setProfitPreview] = useState<ProfitPreviewData | null>(null);
   const [seoKeywords, setSeoKeywords] = useState<string[]>([]);
   const [internalNotes, setInternalNotes] = useState("");
   const [saving, setSaving] = useState(false);
@@ -101,13 +110,14 @@ export default function DraftsPage() {
     async (productId: string) => {
       setDetailLoading(true);
       try {
-        const [d, inv, price, pre] = await Promise.all([
+        const [d, inv, price, pre, profit] = await Promise.all([
           apiGet<{ product: ProductDetailRow; listings: ChannelListingRow[]; draft: AiListingDraftRow | null }>(
             `/admin/products/${productId}`,
           ),
           apiGet<InventoryBreakdown | null>(`/admin/products/${productId}/inventory-breakdown`).catch(() => null),
           apiGet<DynamicPrice>(`/admin/products/${productId}/dynamic-price`).catch(() => null),
           apiGet<PreflightCheck>(`/admin/products/${productId}/preflight-check`).catch(() => null),
+          apiGet<ProfitPreviewData>(`/admin/products/${productId}/profit-preview`).catch(() => null),
         ]);
         if (!d.draft) {
           setDetail(null);
@@ -116,7 +126,13 @@ export default function DraftsPage() {
         setDetail({ product: d.product, listings: d.listings, draft: d.draft });
         setItemSpecifics(d.draft.itemSpecifics);
         setCondition(d.draft.condition);
-        setPriceInput(d.draft.suggestedPriceUsd != null ? (d.draft.suggestedPriceUsd / 100).toFixed(2) : "");
+        // The price eBay gets unless the seller saved one: the price settings' target (fees,
+        // shipping and profit included) -- the same one publishing uses. The AI's own figure is
+        // only yen turned into dollars, so it is shown only when there are no price settings.
+        const startPrice = initialPrice(d.draft, profit);
+        setPriceInput(startPrice);
+        setInitialPriceInput(startPrice);
+        setProfitPreview(profit);
         setSeoKeywords(d.draft.seoKeywords);
         setInternalNotes(d.draft.internalNotes ?? "");
         setInventory(inv);
@@ -143,11 +159,11 @@ export default function DraftsPage() {
     if (!detail) return false;
     const specDirty = JSON.stringify(itemSpecifics) !== JSON.stringify(detail.draft.itemSpecifics);
     const conditionDirty = condition !== detail.draft.condition;
-    const priceDirty = priceInput !== (detail.draft.suggestedPriceUsd != null ? (detail.draft.suggestedPriceUsd / 100).toFixed(2) : "");
+    const priceDirty = priceInput !== initialPriceInput;
     const seoDirty = JSON.stringify(seoKeywords) !== JSON.stringify(detail.draft.seoKeywords);
     const notesDirty = internalNotes !== (detail.draft.internalNotes ?? "");
     return specDirty || conditionDirty || priceDirty || seoDirty || notesDirty;
-  }, [detail, itemSpecifics, condition, priceInput, seoKeywords, internalNotes]);
+  }, [detail, itemSpecifics, condition, priceInput, initialPriceInput, seoKeywords, internalNotes]);
 
   async function handleSave() {
     if (!detail || !selectedProductId) return;
@@ -160,8 +176,7 @@ export default function DraftsPage() {
       if (condition !== detail.draft.condition) {
         calls.push(apiPost(`/admin/products/${selectedProductId}/draft-condition`, { condition }));
       }
-      const currentPriceStr = detail.draft.suggestedPriceUsd != null ? (detail.draft.suggestedPriceUsd / 100).toFixed(2) : "";
-      if (priceInput !== currentPriceStr && priceInput.trim() !== "") {
+      if (priceInput !== initialPriceInput && priceInput.trim() !== "") {
         calls.push(apiPost(`/admin/products/${selectedProductId}/draft-price`, { suggestedPriceUsd: Number(priceInput) }));
       }
       if (JSON.stringify(seoKeywords) !== JSON.stringify(detail.draft.seoKeywords)) {
@@ -272,6 +287,7 @@ export default function DraftsPage() {
                       priceInput={priceInput}
                       onPriceChange={setPriceInput}
                       dynamicPrice={dynamicPrice}
+                      profitPreview={profitPreview}
                       onSave={handleSave}
                       onApprove={handleApprove}
                       saving={saving}
@@ -286,7 +302,12 @@ export default function DraftsPage() {
                     <>
                       <Card>
                         <div className="section-eyebrow">比較</div>
-                        <DraftComparisonPanel product={detail.product} draft={detail.draft} ebayListing={ebayListing} />
+                        <DraftComparisonPanel
+                          product={detail.product}
+                          draft={detail.draft}
+                          ebayListing={ebayListing}
+                          ebayPriceUsdCents={priceInput.trim() && (profitPreview?.ok || detail.draft.priceSetBy === "merchant") ? Math.round(Number(priceInput) * 100) : null}
+                        />
                       </Card>
                       <Card>
                         <div className="section-eyebrow">履歴</div>

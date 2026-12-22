@@ -1,13 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { apiGet } from "@/lib/api-client";
-
 interface AtPrice {
   priceUsdCents: number;
   profitJpy: number;
 }
-type Preview =
+export type ProfitPreviewData =
   | { ok: false; reasons: string[]; messages: string[] }
   | {
       ok: true;
@@ -27,13 +24,7 @@ const yen = (n: number) => `¥${n.toLocaleString()}`;
  * V15: the same floor/target the publish path enforces, for this product with today's FX.
  * Read-only; a price typed below the floor is raised to it when sent.
  */
-export function ProfitPreview({ productId, priceInput }: { productId: string; priceInput: string }) {
-  const [p, setP] = useState<Preview | null>(null);
-  useEffect(() => {
-    apiGet<Preview>(`/admin/products/${productId}/profit-preview`)
-      .then(setP)
-      .catch(() => setP(null));
-  }, [productId]);
+export function ProfitPreview({ preview: p, priceInput }: { preview: ProfitPreviewData | null; priceInput: string }) {
   if (!p) return null;
   if (!p.ok) {
     return (

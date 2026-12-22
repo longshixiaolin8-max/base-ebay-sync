@@ -53,6 +53,8 @@ export interface AiListingDraftRow {
   /** Cents, despite the name -- see services/lambdas/admin-api's own comment on this same
    *  pre-existing column. Divide by 100 for display. */
   suggestedPriceUsd: number | null;
+  /** "merchant" once the seller saved a price; otherwise the price is the AI's rough guess. */
+  priceSetBy?: string | null;
   condition: string;
   confidenceFlags: Record<string, string>;
   needsHumanReview: boolean;

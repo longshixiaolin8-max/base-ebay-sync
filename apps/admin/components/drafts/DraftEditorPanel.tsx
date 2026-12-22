@@ -2,7 +2,7 @@ import { EBAY_ITEM_CONDITIONS } from "@/lib/ai-draft-copy";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import type { AiListingDraftRow, DynamicPrice, PreflightCheck, ProductDetailRow } from "./types";
 import { Badge } from "@/components/ui/Badge";
-import { ProfitPreview } from "./ProfitPreview";
+import { ProfitPreview, type ProfitPreviewData } from "./ProfitPreview";
 
 interface DraftEditorPanelProps {
   product: ProductDetailRow;
@@ -15,6 +15,7 @@ interface DraftEditorPanelProps {
   priceInput: string;
   onPriceChange: (value: string) => void;
   dynamicPrice: DynamicPrice | null;
+  profitPreview: ProfitPreviewData | null;
   onSave: () => void;
   onApprove: () => void;
   saving: boolean;
@@ -33,6 +34,7 @@ export function DraftEditorPanel({
   priceInput,
   onPriceChange,
   dynamicPrice,
+  profitPreview,
   onSave,
   onApprove,
   saving,
@@ -135,7 +137,7 @@ export function DraftEditorPanel({
             </button>
           )}
         </div>
-        <ProfitPreview productId={product.id} priceInput={priceInput} />
+        <ProfitPreview preview={profitPreview} priceInput={priceInput} />
       </section>
 
       <section className="card card-pad">
