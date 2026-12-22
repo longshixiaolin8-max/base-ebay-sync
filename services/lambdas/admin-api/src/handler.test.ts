@@ -1663,9 +1663,19 @@ describe("admin-api handler", () => {
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body!)).toEqual({ enabled: false, enabledAt: null });
 
-    fakeDb = createFakeDb([[{ createdAt: "2026-12-22T03:00:00.000Z" }]]);
+    fakeDb = createFakeDb([[{ createdAt: "2026-12-22T03:00:00.000Z" }], []]);
     res = await callHandler(makeEvent("GET", "/admin/ebay/platform-notification-status"));
     expect(JSON.parse(res.body!)).toEqual({ enabled: true, enabledAt: "2026-12-22T03:00:00.000Z" });
+
+    // Turned on before the shop switched to another eBay account: off for the new account.
+    fakeDb = createFakeDb([[{ createdAt: new Date("2026-12-22T03:00:00.000Z") }], [{ createdAt: new Date("2026-12-23T01:00:00.000Z") }]]);
+    res = await callHandler(makeEvent("GET", "/admin/ebay/platform-notification-status"));
+    expect(JSON.parse(res.body!)).toEqual({ enabled: false, enabledAt: null });
+
+    // Turned on again after the switch.
+    fakeDb = createFakeDb([[{ createdAt: new Date("2026-12-23T02:00:00.000Z") }], [{ createdAt: new Date("2026-12-23T01:00:00.000Z") }]]);
+    res = await callHandler(makeEvent("GET", "/admin/ebay/platform-notification-status"));
+    expect(JSON.parse(res.body!)).toEqual({ enabled: true, enabledAt: "2026-12-23T02:00:00.000Z" });
   });
 
   it("POST /admin/ebay/platform-notification-setup mints a different token for a different tenant", async () => {

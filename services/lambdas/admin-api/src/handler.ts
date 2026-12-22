@@ -2620,7 +2620,17 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.action, "ebay_platform_notification_subscribed")))
         .orderBy(desc(auditLog.createdAt))
         .limit(1);
-      return json(200, { enabled: Boolean(row), enabledAt: row?.createdAt ?? null });
+      // Turned on for an eBay account this tenant has since switched away from: off for the new one.
+      const [switched] = row
+        ? await db
+            .select({ createdAt: auditLog.createdAt })
+            .from(auditLog)
+            .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.action, "ebay_account_switched")))
+            .orderBy(desc(auditLog.createdAt))
+            .limit(1)
+        : [];
+      const enabled = Boolean(row) && !(switched && switched.createdAt >= row!.createdAt);
+      return json(200, { enabled, enabledAt: enabled ? row!.createdAt : null });
     }
 
     if (method === "POST" && path === "/admin/ebay/platform-notification-setup") {
