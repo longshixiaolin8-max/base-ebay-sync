@@ -21,6 +21,8 @@ export interface TodaySummary {
   priceHolds: number;
   pausedForLoss: number;
   syncErrors: number;
+  /** Unresolved double sales (part of syncErrors); absent from an older API. */
+  doubleSales?: number;
   profitPolicySet: boolean;
   /** Drafts waiting for review (the menu badge); absent from an older API. */
   reviewPending?: number;
@@ -78,6 +80,16 @@ export interface TodayTask {
 /** Most urgent first: late shipments, then money at risk, then listings waiting, then errors. */
 export function todayTasks(s: TodaySummary): TodayTask[] {
   const out: TodayTask[] = [];
+  const doubleSales = s.doubleSales ?? 0;
+  if (doubleSales > 0) {
+    out.push({
+      key: "doubleSale",
+      label: `同じ商品が BASE と eBay の両方で売れました ${doubleSales}件`,
+      href: "/sync-errors/",
+      urgent: true,
+      hint: "在庫が足りない注文があります。用意できないときは BASE の注文を取り消してください(eBay で取り消すと評価に響きます)",
+    });
+  }
   if (s.unshipped.count > 0) {
     out.push({
       key: "unshipped",
@@ -103,10 +115,11 @@ export function todayTasks(s: TodaySummary): TodayTask[] {
   if (s.listingHolds > 0) {
     out.push({ key: "holds", label: `入力待ちの出品 ${s.listingHolds}件`, href: "/drafts/", urgent: false, hint: "カテゴリ・状態・必須項目の確認" });
   }
-  if (s.syncErrors > 0) {
+  const otherErrors = s.syncErrors - doubleSales;
+  if (otherErrors > 0) {
     out.push({
       key: "errors",
-      label: `同期エラー ${s.syncErrors}件`,
+      label: `同期エラー ${otherErrors}件`,
       href: "/sync-errors/",
       urgent: false,
       hint: "内容を確認し、もう起きていないものは「解決済み」にすると消えます",

@@ -47,6 +47,26 @@ export const SCHEDULED_ROUTES: ScheduledRoute[] = [
   { path: "/api/cron/capacity-governor", due: (minute, hour) => minute === 17 && hour === 0 },
 ];
 
+/**
+ * What an accepted eBay sale notification sets off right away, in order: the poll it queued
+ * (the actual sale facts always come from eBay's orders API, never from the notification), then
+ * the stock change that poll queued, which zeroes BASE. Without this both waited for the next
+ * per-minute tick, one after the other -- slower than the plain per-minute poll the notification
+ * is meant to beat. Each route is its own request with its own limits; claiming a job locks it
+ * (FOR UPDATE SKIP LOCKED), so the tick running the same routes at the same moment is harmless.
+ */
+export const EBAY_NOTIFICATION_FOLLOW_UP = ["/api/jobs/ebay-platform-notification-poll", "/api/jobs/inventory-sync"] as const;
+
+/** An eBay notification delivery (not the GET ownership check), on either delivery path. */
+export function isEbayNotificationDelivery(method: string, pathname: string): boolean {
+  if (method !== "POST") return false;
+  return (
+    pathname === "/webhooks/ebay/notifications" ||
+    pathname.startsWith("/webhooks/ebay/notifications/") ||
+    pathname.startsWith("/webhooks/ebay/platform-notifications/")
+  );
+}
+
 export function dueRoutes(scheduledTime: number): string[] {
   return dueScheduledRoutes(scheduledTime).map((r) => r.path);
 }

@@ -55,6 +55,7 @@ const ACTION_LABEL: Record<string, string> = {
   priceHolds: "確認する",
   holds: "確認する",
   errors: "内容を見る",
+  doubleSale: "対応する",
 };
 
 const AUTH_FAILURE_HINT = "an authentication failure was recorded";

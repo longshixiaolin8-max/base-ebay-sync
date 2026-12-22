@@ -1,17 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  dispatchedRoutes,
-  dueRoutes,
-  dueScheduledRoutes,
-  gatedJobTypes,
-  maxGapMinutes,
-  needsDispatch,
-  planDispatch,
-  runHealth,
-  SCHEDULED_ROUTES,
-  type QueueSignal,
-  type ScheduledRunRecord,
-} from "./cron-schedule";
+import { dispatchedRoutes, dueRoutes, dueScheduledRoutes, EBAY_NOTIFICATION_FOLLOW_UP, gatedJobTypes, isEbayNotificationDelivery, maxGapMinutes, needsDispatch, planDispatch, runHealth, SCHEDULED_ROUTES, type QueueSignal, type ScheduledRunRecord } from "./cron-schedule";
 
 const at = (iso: string) => Date.parse(iso);
 
@@ -154,5 +142,21 @@ describe("waking only routes with work", () => {
     expect(dispatchedRoutes("not json", due)).toBeUndefined();
     expect(dispatchedRoutes(JSON.stringify({ ok: false, error: "db down" }), due)).toBeUndefined();
     expect(dispatchedRoutes(JSON.stringify({ result: { call: [1] } }), due)).toBeUndefined();
+  });
+});
+
+describe("eBay sale notification follow-up", () => {
+  it("is set off by a notification delivery on either path, not by the ownership check or anything else", () => {
+    expect(isEbayNotificationDelivery("POST", "/webhooks/ebay/notifications")).toBe(true);
+    expect(isEbayNotificationDelivery("POST", "/webhooks/ebay/notifications/tok")).toBe(true);
+    expect(isEbayNotificationDelivery("POST", "/webhooks/ebay/platform-notifications/tok")).toBe(true);
+    expect(isEbayNotificationDelivery("GET", "/webhooks/ebay/notifications/tok")).toBe(false);
+    expect(isEbayNotificationDelivery("POST", "/webhooks/stripe")).toBe(false);
+    expect(isEbayNotificationDelivery("POST", "/webhooks/ebay/notificationsX")).toBe(false);
+  });
+
+  it("checks the order first, then changes the stock, using routes the schedule already runs", () => {
+    expect(EBAY_NOTIFICATION_FOLLOW_UP).toEqual(["/api/jobs/ebay-platform-notification-poll", "/api/jobs/inventory-sync"]);
+    for (const path of EBAY_NOTIFICATION_FOLLOW_UP) expect(SCHEDULED_ROUTES.some((r) => r.path === path)).toBe(true);
   });
 });

@@ -1,3 +1,6 @@
+import type { SyncError } from "@ai-ec/core";
+import { DOUBLE_SALE_STEPS } from "@ai-ec/core/double-sale";
+
 /**
  * Human-readable Japanese copy for every errorCode this platform's workers actually emit
  * (grepped from every recordSyncError call site in services/lambdas -- not a guess at
@@ -84,15 +87,11 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     actionLabel: "請求・プランを確認",
   },
   possible_double_sale: {
-    title: "同時受注の可能性",
-    summary: "在庫が0になった直後に、もう一方の販路でも同じ商品の注文が入りました。",
+    title: "同じ商品が両方で売れました",
+    summary: "在庫が0になった後に、もう一方のサイトでも同じ商品の注文が入りました。在庫が足りない注文があります。",
     cause:
-      "BASE・eBayともに「売れた瞬間」を即時通知する仕組みがなく、双方の在庫を0にするまでの短い間に両方で購入されてしまった可能性があります。システムは在庫の二重減算は自動的に防いでいますが、実際に成立してしまった注文そのものは自動キャンセルしていません。",
-    steps: [
-      "BASE・eBay双方の管理画面で、この商品の注文状況を確認してください。",
-      "在庫を用意できない場合は、いずれか一方の注文をキャンセル・返金し、購入者へお詫びの連絡をしてください。",
-      "対応が完了したら、このエラーを解決済みにしてください。",
-    ],
+      "片方で売れてから、もう一方のサイトの在庫を0にするまでの短い間に、両方で買われました。在庫が二重に引かれることはありませんが、入った注文はこのサービスからは取り消せません。",
+    steps: [...DOUBLE_SALE_STEPS],
     retryable: false,
   },
   product_quota_exceeded: {
@@ -186,3 +185,14 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     retryable: false,
   },
 };
+
+export const DOUBLE_SALE = "possible_double_sale";
+const DOUBLE_SALE_CHANNEL_NAME: Record<string, string> = { base: "BASE", ebay: "eBay" };
+
+/** For a double sale, which order came second: the one with no stock left for it. */
+export function laterOrderText(e: Pick<SyncError, "errorCode" | "channel" | "payload">): string | null {
+  if (e.errorCode !== DOUBLE_SALE || !e.channel) return null;
+  const orderId = typeof e.payload?.externalOrderId === "string" ? e.payload.externalOrderId : null;
+  const name = DOUBLE_SALE_CHANNEL_NAME[e.channel] ?? e.channel;
+  return orderId ? `後から入った注文: ${name} の注文 ${orderId}` : `後から入った注文: ${name}`;
+}

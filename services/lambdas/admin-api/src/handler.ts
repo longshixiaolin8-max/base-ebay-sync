@@ -2602,6 +2602,18 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(201, { destinationId, subscriptionId });
     }
 
+    // Whether this shop has asked eBay to tell it the moment something sells (the latest
+    // successful setup below). Without it, eBay sales are still found by the per-minute poll.
+    if (method === "GET" && path === "/admin/ebay/platform-notification-status") {
+      const [row] = await db
+        .select({ createdAt: auditLog.createdAt })
+        .from(auditLog)
+        .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.action, "ebay_platform_notification_subscribed")))
+        .orderBy(desc(auditLog.createdAt))
+        .limit(1);
+      return json(200, { enabled: Boolean(row), enabledAt: row?.createdAt ?? null });
+    }
+
     if (method === "POST" && path === "/admin/ebay/platform-notification-setup") {
       const body = JSON.parse(event.body ?? "{}") as { alertEmail?: string };
       if (!body.alertEmail) return json(400, { error: "alertEmail_required" });

@@ -10,12 +10,13 @@ import type { NotificationPreferences } from "./types";
 
 /** `delivered: true` means a real trigger + email-send path exists in the backend today
  *  (see services/lambdas/stripe-webhook's billing-notice emails via SES) -- not just that
- *  the toggle is saved. The other four keys are saved and read back correctly, but nothing
- *  in this codebase yet calls sendEmail() for them: inventoryDiffAlert/aiDraftCompleted have
- *  no wired trigger in their respective workers, oauthExpiryNotice has no periodic expiry
+ *  the toggle is saved. inventoryDiffAlert is sent by inventory-sync-worker when the same item
+ *  sells on both sites (lambda-shared's alertDoubleSale). The other three keys are saved and
+ *  read back correctly, but nothing in this codebase yet calls sendEmail() for them:
+ *  aiDraftCompleted has no wired trigger in its worker, oauthExpiryNotice has no periodic expiry
  *  check, and importantNotice has no operator-broadcast mechanism at all yet. */
 const NOTIFICATION_META: { key: keyof NotificationPreferences; label: string; description: string; delivered: boolean }[] = [
-  { key: "inventoryDiffAlert", label: "在庫差異アラート", description: "BASE/eBay間で在庫数に差異が検知されたとき", delivered: false },
+  { key: "inventoryDiffAlert", label: "在庫のアラート", description: "同じ商品が BASE と eBay の両方で売れて、在庫が足りないとき", delivered: true },
   { key: "aiDraftCompleted", label: "AI下書き生成完了", description: "AIが出品ドラフトの生成を完了したとき", delivered: false },
   { key: "billingNotice", label: "請求関連のお知らせ", description: "支払い失敗・契約解約など請求状況の変化があったとき", delivered: true },
   { key: "oauthExpiryNotice", label: "外部アカウントの有効期限通知", description: "BASE/eBayのOAuthトークンが失効間近になったとき", delivered: false },

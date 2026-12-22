@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ERROR_CODE_LABEL } from "./sync-error-copy";
+import { ERROR_CODE_LABEL, laterOrderText } from "./sync-error-copy";
 
 /**
  * Every errorCode this platform's workers actually pass to recordSyncError (grepped from
@@ -55,5 +55,22 @@ describe("ERROR_CODE_LABEL", () => {
 
   it("marks the eBay tracking-upload failure as retryable -- it's the one job type that does carry a jobId", () => {
     expect(ERROR_CODE_LABEL.ebay_tracking_sync_failed?.retryable).toBe(true);
+  });
+});
+
+describe("laterOrderText", () => {
+  it("names the site and the order that came second", () => {
+    expect(laterOrderText({ errorCode: "possible_double_sale", channel: "ebay", payload: { externalOrderId: "12-345" } })).toBe(
+      "後から入った注文: eBay の注文 12-345",
+    );
+    expect(laterOrderText({ errorCode: "possible_double_sale", channel: "base", payload: null })).toBe("後から入った注文: BASE");
+  });
+
+  it("is only for double sales", () => {
+    expect(laterOrderText({ errorCode: "inventory_drift", channel: "ebay", payload: { externalOrderId: "1" } })).toBeNull();
+  });
+
+  it("tells the shop to cancel the BASE order, not the eBay one", () => {
+    expect(ERROR_CODE_LABEL.possible_double_sale!.steps.join("")).toContain("BASE の注文を取り消して");
   });
 });

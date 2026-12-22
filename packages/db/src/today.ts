@@ -34,8 +34,10 @@ export interface TodaySummary {
   priceHolds: number;
   /** Live listings paused at quantity 0 because selling would be a loss. */
   pausedForLoss: number;
-  /** Unresolved sync errors (all kinds). */
+  /** Unresolved sync errors (all kinds, double sales included). */
   syncErrors: number;
+  /** Unresolved sales that arrived after the stock had already reached 0 (one item, two buyers). */
+  doubleSales: number;
   profitPolicySet: boolean;
 }
 
@@ -46,7 +48,7 @@ export async function getTodaySummary(db: Database, tenantId: string, now: Date 
   const open = and(eq(orders.tenantId, tenantId), inArray(orders.status, [...UNSHIPPED_STATUSES]), isNull(orders.shippedAt));
   const overdueBefore = new Date(now.getTime() - UNSHIPPED_OVERDUE_DAYS * 86_400_000);
 
-  const [agg, oldest, tracking, holds, priceHolds, paused, errors, tenant] = await Promise.all([
+  const [agg, oldest, tracking, holds, priceHolds, paused, errors, doubleSales, tenant] = await Promise.all([
     db
       .select({
         n: count(),
@@ -99,6 +101,10 @@ export async function getTodaySummary(db: Database, tenantId: string, now: Date 
       .from(channelListings)
       .where(and(eq(channelListings.tenantId, tenantId), isNotNull(channelListings.pausedReason), eq(channelListings.status, "published"))),
     db.select({ n: count() }).from(syncErrors).where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.resolved, false))),
+    db
+      .select({ n: count() })
+      .from(syncErrors)
+      .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.resolved, false), eq(syncErrors.errorCode, "possible_double_sale"))),
     db.select({ p: tenants.profitPolicy }).from(tenants).where(eq(tenants.id, tenantId)).limit(1),
   ]);
 
@@ -114,6 +120,7 @@ export async function getTodaySummary(db: Database, tenantId: string, now: Date 
     priceHolds: priceHolds[0]?.n ?? 0,
     pausedForLoss: paused[0]?.n ?? 0,
     syncErrors: errors[0]?.n ?? 0,
+    doubleSales: doubleSales[0]?.n ?? 0,
     profitPolicySet: tenant[0]?.p != null,
   };
 }

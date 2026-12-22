@@ -35,6 +35,27 @@ describe("todayTasks", () => {
     expect(tasks[0]!.label).toBe("未発送の注文 3件");
   });
 
+  it("puts a double sale first, as urgent, and does not count it again as an ordinary error", () => {
+    const tasks = todayTasks({
+      ...empty,
+      unshipped: { ...empty.unshipped, count: 3, overdueCount: 1 },
+      syncErrors: 3,
+      doubleSales: 1,
+    });
+    expect(tasks.map((t) => [t.key, t.urgent])).toEqual([
+      ["doubleSale", true],
+      ["unshipped", true],
+      ["errors", false],
+    ]);
+    expect(tasks[0]!.label).toBe("同じ商品が BASE と eBay の両方で売れました 1件");
+    expect(tasks[0]!.hint).toContain("BASE の注文を取り消して");
+    expect(tasks[2]!.label).toBe("同期エラー 2件");
+  });
+
+  it("shows no ordinary-error item when every unresolved error is a double sale", () => {
+    expect(todayTasks({ ...empty, syncErrors: 2, doubleSales: 2 }).map((t) => t.key)).toEqual(["doubleSale"]);
+  });
+
   it("does not flag shipments as urgent before they are late", () => {
     const [t] = todayTasks({ ...empty, unshipped: { ...empty.unshipped, count: 2, overdueCount: 0 } });
     expect(t).toMatchObject({ key: "unshipped", urgent: false });
