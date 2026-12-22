@@ -3070,8 +3070,10 @@ input.otp-digit {
   .drafts-layout {
     grid-template-columns: 260px minmax(0, 1fr);
   }
+  /* Under the editor, not across the full width: the list on the left stays in place while
+     scrolling and would otherwise lie on top of it. */
   .drafts-side-col {
-    grid-column: 1 / -1;
+    grid-column: 2;
   }
 }
 
@@ -3145,6 +3147,7 @@ input.otp-digit {
 
 .draft-list-item {
   display: flex;
+  color: var(--fg);
   gap: 0.6rem;
   width: 100%;
   padding: 0.65rem 0.4rem;
@@ -3157,13 +3160,25 @@ input.otp-digit {
   border-radius: var(--radius-sm);
 }
 
-.draft-list-item:hover {
+/* Beats the global "button:hover" (dark background), which made the name unreadable. */
+.draft-list-item:hover:not(:disabled) {
   background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--fg);
 }
 
-.draft-list-item[data-active="true"] {
+.draft-list-item[data-active="true"],
+.draft-list-item[data-active="true"]:hover:not(:disabled) {
   border-left-color: var(--accent);
   background: var(--accent-soft);
+  color: var(--fg);
+}
+
+.draft-compare-note {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.75rem;
+  color: var(--fg-subtle);
 }
 
 .draft-list-thumb {

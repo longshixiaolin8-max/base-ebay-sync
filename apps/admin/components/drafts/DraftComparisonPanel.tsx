@@ -14,13 +14,15 @@ interface DraftComparisonPanelProps {
   product: ProductDetailRow;
   draft: AiListingDraftRow;
   ebayListing?: ChannelListingRow;
+  /** The price eBay will get (fees, shipping and profit included), when the price settings give one. */
+  ebayPriceUsdCents?: number | null;
 }
 
 /** The image's side-by-side "BASEの元商品情報" / "AI生成したeBay出品内容" panel -- every
  *  field here is real (ProductMaster's own Japanese content vs. the AI draft's English
  *  content), no fabricated fields. "商品ページを開く" (a link to the BASE listing itself)
  *  is intentionally omitted: product_master has no stored BASE item URL to link to. */
-export function DraftComparisonPanel({ product, draft, ebayListing }: DraftComparisonPanelProps) {
+export function DraftComparisonPanel({ product, draft, ebayListing, ebayPriceUsdCents }: DraftComparisonPanelProps) {
   return (
     <div className="draft-compare-grid">
       <div className="draft-compare-col">
@@ -55,7 +57,23 @@ export function DraftComparisonPanel({ product, draft, ebayListing }: DraftCompa
           </div>
           <div>
             <dt>価格</dt>
-            <dd>{draft.suggestedPriceUsd != null ? formatUsdCents(draft.suggestedPriceUsd) : "未設定"}</dd>
+            <dd>
+              {ebayPriceUsdCents != null ? (
+                <>
+                  {formatUsdCents(ebayPriceUsdCents)}
+                  <span className="draft-compare-note">
+                    {draft.priceSetBy === "merchant" ? "保存した価格" : "eBay の手数料・送料・利益を入れて計算した価格"}
+                  </span>
+                </>
+              ) : draft.suggestedPriceUsd != null ? (
+                <>
+                  {formatUsdCents(draft.suggestedPriceUsd)}
+                  <span className="draft-compare-note">円をドルに直しただけの目安です。手数料・送料は入っていません。</span>
+                </>
+              ) : (
+                "未設定"
+              )}
+            </dd>
           </div>
           <div>
             <dt>コンディション</dt>
