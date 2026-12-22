@@ -562,6 +562,15 @@ const MIN_STRIPE_TRIAL_MS = 49 * 60 * 60 * 1000;
  *   - trial already over: no trial at all, the first payment is taken immediately.
  */
 /** Environment variables an OAuth connect for `channel` needs that are not set. */
+/** Whether this service's eBay keys point at eBay's Sandbox. False when eBay is not set up. */
+async function ebayIsSandbox(): Promise<boolean> {
+  try {
+    return Boolean((await getAppCredentials<EbayAppCredentials>("ebay")).sandbox);
+  } catch {
+    return false;
+  }
+}
+
 export function missingChannelConfig(channel: string, env: Record<string, string | undefined> = process.env): string[] {
   const missing = hasAppCredentials(channel, env, "clientId") ? [] : [`${channel.toUpperCase()}_APP_CREDENTIALS`];
   const urls: string[] = [];
@@ -4307,6 +4316,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         ebay: Boolean(ebayAccountId),
         ebayPoliciesConfigured: Boolean(tenantRow?.ebayFulfillmentPolicyId),
         ebayLocationConfigured: Boolean(tenantRow?.ebayLocationKey),
+        // The operator's eBay keys are the Sandbox ones: nothing listed here reaches real buyers.
+        // Only the flag is read, never a key; no eBay keys at all reads as false.
+        ebaySandbox: await ebayIsSandbox(),
       });
     }
 

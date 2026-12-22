@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet } from "@/lib/api-client";
 import { PlanUsageCard } from "@/components/dashboard/PlanUsageCard";
+import { EbaySandboxNotice } from "@/components/EbaySandboxNotice";
 import { homeStatus, homeTodo, yenFromUsdCents, type HomeTodo } from "@/lib/home";
 import { useNavCounts } from "@/lib/use-nav-counts";
 import { useRequireAuth } from "@/lib/use-require-auth";
@@ -126,6 +127,7 @@ export default function HomePage() {
           </div>
         ) : (
           <div className="home">
+            <EbaySandboxNotice />
             {status && (
               <section className="home-status" data-tone={status.tone} aria-label="自動出品の状態">
                 <span className="home-status-mark" aria-hidden>

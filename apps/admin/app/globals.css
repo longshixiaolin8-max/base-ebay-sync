@@ -6058,3 +6058,17 @@ a.home-stat:hover {
 .ebay-fee-notice.is-over {
   border: 1px solid var(--warn, #b45309);
 }
+
+/* eBay Sandbox: nothing listed reaches real buyers. */
+.ebay-sandbox-notice {
+  margin: 0 0 1rem;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--warn, #b45309);
+  border-radius: var(--radius-sm, 8px);
+  background: var(--warn-soft, #fff7e6);
+  font-size: 0.85rem;
+  line-height: 1.6;
+}
+.ebay-sandbox-notice strong {
+  margin-right: 0.4rem;
+}

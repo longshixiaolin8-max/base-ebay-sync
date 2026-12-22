@@ -3132,6 +3132,7 @@ describe("admin-api handler", () => {
         ebay: false,
         ebayPoliciesConfigured: false,
         ebayLocationConfigured: false,
+        ebaySandbox: false,
       });
     });
 
@@ -3145,6 +3146,7 @@ describe("admin-api handler", () => {
         ebay: false,
         ebayPoliciesConfigured: false,
         ebayLocationConfigured: false,
+        ebaySandbox: false,
       });
     });
 
@@ -3158,7 +3160,16 @@ describe("admin-api handler", () => {
         ebay: true,
         ebayPoliciesConfigured: true,
         ebayLocationConfigured: false,
+        ebaySandbox: false,
       });
+    });
+
+    it("GET /admin/oauth/status says when this service's eBay keys are the Sandbox ones (nothing reaches real buyers)", async () => {
+      fakeDb = createFakeDb([[]]);
+      listConnectedAccountIdsMock.mockResolvedValueOnce([]).mockResolvedValueOnce(["ebay-acct-1"]);
+      getAppCredentialsMock.mockResolvedValueOnce({ clientId: "cid", clientSecret: "s", ruName: "ru", sandbox: true });
+      const res = await callHandler(makeEvent("GET", "/admin/oauth/status"));
+      expect(JSON.parse(res.body!).ebaySandbox).toBe(true);
     });
 
     it("GET /admin/oauth/status reports ebayLocationConfigured once the onboarding location step has run", async () => {
@@ -3171,6 +3182,7 @@ describe("admin-api handler", () => {
         ebay: true,
         ebayPoliciesConfigured: true,
         ebayLocationConfigured: true,
+        ebaySandbox: false,
       });
     });
 
