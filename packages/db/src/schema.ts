@@ -1035,6 +1035,12 @@ export const newListings = pgTable(
     productId: uuid("product_id").references(() => productMaster.id, { onDelete: "set null" }),
     /** Add the shop's BASE template (listing_templates) to the description at publish. */
     useTemplate: boolean("use_template").notNull().default(true),
+    /**
+     * eBay's required item specifics the seller answered on the listing screen (aspect name ->
+     * eBay value). Copied to the product (merchant_aspects) when it is created, so the eBay
+     * draft is complete from the start instead of waiting in 確認待ち.
+     */
+    ebayAspects: jsonb("ebay_aspects").notNull().$type<Record<string, string>>().default({}),
     lastError: text("last_error"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

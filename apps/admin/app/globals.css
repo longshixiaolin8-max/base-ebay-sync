@@ -5953,3 +5953,66 @@ a.home-stat:hover {
   font-size: 0.9rem;
   font-family: inherit;
 }
+
+/* 出品時点で eBay に必要な情報: asked on the listing screen, before anything is listed. */
+.ebay-questions h2 {
+  margin: 0 0 0.5rem;
+}
+.ebay-questions-form {
+  display: grid;
+  gap: 0.9rem;
+}
+.ebay-questions-form fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.ebay-questions-form legend {
+  margin-bottom: 0.3rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+.ebay-questions .specifics-field select {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 0.4rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 0.9rem;
+  font-family: inherit;
+}
+.ebay-questions-fixes {
+  padding: 0.6rem 0.8rem;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft, #fdf2f2);
+  color: var(--danger);
+  font-size: 0.85rem;
+}
+.ebay-questions-fixes p {
+  margin: 0 0 0.3rem;
+  font-weight: 600;
+}
+.ebay-questions-fixes ul {
+  margin: 0;
+  padding-left: 1.1rem;
+  display: grid;
+  gap: 0.3rem;
+}
+.ebay-questions-ok {
+  margin: 0;
+  color: var(--success, #1f7a4d);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+.ebay-questions-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}

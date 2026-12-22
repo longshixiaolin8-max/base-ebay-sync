@@ -56,6 +56,8 @@ export interface NewListingPatch {
   costJpy?: number | null;
   photos?: string[];
   useTemplate?: boolean;
+  /** Set only by the eBay questions on the listing screen, never by the form's own save. */
+  ebayAspects?: Record<string, string>;
 }
 
 /**

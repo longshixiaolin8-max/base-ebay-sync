@@ -31,6 +31,8 @@ import {
   newListingIdentifier,
   preflightNewListing,
   type PreflightProblem,
+  type RuleSourceProduct,
+  validateMerchantAspects,
 } from "@ai-ec/core";
 import {
   claimNewListingForPublish,
@@ -63,7 +65,16 @@ import {
 } from "@ai-ec/db";
 import { and, eq } from "drizzle-orm";
 import { PHOTO_ANALYSIS_MAX_IMAGES, type PhotoAnalysisInput, type PhotoAnalysisResult } from "@ai-ec/ai";
-import { newPhotoPath, ownsPhotoPath, photoPathPrefix, type PhotoStorage, type PhotoUploadSlot } from "@ai-ec/lambda-shared";
+import {
+  type EbayReadiness,
+  newPhotoPath,
+  ownsPhotoPath,
+  photoPathPrefix,
+  type PhotoStorage,
+  type PhotoUploadSlot,
+  requiredAspectSpecs,
+  saveWordTranslations,
+} from "@ai-ec/lambda-shared";
 
 /** The tenant's BASE shop, already authorized. */
 export interface BaseShop {
@@ -103,6 +114,11 @@ export interface NewListingDeps {
   ebayConnected(): Promise<boolean>;
   /** True while this request may still make `n` more outside calls. */
   canCall(n: number): boolean;
+  /**
+   * 出品時点で eBay に必要な情報: the eBay draft step's own rules run on this listing (see
+   * lambda-shared ebay-readiness). Absent = not checked (tests of other steps).
+   */
+  ebayReadiness?: (listing: NewListingRow) => Promise<EbayReadiness>;
   now?: () => Date;
 }
 
@@ -125,7 +141,8 @@ export class NewListingError extends Error {
       | "base_quota"
       | "base_failed"
       | "ebay_not_connected"
-      | "ebay_failed",
+      | "ebay_failed"
+      | "ebay_info_needed",
     message: string,
     readonly problems: PreflightProblem[] = [],
   ) {
@@ -266,6 +283,67 @@ async function editableListing(deps: Pick<NewListingDeps, "db" | "tenantId">, id
   return row;
 }
 
+/** What the eBay draft step will read for this listing, once it is the product. */
+export function ebaySourceOfListing(listing: NewListingRow, estimateAspects: boolean): RuleSourceProduct {
+  return {
+    titleJa: listing.titleJa.trim(),
+    descriptionJa: buildBaseDescription(listing.descriptionJa, listing.conditionKey),
+    brand: null,
+    material: null,
+    sizeLabel: null,
+    priceJpy: listing.priceJpy ?? 0,
+    imageCount: listing.photos.length,
+    merchantAspects: listing.ebayAspects,
+    estimateAspects,
+  };
+}
+
+const READY: EbayReadiness = { ok: true, fixes: [], words: [], aspects: [], categoryId: null };
+
+/** Whether eBay can be given this listing as it is saved now, and what to ask if not. */
+export async function checkListingForEbay(deps: Pick<NewListingDeps, "db" | "tenantId" | "ebayReadiness">, id: string): Promise<EbayReadiness> {
+  const row = await getNewListing(deps.db, deps.tenantId, id);
+  if (!row) throw new NewListingError("not_found", "出品が見つかりません。");
+  if (!newListingChannels(row.target).includes("ebay") || !deps.ebayReadiness) return READY;
+  return deps.ebayReadiness(row);
+}
+
+/**
+ * The seller's answers to the eBay questions: English for title words (kept for the shop) and
+ * eBay's required item specifics (kept on the listing, then on the product). Returns the check
+ * run again, so the screen shows what is still missing.
+ */
+export async function answerEbayQuestions(
+  deps: Pick<NewListingDeps, "db" | "tenantId" | "ebayReadiness">,
+  id: string,
+  body: unknown,
+): Promise<EbayReadiness> {
+  let listing = await editableListing(deps, id);
+  if (!newListingChannels(listing.target).includes("ebay") || !deps.ebayReadiness) return READY;
+  const asked = await deps.ebayReadiness(listing);
+  const raw = (body && typeof body === "object" ? body : {}) as { words?: unknown; aspects?: unknown };
+
+  const words = await saveWordTranslations(deps.db, deps.tenantId, asked.words, raw.words);
+  if (!words.ok) throw new NewListingError("invalid", words.errors[0]!);
+
+  if (raw.aspects !== undefined) {
+    const specs = await requiredAspectSpecs(deps.db, asked.categoryId);
+    const check = validateMerchantAspects(raw.aspects, specs);
+    if (!check.ok) {
+      const names = check.errors.map((e) => `「${e.split(":")[0]}」`).join("");
+      throw new NewListingError("invalid", `${names}は eBay の選択肢から選ぶか、英語で短く書いてください。`);
+    }
+    // Only what eBay asks in this category is kept: answers for a kind of item the title no
+    // longer names would otherwise go to eBay for nothing.
+    const required = specs ? new Set(specs.map((a) => a.name)) : null;
+    const merged = Object.entries({ ...listing.ebayAspects, ...check.aspects }).filter(([name, value]) => value !== "" && (!required || required.has(name)));
+    const saved = await updateNewListing(deps.db, deps.tenantId, id, { ebayAspects: Object.fromEntries(merged) });
+    if (!saved) throw new NewListingError("not_editable", "この出品はすでに登録が始まっているため、ここでは変更できません。");
+    listing = saved;
+  }
+  return deps.ebayReadiness(listing);
+}
+
 export async function saveNewListing(deps: Pick<NewListingDeps, "db" | "tenantId">, id: string, patch: NewListingPatch): Promise<NewListingRow> {
   await editableListing(deps, id);
   const saved = await updateNewListing(deps.db, deps.tenantId, id, patch);
@@ -393,6 +471,13 @@ export async function publishNewListing(deps: NewListingDeps, id: string): Promi
   if (notStarted(before)) {
     const problems = preflightNewListing(fieldsOf(before));
     if (problems.length > 0) throw new NewListingError("invalid", problems[0]!.message, problems);
+    // eBay gets only a listing its rules can finish: what they need is asked here, not later.
+    if (newListingChannels(before.target).includes("ebay") && deps.ebayReadiness && !(await deps.ebayReadiness(before)).ok) {
+      throw new NewListingError(
+        "ebay_info_needed",
+        "eBay に出品するのに必要な情報が足りません。「eBay に必要な情報」に答えてから出品してください(BASE だけに出す場合は出品先を変えてください)。",
+      );
+    }
   }
 
   const claimed = await db.transaction(async (tx) => {
@@ -514,6 +599,7 @@ async function ensureAppProduct(deps: NewListingDeps, listing: NewListingRow): P
       priceJpy: listing.priceJpy!,
       quantity: listing.stock,
       costJpy: listing.costJpy,
+      merchantAspects: listing.ebayAspects,
     });
     await recordNewListingProgress(tx, tenantId, listing.id, { productId: created });
     return created;

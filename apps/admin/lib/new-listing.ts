@@ -135,6 +135,18 @@ export interface ListingTemplate {
   updatedAt: string;
 }
 
+/** 出品時点で eBay に必要な情報: what /admin/new-listings/{id}/ebay-check answers. */
+export interface EbayReadiness {
+  ok: boolean;
+  /** What to change in the title, description or condition, in plain Japanese. */
+  fixes: string[];
+  /** Title words with no English yet. */
+  words: string[];
+  /** eBay's required item specifics still empty, with eBay's choices. */
+  aspects: Array<{ name: string; selectionOnly: boolean; values: string[] }>;
+  categoryId: string | null;
+}
+
 export type PublishResult =
   | { status: "published"; productId: string; ebay: "drafting" | "not_requested" | "waiting_for_ebay" }
   /** 「BASE と eBay」: one site through, the other failed or waiting; publishing again redoes only the other. */

@@ -60,6 +60,8 @@ import {
   releaseAiProcessing,
   settleAiCalls,
   settleAiTranslation,
+  TRANSLATION_CACHE_MAX_AGE_MS,
+  translationKey,
 } from "@ai-ec/lambda-shared";
 import { and, desc, eq } from "drizzle-orm";
 import { buildRuleDraft, createTaxonomyClient, memoizedLearned, newRuleRunStats, type RuleRunStats, type TaxonomyClient } from "./rule-draft.js";
@@ -319,9 +321,8 @@ async function holdForReview(
 
 export type GenerationOutcome = "rules" | "translation" | "ai" | "held";
 
-/** Validated phrase translations are kept a year per tenant: the same word is paid for once. */
-const TRANSLATION_CACHE_MAX_AGE_MS = 365 * 86_400_000;
-const translationKey = (tenantId: string, phrase: string) => `tr:v1:${tenantId}:${phrase}`;
+// Validated phrase translations (AI's, or the seller's own from the listing screen) are kept a
+// year per tenant in lambda-shared's translationKey entries: the same word is paid for once.
 
 /**
  * V16: translations for the Japanese words the glossary lacks -- from this tenant's cache,

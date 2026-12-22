@@ -1,10 +1,12 @@
 import { type ExternalProduct } from "@ai-ec/core";
-import { createDbClient, getNewListing, recordNewListingProgress, saveListingTemplate, updateNewListing, type Database } from "@ai-ec/db";
-import type { PhotoStorage } from "@ai-ec/lambda-shared";
+import { createDbClient, getNewListing, recordNewListingProgress, saveListingTemplate, updateNewListing, writeTaxonomyCache, type Database } from "@ai-ec/db";
+import type { EbayReadiness, PhotoStorage } from "@ai-ec/lambda-shared";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
+  answerEbayQuestions,
   baseFailureMessage,
+  checkListingForEbay,
   type BaseShop,
   discardListing,
   type EbayPhotoUploader,
@@ -22,6 +24,7 @@ const DATABASE_URL = process.env.DATABASE_URL;
 const NAME = "new-listing-api-test";
 const T = "11111111-1111-1111-1111-111111111111";
 const L = "22222222-2222-2222-2222-222222222222";
+const TEST_CATEGORY = "new-listing-api-test-900";
 
 describe("validateNewListingPatch", () => {
   it("accepts the seller's entries and only this listing's photos", () => {
@@ -236,6 +239,7 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${scoped}`);
     }
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
+    await db.execute(sql`DELETE FROM ebay_taxonomy_cache WHERE key = ${"aspectspec:v1:" + TEST_CATEGORY}`);
     await db.$client.end();
   });
 
@@ -365,6 +369,44 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
     const [p] = await db.execute<{ sku: string }>(sql`SELECT sku FROM product_master WHERE id = ${(r as { productId: string }).productId}`);
     expect(p!.sku).toBe(`base-${existing}`);
     expect(ebay.uploads).toEqual([]);
+  });
+
+  it("eBay gets only a listing its rules can finish: asked first, answers kept, and the product starts with them", async () => {
+    // Stands in for the eBay draft step's rules: this category needs a closure type.
+    const checked: string[] = [];
+    const ebayReadiness = async (row: { id: string; ebayAspects: Record<string, string> }): Promise<EbayReadiness> => {
+      checked.push(row.id);
+      return row.ebayAspects.Closure
+        ? { ok: true, fixes: [], words: [], aspects: [], categoryId: null }
+        : { ok: false, fixes: [], words: [], aspects: [{ name: "Closure", selectionOnly: true, values: ["Hook", "Magnetic"] }], categoryId: TEST_CATEGORY };
+    };
+    await writeTaxonomyCache(db, `aspectspec:v1:${TEST_CATEGORY}`, [{ name: "Closure", required: true, selectionOnly: true, multi: false, values: ["Hook", "Magnetic"] }]);
+
+    const id = await readyListing("both");
+    await expect(publishNewListing(deps({ ebayReadiness }), id)).rejects.toMatchObject({ code: "ebay_info_needed" });
+    // Nothing went anywhere: no BASE item, no product, still a draft to finish.
+    expect(base.calls).toEqual([]);
+    expect(await count("product_master")).toBe(0);
+    expect(await getNewListing(db, tenantId, id)).toMatchObject({ status: "draft" });
+    expect(await checkListingForEbay(deps({ ebayReadiness }), id)).toMatchObject({ ok: false, aspects: [{ name: "Closure" }] });
+
+    // Only eBay's own values; the answer is kept in eBay's spelling.
+    await expect(answerEbayQuestions(deps({ ebayReadiness }), id, { aspects: { Closure: "Zip" } })).rejects.toMatchObject({ code: "invalid" });
+    expect(await answerEbayQuestions(deps({ ebayReadiness }), id, { aspects: { closure: "hook" } })).toMatchObject({ ok: true });
+    expect(await getNewListing(db, tenantId, id)).toMatchObject({ ebayAspects: { Closure: "Hook" } });
+
+    const result = await publishNewListing(deps({ ebayReadiness }), id);
+    expect(result).toMatchObject({ status: "published", ebay: "drafting" });
+    const [p] = await db.execute<{ merchant_aspects: Record<string, string> }>(
+      sql`SELECT merchant_aspects FROM product_master WHERE id = ${(result as { productId: string }).productId}`,
+    );
+    expect(p!.merchant_aspects).toEqual({ Closure: "Hook" });
+
+    // A BASE-only listing is not held to eBay's needs.
+    checked.length = 0;
+    const baseOnly = await readyListing("base");
+    expect(await publishNewListing(deps({ ebayReadiness }), baseOnly)).toMatchObject({ status: "published" });
+    expect(checked).toEqual([]);
   });
 
   it("lists to eBay alone: nothing goes to BASE, photos go to eBay in order, product's home is eBay, eBay draft queued", async () => {
