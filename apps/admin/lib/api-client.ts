@@ -20,6 +20,18 @@ export const INTERNAL_ERROR_MESSAGE =
  * SQL文などの内部情報を含むため、画面にはそのまま出さず分かりやすい文に置き換える。
  * それ以外（4xx や意味のある 503 など）は各画面が内容を使うので変えない。
  */
+/** The plain reason a server error gives (its JSON "message"), else the error's own text. */
+export function apiErrorText(err: unknown): string {
+  const text = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(text) as { message?: unknown };
+    if (parsed && typeof parsed.message === "string" && parsed.message) return parsed.message;
+  } catch {
+    // not JSON
+  }
+  return text;
+}
+
 export function toApiError(status: number, body: string, statusText = ""): ApiError {
   if (status >= 500) {
     try {
