@@ -5938,3 +5938,18 @@ a.home-stat:hover {
   flex-basis: 100%;
   margin: 0;
 }
+
+/* The condition picker on the product page: drawn like the text boxes beside it. */
+.product-edit .specifics-field select {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 0.4rem;
+  padding: 0.55rem 0.7rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 0.9rem;
+  font-family: inherit;
+}

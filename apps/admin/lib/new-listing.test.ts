@@ -2,13 +2,14 @@ import { NEW_LISTING_CONDITIONS, NEW_LISTING_MAX_PHOTOS, NEW_LISTING_TARGETS } f
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./supabase-client", () => ({ getSupabaseClient: () => ({}) }));
-const { partialLines, answerLines, appendAnswers, CONDITIONS, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, serverMessage, TARGETS } = await import(
+const { partialLines, answerLines, appendAnswers, CONDITIONS, CONDITION_PHRASES, conditionInDescription, withCondition, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, serverMessage, TARGETS } = await import(
   "./new-listing"
 );
 
 describe("new listing screen helpers", () => {
   it("offers exactly the conditions and targets the server accepts", () => {
     expect(CONDITIONS.map((c) => [c.key, c.label])).toEqual(NEW_LISTING_CONDITIONS.map((c) => [c.key, c.label]));
+    expect(CONDITIONS.map((c) => CONDITION_PHRASES[c.key])).toEqual(NEW_LISTING_CONDITIONS.map((c) => c.phrase));
     expect(TARGETS.map((t) => t.key).sort()).toEqual([...NEW_LISTING_TARGETS].sort());
     expect(MAX_PHOTOS).toBe(NEW_LISTING_MAX_PHOTOS);
   });
@@ -117,5 +118,23 @@ describe("「BASE と eBay」 sent to each site", () => {
     expect(partialLines(r)).toEqual(["BASE: 出品しました。", "eBay: 待機中です。eBay が接続されていません。"]);
     expect(publishProgressText(r, 1, "both")).toContain("BASE: 出品しました。");
     expect(publishProgressText({ status: "continuing", imagesAdded: 3, photoCount: 4 }, 2, "both")).toContain("BASE と eBay");
+  });
+});
+
+describe("the condition line, changed from the product page", () => {
+  const bangle = "ベルトのデザインのバングルです。全体的に使用感があります。\n\n・素材: 925\n\n【商品の状態】新品・未開封";
+
+  it("reads the condition the description states", () => {
+    expect(conditionInDescription(bangle)).toBe("new_sealed");
+    expect(conditionInDescription("説明だけ")).toBeNull();
+    expect(conditionInDescription("【商品の状態】ジャンク品・動作未確認")).toBe("junk");
+  });
+
+  it("replaces the line, once, at the end, leaving the rest as written", () => {
+    const fixed = withCondition(bangle, "minor_marks");
+    expect(fixed).toBe("ベルトのデザインのバングルです。全体的に使用感があります。\n\n・素材: 925\n\n【商品の状態】やや傷や汚れあり");
+    expect(conditionInDescription(fixed)).toBe("minor_marks");
+    expect(withCondition(fixed, "minor_marks")).toBe(fixed);
+    expect(withCondition("説明だけ", "marks")).toBe("説明だけ\n\n【商品の状態】傷や汚れあり");
   });
 });

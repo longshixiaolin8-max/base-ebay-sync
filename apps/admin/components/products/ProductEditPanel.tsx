@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, ApiError } from "@/lib/api-client";
+import { CONDITIONS, conditionInDescription, withCondition } from "@/lib/new-listing";
 
 /** V2 一元管理: edit a product once here; it reaches BASE (Japanese) and eBay (English). */
 
@@ -303,6 +304,28 @@ export function ProductEditPanel({
                 <span>価格(円)</span>
                 <input type="text" inputMode="numeric" value={price} onChange={(e) => setPrice(e.target.value)} />
               </label>
+              <label className="specifics-field">
+                <span>商品の状態</span>
+                <select
+                  value={conditionInDescription(descriptionJa) ?? ""}
+                  onChange={(e) => {
+                    const key = e.target.value as (typeof CONDITIONS)[number]["key"];
+                    if (key) setDescriptionJa(withCondition(descriptionJa, key));
+                  }}
+                >
+                  <option value="" disabled>
+                    選んでください(説明に書かれていません)
+                  </option>
+                  {CONDITIONS.map((c) => (
+                    <option key={c.key} value={c.key}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="inventory-detail-hint">
+                選ぶと、説明の最後の「【商品の状態】」の行が変わります。eBay の状態(新品・中古など)もこの行から決まります。
+              </p>
               <label className="specifics-field">
                 <span>商品説明</span>
                 <textarea rows={5} value={descriptionJa} onChange={(e) => setDescriptionJa(e.target.value)} />
