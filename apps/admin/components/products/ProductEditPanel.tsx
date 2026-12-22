@@ -117,12 +117,15 @@ export function ProductEditPanel({
   product,
   draft,
   ebayPublished,
+  baseListed = false,
   stock,
   onSaved,
 }: {
   product: EditableProduct;
   draft: EditableDraft | null;
   ebayPublished: boolean;
+  /** A product of this service's own that is also listed on BASE (sent there directly). */
+  baseListed?: boolean;
   /** Stock on hand in this service (BASE is its source); null when there is no record yet. */
   stock: number | null;
   /** After a save: the outcome in a sentence, and whether every part of it went through. */
@@ -280,9 +283,11 @@ export function ProductEditPanel({
         )}
       </div>
       <p className="inventory-detail-hint" style={{ marginTop: "0.2rem" }}>
-        {isApp
-          ? "この商品は BASE を通さず eBay に出品したものです。日本語・価格・在庫はこのサービスで管理し、eBay に反映されます(日本語を直すと英語の出品文を作り直します)。"
-          : "ここで直すと、日本語は BASE に、英語は eBay にそのまま反映されます。BASE 側で先に変更されていた場合は上書きしません。"}
+        {isApp && baseListed
+          ? "このサービスで作って BASE に出品した商品です。日本語・価格・在庫はここで管理し、BASE に反映されます。eBay の英語の出品文も、直した日本語から作り直します。"
+          : isApp
+            ? "この商品は BASE を通さず eBay に出品したものです。日本語・価格・在庫はこのサービスで管理し、eBay に反映されます(日本語を直すと英語の出品文を作り直します)。"
+            : "ここで直すと、日本語は BASE に、英語は eBay にそのまま反映されます。BASE 側で先に変更されていた場合は上書きしません。"}
       </p>
 
       {open && (

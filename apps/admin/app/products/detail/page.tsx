@@ -412,7 +412,7 @@ function ProductDetailInner() {
 
             {/* 2. 元の商品情報 */}
             <section className="card card-pad">
-              <div className="section-eyebrow">元の商品情報(BASE)</div>
+              <div className="section-eyebrow">{product.sku.startsWith("app-") ? "商品情報(このサービスで管理)" : "元の商品情報(BASE)"}</div>
               <h2 style={{ margin: "0.3rem 0" }}>{product.title}</h2>
               <dl className="kv-list">
                 <div>
@@ -448,6 +448,7 @@ function ProductDetailInner() {
               product={product}
               draft={draft}
               ebayPublished={listings.some((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId))}
+              baseListed={listings.some((l) => l.channel === "base" && l.status === "published" && Boolean(l.externalId))}
               stock={inventory?.onHand ?? null}
               onSaved={(message, ok) => {
                 notify(message, ok ? "success" : undefined);
