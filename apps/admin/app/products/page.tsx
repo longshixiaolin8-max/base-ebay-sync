@@ -99,6 +99,7 @@ function ProductsPageInner() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [bulkRunning, setBulkRunning] = useState(false);
+  const [bulkProgress, setBulkProgress] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -180,6 +181,56 @@ function ProductsPageInner() {
     void load();
   }
 
+  // 途中から一括で連携: put the selected products on the site they are not on yet. Each product
+  // is sent one at a time (the server does BASE's photos in steps and says when to carry on).
+  async function bulkCrossList(channel: "base" | "ebay") {
+    const chosen = rows.filter((r) => selected.has(r.id));
+    const targets =
+      channel === "ebay"
+        ? chosen.filter((r) => r.sourceChannel === "base" && r.ebayListingStatus !== "published")
+        : chosen.filter((r) => r.sourceChannel === "ebay" && r.sku.startsWith("app-"));
+    if (targets.length === 0) {
+      notify(
+        channel === "ebay"
+          ? "選んだ商品の中に、eBay にまだ出ていない BASE の商品がありません。"
+          : "選んだ商品の中に、BASE に出せる商品がありません(このサービスで eBay だけに出品した商品が対象です)。",
+      );
+      return;
+    }
+    const label = channel === "ebay" ? "eBay" : "BASE";
+    if (!window.confirm(`${targets.length}件を ${label} にも出品します。よろしいですか？`)) return;
+    setBulkRunning(true);
+    const counts: Record<string, number> = {};
+    const failures: string[] = [];
+    for (const [i, t] of targets.entries()) {
+      setBulkProgress(`${label} に出品中 ${i + 1}/${targets.length}`);
+      try {
+        let res: { status: string };
+        let rounds = 0;
+        do {
+          res = await apiPost<{ status: string }>(`/admin/products/${t.id}/cross-list`, { channel });
+          rounds += 1;
+        } while (res.status === "continuing" && rounds < 20);
+        counts[res.status] = (counts[res.status] ?? 0) + 1;
+      } catch (err) {
+        failures.push(`${t.title}: ${(err as Error).message}`);
+      }
+    }
+    setBulkRunning(false);
+    setBulkProgress(null);
+    setSelected(new Set());
+    const parts = [
+      counts.published ? `${label} に出品済み ${counts.published}件` : null,
+      counts.drafting ? `eBay の出品文を作成中 ${counts.drafting}件(数分後に「承認待ち」になったら一括承認してください)` : null,
+      counts.ready ? `承認待ち ${counts.ready}件(「選択したeBay出品を一括承認」で出品できます)` : null,
+      counts.held ? `確認が必要 ${counts.held}件(商品ページで足りない情報を入れてください)` : null,
+      counts.continuing ? `途中 ${counts.continuing}件(もう一度実行すると続きから出品します)` : null,
+      failures.length ? `出品できなかった ${failures.length}件 — ${failures.slice(0, 3).join(" / ")}` : null,
+    ].filter((p): p is string => p !== null);
+    notify(parts.join("。"));
+    void load();
+  }
+
   const selectedCount = selected.size;
 
   return (
@@ -188,7 +239,7 @@ function ProductsPageInner() {
       <div className="page page-wide">
         <PageHeader
           title="商品"
-          lead="BASEから取り込んだ商品と、eBayへの出品状況です。"
+          lead="BASE と eBay の商品です。片方にしか出ていない商品は、選んで「一括操作」からもう片方にも出品できます。"
           actions={
             <>
               <Link href="/products/new" className="button">
@@ -258,7 +309,7 @@ function ProductsPageInner() {
                   ))}
                 </Select>
                 <div className="products-bulk-bar">
-                  <span>選択した{selectedCount}件</span>
+                  <span>{bulkProgress ?? `選択した${selectedCount}件`}</span>
                   <DropdownMenu
                     label="一括操作"
                     trigger={
@@ -269,6 +320,12 @@ function ProductsPageInner() {
                   >
                     <button type="button" className="dropdown-menu-item" disabled={selectedCount === 0 || bulkRunning} onClick={bulkApprove}>
                       {bulkRunning ? "承認中..." : "選択したeBay出品を一括承認"}
+                    </button>
+                    <button type="button" className="dropdown-menu-item" disabled={selectedCount === 0 || bulkRunning} onClick={() => void bulkCrossList("ebay")}>
+                      選択した BASE の商品を eBay にも出品
+                    </button>
+                    <button type="button" className="dropdown-menu-item" disabled={selectedCount === 0 || bulkRunning} onClick={() => void bulkCrossList("base")}>
+                      選択した eBay の商品を BASE にも出品
                     </button>
                   </DropdownMenu>
                 </div>
