@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { INTERNAL_ERROR_MESSAGE, toApiError } from "./api-client";
+import { apiErrorText, ApiError, INTERNAL_ERROR_MESSAGE, toApiError } from "./api-client";
 
 describe("toApiError", () => {
   it("hides internal SQL details from 5xx internal_error bodies", () => {
@@ -80,5 +80,13 @@ describe("apiGet sharing identical requests", () => {
     await expect(apiGet("/admin/today")).rejects.toMatchObject({ status: 503 });
     expect(await apiGet("/admin/today")).toEqual({ fine: true });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("apiErrorText", () => {
+  it("shows the server's plain reason, else the error text as it is", () => {
+    expect(apiErrorText(new ApiError(409, JSON.stringify({ error: "x", message: "写真が足りません" })))).toBe("写真が足りません");
+    expect(apiErrorText(new ApiError(409, JSON.stringify({ error: "already_published" })))).toBe('{"error":"already_published"}');
+    expect(apiErrorText(new Error("通信できません"))).toBe("通信できません");
   });
 });

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { productOriginLabel } from "@/lib/channel-status";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { EBAY_INSERTION_FEE_NOTICE } from "@ai-ec/core/ebay-fee-preset";
 import { relativeTime } from "@/lib/format";
 import { useRequireAuth } from "@/lib/use-require-auth";
@@ -176,17 +176,19 @@ function ProductsPageInner() {
     setBulkRunning(true);
     let succeeded = 0;
     let failed = 0;
+    let firstReason: string | null = null;
     for (const t of targets) {
       try {
         await apiPost(`/admin/products/${t.id}/approve-ebay-listing`, {});
         succeeded++;
-      } catch {
+      } catch (err) {
         failed++;
+        firstReason ??= apiErrorText(err);
       }
     }
     setBulkRunning(false);
     setSelected(new Set());
-    notify(failed > 0 ? `${succeeded}件承認しました(${failed}件失敗)。` : `${succeeded}件承認しました。`);
+    notify(failed > 0 ? `${succeeded}件承認しました(${failed}件失敗: ${firstReason})。` : `${succeeded}件承認しました。`);
     void load();
   }
 

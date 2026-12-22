@@ -2,7 +2,7 @@
 
 import type { AuditLogEntry } from "@ai-ec/core";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -205,7 +205,7 @@ export default function DraftsPage() {
       setSelectedProductId(null);
       void loadDrafts();
     } catch (err) {
-      notify(`承認に失敗しました: ${(err as Error).message}`);
+      notify(`承認に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setApproving(false);
     }

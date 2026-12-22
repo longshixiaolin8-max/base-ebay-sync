@@ -8,7 +8,7 @@ import { ProductPhotos } from "@/components/products/ProductPhotos";
 import { BaseSaleProfit } from "@/components/products/BaseSaleProfit";
 import { ProductEditPanel } from "@/components/products/ProductEditPanel";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { CONFIDENCE_LABEL, FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import { channelStatusList } from "@/lib/channel-status";
@@ -347,7 +347,7 @@ function ProductDetailInner() {
       setApproved(true);
       notify("eBayへの出品を承認しました。", "success");
     } catch (err) {
-      notify(`承認に失敗しました: ${(err as Error).message}`);
+      notify(`承認に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setApproving(false);
     }

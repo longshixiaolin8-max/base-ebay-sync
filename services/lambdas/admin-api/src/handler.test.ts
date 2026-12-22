@@ -155,6 +155,8 @@ const setScalingPolicyMock = vi.fn();
 const getScalingHistoryMock = vi.fn().mockResolvedValue([]);
 const hasListingTemplateMock = vi.fn().mockResolvedValue(false);
 vi.mock("@ai-ec/db", () => ({
+  isEbaySandboxImage: (url: string) => url.startsWith("https://i.sandbox.ebayimg.com/"),
+  replaceAppProductImages: async () => true,
   isUndefinedTable: (err: unknown) => (err as { code?: string } | null)?.code === "42P01",
   hasListingTemplate: (...args: unknown[]) => hasListingTemplateMock(...args),
   getNewListing: (...args: unknown[]) => getNewListingMock(...args),
@@ -1192,7 +1194,7 @@ describe("admin-api handler", () => {
   });
 
   it("approve-ebay-listing enqueues ebay_publish and records an audit log entry", async () => {
-    fakeDb = createFakeDb([[{ status: "pending_approval" }]]);
+    fakeDb = createFakeDb([[{ status: "pending_approval" }], [{ sku: "base-1", images: [] }]]);
     const res = await callHandler(makeEvent("POST", "/admin/products/p1/approve-ebay-listing"));
     expect(res.statusCode).toBe(202);
     expect(enqueueMock).toHaveBeenCalledWith(
@@ -1204,6 +1206,18 @@ describe("admin-api handler", () => {
       fakeDb,
       expect.objectContaining({ actor: "admin@example.com", action: "ebay_listing_publish_approved" }),
     );
+  });
+
+  it("approve-ebay-listing does not send a product whose photos are only on eBay's Sandbox and have no BASE copy", async () => {
+    fakeDb = createFakeDb([
+      [{ status: "pending_approval" }],
+      [{ sku: "app-NL1", images: ["https://i.sandbox.ebayimg.com/images/g/a/s-l1600.jpg"] }],
+      [],
+    ]);
+    const res = await callHandler(makeEvent("POST", "/admin/products/p1/approve-ebay-listing"));
+    expect(res.statusCode).toBe(409);
+    expect(JSON.parse(res.body!)).toMatchObject({ error: "photos_only_on_ebay_sandbox", message: expect.stringContaining("テスト環境") });
+    expect(enqueueMock).not.toHaveBeenCalled();
   });
 
   it("approve-shopify-listing returns 404 when there is no Shopify draft yet", async () => {
