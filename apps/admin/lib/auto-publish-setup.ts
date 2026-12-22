@@ -17,7 +17,6 @@ export interface AutoPublishSetupForm {
   feesConfirmed: boolean;
   enableAutoPublish: boolean;
   acknowledgedListingFees: boolean;
-  maxPerDay: string;
   minPriceJpy: string;
   maxPriceJpy: string;
 }
@@ -32,8 +31,12 @@ export function presetFeeRows(): { fees: FeeRow[]; payoutSpreadPercent: string }
   };
 }
 
-/** Start small: a mistake in the settings then reaches at most this many eBay listings a day. */
-export const SUGGESTED_FIRST_DAILY_CAP = "2";
+/**
+ * The number of listings auto-publish may make is the plan's limit, applied by the service;
+ * the seller no longer sets one. The saved policy still carries a number (its schema
+ * requires one), set to the highest it allows, and nothing reads it.
+ */
+export const AUTO_PUBLISH_POLICY_MAX_PER_DAY = 10_000;
 
 /** Starting values for a first setup, shown on the page and changeable there. */
 export const RECOMMENDED_MINIMUM_PROFIT_JPY = "500";
@@ -52,7 +55,6 @@ export const NEW_SETUP_FORM: AutoPublishSetupForm = {
   feesConfirmed: false,
   enableAutoPublish: true,
   acknowledgedListingFees: false,
-  maxPerDay: SUGGESTED_FIRST_DAILY_CAP,
   minPriceJpy: "",
   maxPriceJpy: "",
 };
@@ -111,9 +113,6 @@ export function buildSetupRequests(f: AutoPublishSetupForm): { ok: true; request
     };
   }
 
-  const perDay = yen(f.maxPerDay, "1日の上限", true);
-  if (typeof perDay === "string") return { ok: false, error: perDay };
-  if (perDay === null || perDay < 1 || perDay > 10_000) return { ok: false, error: "1日の上限は1〜10000件で入力してください。" };
   const min = yen(f.minPriceJpy, "最低価格", false);
   if (typeof min === "string") return { ok: false, error: min };
   const max = yen(f.maxPriceJpy, "最高価格", false);
@@ -132,7 +131,7 @@ export function buildSetupRequests(f: AutoPublishSetupForm): { ok: true; request
       autoPublish: {
         enabled: f.enableAutoPublish,
         acknowledgedListingFees: f.acknowledgedListingFees,
-        maxPerDay: perDay,
+        maxPerDay: AUTO_PUBLISH_POLICY_MAX_PER_DAY,
         minPriceJpy: min,
         maxPriceJpy: max,
       },

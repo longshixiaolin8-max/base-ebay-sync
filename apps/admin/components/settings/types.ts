@@ -16,6 +16,7 @@ export interface UsageStatus {
   aiCost?: { usedJpy: number; budgetJpy: number; periodStart: string };
   monitoredSkus: { used: number; limit: number };
   ebaySyncs: { used: number; limit: number; periodStart: string };
+  autoPublishToday?: { used: number; limit: number; periodStart: string };
 }
 
 export interface PaymentMethod {

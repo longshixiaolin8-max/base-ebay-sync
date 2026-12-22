@@ -33,3 +33,12 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = Object.fromEntries(
 export function getPlanLimits(plan: string): PlanLimits {
   return (PLAN_LIMITS as Record<string, PlanLimits>)[plan] ?? PLAN_LIMITS.standard;
 }
+
+/**
+ * How many products auto-publish may send to eBay: as many as the plan manages. Kept as a
+ * daily count (the same atomic counter as before) so a runaway loop still stops, but a
+ * seller's own listings are never held back by a smaller number they would have to raise.
+ */
+export function autoPublishLimit(plan: string): number {
+  return getPlanLimits(plan).maxProducts;
+}

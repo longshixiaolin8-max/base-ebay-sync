@@ -14,6 +14,7 @@ import {
   translationPrompt,
   validateTranslations,
   type ChannelType,
+  autoPublishLimit,
   evaluateAutoPublish,
   guardPrice,
   draftChannels,
@@ -144,14 +145,16 @@ async function autoPublishIfApproved(
       });
       return;
     }
-    if (!(await tryReserveAutoPublishSlot(db, tenantId, policy.maxPerDay))) {
+    // The plan's limit, not a number the seller sets (policy.maxPerDay is no longer used).
+    const limit = autoPublishLimit((await getTenantBillingStatus(db, tenantId))?.plan ?? "standard");
+    if (!(await tryReserveAutoPublishSlot(db, tenantId, limit))) {
       await recordAuditLog(db, {
         tenantId,
         actor: "system:auto-publish",
         action: "ebay_auto_publish_held",
         entityType: "product",
         entityId: product.id,
-        after: { reasons: ["daily_cap_reached"], maxPerDay: policy.maxPerDay },
+        after: { reasons: ["plan_limit_reached"], limit },
       });
       return;
     }

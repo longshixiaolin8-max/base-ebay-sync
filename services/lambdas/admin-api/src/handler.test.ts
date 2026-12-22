@@ -1358,7 +1358,8 @@ describe("admin-api handler", () => {
         "auto_publish",
       ]);
       expect(out.fx).toBeNull();
-      expect(out.autoPublish).toEqual({ maxPerDay: 50, publishedToday: 0 });
+      // The plan's limit (standard: 1,500), whatever the saved policy says.
+      expect(out.autoPublish).toEqual({ maxPerDay: 1500, publishedToday: 0 });
     });
 
     it("is ready once shipping, the profit policy, a fresh FX rate and auto-publish are all in place", async () => {
@@ -1368,7 +1369,7 @@ describe("admin-api handler", () => {
       getAutoPublishPolicyMock.mockResolvedValueOnce({ ...AP_OFF, enabled: true, acknowledgedListingFees: true, maxPerDay: 2 });
       const res = await callHandler(makeEvent("GET", "/admin/auto-publish/readiness"));
       const out = JSON.parse(res.body!);
-      expect(out).toMatchObject({ ready: true, next: null, autoPublish: { maxPerDay: 2 } });
+      expect(out).toMatchObject({ ready: true, next: null, autoPublish: { maxPerDay: 1500 } });
       expect(out.fx.fresh).toBe(true);
     });
   });
@@ -4079,6 +4080,8 @@ describe("admin-api handler", () => {
       expect(body.aiCost).toMatchObject({ usedJpy: 2, budgetJpy: 700 });
       expect(body.ebaySyncs).toMatchObject({ used: 7, limit: 6000 });
       expect(typeof body.ebaySyncs.periodStart).toBe("string");
+      // Auto-publish: counted today, stopped at the plan's limit.
+      expect(body.autoPublishToday).toMatchObject({ used: 0, limit: 1500 });
     });
 
     describe("product edit (V2 一元管理)", () => {

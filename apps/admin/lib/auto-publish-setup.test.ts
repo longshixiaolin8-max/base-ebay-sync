@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_PROFIT_POLICY_FORM } from "../components/settings/profit-policy-form";
-import { buildSetupRequests, isAgreed, NEW_SETUP_FORM, setAgreement, SUGGESTED_FIRST_DAILY_CAP, type AutoPublishSetupForm } from "./auto-publish-setup";
+import { buildSetupRequests, isAgreed, NEW_SETUP_FORM, setAgreement, AUTO_PUBLISH_POLICY_MAX_PER_DAY, type AutoPublishSetupForm } from "./auto-publish-setup";
 
 const filled: AutoPublishSetupForm = {
   feeMode: "custom",
@@ -19,7 +19,6 @@ const filled: AutoPublishSetupForm = {
   feesConfirmed: true,
   enableAutoPublish: true,
   acknowledgedListingFees: true,
-  maxPerDay: SUGGESTED_FIRST_DAILY_CAP,
   minPriceJpy: "",
   maxPriceJpy: "",
 };
@@ -39,7 +38,7 @@ describe("buildSetupRequests", () => {
     expect(r.requests.profitPolicy.minimumProfitJpy).toBe(500);
     expect(r.requests.profitPolicy.targetMarkupBps).toBe(1000);
     expect(r.requests.profitPolicy.repricing.enabled).toBe(false);
-    expect(r.requests.autoPublish).toEqual({ enabled: true, acknowledgedListingFees: true, maxPerDay: 2, minPriceJpy: null, maxPriceJpy: null });
+    expect(r.requests.autoPublish).toEqual({ enabled: true, acknowledgedListingFees: true, maxPerDay: AUTO_PUBLISH_POLICY_MAX_PER_DAY, minPriceJpy: null, maxPriceJpy: null });
   });
 
   it("one agreement covers both the fees and eBay's listing fees", () => {
@@ -81,7 +80,7 @@ describe("buildSetupRequests", () => {
     expect(r.requests.pricingDefaults).toEqual({ defaultShippingCostJpyIntl: 2500, defaultShippingCostJpyDomestic: null });
     expect(r.requests.profitPolicy.ebayFees).toEqual([{ label: "落札手数料", rateBps: 1325, fixedUsdCents: 40 }]);
     expect(r.requests.profitPolicy.repricing.enabled).toBe(false);
-    expect(r.requests.autoPublish).toEqual({ enabled: true, acknowledgedListingFees: true, maxPerDay: 2, minPriceJpy: null, maxPriceJpy: null });
+    expect(r.requests.autoPublish).toEqual({ enabled: true, acknowledgedListingFees: true, maxPerDay: AUTO_PUBLISH_POLICY_MAX_PER_DAY, minPriceJpy: null, maxPriceJpy: null });
   });
 
   it("never fills in a fee: an empty fee rate is an error", () => {
@@ -98,8 +97,6 @@ describe("buildSetupRequests", () => {
   });
 
   it("checks the daily cap and the price range", () => {
-    expect(buildSetupRequests({ ...filled, maxPerDay: "0" }).ok).toBe(false);
-    expect(buildSetupRequests({ ...filled, maxPerDay: "1.5" }).ok).toBe(false);
     expect(buildSetupRequests({ ...filled, minPriceJpy: "5000", maxPriceJpy: "3000" }).ok).toBe(false);
     expect(buildSetupRequests({ ...filled, maxPriceJpy: "0" }).ok).toBe(false);
     const r = buildSetupRequests({ ...filled, minPriceJpy: "1000", maxPriceJpy: "30000" });

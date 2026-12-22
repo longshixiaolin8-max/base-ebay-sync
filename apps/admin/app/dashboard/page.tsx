@@ -4,6 +4,7 @@ import type { AuditLogEntry, ChannelSyncState, Readiness } from "@ai-ec/core";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet } from "@/lib/api-client";
+import { PlanUsageCard } from "@/components/dashboard/PlanUsageCard";
 import { homeStatus, homeTodo, yenFromUsdCents, type HomeTodo } from "@/lib/home";
 import { useNavCounts } from "@/lib/use-nav-counts";
 import { useRequireAuth } from "@/lib/use-require-auth";
@@ -171,6 +172,8 @@ export default function HomePage() {
                 </ul>
               )}
             </section>
+
+            <PlanUsageCard />
 
             <div className="home-stats">
               <Link href="/products/" className="home-stat">
