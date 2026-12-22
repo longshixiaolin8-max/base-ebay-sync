@@ -1,4 +1,5 @@
 import { auditLog, syncErrors, type Database } from "@ai-ec/db";
+import { and, eq, isNull } from "drizzle-orm";
 import { emitSyncErrorMetric } from "./metrics.js";
 
 /**
@@ -63,4 +64,31 @@ export async function recordSyncError(
   // escapes -- so it never trips CloudWatch's per-function Errors alarm. This metric is the
   // only thing that lets MonitoringStack notice and email the user about it.
   emitSyncErrorMetric(entry.channel, entry.errorCode);
+}
+
+/**
+ * A background run of `errorCode` on `channel` just went through: earlier failures of the same
+ * whole-channel run (no product) are over -- a timeout or a missing setting that has since been
+ * fixed -- so they stop showing as open on the home screen and in the error list, and stop
+ * counting toward the channel-isolation check. Product-level errors are left for the merchant.
+ * Returns how many were closed. One UPDATE; nothing is written when there is nothing open.
+ */
+export async function resolveRecoveredSyncErrors(
+  db: Database,
+  entry: { tenantId: string; channel: string; errorCode: string },
+): Promise<number> {
+  const closed = await db
+    .update(syncErrors)
+    .set({ resolved: true })
+    .where(
+      and(
+        eq(syncErrors.tenantId, entry.tenantId),
+        eq(syncErrors.channel, entry.channel),
+        eq(syncErrors.errorCode, entry.errorCode),
+        eq(syncErrors.resolved, false),
+        isNull(syncErrors.productId),
+      ),
+    )
+    .returning({ id: syncErrors.id });
+  return closed.length;
 }

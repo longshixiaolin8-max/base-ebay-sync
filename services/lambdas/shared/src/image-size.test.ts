@@ -71,3 +71,12 @@ describe("measureImageSize", () => {
     expect(await measureImageSize("u", hanging, 1024, 20)).toBeNull();
   });
 });
+
+describe("measureImageSize on eBay's picture server", () => {
+  it("reads the stored size from the URL and fetches nothing (the URL serves a 400px thumbnail)", async () => {
+    const fetchImpl = vi.fn();
+    expect(await measureImageSize("https://i.ebayimg.com/00/s/MTI4MFgxMjgw/z/IVIAAeSw/$_1.JPG", fetchImpl as never)).toEqual({ width: 1280, height: 1280 });
+    expect(await measureImageSize("https://i.ebayimg.com/images/g/abc/s-l1600.jpg", fetchImpl as never)).toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+});

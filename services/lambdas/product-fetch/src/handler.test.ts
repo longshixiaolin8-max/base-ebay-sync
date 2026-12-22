@@ -33,12 +33,14 @@ const recordProductCandidatesMock = vi.fn(async (..._args: unknown[]) => undefin
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
+const resolveRecoveredSyncErrorsMock = vi.fn().mockResolvedValue(0);
 const listConnectedAccountIdsMock = vi.fn(async (..._args: unknown[]) => ["ebay-account"]);
 vi.mock("@ai-ec/lambda-shared", () => ({
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  resolveRecoveredSyncErrors: (...args: unknown[]) => resolveRecoveredSyncErrorsMock(...args),
 }));
 
 const { upsertProduct, dispatchPendingOutboxJobs } = await import("./handler.js");

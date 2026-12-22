@@ -60,6 +60,7 @@ const recordProductCandidatesMock = vi.fn(async (..._args: unknown[]) => undefin
 /** BASE calls left under the shop's quota share (Infinity: no quota pressure). */
 let quotaLeft = Infinity;
 vi.mock("@ai-ec/lambda-shared", () => ({
+  resolveRecoveredSyncErrors: async () => 0,
   baseQuotaScope: (shop: string) => `base:${shop}`,
   runResumableJob: (_db: unknown, _job: string, after: string | undefined, run: (a?: string) => unknown) => run(after),
   runWithApiQuota: async (_db: unknown, _scope: string, fn: (g: unknown) => Promise<unknown>, opts: { minCalls?: number } = {}) => {
