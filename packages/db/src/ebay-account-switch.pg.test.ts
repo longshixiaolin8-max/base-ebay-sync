@@ -1,0 +1,148 @@
+import { sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { createDbClient, type Database } from "./client.js";
+import { EBAY_ACCOUNT_SWITCH_NOTE, switchEbayAccount } from "./ebay-account-switch.js";
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const NAME = "ebay-account-switch-test";
+
+describe.skipIf(!DATABASE_URL)("switching a tenant to another eBay account (real Postgres)", () => {
+  let db: Database;
+  let tenantId: string;
+  let otherTenantId: string;
+
+  async function product(tenant: string, sku: string): Promise<string> {
+    const [row] = await db.execute<{ id: string }>(
+      sql`INSERT INTO product_master (tenant_id, sku, title, price_jpy, source_channel, content_hash) VALUES (${tenant}, ${sku}, 't', 1000, 'base', 'h') RETURNING id`,
+    );
+    return row!.id;
+  }
+  async function listing(tenant: string, productId: string, status: string, externalId: string | null): Promise<void> {
+    await db.execute(
+      sql`INSERT INTO channel_listings (tenant_id, product_id, channel, status, external_id, published_at, last_synced_price_usd_cents)
+          VALUES (${tenant}, ${productId}, 'ebay', ${status}, ${externalId}, ${externalId ? sql`now()` : null}, ${externalId ? 1234 : null})`,
+    );
+  }
+  async function connection(tenant: string, account: string): Promise<void> {
+    await db.execute(
+      sql`INSERT INTO oauth_connections (tenant_id, channel, external_account_id, encrypted_token, expires_at)
+          VALUES (${tenant}, 'ebay', ${account}, 'enc', now() + interval '1 hour')`,
+    );
+  }
+  async function ebayListings(tenant: string) {
+    return db.execute<{ sku: string; status: string; external_id: string | null; published_at: Date | null; last_error: string | null; last_synced_price_usd_cents: number | null }>(
+      sql`SELECT p.sku, l.status, l.external_id, l.published_at, l.last_error, l.last_synced_price_usd_cents
+          FROM channel_listings l JOIN product_master p ON p.id = l.product_id
+          WHERE l.tenant_id = ${tenant} AND l.channel = 'ebay' ORDER BY p.sku`,
+    );
+  }
+
+  beforeAll(async () => {
+    db = createDbClient({ connectionString: DATABASE_URL! });
+    tenantId = (await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES (${NAME}) RETURNING id`))[0]!.id;
+    otherTenantId = (await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES (${NAME}) RETURNING id`))[0]!.id;
+  });
+
+  beforeEach(async () => {
+    const scoped = sql`tenant_id IN (${tenantId}, ${otherTenantId})`;
+    for (const table of ["audit_log", "idempotency_keys", "oauth_connections", "channel_listings", "product_master"]) {
+      await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${scoped}`);
+    }
+    await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (${tenantId}, ${otherTenantId})`);
+    await db.execute(
+      sql`UPDATE tenants SET ebay_fulfillment_policy_id = 'fp', ebay_payment_policy_id = 'pp', ebay_return_policy_id = 'rp', ebay_location_key = 'loc'
+          WHERE id IN (${tenantId}, ${otherTenantId})`,
+    );
+  });
+
+  afterAll(async () => {
+    if (!db) return;
+    const scoped = sql`tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`;
+    for (const table of ["audit_log", "idempotency_keys", "oauth_connections", "channel_listings", "product_master"]) {
+      await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${scoped}`);
+    }
+    await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (SELECT id::text FROM tenants WHERE name = ${NAME})`);
+    await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
+    await db.$client.end();
+  });
+
+  it("changes nothing when the same eBay account connects again", async () => {
+    await connection(tenantId, "seller-1");
+    const p = await product(tenantId, "A");
+    await listing(tenantId, p, "published", "A");
+    expect(await switchEbayAccount(db, tenantId, "seller-1")).toEqual({ switched: false, listingsToRelist: 0, jobsDropped: 0 });
+    expect((await ebayListings(tenantId))[0]).toMatchObject({ status: "published", external_id: "A" });
+    const [t] = await db.execute<{ ebay_location_key: string | null }>(sql`SELECT ebay_location_key FROM tenants WHERE id = ${tenantId}`);
+    expect(t!.ebay_location_key).toBe("loc");
+  });
+
+  it("drops the old account, and puts every eBay listing back to wait for the seller's approval", async () => {
+    await connection(tenantId, "sandbox-user");
+    await connection(otherTenantId, "sandbox-user");
+    const a = await product(tenantId, "A");
+    const b = await product(tenantId, "B");
+    const c = await product(tenantId, "C");
+    const d = await product(tenantId, "D");
+    const e = await product(tenantId, "E");
+    await listing(tenantId, a, "published", "A");
+    await listing(tenantId, b, "pending_approval", null);
+    await listing(tenantId, c, "error", "C");
+    await listing(tenantId, d, "delisted", "D");
+    await listing(tenantId, e, "update_pending", "E");
+    const other = await product(otherTenantId, "X");
+    await listing(otherTenantId, other, "published", "X");
+    await db.execute(sql`INSERT INTO jobs (type, payload) VALUES ('ebay_sync', ${JSON.stringify({ type: "ebay_update", tenantId, productId: a })}::jsonb)`);
+    await db.execute(sql`INSERT INTO jobs (type, payload) VALUES ('ebay_sync', ${JSON.stringify({ type: "ebay_update", tenantId: otherTenantId, productId: other })}::jsonb)`);
+    await db.execute(sql`INSERT INTO jobs (type, payload) VALUES ('product_fetch', ${JSON.stringify({ tenantId })}::jsonb)`);
+    for (const key of [`${tenantId}:ebay_publish:${a}:h`, `${tenantId}:ebay_update:${a}:h:1`, `${tenantId}:shopify_publish:${a}:h`, `${otherTenantId}:ebay_publish:${other}:h`]) {
+      const owner = key.startsWith(otherTenantId) ? otherTenantId : tenantId;
+      await db.execute(sql`INSERT INTO idempotency_keys (key, tenant_id, status, expires_at) VALUES (${key}, ${owner}, 'completed', now() + interval '1 day')`);
+    }
+
+    const result = await switchEbayAccount(db, tenantId, "real-seller");
+    expect(result).toEqual({ switched: true, listingsToRelist: 3, jobsDropped: 1 });
+
+    const rows = await ebayListings(tenantId);
+    expect(rows.map((r) => [r.sku, r.status, r.external_id])).toEqual([
+      ["A", "pending_approval", null],
+      ["B", "pending_approval", null],
+      ["C", "pending_approval", null],
+      ["D", "delisted", null],
+      ["E", "pending_approval", null],
+    ]);
+    expect(rows[0]).toMatchObject({ published_at: null, last_synced_price_usd_cents: null, last_error: EBAY_ACCOUNT_SWITCH_NOTE });
+    expect(rows[1]!.last_error).toBeNull();
+
+    const conns = await db.execute<{ tenant_id: string; external_account_id: string }>(
+      sql`SELECT tenant_id, external_account_id FROM oauth_connections WHERE tenant_id IN (${tenantId}, ${otherTenantId}) AND channel = 'ebay'`,
+    );
+    expect(conns.map((c) => c.tenant_id)).toEqual([otherTenantId]);
+
+    const [t] = await db.execute<Record<string, string | null>>(
+      sql`SELECT ebay_fulfillment_policy_id, ebay_payment_policy_id, ebay_return_policy_id, ebay_location_key FROM tenants WHERE id = ${tenantId}`,
+    );
+    expect(Object.values(t!)).toEqual([null, null, null, null]);
+
+    const keys = await db.execute<{ key: string }>(sql`SELECT key FROM idempotency_keys WHERE tenant_id IN (${tenantId}, ${otherTenantId}) ORDER BY key`);
+    expect(keys.map((k) => k.key).sort()).toEqual([`${otherTenantId}:ebay_publish:${other}:h`, `${tenantId}:shopify_publish:${a}:h`].sort());
+
+    const left = await db.execute<{ type: string; tenant: string }>(
+      sql`SELECT type, payload->>'tenantId' AS tenant FROM jobs WHERE payload->>'tenantId' IN (${tenantId}, ${otherTenantId}) ORDER BY type, tenant`,
+    );
+    expect(left.map((j) => [j.type, j.tenant === tenantId])).toEqual([
+      ["ebay_sync", false],
+      ["product_fetch", true],
+    ]);
+
+    // The other tenant is untouched.
+    expect((await ebayListings(otherTenantId))[0]).toMatchObject({ status: "published", external_id: "X" });
+
+    const [audit] = await db.execute<{ action: string; after: Record<string, number> }>(
+      sql`SELECT action, after FROM audit_log WHERE tenant_id = ${tenantId} AND action = 'ebay_account_switched'`,
+    );
+    expect(audit!.after).toEqual({ previousAccounts: 1, listingsToRelist: 3, jobsDropped: 1 });
+
+    // Running it again (a retry of the same connect) is a no-op.
+    expect(await switchEbayAccount(db, tenantId, "real-seller")).toEqual({ switched: false, listingsToRelist: 0, jobsDropped: 0 });
+  });
+});
