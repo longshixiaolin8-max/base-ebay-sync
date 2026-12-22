@@ -70,6 +70,7 @@ import {
   measureImageSize,
   recordAuditLog,
   recordSyncError,
+  resolveProductSyncErrors,
   type EbayAppCredentials,
 } from "@ai-ec/lambda-shared";
 import { isNonRetryableEbaySellerSetupError } from "./retry-policy.js";
@@ -164,6 +165,16 @@ export async function resolveEbayImages(
   }
   return ebayImagePlan(product.images, sizes);
 }
+
+/** Failures a successful send to eBay proves over, for this product. */
+export const RESOLVED_BY_UPDATE = [
+  "ebay_images_too_small",
+  "ebay_sync_quota_exceeded",
+  "ebay_seller_setup_required",
+  "ebay_publish_failed",
+  "ebay_update_failed",
+] as const;
+export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold"] as const;
 
 interface EbaySyncMessage {
   type: "ebay_publish" | "ebay_update" | "ebay_tracking_upload";
@@ -684,6 +695,15 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         );
       }
       if (message.changeId) await settleChangeTarget(db, message.tenantId, message.changeId, "ebay", "applied");
+      // The send went through: this product's earlier eBay failures it proves over leave the
+      // error list. A price hold stays after an update, which can succeed while leaving the
+      // price unchanged because of that very hold.
+      await resolveProductSyncErrors(db, {
+        tenantId: message.tenantId,
+        productId: product.id,
+        channel: "ebay",
+        errorCodes: message.type === "ebay_publish" && !alreadyLive ? RESOLVED_BY_PUBLISH : RESOLVED_BY_UPDATE,
+      });
       await completeJob(db, job.id);
       processed++;
     } catch (err) {

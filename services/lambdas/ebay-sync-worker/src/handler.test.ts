@@ -93,6 +93,7 @@ const fetchFxRateMock = vi.fn().mockResolvedValue({ fxRateUsdPerJpy: 0.0067, sou
 const listConnectedAccountIdsMock = vi.fn().mockResolvedValue(["acct-1"]);
 const getValidAccessTokenMock = vi.fn().mockResolvedValue("token");
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
+const resolveProductSyncErrorsMock = vi.fn().mockResolvedValue(0);
 const getAppCredentialsMock = vi.fn().mockResolvedValue({ clientId: "cid", clientSecret: "csecret" });
 const getIdempotencyStoreMock = vi.fn((..._args: unknown[]) => ({
   tryClaim: async () => null,
@@ -119,6 +120,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  resolveProductSyncErrors: (...args: unknown[]) => resolveProductSyncErrorsMock(...args),
   getDb: () => getDbMock(),
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
   getIdempotencyStore: (...args: unknown[]) => getIdempotencyStoreMock(...args),
@@ -144,6 +146,8 @@ const {
   ImageMeasureDeferredError,
   NoUsableImagesError,
   isMissingTable,
+  RESOLVED_BY_PUBLISH,
+  RESOLVED_BY_UPDATE,
 } = await import("./handler.js");
 const core = await import("@ai-ec/core");
 
@@ -1277,6 +1281,15 @@ describe("V15 profit guard in publish/update", () => {
     expect(completeJobMock).toHaveBeenCalledWith(expect.anything(), "job-1");
     expect(failJobMock).not.toHaveBeenCalled();
     expect(db.setMock).toHaveBeenCalledWith(expect.objectContaining({ status: "pending_approval", lastError: expect.stringContaining("海外送料が未入力です") }));
+    // Held, not sent: nothing about the product's earlier eBay errors is settled.
+    expect(resolveProductSyncErrorsMock).not.toHaveBeenCalled();
+  });
+
+  it("a successful send closes only the failures it proves over (an update keeps a price hold open)", () => {
+    expect(RESOLVED_BY_PUBLISH).toEqual(expect.arrayContaining(["ebay_images_too_small", "ebay_publish_failed", "price_guard_hold"]));
+    expect(RESOLVED_BY_UPDATE).toContain("ebay_images_too_small");
+    expect(RESOLVED_BY_UPDATE).not.toContain("price_guard_hold");
+    expect(RESOLVED_BY_PUBLISH).not.toContain("ebay_tracking_sync_failed");
   });
 
   it("a reprice or a pause changes the update's idempotency key", () => {
