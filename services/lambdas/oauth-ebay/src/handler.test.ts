@@ -26,6 +26,9 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   verifyState: (...args: unknown[]) => verifyStateMock(...args),
 }));
 
+const switchEbayAccountMock = vi.fn().mockResolvedValue({ switched: false, listingsToRelist: 0, jobsDropped: 0 });
+vi.mock("@ai-ec/db", () => ({ switchEbayAccount: (...args: unknown[]) => switchEbayAccountMock(...args) }));
+
 const handlerModule = await import("./handler.js");
 const { callback } = handlerModule;
 
@@ -109,5 +112,20 @@ describe("oauth-ebay callback", () => {
 
     expect(saveOAuthTokenMock).toHaveBeenNthCalledWith(1, expect.anything(), "tenant-a", "ebay", "userA", expect.anything());
     expect(saveOAuthTokenMock).toHaveBeenNthCalledWith(2, expect.anything(), "tenant-b", "ebay", "userB", expect.anything());
+  });
+
+  it("clears what belonged to a previous eBay account before saving the new connection", async () => {
+    getAuthenticatedUserIdMock.mockResolvedValue("real-seller");
+    const order: string[] = [];
+    switchEbayAccountMock.mockImplementationOnce(async () => {
+      order.push("switch");
+      return { switched: true, listingsToRelist: 2, jobsDropped: 0 };
+    });
+    saveOAuthTokenMock.mockImplementationOnce(async () => {
+      order.push("save");
+    });
+    await callback(makeEvent({ code: "abc", state: "signed-state" }));
+    expect(switchEbayAccountMock).toHaveBeenCalledWith(expect.anything(), "tenant-a", "real-seller");
+    expect(order).toEqual(["switch", "save"]);
   });
 });

@@ -9,6 +9,7 @@ import {
   verifyState,
   type EbayAppCredentials,
 } from "@ai-ec/lambda-shared";
+import { switchEbayAccount } from "@ai-ec/db";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 
 /** GET /oauth/ebay/callback?code=...&state=... — exchanges the code and stores the token. */
@@ -66,6 +67,11 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
   }
 
   const db = getDb();
+  // A different eBay account than before (e.g. this service moving from eBay's Sandbox to the
+  // real eBay): clear what belonged to the old one first -- its connection, listing ids,
+  // policies, queued jobs -- so nothing aims at the old account. Done before saving the new
+  // connection, so a failed save just means connecting again; the reset is then a no-op.
+  await switchEbayAccount(db, tenantId, externalAccountId);
   await saveOAuthToken(db, tenantId, "ebay", externalAccountId, tokens);
   await recordAuditLog(db, {
     tenantId,
