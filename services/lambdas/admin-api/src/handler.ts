@@ -71,6 +71,7 @@ import {
   ebayImagePlanNote,
   findMissingRequiredAspects,
   getPlanLimits,
+  autoPublishLimit,
   ItemCondition,
   matchProductIdentity,
   OrderStatus,
@@ -1145,7 +1146,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(200, {
         ...readiness,
         fx: fx ? { usdPerJpy: fx.usdPerJpy, rateDate: fx.rateDate, fresh: isFxQuoteFresh(fx) } : null,
-        autoPublish: { maxPerDay: autoPublish.maxPerDay, publishedToday },
+        // maxPerDay: the plan's limit (kept under this name for the screens that read it).
+        autoPublish: { maxPerDay: autoPublishLimit((await getTenantBillingStatus(db, tenantId))?.plan ?? "standard"), publishedToday },
       });
     }
 
@@ -1234,10 +1236,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && path === "/admin/usage") {
       const billing = await getTenantBillingStatus(db, tenantId);
       const limits = getPlanLimits(billing?.plan ?? "standard");
-      const [productsUsed, ai, ebaySyncsUsed] = await Promise.all([
+      const [productsUsed, ai, ebaySyncsUsed, autoPublishedToday] = await Promise.all([
         countManagedProducts(db, tenantId),
         getAiUsage(db, tenantId),
         getMonthlyEbaySyncCount(db, tenantId),
+        getAutoPublishedToday(db, tenantId),
       ]);
       const aiGenerationsUsed = ai.monthCount;
       const now = new Date();
@@ -1252,6 +1255,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         // 全体とは別の「監視SKU」概念がないため、同じ数値・上限を再利用する。
         monitoredSkus: { used: productsUsed, limit: limits.maxProducts },
         ebaySyncs: { used: ebaySyncsUsed, limit: limits.maxEbaySyncsPerMonth, periodStart: periodStart.toISOString() },
+        // Auto-publish stops at the plan's limit (autoPublishLimit), counted per JST day.
+        autoPublishToday: { used: autoPublishedToday, limit: autoPublishLimit(billing?.plan ?? "standard"), periodStart: startOfJstDay(now).toISOString() },
       });
     }
 

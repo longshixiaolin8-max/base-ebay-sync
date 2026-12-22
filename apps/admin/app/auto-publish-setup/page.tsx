@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import type { Readiness } from "@ai-ec/core";
 import { EBAY_FEE_PRESET_CHECKED_ON, EBAY_FEE_PRESET_SOURCES, EBAY_STANDARD_FEES_JP } from "@ai-ec/core/ebay-fee-preset";
 import { apiGet, apiPatch } from "@/lib/api-client";
-import { buildSetupRequests, isAgreed, NEW_SETUP_FORM, setAgreement, SUGGESTED_FIRST_DAILY_CAP, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
+import { buildSetupRequests, isAgreed, NEW_SETUP_FORM, setAgreement, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EMPTY_FEE_ROW, policyToForm, type ProfitPolicyBody, type ProfitPolicyForm } from "@/components/settings/profit-policy-form";
 import type { PricingDefaults } from "@/components/settings/types";
@@ -74,7 +74,6 @@ export default function AutoPublishSetupPage() {
           profit: profit.policy ? policyToForm(profit.policy) : NEW_SETUP_FORM.profit,
           enableAutoPublish: auto.policy.enabled || NEW_SETUP_FORM.enableAutoPublish,
           acknowledgedListingFees: auto.policy.acknowledgedListingFees,
-          maxPerDay: auto.policy.enabled ? String(auto.policy.maxPerDay) : SUGGESTED_FIRST_DAILY_CAP,
           minPriceJpy: auto.policy.minPriceJpy?.toString() ?? "",
           maxPriceJpy: auto.policy.maxPriceJpy?.toString() ?? "",
         });
@@ -97,8 +96,8 @@ export default function AutoPublishSetupPage() {
 
   const set = <K extends keyof AutoPublishSetupForm>(key: K, value: AutoPublishSetupForm[K]) => {
     const next = { ...form, [key]: value };
-    // The agreement names the daily cap, so changing what it covers asks for it again.
-    setForm(key === "maxPerDay" || key === "enableAutoPublish" ? setAgreement(next, false) : next);
+    // The agreement names what auto-publish does, so turning it on or off asks for it again.
+    setForm(key === "enableAutoPublish" ? setAgreement(next, false) : next);
     setError(null);
   };
   const setProfit = <K extends keyof ProfitPolicyForm>(key: K, value: ProfitPolicyForm[K]) => {
@@ -158,7 +157,7 @@ export default function AutoPublishSetupPage() {
             <div className="card card-pad" role="status">
               <h2 style={{ fontSize: "1rem", margin: "0 0 0.5rem" }}>
                 {readiness.ready
-                  ? `自動出品は動いています（本日 ${readiness.autoPublish.publishedToday} / ${readiness.autoPublish.maxPerDay} 件）`
+                  ? `自動出品は動いています（本日 ${readiness.autoPublish.publishedToday} 件。プランの上限 ${readiness.autoPublish.maxPerDay.toLocaleString()} 件まで）`
                   : `あと${readiness.steps.filter((s) => !s.ok).length}つで自動出品が始まります`}
               </h2>
               <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: "0.35rem" }}>
@@ -199,7 +198,7 @@ export default function AutoPublishSetupPage() {
                 {p.costBasis === "base_price" ? "（BASEで売った場合の手取りより、少なくともこれだけ多く残る価格にします）" : "（仕入価格に対して）"}
               </li>
               <li>通常の上乗せ: {p.targetMarkupPercent || "未入力"}%（最低利益より大きい場合はこちらで価格を決めます）</li>
-              <li>{form.enableAutoPublish ? `自動出品: 1日${form.maxPerDay || "?"}件まで（内容を確認してから増やせます）` : "自動出品: オフ（保存のみ）"}</li>
+              <li>{form.enableAutoPublish ? "自動出品: オン（件数はご利用のプランの上限まで）" : "自動出品: オフ（保存のみ）"}</li>
             </ul>
             <details open={showDetails} onToggle={(e) => setShowDetails((e.target as HTMLDetailsElement).open)}>
               <summary style={{ cursor: "pointer" }}>設定を変更する</summary>
@@ -291,8 +290,7 @@ export default function AutoPublishSetupPage() {
               <input type="checkbox" checked={form.enableAutoPublish} onChange={(e) => set("enableAutoPublish", e.target.checked)} />
               条件を満たす商品を、承認なしでeBayに出品する
             </label>
-            {field("1日に自動で出品する上限(件)", form.maxPerDay, (v) => set("maxPerDay", v), SUGGESTED_FIRST_DAILY_CAP,
-              "最初は少なくして、出品された内容を確認してから増やすのがおすすめです。")}
+            <p className="inventory-detail-hint">自動で出品する件数は、ご利用のプランの上限までです(サービスが自動で止めます)。今の利用状況は「プラン・各種設定」で見られます。</p>
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
               <div style={{ flex: "1 1 10rem" }}>{field("対象の最低価格(円・任意)", form.minPriceJpy, (v) => set("minPriceJpy", v), "制限なし")}</div>
               <div style={{ flex: "1 1 10rem" }}>{field("対象の最高価格(円・任意)", form.maxPriceJpy, (v) => set("maxPriceJpy", v), "制限なし")}</div>
@@ -310,7 +308,7 @@ export default function AutoPublishSetupPage() {
                   ? " 上のeBay公式の標準手数料で価格を計算します。"
                   : " 入力した手数料は、自分のeBayアカウントの現在の条件で確認しました。"}
                 {form.enableAutoPublish &&
-                  ` 条件を満たすBASEの商品を、承認なしで1日${form.maxPerDay || "?"}件までeBayに出品します。自動で出品された商品にも、eBayの出品手数料・落札手数料がかかる場合があります。`}
+                  " 条件を満たすBASEの商品を、承認なしで、ご利用のプランの上限までeBayに出品します。自動で出品された商品にも、eBayの出品手数料・落札手数料がかかる場合があります。"}
               </span>
             </label>
           </section>

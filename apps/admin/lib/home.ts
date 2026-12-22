@@ -20,7 +20,7 @@ export function homeStatus(r: Readiness & { autoPublish: { maxPerDay: number; pu
       tone: "ok",
       remaining: 0,
       title: "自動出品は動いています",
-      sub: `今日は ${r.autoPublish.publishedToday} / ${r.autoPublish.maxPerDay} 件を出品しました。BASEに商品を登録すると、条件を満たすものから自動でeBayに出品されます。`,
+      sub: `今日は ${r.autoPublish.publishedToday} 件を自動で出品しました(プランの上限 ${r.autoPublish.maxPerDay.toLocaleString()} 件まで)。BASEに商品を登録すると、条件を満たすものから自動でeBayに出品されます。`,
       action: { label: "設定を見る", href: AUTO_PUBLISH_SETUP_HREF },
     };
   }

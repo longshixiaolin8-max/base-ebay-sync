@@ -590,7 +590,8 @@ describe("ai-generate-worker handler", () => {
       getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
       generateEbayListingMock.mockResolvedValue(cleanDraft);
       await handler();
-      expect(tryReserveAutoPublishSlotMock).toHaveBeenCalledWith(fakeDb, "tenant-a", 50);
+      // The plan's limit (standard: 1,500 managed products), not the policy's own maxPerDay (50).
+      expect(tryReserveAutoPublishSlotMock).toHaveBeenCalledWith(fakeDb, "tenant-a", 1500);
       expect(enqueueMock).toHaveBeenCalledWith("ebay_sync", { type: "ebay_publish", tenantId: "tenant-a", productId: "product-1" }, "tenant-a:ebay-publish:product-1");
       expect(recordAuditLogMock).toHaveBeenCalledWith(
         fakeDb,
@@ -609,13 +610,13 @@ describe("ai-generate-worker handler", () => {
       );
     });
 
-    it("holds once the day's cap is used up", async () => {
+    it("holds once the plan's limit is used up", async () => {
       getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
       tryReserveAutoPublishSlotMock.mockResolvedValue(false);
       generateEbayListingMock.mockResolvedValue(cleanDraft);
       await handler();
       expect(enqueueMock).not.toHaveBeenCalled();
-      expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ after: expect.objectContaining({ reasons: ["daily_cap_reached"] }) }));
+      expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ after: expect.objectContaining({ reasons: ["plan_limit_reached"], limit: 1500 }) }));
     });
 
     it("never fails or regenerates the draft when the auto-publish step itself errors", async () => {

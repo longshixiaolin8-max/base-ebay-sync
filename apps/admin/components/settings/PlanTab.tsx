@@ -70,7 +70,7 @@ function ProductLimitNotice({ used, limit, plan }: { used: number; limit: number
   );
 }
 
-function UsageRow({ label, used, limit, unit = "" }: { label: string; used: number; limit: number; unit?: string }) {
+export function UsageRow({ label, used, limit, unit = "" }: { label: string; used: number; limit: number; unit?: string }) {
   const ratio = limit > 0 ? Math.min(1, used / limit) : 0;
   const nearLimit = ratio >= 0.9;
   return (
@@ -78,8 +78,8 @@ function UsageRow({ label, used, limit, unit = "" }: { label: string; used: numb
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: "0.85rem" }}>
         <span style={{ color: "var(--fg-muted)" }}>{label}</span>
         <span className={nearLimit ? "badge warn" : undefined}>
-          {used}
-          {unit} / {limit}
+          {used.toLocaleString()}
+          {unit} / {limit.toLocaleString()}
           {unit}
         </span>
       </div>
@@ -410,6 +410,9 @@ export default function PlanTab() {
             />
           )}
           <UsageRow label="eBay同期(今月)" used={usage.ebaySyncs.used} limit={usage.ebaySyncs.limit} />
+          {usage.autoPublishToday && (
+            <UsageRow label="eBayへの自動出品(今日)" used={usage.autoPublishToday.used} limit={usage.autoPublishToday.limit} />
+          )}
           <UsageRow label="監視対象SKU数" used={usage.monitoredSkus.used} limit={usage.monitoredSkus.limit} />
         </Card>
       )}

@@ -15,7 +15,10 @@ interface AutoPublishState {
   recentHolds: Array<{ productId: string; after: { reasons?: string[]; matchedKeywords?: string[] } | null; createdAt: string }>;
 }
 
-const EXTRA_LABELS: Record<string, string> = { daily_cap_reached: "1日の自動出品数の上限に達しました" };
+const EXTRA_LABELS: Record<string, string> = {
+  daily_cap_reached: "1日の自動出品数の上限に達しました",
+  plan_limit_reached: "ご利用のプランの上限に達しました",
+};
 
 function reasonLabel(r: string): string {
   return AUTO_PUBLISH_HOLD_LABELS[r as AutoPublishHoldReason] ?? EXTRA_LABELS[r] ?? r;
@@ -35,14 +38,14 @@ function toNumberOrNull(v: string): number | null {
 export default function AutoPublishTab() {
   const { notify } = useToast();
   const [state, setState] = useState<AutoPublishState | null>(null);
-  const [form, setForm] = useState<{ min: string; max: string; perDay: string } | null>(null);
+  const [form, setForm] = useState<{ min: string; max: string } | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     apiGet<AutoPublishState>("/admin/tenant/auto-publish")
       .then((s) => {
         setState(s);
-        setForm({ min: s.policy.minPriceJpy?.toString() ?? "", max: s.policy.maxPriceJpy?.toString() ?? "", perDay: String(s.policy.maxPerDay) });
+        setForm({ min: s.policy.minPriceJpy?.toString() ?? "", max: s.policy.maxPriceJpy?.toString() ?? "" });
       })
       .catch((err) => notify(`自動出品の設定を取得できませんでした: ${(err as Error).message}`));
   }, []);
@@ -118,20 +121,16 @@ export default function AutoPublishTab() {
           価格の上限(円・空欄で制限なし)
           <input type="number" min={1} value={form.max} onChange={(e) => setForm({ ...form, max: e.target.value })} />
         </label>
-        <label className="settings-field">
-          1日の自動出品数の上限
-          <input type="number" min={1} max={10000} value={form.perDay} onChange={(e) => setForm({ ...form, perDay: e.target.value })} />
-        </label>
         <div className="settings-form-actions">
           <button
             type="button"
             disabled={saving}
-            onClick={() => save({ minPriceJpy: toNumberOrNull(form.min), maxPriceJpy: toNumberOrNull(form.max), maxPerDay: toNumberOrNull(form.perDay) ?? policy.maxPerDay })}
+            onClick={() => save({ minPriceJpy: toNumberOrNull(form.min), maxPriceJpy: toNumberOrNull(form.max) })}
           >
             {saving ? "保存中..." : "条件を保存"}
           </button>
         </div>
-        <p style={{ fontSize: "0.8rem", color: "var(--fg-muted)", margin: "0.8rem 0 0" }}>今日の自動出品: {state.publishedToday}件</p>
+        <p style={{ fontSize: "0.8rem", color: "var(--fg-muted)", margin: "0.8rem 0 0" }}>今日の自動出品: {state.publishedToday}件。自動で出品する件数はご利用のプランの上限までです(今の利用状況は「プラン」のタブで見られます)。</p>
       </Card>
 
       <Card>

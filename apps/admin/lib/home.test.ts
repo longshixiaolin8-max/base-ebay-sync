@@ -19,10 +19,10 @@ const healthy = { base: "HEALTHY", ebay: "HEALTHY", baseReasons: [], ebayReasons
 
 describe("homeStatus", () => {
   it("says auto-publish runs, with today's count", () => {
-    const s = homeStatus({ ready: true, steps: [step("a", true)], next: null, autoPublish: { maxPerDay: 2, publishedToday: 1 } } as never);
+    const s = homeStatus({ ready: true, steps: [step("a", true)], next: null, autoPublish: { maxPerDay: 1500, publishedToday: 1 } } as never);
     expect(s.tone).toBe("ok");
     expect(s.title).toBe("自動出品は動いています");
-    expect(s.sub).toContain("1 / 2 件");
+    expect(s.sub).toContain("今日は 1 件を自動で出品しました(プランの上限 1,500 件まで)");
   });
 
   it("counts the steps left and points at the next one", () => {
