@@ -1,5 +1,5 @@
 import { auditLog, syncErrors, type Database } from "@ai-ec/db";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { emitSyncErrorMetric } from "./metrics.js";
 
 /**
@@ -87,6 +87,33 @@ export async function resolveRecoveredSyncErrors(
         eq(syncErrors.errorCode, entry.errorCode),
         eq(syncErrors.resolved, false),
         isNull(syncErrors.productId),
+      ),
+    )
+    .returning({ id: syncErrors.id });
+  return closed.length;
+}
+
+/**
+ * One product's send to a channel just went through: its earlier failures of the given kinds
+ * on that channel are over (the photos, the price, the seller setup were fixed, or a passing
+ * failure cleared), so they leave the error list. Other products and other channels are left
+ * alone. Returns how many were closed; nothing is written when there is nothing open.
+ */
+export async function resolveProductSyncErrors(
+  db: Database,
+  entry: { tenantId: string; productId: string; channel: string; errorCodes: readonly string[] },
+): Promise<number> {
+  if (entry.errorCodes.length === 0) return 0;
+  const closed = await db
+    .update(syncErrors)
+    .set({ resolved: true })
+    .where(
+      and(
+        eq(syncErrors.tenantId, entry.tenantId),
+        eq(syncErrors.productId, entry.productId),
+        eq(syncErrors.channel, entry.channel),
+        inArray(syncErrors.errorCode, [...entry.errorCodes]),
+        eq(syncErrors.resolved, false),
       ),
     )
     .returning({ id: syncErrors.id });
