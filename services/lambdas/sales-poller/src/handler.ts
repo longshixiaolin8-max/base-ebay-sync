@@ -12,6 +12,7 @@ import {
   pollChannelSales,
   recordAuditLog,
   recordSyncError,
+  resolveRecoveredSyncErrors,
   type EbayAppCredentials,
 } from "@ai-ec/lambda-shared";
 
@@ -197,5 +198,8 @@ export async function pollChannelIfHealthy(
       errorCode: "sales_poll_failed",
       errorMessage: (err as Error).message,
     });
+    return;
   }
+  // This poll went through: earlier whole-poll failures (a timeout, a setting since fixed) are over.
+  await resolveRecoveredSyncErrors(db, { tenantId, channel, errorCode: "sales_poll_failed" });
 }

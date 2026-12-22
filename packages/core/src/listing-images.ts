@@ -96,10 +96,64 @@ export interface EbayImagePlan {
 }
 
 /** The photos eBay can take, from the product's photos and their measured sizes. */
+const EBAY_PICTURE_HOSTS: ReadonlySet<string> = new Set(["i.ebayimg.com", "i.sandbox.ebayimg.com"]);
+
+/** Whether the photo is on eBay's own picture server (where photos sent to eBay end up). */
+export function isEbayHostedImage(url: string): boolean {
+  try {
+    return EBAY_PICTURE_HOSTS.has(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The size eBay stored a photo at, read from its picture-server URL: the path carries it in
+ * base64 after "/s/" (".../00/s/MTI4MFgxMjgw/z/..." is "1280X1280"). Fetching that URL serves
+ * a 400px thumbnail ("$_1.JPG"), so measuring it would call every eBay photo too small.
+ * Null when the URL is not eBay's or does not carry a readable size.
+ */
+const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+/** Plain base64 (or its URL-safe form) to ASCII text; null when it is not valid base64. */
+function decodeBase64Ascii(input: string): string | null {
+  const clean = input.replace(/=+$/, "").replace(/-/g, "+").replace(/_/g, "/");
+  if (clean.length % 4 === 1) return null;
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const ch of clean) {
+    const n = BASE64_ALPHABET.indexOf(ch);
+    if (n < 0) return null;
+    value = (value << 6) | n;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out += String.fromCharCode((value >> bits) & 0xff);
+    }
+  }
+  return out;
+}
+
+export function ebayHostedImageSize(url: string): [number, number] | null {
+  if (!isEbayHostedImage(url)) return null;
+  const match = /\/s\/([A-Za-z0-9+_-]+={0,2})\//.exec(new URL(url).pathname);
+  if (!match) return null;
+  const text = decodeBase64Ascii(match[1]!);
+  if (text === null) return null;
+  const size = /^(\d{1,5})[xX](\d{1,5})$/.exec(text);
+  if (!size) return null;
+  const width = Number(size[1]);
+  const height = Number(size[2]);
+  return width > 0 && height > 0 ? [width, height] : null;
+}
+
 export function ebayImagePlan(images: readonly string[], sizes: ImageSizeMap | null | undefined): EbayImagePlan {
   const plan: EbayImagePlan = { use: [], tooSmall: [], overLimit: [], unmeasured: [] };
   for (const url of images) {
-    const size = sizes?.[url];
+    // A photo already on eBay's picture server: its stored size is in the URL, and a size
+    // measured from the URL itself is only the thumbnail eBay serves there, never the photo.
+    const size = isEbayHostedImage(url) ? ebayHostedImageSize(url) : sizes?.[url];
     if (!size) plan.unmeasured.push(url);
     if (size && Math.max(size[0], size[1]) < EBAY_MIN_IMAGE_LONG_SIDE_PX) {
       plan.tooSmall.push(url);

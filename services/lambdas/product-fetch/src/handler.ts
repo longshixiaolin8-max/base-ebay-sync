@@ -38,6 +38,7 @@ import {
   listConnectedAccountIds,
   recordAuditLog,
   recordSyncError,
+  resolveRecoveredSyncErrors,
   runResumableJob,
   runWithApiQuota,
   type BaseAppCredentials,
@@ -390,6 +391,8 @@ async function pollTenant(
     // tenant's whole backlog of not-yet-completed jobs, not just ones this cycle created, so
     // a job that failed to dispatch on an earlier poll gets retried here too.
     await dispatchPendingOutboxJobs(db, queues, tenantId);
+    // This run went through: earlier whole-run failures (a timeout, a setting since fixed) are over.
+    await resolveRecoveredSyncErrors(db, { tenantId, channel: "base", errorCode: "product_fetch_failed" });
   } catch (err) {
     // Previously an unhandled failure here (e.g. a broken BASE token) would just abort the
     // whole invocation with no channel-tagged record of why -- invisible to

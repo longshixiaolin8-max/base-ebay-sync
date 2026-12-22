@@ -9,6 +9,7 @@ vi.mock("@ai-ec/db", () => ({
 
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
+const resolveRecoveredSyncErrorsMock = vi.fn().mockResolvedValue(0);
 const emitChannelIsolatedMetricMock = vi.fn();
 const getAppCredentialsMock = vi.fn();
 const listConnectedAccountIdsMock = vi.fn();
@@ -26,6 +27,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   pollChannelSales: (...args: unknown[]) => pollChannelSalesMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  resolveRecoveredSyncErrors: (...args: unknown[]) => resolveRecoveredSyncErrorsMock(...args),
 }));
 
 const { handler, rotateForMinute, pollChannelIfHealthy, isPollDue, staggerMinute, pollIntervalMinutes, parseSalesPollCursor } = await import("./handler.js");
@@ -147,6 +149,17 @@ describe("pollChannelIfHealthy", () => {
 
     expect(poll).toHaveBeenCalledTimes(1);
     expect(recordAuditLogMock).not.toHaveBeenCalled();
+    // The poll went through: earlier whole-poll failures on this channel are closed.
+    expect(resolveRecoveredSyncErrorsMock).toHaveBeenCalledWith({}, { tenantId: "tenant-a", channel: "base", errorCode: "sales_poll_failed" });
+  });
+
+  it("records a failed poll and does not close earlier failures", async () => {
+    isChannelIsolatedMock.mockResolvedValue({ channel: "ebay", isolated: false, reasons: [], windowMinutes: 15 });
+    resolveRecoveredSyncErrorsMock.mockClear();
+    recordSyncErrorMock.mockClear();
+    await pollChannelIfHealthy({} as never, "tenant-a", "ebay", vi.fn().mockRejectedValue(new Error("HTTP request timed out")));
+    expect(recordSyncErrorMock).toHaveBeenCalledWith({}, expect.objectContaining({ errorCode: "sales_poll_failed", channel: "ebay" }));
+    expect(resolveRecoveredSyncErrorsMock).not.toHaveBeenCalled();
   });
 
   it("skips polling and records an audit log when the channel is isolated", async () => {

@@ -1,4 +1,4 @@
-import { readImageSize, type ImageSize } from "@ai-ec/core";
+import { ebayHostedImageSize, isEbayHostedImage, readImageSize, type ImageSize } from "@ai-ec/core";
 
 /** Enough for any JPEG header in practice (EXIF blocks are capped at 64KB). */
 export const IMAGE_HEADER_MAX_BYTES = 256 * 1024;
@@ -17,6 +17,11 @@ export async function measureImageSize(
   maxBytes: number = IMAGE_HEADER_MAX_BYTES,
   timeoutMs: number = IMAGE_MEASURE_TIMEOUT_MS,
 ): Promise<ImageSize | null> {
+  // eBay's picture server serves a thumbnail at the URL; the photo's real size is in the URL.
+  if (isEbayHostedImage(url)) {
+    const size = ebayHostedImageSize(url);
+    return size ? { width: size[0], height: size[1] } : null;
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {

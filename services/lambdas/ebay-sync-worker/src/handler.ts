@@ -130,7 +130,7 @@ export class NoUsableImagesError extends Error {
 
 export function noUsableImagesMessage(plan: EbayImagePlan): string {
   return (
-    `eBayに載せられる写真がありません。BASEの写真${plan.tooSmall.length}枚がすべて小さすぎます` +
+    `eBayに載せられる写真がありません。写真${plan.tooSmall.length}枚がすべて小さすぎます` +
     `(eBayは長い辺${EBAY_MIN_IMAGE_LONG_SIDE_PX}ピクセル以上が必要)。BASEで大きい写真(推奨1280×1280)に差し替えてから、もう一度承認してください。`
   );
 }

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { EBAY_MAX_IMAGES, ebayImagePlan, ebayImagePlanNote, readImageSize } from "./listing-images.js";
+import { EBAY_MAX_IMAGES, ebayImagePlan, ebayImagePlanNote, readImageSize, ebayHostedImageSize, isEbayHostedImage } from "./listing-images.js";
 
 const fixture = (name: string) => new Uint8Array(readFileSync(join(__dirname, "__fixtures__", "images", name)));
 
@@ -64,5 +64,36 @@ describe("ebayImagePlan", () => {
     const plan = ebayImagePlan(images, {});
     expect(plan.use).toHaveLength(EBAY_MAX_IMAGES);
     expect(plan.overLimit).toEqual(images.slice(24));
+  });
+});
+
+describe("photos already on eBay's picture server", () => {
+  const SANDBOX_1280 = "https://i.sandbox.ebayimg.com/00/s/MTI4MFgxMjgw/z/IVIAAeSwgyFrKOMu/$_1.JPG?set_id=8800005007";
+  const LIVE_1600x1200 = "https://i.ebayimg.com/00/s/MTYwMFgxMjAw/z/abcAAOSw/$_1.JPG";
+
+  it("reads the size eBay stored the photo at from the URL", () => {
+    expect(ebayHostedImageSize(SANDBOX_1280)).toEqual([1280, 1280]);
+    expect(ebayHostedImageSize(LIVE_1600x1200)).toEqual([1600, 1200]);
+    expect(ebayHostedImageSize("https://i.ebayimg.com/images/g/abc/s-l1600.jpg")).toBeNull();
+    expect(ebayHostedImageSize("https://base-ec2.akamaized.net/00/s/MTI4MFgxMjgw/z/a.jpg")).toBeNull();
+    expect(ebayHostedImageSize("https://i.ebayimg.com/00/s/!!!/z/a.jpg")).toBeNull();
+    expect(isEbayHostedImage(SANDBOX_1280)).toBe(true);
+    expect(isEbayHostedImage("https://ebayimg.com.evil.example/a.jpg")).toBe(false);
+  });
+
+  it("never calls them too small from the 400px thumbnail measured at the URL", () => {
+    // What production had saved for a real product: every photo measured at 400x400.
+    const plan = ebayImagePlan([SANDBOX_1280, "https://i.ebayimg.com/images/g/abc/s-l1600.jpg"], {
+      [SANDBOX_1280]: [400, 400],
+      "https://i.ebayimg.com/images/g/abc/s-l1600.jpg": [400, 400],
+    });
+    expect(plan.tooSmall).toEqual([]);
+    expect(plan.use).toHaveLength(2);
+    expect(plan.unmeasured).toEqual(["https://i.ebayimg.com/images/g/abc/s-l1600.jpg"]);
+  });
+
+  it("still leaves a genuinely small eBay photo off", () => {
+    const small = "https://i.ebayimg.com/00/s/MzAwWDIwMA==/z/a/$_1.JPG"; // 300X200
+    expect(ebayImagePlan([small], {}).tooSmall).toEqual([small]);
   });
 });
