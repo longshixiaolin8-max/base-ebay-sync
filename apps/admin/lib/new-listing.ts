@@ -54,13 +54,18 @@ export function conditionInDescription(description: string): (typeof CONDITIONS)
   return found ? found.key : null;
 }
 
-/** The description with its 【商品の状態】 line set to this condition (one line, at the end). */
-export function withCondition(description: string, key: (typeof CONDITIONS)[number]["key"]): string {
-  const body = description
+/** The description without its 【商品の状態】 line (the shop's 書き方 is filled from the rest). */
+export function withoutCondition(description: string): string {
+  return description
     .split("\n")
     .filter((l) => !l.trim().startsWith(CONDITION_HEADING))
     .join("\n")
     .trim();
+}
+
+/** The description with its 【商品の状態】 line set to this condition (one line, at the end). */
+export function withCondition(description: string, key: (typeof CONDITIONS)[number]["key"]): string {
+  const body = withoutCondition(description);
   const line = `${CONDITION_HEADING}${CONDITION_PHRASES[key]}`;
   return body ? `${body}\n\n${line}` : line;
 }

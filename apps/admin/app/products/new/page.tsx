@@ -23,6 +23,7 @@ import {
   MAX_PHOTOS,
   missingChannels,
   partialLines,
+  photoDraftCacheKey,
   type NewListing,
   type PublishResult,
   publishProgressText,
@@ -196,6 +197,7 @@ function NewListingPage() {
   }, [ready]);
 
   const editable = listing ? listing.editable : true;
+  const readyPaths = photos.filter((p) => p.state === "ready" && p.path).map((p) => p.path!);
   const uploading = photos.some((p) => p.state === "uploading");
 
   const save = useCallback(
@@ -537,8 +539,9 @@ function NewListingPage() {
 
         {editable && (
           <PhotoDraftPanel
-            listingId={listingId}
-            photoPaths={photos.filter((p) => p.state === "ready" && p.path).map((p) => p.path!)}
+            draftUrl={listingId ? `/admin/new-listings/${listingId}/photo-draft` : null}
+            cacheKey={listingId ? photoDraftCacheKey(listingId, readyPaths) : null}
+            photoCount={readyPaths.length}
             disabled={uploading || publishing}
             titleJa={fields.titleJa}
             descriptionJa={fields.descriptionJa}
