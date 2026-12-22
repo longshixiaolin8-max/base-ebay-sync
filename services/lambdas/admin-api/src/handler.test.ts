@@ -1657,6 +1657,17 @@ describe("admin-api handler", () => {
     );
   });
 
+  it("GET /admin/ebay/platform-notification-status says whether the shop turned the eBay sale notification on", async () => {
+    fakeDb = createFakeDb([[]]);
+    let res = await callHandler(makeEvent("GET", "/admin/ebay/platform-notification-status"));
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body!)).toEqual({ enabled: false, enabledAt: null });
+
+    fakeDb = createFakeDb([[{ createdAt: "2026-12-22T03:00:00.000Z" }]]);
+    res = await callHandler(makeEvent("GET", "/admin/ebay/platform-notification-status"));
+    expect(JSON.parse(res.body!)).toEqual({ enabled: true, enabledAt: "2026-12-22T03:00:00.000Z" });
+  });
+
   it("POST /admin/ebay/platform-notification-setup mints a different token for a different tenant", async () => {
     process.env.EBAY_PLATFORM_NOTIFICATION_ENDPOINT_URL = "https://api.example.com/webhooks/ebay/platform-notifications";
     subscribeToFixedPriceTransactionNotificationsMock.mockClear();

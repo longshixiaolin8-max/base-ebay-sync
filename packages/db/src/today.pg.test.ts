@@ -45,7 +45,8 @@ describe.skipIf(!DATABASE_URL)("getTodaySummary (real Postgres)", () => {
     await db.execute(sql`INSERT INTO listing_holds (product_id, tenant_id, content_hash, gaps, missing_aspects, reason)
       VALUES (${p3}, ${tenantId}, 'h', '["no_category_rule"]'::jsonb, '[]'::jsonb, 'needs_merchant')`);
     await db.execute(sql`INSERT INTO sync_errors (tenant_id, channel, product_id, error_code, error_message) VALUES
-      (${tenantId}, 'ebay', ${p1}, 'x', 'x'), (${otherTenantId}, 'ebay', ${pOther}, 'x', 'x')`);
+      (${tenantId}, 'ebay', ${p1}, 'x', 'x'), (${tenantId}, 'ebay', ${p2}, 'possible_double_sale', 'x'),
+      (${otherTenantId}, 'ebay', ${pOther}, 'x', 'x'), (${otherTenantId}, 'ebay', ${pOther}, 'possible_double_sale', 'x')`);
   });
 
   afterAll(async () => {
@@ -62,6 +63,6 @@ describe.skipIf(!DATABASE_URL)("getTodaySummary (real Postgres)", () => {
     expect(s.unshipped.overdueCount).toBe(1);
     expect(s.unshipped.oldest.map((o) => o.externalOrderId)).toEqual(["old-paid", "new-received"]);
     expect(s.unshipped.oldest[0]!.title).toBe("title t-1");
-    expect(s).toMatchObject({ trackingNotSynced: 1, listingHolds: 1, priceHolds: 1, pausedForLoss: 1, syncErrors: 1, profitPolicySet: false });
+    expect(s).toMatchObject({ trackingNotSynced: 1, listingHolds: 1, priceHolds: 1, pausedForLoss: 1, syncErrors: 2, doubleSales: 1, profitPolicySet: false });
   });
 });

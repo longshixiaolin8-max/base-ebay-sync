@@ -28,6 +28,7 @@ const getValidAccessTokenMock = vi.fn().mockResolvedValue("token-123");
 const listConnectedAccountIdsMock = vi.fn().mockResolvedValue(["acct-1"]);
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
+const alertDoubleSaleMock = vi.fn().mockResolvedValue({ recorded: true, emailed: true });
 const getIdempotencyStoreMock = vi.fn();
 const getDbMock = vi.fn();
 const loadImplementedChannelAdaptersMock = vi.fn().mockResolvedValue({ base: {}, ebay: {} });
@@ -37,6 +38,7 @@ const completeJobMock = vi.fn().mockResolvedValue(undefined);
 const failJobMock = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@ai-ec/lambda-shared", () => ({
+  alertDoubleSale: (...args: unknown[]) => alertDoubleSaleMock(...args),
   baseQuotaScope: (shop: string) => `base:${shop}`,
   getDb: (...args: unknown[]) => getDbMock(...args),
   getIdempotencyStore: (...args: unknown[]) => getIdempotencyStoreMock(...args),
@@ -166,9 +168,9 @@ describe("dispatchPhaseB", () => {
     await dispatchPhaseB(createFakeDb([]), TENANT_ID, adapters as never, "product-1", sale, phaseA);
 
     expect(setInventory).not.toHaveBeenCalled();
-    expect(recordSyncErrorMock).toHaveBeenCalledWith(
+    expect(alertDoubleSaleMock).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ errorCode: "possible_double_sale", payload: expect.objectContaining({ externalOrderId: "order-1" }) }),
+      expect.objectContaining({ tenantId: TENANT_ID, productId: "product-1", externalOrderId: "order-1" }),
     );
   });
 

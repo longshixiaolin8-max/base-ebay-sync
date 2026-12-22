@@ -73,6 +73,14 @@ export default function OnboardingPage() {
 
   const baseDone = status?.base ?? false;
   const ebayDone = status?.ebay ?? false;
+
+  // Whether eBay already tells this shop the moment something sells (kept on the server).
+  useEffect(() => {
+    if (!ebayDone) return;
+    apiGet<{ enabled: boolean }>("/admin/ebay/platform-notification-status")
+      .then((r) => setEbayNotificationsEnabled(r.enabled))
+      .catch(() => undefined);
+  }, [ebayDone]);
   // Persisted server-side by POST /admin/ebay/policies (read back via this same status
   // call), OR'd with the local optimistic flag set right after a successful call below --
   // otherwise a page reload after completing this step forgot it was done and let this
@@ -206,9 +214,10 @@ export default function OnboardingPage() {
       if (!user?.email) throw new Error("ログイン中のメールアドレスを取得できませんでした。");
       await apiPost("/admin/ebay/platform-notification-setup", { alertEmail: user.email });
       setEbayNotificationsEnabled(true);
-      notify("eBayのリアルタイム通知を有効にしました。", "success");
+      notify("eBay で売れたら、すぐ知らせてもらうようにしました。", "success");
     } catch (err) {
-      notify(`リアルタイム通知の有効化に失敗しました: ${(err as Error).message}`);
+      console.error("eBay notification setup failed:", (err as Error).message);
+      notify("eBay がこの設定を受け付けませんでした。eBay の売上は、今までどおり1分ごとに確認しています。");
     } finally {
       setBusy(null);
     }
@@ -287,10 +296,10 @@ export default function OnboardingPage() {
                   >
                     <div style={{ flex: 1 }}>
                       <div style={{ fontSize: "0.85rem", fontWeight: 600 }}>
-                        リアルタイム通知 {ebayNotificationsEnabled && <span className="badge ok">有効</span>}
+                        eBay で売れたらすぐ知らせてもらう {ebayNotificationsEnabled && <span className="badge ok">オン</span>}
                       </div>
                       <p style={{ margin: "0.2rem 0 0", fontSize: "0.8rem", color: "var(--fg-subtle)" }}>
-                        eBayで商品が売れた瞬間に検知し、BASE側の在庫にすぐ反映します。
+                        eBay で売れると eBay がすぐ知らせ、BASE の在庫をすぐ0にします。同じ商品が BASE でも売れてしまうのを防ぎます。オフのときは1分ごとに確認します。
                       </p>
                     </div>
                     <button
@@ -299,7 +308,7 @@ export default function OnboardingPage() {
                       onClick={enableEbayRealtimeNotifications}
                       disabled={busy === "ebayNotifications"}
                     >
-                      {busy === "ebayNotifications" ? "処理中..." : ebayNotificationsEnabled ? "再設定" : "有効にする"}
+                      {busy === "ebayNotifications" ? "処理中..." : ebayNotificationsEnabled ? "設定し直す" : "オンにする"}
                     </button>
                   </div>
                 )}

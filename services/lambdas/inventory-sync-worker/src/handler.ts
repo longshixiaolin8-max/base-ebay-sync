@@ -14,6 +14,7 @@ import {
   type ApplySaleWithOutboxResult,
 } from "@ai-ec/db";
 import {
+  alertDoubleSale,
   baseQuotaScope,
   claimJobs,
   completeJob,
@@ -265,14 +266,15 @@ export async function dispatchPhaseB(
     // Another event already drove this to zero first — the double-sell guard stops a second
     // decrement, but the order recorded in Phase A is a real, already-paid sale that this
     // product can't actually fulfill. Nothing left to zero out (every other channel already
-    // reads 0), so the only useful action left is making sure a human notices fast.
-    await recordSyncError(db, {
+    // reads 0), so the only useful action left is making sure a human notices fast: the
+    // record (shown at the top of the home page's to-do list) and an email, once per order.
+    await alertDoubleSale(db, {
       tenantId,
-      channel: sale.channel,
       productId,
-      errorCode: "possible_double_sale",
-      errorMessage: `${sale.channel} order ${sale.externalOrderId} arrived after this product's stock had already reached zero`,
-      payload: { externalOrderId: sale.externalOrderId, quantitySold: sale.quantitySold, occurredAt: sale.occurredAt },
+      channel: sale.channel,
+      externalOrderId: sale.externalOrderId,
+      quantitySold: sale.quantitySold,
+      occurredAt: sale.occurredAt,
     });
     return;
   }

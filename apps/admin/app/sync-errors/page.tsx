@@ -9,7 +9,7 @@ import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
-import { ERROR_CODE_LABEL } from "@/lib/sync-error-copy";
+import { DOUBLE_SALE, ERROR_CODE_LABEL, laterOrderText } from "@/lib/sync-error-copy";
 
 export default function SyncErrorsPage() {
   const { ready } = useRequireAuth();
@@ -24,7 +24,8 @@ export default function SyncErrorsPage() {
     setLoadError(false);
     try {
       const res = await apiGet<{ syncErrors: SyncError[] }>("/admin/sync-errors?resolved=false");
-      setErrors(res.syncErrors);
+      // A double sale has a buyer waiting on stock that isn't there: always first.
+      setErrors([...res.syncErrors].sort((a, b) => Number(b.errorCode === DOUBLE_SALE) - Number(a.errorCode === DOUBLE_SALE)));
     } catch (err) {
       setLoadError(true);
       notify(`同期エラー一覧の取得に失敗しました: ${(err as Error).message}`);
@@ -103,6 +104,7 @@ export default function SyncErrorsPage() {
                       {e.channel && <span className="badge">{e.channel.toUpperCase()}</span>}
                     </div>
                     <div className="sync-error-card-message">{copy?.summary ?? e.errorMessage}</div>
+                    {laterOrderText(e) && <div className="sync-error-card-message">{laterOrderText(e)}</div>}
                     <div className="sync-error-card-time">
                       {relativeTime(e.createdAt)} ・ {new Date(e.createdAt).toLocaleString("ja-JP")}
                     </div>
