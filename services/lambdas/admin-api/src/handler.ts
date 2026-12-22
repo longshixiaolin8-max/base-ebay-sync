@@ -10,6 +10,7 @@ import {
   suggestStaleProductImprovement,
 } from "@ai-ec/ai";
 import { ProductPhotoDraftError, productPhotoDraftInput } from "./product-photo-draft.js";
+import { addProductToBase, addProductToEbay, CrossListError } from "./cross-list.js";
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
@@ -1500,6 +1501,48 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     // V2 一元管理: edit a product here and have it reach BASE and eBay, with each edit's
     // history and where it reached. See product-edit.ts.
+    // 途中から一括で連携: put a product that is on one site only on the other one too (the
+    // products page calls this per selected product). See cross-list.ts.
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/cross-list$/.test(path)) {
+      const id = path.split("/")[3]!;
+      try {
+        const body = event.body ? (JSON.parse(event.body) as { channel?: unknown }) : {};
+        if (body.channel === "base") {
+          const deps = newListingDeps(db, tenantId);
+          const result = await addProductToBase({ db, tenantId, withBase: deps.withBase, canCall: deps.canCall }, id);
+          if (result.status === "published") {
+            await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "product_cross_listed", entityType: "product", entityId: id, after: { channel: "base" } });
+          }
+          return json(200, result);
+        }
+        if (body.channel === "ebay") {
+          const result = await addProductToEbay(
+            {
+              db,
+              tenantId,
+              ebayConnected: async () => (await listConnectedAccountIds(db, tenantId, "ebay")).length > 0,
+              requestDraft: async (productId) => {
+                // One request an hour per product: pressing again while the draft is being made adds nothing.
+                const hour = new Date().toISOString().slice(0, 13);
+                await enqueue(getQueueUrls().aiGenerate, { type: "ai_generate", tenantId, productId, retry: `cross-list:${hour}` }, `${tenantId}:ai-generate:${productId}:cross-list:${hour}`);
+              },
+            },
+            id,
+          );
+          return json(200, result);
+        }
+        return json(400, { error: "invalid_channel", message: "出品先は BASE か eBay を選んでください。" });
+      } catch (err) {
+        if (err instanceof CrossListError) {
+          const status = err.code === "not_found" ? 404 : err.code === "base_quota" ? 429 : err.code === "base_failed" ? 502 : 409;
+          return json(status, { error: err.code, message: err.message });
+        }
+        if (err instanceof NewListingError) return newListingErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
     // 写真から下書き on the product page: the AI drafts the title and description from the
     // product's photos and what is already written. Shown, never saved (see product-photo-draft.ts).
     if (method === "POST" && /^\/admin\/products\/[^/]+\/photo-draft$/.test(path)) {
