@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { apiPost } from "@/lib/api-client";
-import { answerLines, appendAnswers, type PhotoDraft, PHOTO_DRAFT_MAX_PHOTOS, PHOTO_DRAFT_NOTES_MAX, photoDraftCacheKey, serverMessage } from "@/lib/new-listing";
+import { answerLines, appendAnswers, type PhotoDraft, PHOTO_DRAFT_MAX_PHOTOS, PHOTO_DRAFT_NOTES_MAX, serverMessage } from "@/lib/new-listing";
 
 /**
  * 写真から下書き on /products/new. The AI is asked only when the seller presses the button, once
@@ -11,9 +11,14 @@ import { answerLines, appendAnswers, type PhotoDraft, PHOTO_DRAFT_MAX_PHOTOS, PH
  * tell is asked, and the answers are added to the description by plain code.
  */
 export function PhotoDraftPanel(props: {
-  listingId: string | null;
-  /** Saved, uploaded photos, in order. */
-  photoPaths: string[];
+  /** Where to ask for the draft (a listing's or a product's photo-draft); null = not yet. */
+  draftUrl: string | null;
+  /** The answer is kept in the tab under this key (the photos it was made from). */
+  cacheKey: string | null;
+  /** Photos the draft is made from; nothing is shown without any. */
+  photoCount: number;
+  /** The product page says it a little differently (the photos are already listed). */
+  variant?: "listing" | "product";
   disabled: boolean;
   titleJa: string;
   descriptionJa: string;
@@ -22,8 +27,7 @@ export function PhotoDraftPanel(props: {
   onFillEmpty: (draft: PhotoDraft) => void;
   onReplace: (field: "titleJa" | "descriptionJa", value: string) => void;
 }) {
-  const { listingId, photoPaths } = props;
-  const cacheKey = listingId ? photoDraftCacheKey(listingId, photoPaths) : null;
+  const { draftUrl, cacheKey, photoCount } = props;
   const [notes, setNotes] = useState("");
   const [draft, setDraft] = useState<PhotoDraft | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -43,12 +47,12 @@ export function PhotoDraftPanel(props: {
   }, [cacheKey]);
 
   async function makeDraft() {
-    if (!listingId || !cacheKey) return;
+    if (!draftUrl || !cacheKey) return;
     setError(null);
     setWorking(true);
     try {
       if (!(await props.beforeDraft())) return;
-      const { draft: made } = await apiPost<{ draft: PhotoDraft }>(`/admin/new-listings/${listingId}/photo-draft`, { notes });
+      const { draft: made } = await apiPost<{ draft: PhotoDraft }>(draftUrl, { notes });
       setDraft(made);
       setAnswers({});
       setUnclear([]);
@@ -88,7 +92,7 @@ export function PhotoDraftPanel(props: {
     setAnswers(Object.fromEntries(draft.questions.filter((q) => left.includes(q.question)).map((q) => [q.field, answers[q.field] ?? ""])));
   }
 
-  if (photoPaths.length === 0) return null;
+  if (photoCount === 0) return null;
   const answered = draft?.questions.some((q) => (answers[q.field] ?? "").trim() !== "") ?? false;
 
   return (
@@ -100,7 +104,9 @@ export function PhotoDraftPanel(props: {
       {!draft && (
         <>
           <p className="inventory-detail-hint">
-            写真に写っている文字や見た目から、商品名と説明の案を作ります。状態と価格はご自身で選んでください。写真は Google の AI に送られます(ボタンを押したときだけ)。
+            {props.variant === "product"
+              ? "この商品の写真と、いま書いてある説明から、商品名と説明の案を AI が作ります。書いてあることは活かし、写真だけで分からないことは質問します。保存するまで商品は変わりません。写真は Google の AI に送られます(ボタンを押したときだけ)。"
+              : "写真に写っている文字や見た目から、商品名と説明の案を作ります。状態と価格はご自身で選んでください。写真は Google の AI に送られます(ボタンを押したときだけ)。"}
           </p>
           <label className="photo-draft-notes">
             わかっていること(任意)
@@ -121,12 +127,12 @@ export function PhotoDraftPanel(props: {
         </p>
       )}
       {!draft ? (
-        <button type="button" className="secondary" disabled={props.disabled || working || !listingId} onClick={() => void makeDraft()}>
-          {working ? "写真を読んでいます…(10〜30秒)" : "写真から商品名と説明の案を作る"}
+        <button type="button" className="secondary" disabled={props.disabled || working || !draftUrl} onClick={() => void makeDraft()}>
+          {working ? "写真を読んでいます…(10〜30秒)" : props.variant === "product" ? "AI に商品名と説明の案を作ってもらう" : "写真から商品名と説明の案を作る"}
         </button>
       ) : (
         <div className="photo-draft-result">
-          {photoPaths.length > PHOTO_DRAFT_MAX_PHOTOS && <p className="inventory-detail-hint">最初の{PHOTO_DRAFT_MAX_PHOTOS}枚の写真から作りました。</p>}
+          {photoCount > PHOTO_DRAFT_MAX_PHOTOS && <p className="inventory-detail-hint">最初の{PHOTO_DRAFT_MAX_PHOTOS}枚の写真から作りました。</p>}
           {draft.skippedPhotos > 0 && <p className="inventory-detail-hint">読めなかった写真が{draft.skippedPhotos}枚ありました。</p>}
           <DraftField
             label="商品名の案"

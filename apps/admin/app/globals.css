@@ -6016,3 +6016,15 @@ a.home-stat:hover {
   flex-wrap: wrap;
   gap: 0.5rem;
 }
+
+/* The product page's edit form: 書き方 button row, and the AI draft panel inside the form. */
+.product-edit-tidy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.product-edit-form .photo-draft {
+  box-shadow: none;
+  border: 1px solid var(--border);
+}

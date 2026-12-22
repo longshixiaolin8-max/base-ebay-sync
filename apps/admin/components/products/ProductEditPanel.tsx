@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, ApiError } from "@/lib/api-client";
-import { CONDITIONS, conditionInDescription, withCondition } from "@/lib/new-listing";
+import Link from "next/link";
+import { CONDITIONS, conditionInDescription, withCondition, withoutCondition } from "@/lib/new-listing";
+import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
 
 /** V2 一元管理: edit a product once here; it reaches BASE (Japanese) and eBay (English). */
 
@@ -60,6 +62,7 @@ export interface EditableProduct {
   title: string;
   descriptionJa: string;
   priceJpy: number;
+  images?: string[];
 }
 
 export interface EditableDraft {
@@ -151,6 +154,63 @@ export function ProductEditPanel({
   const [savingStock, setSavingStock] = useState(false);
 
   useEffect(() => setStockInput(stock === null ? "" : String(stock)), [stock]);
+
+  // The shop's 書き方 (description layout), read when the form opens: the description can be
+  // put into it here as on the listing screen.
+  const [hasLayout, setHasLayout] = useState<boolean | null>(null);
+  const [tidying, setTidying] = useState(false);
+  const [tidyNote, setTidyNote] = useState<string | null>(null);
+  const [beforeTidy, setBeforeTidy] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open || !ownsJapanese || hasLayout !== null) return;
+    apiGet<{ layout: { layout: string } | null }>("/admin/templates/layout")
+      .then(({ layout }) => setHasLayout(layout !== null))
+      .catch(() => setHasLayout(false));
+  }, [open, ownsJapanese, hasLayout]);
+
+  /** Puts `text` into the shop's 書き方 (rules, no AI); the condition line stays last. */
+  async function fitLayout(text: string) {
+    const key = conditionInDescription(text);
+    setTidying(true);
+    setTidyNote(null);
+    try {
+      const { description } = await apiPost<{ description: string }>("/admin/templates/layout/apply", {
+        description: withoutCondition(text),
+        conditionKey: key,
+      });
+      const next = key ? withCondition(description, key) : description;
+      if (next === descriptionJa) {
+        setTidyNote("もう書き方どおりです。");
+      } else {
+        setBeforeTidy(descriptionJa);
+        setDescriptionJa(next);
+        setTidyNote("お店の書き方に合わせました。内容を確かめてから保存してください。");
+      }
+    } catch (err) {
+      setTidyNote(serverMessage(err));
+    } finally {
+      setTidying(false);
+    }
+  }
+
+  /** The AI's suggestion put in the form (not saved): the condition the seller chose is kept. */
+  function applySuggestion(field: "titleJa" | "descriptionJa", value: string) {
+    if (field === "titleJa") {
+      setTitleJa(value);
+      return;
+    }
+    const key = conditionInDescription(descriptionJa);
+    const next = key ? withCondition(value, key) : value;
+    if (hasLayout) {
+      void fitLayout(next);
+    } else {
+      setBeforeTidy(descriptionJa);
+      setDescriptionJa(next);
+    }
+  }
+
+  // Photos the AI can be given: BASE's copies (made here and listed on BASE: the BASE item's).
+  const draftPhotos = isBase ? (product.images?.length ?? 0) : isApp && baseListed ? Math.max(product.images?.length ?? 0, 1) : 0;
 
   const reset = useCallback(() => {
     setTitleJa(product.title);
@@ -293,6 +353,20 @@ export function ProductEditPanel({
 
       {open && (
         <div className="product-edit-form">
+          {ownsJapanese && draftPhotos > 0 && (
+            <PhotoDraftPanel
+              variant="product"
+              draftUrl={`/admin/products/${product.id}/photo-draft`}
+              cacheKey={`product-draft:${product.id}:${(product.images ?? []).join(",")}`}
+              photoCount={draftPhotos}
+              disabled={saving || tidying}
+              titleJa={titleJa}
+              descriptionJa={descriptionJa}
+              beforeDraft={async () => true}
+              onFillEmpty={() => undefined}
+              onReplace={applySuggestion}
+            />
+          )}
           {ownsJapanese ? (
             <fieldset>
               <legend>{isBase ? "BASE(日本語)" : "日本語(このサービスで管理)"}</legend>
@@ -330,6 +404,31 @@ export function ProductEditPanel({
                 <span>商品説明</span>
                 <textarea rows={5} value={descriptionJa} onChange={(e) => setDescriptionJa(e.target.value)} />
               </label>
+              <div className="product-edit-tidy">
+                {hasLayout ? (
+                  <button type="button" className="secondary" disabled={tidying || saving} onClick={() => void fitLayout(descriptionJa)}>
+                    {tidying ? "合わせています…" : "お店の書き方に合わせる"}
+                  </button>
+                ) : hasLayout === false ? (
+                  <span className="inventory-detail-hint">
+                    説明の書き方(見出しや並び)を <Link href="/templates">定型文</Link> で作ると、ここでボタン1つで合わせられます。
+                  </span>
+                ) : null}
+                {beforeTidy !== null && beforeTidy !== descriptionJa && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => {
+                      setDescriptionJa(beforeTidy);
+                      setBeforeTidy(null);
+                      setTidyNote(null);
+                    }}
+                  >
+                    元に戻す
+                  </button>
+                )}
+              </div>
+              {tidyNote && <p className="inventory-detail-hint">{tidyNote}</p>}
             </fieldset>
           ) : null}
 
