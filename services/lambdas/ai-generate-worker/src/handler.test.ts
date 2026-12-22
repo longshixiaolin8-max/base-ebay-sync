@@ -92,6 +92,8 @@ function fakeIdempotencyStore(): IdempotencyStore {
 }
 
 vi.mock("@ai-ec/lambda-shared", () => ({
+  TRANSLATION_CACHE_MAX_AGE_MS: 365 * 86_400_000,
+  translationKey: (tenantId: string, phrase: string) => `tr:v1:${tenantId}:${phrase}`,
   getDb: vi.fn(() => fakeDb),
   getIdempotencyStore: vi.fn(() => fakeIdempotencyStore()),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),

@@ -114,6 +114,8 @@ export interface AppEbayProductFields {
   priceJpy: number;
   quantity: number;
   costJpy: number | null;
+  /** eBay item specifics the seller answered when listing (aspect name -> eBay value). */
+  merchantAspects?: Record<string, string>;
 }
 
 /**
@@ -135,6 +137,7 @@ export async function insertAppEbayProduct(tx: Tx, tenantId: string, fields: App
       images: [],
       status: "draft",
       contentHash: appProductContentHash({ ...fields, images: [] }),
+      ...(fields.merchantAspects && Object.keys(fields.merchantAspects).length > 0 ? { merchantAspects: fields.merchantAspects } : {}),
       ...(fields.costJpy !== null ? { costJpy: fields.costJpy, purchasedAt: new Date() } : {}),
     })
     .returning({ id: productMaster.id });

@@ -110,6 +110,11 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => {
     ...actual,
     getAppCredentials: async () => ({}),
     createEbayAdapter: () => fakeEbay,
+    // The eBay category step lives in lambda-shared and builds its own adapter there.
+    createTaxonomyClient: async () => ({
+      suggest: (query: string) => fakeEbay.suggestCategories("app-token", query),
+      aspectSpecs: () => fakeEbay.getItemAspectSpecs(),
+    }),
     listConnectedAccountIds: async () => ["ebay-account-1"],
     getValidAccessToken: async () => "user-token",
   };

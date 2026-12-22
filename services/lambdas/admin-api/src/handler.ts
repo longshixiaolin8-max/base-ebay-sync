@@ -14,6 +14,9 @@ import { editProduct, ProductEditError, restoreProductChange, retryProductChange
 import {
   discardListing,
   NewListingError,
+  answerEbayQuestions,
+  checkListingForEbay,
+  ebaySourceOfListing,
   newListingPhotoSlots,
   newListingView,
   photoDraftInput,
@@ -210,6 +213,10 @@ import {
   type EbayAppCredentials,
   type ShopifyAppCredentials,
   type StripeAppCredentials,
+  checkEbayReadiness,
+  createTaxonomyClient,
+  memoizedLearned,
+  newRuleRunStats,
 } from "@ai-ec/lambda-shared";
 import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
@@ -373,6 +380,12 @@ function newListingDeps(db: Database, tenantId: string): NewListingDeps {
     },
     ebayConnected: async () => (await listConnectedAccountIds(db, tenantId, "ebay")).length > 0,
     canCall: (n) => hasSubrequestBudget(n),
+    ebayReadiness: async (listing) => {
+      // The same inputs the eBay draft step will use (its estimate setting included).
+      const estimate = (await getAutoPublishPolicy(db, tenantId).catch(() => null))?.estimateRequiredAspects === true;
+      const deps = { taxonomy: await createTaxonomyClient(), learned: memoizedLearned(db), stats: newRuleRunStats() };
+      return checkEbayReadiness(db, tenantId, ebaySourceOfListing(listing, estimate), deps);
+    },
   };
 }
 
@@ -1558,6 +1571,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         } else if (method === "POST" && !action) {
           const patch = validateNewListingPatch(event.body ? JSON.parse(event.body) : null, tenantId, id);
           return json(200, { listing: newListingView(await saveNewListing({ db, tenantId }, id, patch)) });
+        } else if (method === "GET" && action === "ebay-check") {
+          return json(200, { readiness: await checkListingForEbay(newListingDeps(db, tenantId), id) });
+        } else if (method === "POST" && action === "ebay-answers") {
+          const body = event.body ? (JSON.parse(event.body) as unknown) : {};
+          return json(200, { readiness: await answerEbayQuestions(newListingDeps(db, tenantId), id, body) });
         } else if (method === "POST" && action === "photos") {
           const body = event.body ? (JSON.parse(event.body) as { count?: unknown }) : {};
           const slots = await newListingPhotoSlots({ db, tenantId, storage: supabasePhotoStorage() }, id, Number(body.count));

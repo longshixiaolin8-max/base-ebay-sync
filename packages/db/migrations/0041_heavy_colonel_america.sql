@@ -1,0 +1,1 @@
+ALTER TABLE "new_listings" ADD COLUMN "ebay_aspects" jsonb DEFAULT '{}'::jsonb NOT NULL;

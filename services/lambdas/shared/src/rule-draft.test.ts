@@ -7,10 +7,8 @@ vi.mock("@ai-ec/db", () => ({
   learnedCategories: async () => new Map(),
   aspectSpecsCacheKey: (id: string) => `aspectspec:v1:${id}`,
 }));
-vi.mock("@ai-ec/lambda-shared", () => ({
-  createEbayAdapter: vi.fn(),
-  getAppCredentials: vi.fn(),
-}));
+vi.mock("./ebay.js", () => ({ createEbayAdapter: vi.fn() }));
+vi.mock("./secrets.js", () => ({ getAppCredentials: vi.fn() }));
 
 const { buildRuleDraft, newRuleRunStats } = await import("./rule-draft.js");
 

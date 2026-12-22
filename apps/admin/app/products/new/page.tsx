@@ -10,9 +10,11 @@ import { Topbar } from "@/components/Topbar";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { CameraIcon } from "@/components/icons";
 import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
+import { EbayQuestions } from "@/components/products/EbayQuestions";
 import {
   CONDITIONS,
   defaultTarget,
+  type EbayReadiness,
   fillEmptyFromDraft,
   inBatches,
   type ListingProblem,
@@ -110,6 +112,9 @@ function NewListingPage() {
   const [publishing, setPublishing] = useState(false);
   const [progress, setProgress] = useState<PublishResult | null>(null);
   const [done, setDone] = useState<Extract<PublishResult, { status: "published" }> | null>(null);
+  /** What eBay still needs (出品時点で eBay に必要な情報); null until checked after a change. */
+  const [ebayReady, setEbayReady] = useState<EbayReadiness | null>(null);
+  const [checkingEbay, setCheckingEbay] = useState(false);
   /** The shop's BASE template (専用テンプレート); undefined while it is being read. */
   const [baseTemplate, setBaseTemplate] = useState<ListingTemplate | null | undefined>(undefined);
   /** The shop's 書き方 (layout), when it has one: the description can be tidied into it. */
@@ -221,8 +226,43 @@ function NewListingPage() {
 
   function change<K extends keyof Fields>(key: K, value: Fields[K]) {
     dirty.current = true;
+    // What eBay needs is read from these: a change means checking again.
+    if (key === "titleJa" || key === "descriptionJa" || key === "conditionKey" || key === "target") setEbayReady(null);
     setFields((f) => ({ ...f, [key]: value }));
     setProblems((ps) => ps.filter((p) => !(key === "price" ? p.field === "priceJpy" : key === "stock" ? p.field === "stock" : p.field === key)));
+  }
+
+  /** Saves what is on screen, then asks the server what eBay still needs for it. */
+  async function checkEbay() {
+    if (!listing) return;
+    setCheckingEbay(true);
+    setError(null);
+    try {
+      if (listing.editable && dirty.current) {
+        const saved = await save(listing.id, fields, photos);
+        if (!saved) return;
+      }
+      const { readiness } = await apiGet<{ readiness: EbayReadiness }>(`/admin/new-listings/${listing.id}/ebay-check`);
+      setEbayReady(readiness);
+    } catch (err) {
+      setError(serverMessage(err));
+    } finally {
+      setCheckingEbay(false);
+    }
+  }
+
+  async function answerEbay(answers: { words: Record<string, string>; aspects: Record<string, string> }) {
+    if (!listing) return;
+    setCheckingEbay(true);
+    setError(null);
+    try {
+      const { readiness } = await apiPost<{ readiness: EbayReadiness }>(`/admin/new-listings/${listing.id}/ebay-answers`, answers);
+      setEbayReady(readiness);
+    } catch (err) {
+      setError(serverMessage(err));
+    } finally {
+      setCheckingEbay(false);
+    }
   }
 
   /** The description put into the shop's 書き方 by the server's rules; the seller can undo it. */
@@ -342,8 +382,14 @@ function NewListingPage() {
     } catch (err) {
       const message = serverMessage(err);
       try {
-        const parsed = JSON.parse((err as Error).message) as { problems?: ListingProblem[] };
+        const parsed = JSON.parse((err as Error).message) as { error?: string; problems?: ListingProblem[] };
         if (parsed.problems?.length) setProblems(parsed.problems);
+        // eBay still needs something: show the questions right away.
+        if (parsed.error === "ebay_info_needed") {
+          apiGet<{ readiness: EbayReadiness }>(`/admin/new-listings/${listing.id}/ebay-check`)
+            .then((r) => setEbayReady(r.readiness))
+            .catch(() => undefined);
+        }
       } catch {
         // not JSON
       }
@@ -618,6 +664,17 @@ function NewListingPage() {
             <input type="text" inputMode="numeric" value={fields.cost} disabled={!editable} onChange={(e) => change("cost", e.target.value)} placeholder="利益の計算に使います" />
           </label>
         </section>
+
+        {editable && fields.target !== "base" && (
+          <EbayQuestions
+            key={listingId ?? "new"}
+            readiness={ebayReady}
+            checking={checkingEbay}
+            disabled={!listing || publishing || uploading}
+            onCheck={() => void checkEbay()}
+            onAnswer={(a) => void answerEbay(a)}
+          />
+        )}
 
         <div className="new-listing-submit">
           {publishing && (
