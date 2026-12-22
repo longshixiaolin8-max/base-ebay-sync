@@ -4082,6 +4082,8 @@ describe("admin-api handler", () => {
       expect(typeof body.ebaySyncs.periodStart).toBe("string");
       // Auto-publish: counted today, stopped at the plan's limit.
       expect(body.autoPublishToday).toMatchObject({ used: 0, limit: 1500 });
+      // eBay's free listings (250 a month), shown because the standard plan can go past them.
+      expect(body.ebayListings).toEqual({ active: 0, freePerMonth: 250, insertionFeeUsdCents: 35, planCanExceed: true });
     });
 
     describe("product edit (V2 一元管理)", () => {

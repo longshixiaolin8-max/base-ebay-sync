@@ -6043,3 +6043,18 @@ a.home-stat:hover {
   box-shadow: none;
   border: 1px solid var(--border);
 }
+
+/* eBay's insertion fee, said before listing (eBay bills the shop; this service does not). */
+.ebay-fee-notice {
+  margin: 0.5rem 0 0;
+  padding: 0.55rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: var(--warn-soft, #fff7e6);
+  color: var(--fg);
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+
+.ebay-fee-notice.is-over {
+  border: 1px solid var(--warn, #b45309);
+}

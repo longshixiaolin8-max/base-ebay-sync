@@ -10,6 +10,7 @@ import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import type { BillingDetails, BillingStatus, TenantInfo, UsageStatus } from "./types";
+import { EbayFreeListingsRow } from "./EbayFreeListings";
 
 const STATUS_LABEL: Record<BillingStatus["status"], string> = {
   trialing: "無料体験中",
@@ -410,6 +411,7 @@ export default function PlanTab() {
             />
           )}
           <UsageRow label="eBay同期(今月)" used={usage.ebaySyncs.used} limit={usage.ebaySyncs.limit} />
+          {usage.ebayListings?.planCanExceed && <EbayFreeListingsRow listings={usage.ebayListings} />}
           {usage.autoPublishToday && (
             <UsageRow label="eBayへの自動出品(今日)" used={usage.autoPublishToday.used} limit={usage.autoPublishToday.limit} />
           )}

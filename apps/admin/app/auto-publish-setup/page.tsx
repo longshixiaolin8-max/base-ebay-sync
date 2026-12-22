@@ -3,7 +3,13 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import type { Readiness } from "@ai-ec/core";
-import { EBAY_FEE_PRESET_CHECKED_ON, EBAY_FEE_PRESET_SOURCES, EBAY_STANDARD_FEES_JP } from "@ai-ec/core/ebay-fee-preset";
+import {
+  EBAY_FEE_PRESET_CHECKED_ON,
+  EBAY_FEE_PRESET_SOURCES,
+  EBAY_FREE_LISTINGS_PER_MONTH,
+  EBAY_INSERTION_FEE_NOTICE,
+  EBAY_STANDARD_FEES_JP,
+} from "@ai-ec/core/ebay-fee-preset";
 import { apiGet, apiPatch } from "@/lib/api-client";
 import { buildSetupRequests, isAgreed, NEW_SETUP_FORM, setAgreement, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
 import { useRequireAuth } from "@/lib/use-require-auth";
@@ -93,6 +99,9 @@ export default function AutoPublishSetupPage() {
       </>
     );
   }
+
+  // The free plan (20 products) never reaches eBay's free listings; larger plans are told first.
+  const planCanExceedFree = (readiness?.autoPublish.maxPerDay ?? 0) > EBAY_FREE_LISTINGS_PER_MONTH;
 
   const set = <K extends keyof AutoPublishSetupForm>(key: K, value: AutoPublishSetupForm[K]) => {
     const next = { ...form, [key]: value };
@@ -291,6 +300,7 @@ export default function AutoPublishSetupPage() {
               条件を満たす商品を、承認なしでeBayに出品する
             </label>
             <p className="inventory-detail-hint">自動で出品する件数は、ご利用のプランの上限までです(サービスが自動で止めます)。今の利用状況は「プラン・各種設定」で見られます。</p>
+            {planCanExceedFree && <p className="inventory-detail-hint ebay-fee-notice">{EBAY_INSERTION_FEE_NOTICE}</p>}
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
               <div style={{ flex: "1 1 10rem" }}>{field("対象の最低価格(円・任意)", form.minPriceJpy, (v) => set("minPriceJpy", v), "制限なし")}</div>
               <div style={{ flex: "1 1 10rem" }}>{field("対象の最高価格(円・任意)", form.maxPriceJpy, (v) => set("maxPriceJpy", v), "制限なし")}</div>
@@ -308,7 +318,7 @@ export default function AutoPublishSetupPage() {
                   ? " 上のeBay公式の標準手数料で価格を計算します。"
                   : " 入力した手数料は、自分のeBayアカウントの現在の条件で確認しました。"}
                 {form.enableAutoPublish &&
-                  " 条件を満たすBASEの商品を、承認なしで、ご利用のプランの上限までeBayに出品します。自動で出品された商品にも、eBayの出品手数料・落札手数料がかかる場合があります。"}
+                  ` 条件を満たすBASEの商品を、承認なしで、ご利用のプランの上限までeBayに出品します。自動で出品された商品にも、eBayの出品手数料・落札手数料がかかる場合があります。${planCanExceedFree ? ` ${EBAY_INSERTION_FEE_NOTICE}` : ""}`}
               </span>
             </label>
           </section>

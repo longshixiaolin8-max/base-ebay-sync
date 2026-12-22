@@ -72,6 +72,8 @@ import {
   findMissingRequiredAspects,
   getPlanLimits,
   autoPublishLimit,
+  EBAY_FREE_LISTINGS_PER_MONTH,
+  EBAY_INSERTION_FEE_USD_CENTS,
   ItemCondition,
   matchProductIdentity,
   OrderStatus,
@@ -1236,11 +1238,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && path === "/admin/usage") {
       const billing = await getTenantBillingStatus(db, tenantId);
       const limits = getPlanLimits(billing?.plan ?? "standard");
-      const [productsUsed, ai, ebaySyncsUsed, autoPublishedToday] = await Promise.all([
+      const [productsUsed, ai, ebaySyncsUsed, autoPublishedToday, ebayListed] = await Promise.all([
         countManagedProducts(db, tenantId),
         getAiUsage(db, tenantId),
         getMonthlyEbaySyncCount(db, tenantId),
         getAutoPublishedToday(db, tenantId),
+        countChannelListingsByStatus(db, tenantId, "ebay", "published"),
       ]);
       const aiGenerationsUsed = ai.monthCount;
       const now = new Date();
@@ -1257,6 +1260,14 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         ebaySyncs: { used: ebaySyncsUsed, limit: limits.maxEbaySyncsPerMonth, periodStart: periodStart.toISOString() },
         // Auto-publish stops at the plan's limit (autoPublishLimit), counted per JST day.
         autoPublishToday: { used: autoPublishedToday, limit: autoPublishLimit(billing?.plan ?? "standard"), periodStart: startOfJstDay(now).toISOString() },
+        // eBay's own free listings (not a limit of this service): listed now against the 250 a
+        // month eBay lists without an insertion fee. Shown only when the plan can go past it.
+        ebayListings: {
+          active: ebayListed,
+          freePerMonth: EBAY_FREE_LISTINGS_PER_MONTH,
+          insertionFeeUsdCents: EBAY_INSERTION_FEE_USD_CENTS,
+          planCanExceed: limits.maxProducts > EBAY_FREE_LISTINGS_PER_MONTH,
+        },
       });
     }
 

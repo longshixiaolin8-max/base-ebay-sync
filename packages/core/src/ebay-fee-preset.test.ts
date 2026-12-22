@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { EBAY_STANDARD_FEES_JP } from "./ebay-fee-preset.js";
+import {
+  EBAY_FREE_LISTINGS_PER_MONTH,
+  EBAY_INSERTION_FEE_NOTICE,
+  EBAY_INSERTION_FEE_USD_CENTS,
+  EBAY_STANDARD_FEES_JP,
+} from "./ebay-fee-preset.js";
 import { ProfitPolicy } from "./profit-guard.js";
 
 describe("eBay standard fee preset (Japan-registered sellers)", () => {
@@ -26,5 +31,14 @@ describe("eBay standard fee preset (Japan-registered sellers)", () => {
     expect(total).toBeGreaterThanOrEqual(1530 + 135);
     expect(Math.max(...EBAY_STANDARD_FEES_JP.fees.map((f) => f.fixedUsdCents))).toBe(40);
     expect(EBAY_STANDARD_FEES_JP.payoutFxSpreadBps).toBe(325);
+  });
+});
+
+describe("eBay insertion fee notice", () => {
+  it("states the same numbers as the constants, and who is billed", () => {
+    expect(EBAY_INSERTION_FEE_NOTICE).toContain(`月${EBAY_FREE_LISTINGS_PER_MONTH}件`);
+    expect(EBAY_INSERTION_FEE_NOTICE).toContain(`$${(EBAY_INSERTION_FEE_USD_CENTS / 100).toFixed(2)}`);
+    expect(EBAY_INSERTION_FEE_NOTICE).toContain("お店の eBay アカウントに請求");
+    expect(EBAY_INSERTION_FEE_NOTICE).toContain("このサービスからの請求ではありません");
   });
 });
