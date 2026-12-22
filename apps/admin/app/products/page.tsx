@@ -5,6 +5,7 @@ import { productOriginLabel } from "@/lib/channel-status";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
+import { EBAY_INSERTION_FEE_NOTICE } from "@ai-ec/core/ebay-fee-preset";
 import { relativeTime } from "@/lib/format";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -100,6 +101,14 @@ function ProductsPageInner() {
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [bulkRunning, setBulkRunning] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<string | null>(null);
+  // Whether this shop's plan can go past eBay's free listings (the free plan cannot).
+  const [ebayFeeMatters, setEbayFeeMatters] = useState(false);
+  useEffect(() => {
+    if (!ready) return;
+    apiGet<{ ebayListings?: { planCanExceed: boolean } }>("/admin/usage")
+      .then((u) => setEbayFeeMatters(Boolean(u.ebayListings?.planCanExceed)))
+      .catch(() => setEbayFeeMatters(true));
+  }, [ready]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -198,7 +207,8 @@ function ProductsPageInner() {
       return;
     }
     const label = channel === "ebay" ? "eBay" : "BASE";
-    if (!window.confirm(`${targets.length}件を ${label} にも出品します。よろしいですか？`)) return;
+    const feeNote = channel === "ebay" && ebayFeeMatters ? `\n\n${EBAY_INSERTION_FEE_NOTICE}` : "";
+    if (!window.confirm(`${targets.length}件を ${label} にも出品します。よろしいですか？${feeNote}`)) return;
     setBulkRunning(true);
     const counts: Record<string, number> = {};
     const failures: string[] = [];

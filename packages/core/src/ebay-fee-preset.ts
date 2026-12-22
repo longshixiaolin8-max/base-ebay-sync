@@ -37,3 +37,20 @@ export const EBAY_STANDARD_FEES_JP: { fees: FeePresetRow[]; payoutFxSpreadBps: n
   ],
   payoutFxSpreadBps: 325,
 };
+
+/**
+ * eBay's insertion fee for a seller without an eBay Store, from the same fee page
+ * (EBAY_FEE_PRESET_SOURCES[0]) on EBAY_INSERTION_FEE_CHECKED_ON: "Every month, you get up to
+ * 250 zero insertion fee listings" and, for most categories, "then $0.35 per listing". It is
+ * charged when a listing is created, again on every relist and on every monthly renewal of a
+ * Good 'Til Cancelled listing, and is not refunded if the item does not sell. eBay bills the
+ * seller's own eBay account; this service never charges it. It is not in the price
+ * calculation (it is not tied to a sale), so sellers are told about it before listing.
+ */
+export const EBAY_INSERTION_FEE_CHECKED_ON = "2026-12-22";
+export const EBAY_FREE_LISTINGS_PER_MONTH = 250;
+export const EBAY_INSERTION_FEE_USD_CENTS = 35;
+
+/** The notice shown before listing to eBay, when the plan lets a shop go past the free listings. */
+export const EBAY_INSERTION_FEE_NOTICE =
+  "eBay では、出品が月250件までは出品手数料が無料です。超えた分は1件 $0.35 (多くのカテゴリ)の出品手数料が、eBay からお店の eBay アカウントに請求されます(このサービスからの請求ではありません)。売れるまで出品している商品は毎月の更新ごとに1件と数えられ、売れなくても返金されません。";

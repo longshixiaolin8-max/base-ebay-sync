@@ -17,6 +17,8 @@ export interface UsageStatus {
   monitoredSkus: { used: number; limit: number };
   ebaySyncs: { used: number; limit: number; periodStart: string };
   autoPublishToday?: { used: number; limit: number; periodStart: string };
+  /** eBay's own free listings a month (eBay's fee, not this service's limit). */
+  ebayListings?: { active: number; freePerMonth: number; insertionFeeUsdCents: number; planCanExceed: boolean };
 }
 
 export interface PaymentMethod {
