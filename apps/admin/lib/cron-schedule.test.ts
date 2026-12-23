@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dispatchedRoutes, dueRoutes, dueScheduledRoutes, EBAY_NOTIFICATION_FOLLOW_UP, gatedJobTypes, isEbayNotificationDelivery, maxGapMinutes, needsDispatch, planDispatch, runHealth, SCHEDULED_ROUTES, type QueueSignal, type ScheduledRunRecord } from "./cron-schedule";
+import { dispatchedRoutes, lastErrorCell, dueRoutes, dueScheduledRoutes, EBAY_NOTIFICATION_FOLLOW_UP, gatedJobTypes, isEbayNotificationDelivery, maxGapMinutes, needsDispatch, planDispatch, runHealth, SCHEDULED_ROUTES, type QueueSignal, type ScheduledRunRecord } from "./cron-schedule";
 
 const at = (iso: string) => Date.parse(iso);
 
@@ -158,5 +158,29 @@ describe("eBay sale notification follow-up", () => {
   it("checks the order first, then changes the stock, using routes the schedule already runs", () => {
     expect(EBAY_NOTIFICATION_FOLLOW_UP).toEqual(["/api/jobs/ebay-platform-notification-poll", "/api/jobs/inventory-sync"]);
     for (const path of EBAY_NOTIFICATION_FOLLOW_UP) expect(SCHEDULED_ROUTES.some((r) => r.path === path)).toBe(true);
+  });
+});
+
+describe("the last error cell", () => {
+  const record = (over: Partial<ScheduledRunRecord>): ScheduledRunRecord => ({
+    route: "/api/cron/price-guard",
+    lastOkAt: "2026-12-23T15:23:34Z",
+    lastErrorAt: "2026-12-18T04:23:32Z",
+    lastError: "Failed query: select cursor from job_cursors",
+    lastDurationMs: 100,
+    consecutiveFailures: 0,
+    ...over,
+  });
+  it("shows an error the route has run fine since as past", () => {
+    expect(lastErrorCell(record({}))).toEqual({ text: "Failed query: select cursor from job_cursors", recovered: true });
+  });
+  it("keeps a current failure as a problem", () => {
+    expect(lastErrorCell(record({ consecutiveFailures: 2 }))?.recovered).toBe(false);
+    expect(lastErrorCell(record({ lastOkAt: "2026-12-17T00:00:00Z" }))?.recovered).toBe(false);
+    expect(lastErrorCell(record({ lastOkAt: null }))?.recovered).toBe(false);
+  });
+  it("has nothing to show without an error", () => {
+    expect(lastErrorCell(record({ lastError: null }))).toBeNull();
+    expect(lastErrorCell(undefined)).toBeNull();
   });
 });

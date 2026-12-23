@@ -170,3 +170,16 @@ export function runHealth(route: ScheduledRoute, record: ScheduledRunRecord | un
   const allowedMinutes = maxGapMinutes(route) + OK_REFRESH_MINUTES + LATE_MINUTES;
   return now - Date.parse(record.lastOkAt) > allowedMinutes * 60_000 ? "late" : "ok";
 }
+
+/**
+ * The "最後のエラー" cell: an error the route has run fine since is shown as past (with when),
+ * not as a live problem. The full message stays available as the cell's title.
+ */
+export function lastErrorCell(record: ScheduledRunRecord | undefined): { text: string; recovered: boolean } | null {
+  if (!record?.lastError) return null;
+  const recovered =
+    record.consecutiveFailures === 0 &&
+    record.lastOkAt !== null &&
+    (record.lastErrorAt === null || Date.parse(record.lastOkAt) > Date.parse(record.lastErrorAt));
+  return { text: record.lastError, recovered };
+}

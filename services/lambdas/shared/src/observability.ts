@@ -1,6 +1,6 @@
 import { ebayImagePlan, type ImageSizeMap } from "@ai-ec/core";
-import { auditLog, productMaster, syncErrors, type Database } from "@ai-ec/db";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { auditLog, channelListings, productMaster, syncErrors, type Database } from "@ai-ec/db";
+import { and, eq, inArray, isNull, like } from "drizzle-orm";
 import { emitSyncErrorMetric } from "./metrics.js";
 
 /**
@@ -121,29 +121,54 @@ export async function resolveProductSyncErrors(
   return closed.length;
 }
 
+/** How the "every photo is too small for eBay" message starts (ebay-sync-worker's NoUsableImagesError). */
+export const NO_USABLE_IMAGES_PREFIX = "eBayに載せられる写真がありません";
+
 /**
  * Closes "every photo is too small for eBay" errors that are no longer true: the product's
  * photos as they are now include at least one whose size is known and big enough for eBay.
  * That happens when the seller replaced the photos, or when the size was mismeasured: photos
  * on eBay's picture server were once measured from the 400px thumbnail eBay serves (fixed in
  * decision 89), and those errors stayed open telling the seller to replace good photos.
- * A photo whose size is not known yet does not count: nothing is closed on a guess (the eBay
- * sync measures it on the next send and says again if it is too small). Returns how many.
+ * The same message left on the product's eBay listing (shown on the product page) is cleared
+ * with it. A photo whose size is not known yet does not count: nothing is closed on a guess
+ * (the eBay sync measures it on the next send and says again if it is too small).
+ * `tenantId` null: every shop (the scheduled clean-up). Returns how many errors were closed.
  */
-export async function resolveOutdatedPhotoErrors(db: Database, tenantId: string): Promise<number> {
+export async function resolveOutdatedPhotoErrors(db: Database, tenantId: string | null): Promise<number> {
   const open = await db
-    .select({ id: syncErrors.id, images: productMaster.images, imageSizes: productMaster.imageSizes })
+    .select({ id: syncErrors.id, tenantId: syncErrors.tenantId, productId: productMaster.id, images: productMaster.images, imageSizes: productMaster.imageSizes })
     .from(syncErrors)
     .innerJoin(productMaster, eq(productMaster.id, syncErrors.productId))
-    .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.errorCode, "ebay_images_too_small"), eq(syncErrors.resolved, false)))
+    .where(
+      and(
+        ...(tenantId ? [eq(syncErrors.tenantId, tenantId)] : []),
+        eq(syncErrors.errorCode, "ebay_images_too_small"),
+        eq(syncErrors.resolved, false),
+      ),
+    )
     .limit(100);
-  const outdated = open.filter((row) => photosNowFitEbay(row.images ?? [], row.imageSizes)).map((row) => row.id);
+  const outdated = open.filter((row) => photosNowFitEbay(row.images ?? [], row.imageSizes));
   if (outdated.length === 0) return 0;
   const closed = await db
     .update(syncErrors)
     .set({ resolved: true })
-    .where(and(eq(syncErrors.tenantId, tenantId), inArray(syncErrors.id, outdated), eq(syncErrors.resolved, false)))
+    .where(and(inArray(syncErrors.id, outdated.map((row) => row.id)), eq(syncErrors.resolved, false)))
     .returning({ id: syncErrors.id });
+  for (const productId of new Set(outdated.map((row) => row.productId))) {
+    const owner = outdated.find((row) => row.productId === productId)!.tenantId;
+    await db
+      .update(channelListings)
+      .set({ lastError: null })
+      .where(
+        and(
+          eq(channelListings.tenantId, owner),
+          eq(channelListings.productId, productId),
+          eq(channelListings.channel, "ebay"),
+          like(channelListings.lastError, `${NO_USABLE_IMAGES_PREFIX}%`),
+        ),
+      );
+  }
   return closed.length;
 }
 

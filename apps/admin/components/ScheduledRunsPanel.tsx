@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { ApiError, apiGet } from "@/lib/api-client";
-import { runHealth, SCHEDULED_ROUTES, type RunHealth, type ScheduledRunRecord } from "@/lib/cron-schedule";
+import { lastErrorCell, runHealth, SCHEDULED_ROUTES, type RunHealth, type ScheduledRunRecord } from "@/lib/cron-schedule";
 import { relativeTime } from "@/lib/format";
 
 const HEALTH_LABEL: Record<RunHealth, string> = {
@@ -74,12 +74,31 @@ export function ScheduledRunsPanel() {
               <td>{record?.lastOkAt ? relativeTime(record.lastOkAt) : "—"}</td>
               <td>{record?.lastDurationMs != null ? `${record.lastDurationMs.toLocaleString("ja-JP")}ms` : "—"}</td>
               <td style={{ fontSize: "0.8rem", maxWidth: "24rem", overflowWrap: "anywhere" }}>
-                {record?.lastError ? `${record.lastErrorAt ? relativeTime(record.lastErrorAt) : ""} ${record.lastError}` : "—"}
+                <LastErrorCell record={record} />
               </td>
             </tr>
           ))}
         </tbody>
       </table>
     </div>
+  );
+}
+
+function LastErrorCell({ record }: { record: ScheduledRunRecord | undefined }) {
+  const cell = lastErrorCell(record);
+  if (!cell) return <>—</>;
+  const when = record?.lastErrorAt ? relativeTime(record.lastErrorAt) : "";
+  if (cell.recovered) {
+    // Run fine since: a past error, kept for reference, not a current problem.
+    return (
+      <span style={{ color: "var(--fg-muted)" }} title={cell.text}>
+        なし({when}に一時エラー、その後は正常)
+      </span>
+    );
+  }
+  return (
+    <>
+      {when} {cell.text}
+    </>
   );
 }

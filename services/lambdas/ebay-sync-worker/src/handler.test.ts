@@ -1560,3 +1560,10 @@ describe("handler", () => {
     expect(result).toEqual({ processed: 0, failed: 0 });
   });
 });
+
+describe("the no-usable-photos message", () => {
+  it("starts the way the clean-up of outdated photo errors looks for (NO_USABLE_IMAGES_PREFIX)", () => {
+    const error = new NoUsableImagesError({ use: [], tooSmall: ["https://x/1.jpg"], overLimit: [], unmeasured: [] });
+    expect(error.message.startsWith("eBayに載せられる写真がありません")).toBe(true);
+  });
+});

@@ -1,4 +1,4 @@
-import { getDb, isEbayProductSyncRetryable, recordAuditLog, redriveFailedJobs } from "@ai-ec/lambda-shared";
+import { getDb, isEbayProductSyncRetryable, recordAuditLog, redriveFailedJobs, resolveOutdatedPhotoErrors } from "@ai-ec/lambda-shared";
 
 // eBay is handled separately below, via a selective per-job redrive, not this wholesale
 // path -- see redriveEbaySyncJobs's own doc comment.
@@ -73,4 +73,12 @@ export async function handler(): Promise<void> {
   }
 
   await redriveEbaySyncJobs(db);
+
+  // Errors the products' photos no longer bear out are closed here too, so they go away on
+  // their own and not only when someone opens the error list (decision 94).
+  try {
+    await resolveOutdatedPhotoErrors(db, null);
+  } catch (err) {
+    console.error("outdated photo errors", err);
+  }
 }
