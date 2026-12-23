@@ -1,4 +1,5 @@
-import { auditLog, syncErrors, type Database } from "@ai-ec/db";
+import { ebayImagePlan, type ImageSizeMap } from "@ai-ec/core";
+import { auditLog, productMaster, syncErrors, type Database } from "@ai-ec/db";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { emitSyncErrorMetric } from "./metrics.js";
 
@@ -118,4 +119,36 @@ export async function resolveProductSyncErrors(
     )
     .returning({ id: syncErrors.id });
   return closed.length;
+}
+
+/**
+ * Closes "every photo is too small for eBay" errors that are no longer true: the product's
+ * photos as they are now include at least one whose size is known and big enough for eBay.
+ * That happens when the seller replaced the photos, or when the size was mismeasured: photos
+ * on eBay's picture server were once measured from the 400px thumbnail eBay serves (fixed in
+ * decision 89), and those errors stayed open telling the seller to replace good photos.
+ * A photo whose size is not known yet does not count: nothing is closed on a guess (the eBay
+ * sync measures it on the next send and says again if it is too small). Returns how many.
+ */
+export async function resolveOutdatedPhotoErrors(db: Database, tenantId: string): Promise<number> {
+  const open = await db
+    .select({ id: syncErrors.id, images: productMaster.images, imageSizes: productMaster.imageSizes })
+    .from(syncErrors)
+    .innerJoin(productMaster, eq(productMaster.id, syncErrors.productId))
+    .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.errorCode, "ebay_images_too_small"), eq(syncErrors.resolved, false)))
+    .limit(100);
+  const outdated = open.filter((row) => photosNowFitEbay(row.images ?? [], row.imageSizes)).map((row) => row.id);
+  if (outdated.length === 0) return 0;
+  const closed = await db
+    .update(syncErrors)
+    .set({ resolved: true })
+    .where(and(eq(syncErrors.tenantId, tenantId), inArray(syncErrors.id, outdated), eq(syncErrors.resolved, false)))
+    .returning({ id: syncErrors.id });
+  return closed.length;
+}
+
+/** At least one photo eBay will take whose size is known (not merely unmeasured). */
+export function photosNowFitEbay(images: readonly string[], sizes: ImageSizeMap | null | undefined): boolean {
+  const plan = ebayImagePlan(images, sizes);
+  return plan.use.some((url) => !plan.unmeasured.includes(url));
 }
