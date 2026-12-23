@@ -43,6 +43,7 @@ import {
   runWithApiQuota,
   type BaseAppCredentials,
   type QuotaGrant,
+  resolveOutdatedPhotoErrors,
 } from "@ai-ec/lambda-shared";
 import { and, eq, inArray, like } from "drizzle-orm";
 
@@ -259,6 +260,14 @@ async function pollAll(db: Database, after: string | undefined): Promise<{ next?
     const { onboardNewProducts } = tenantSyncCapabilities(tenant);
     const stoppedAt = await pollTenant(db, queues, tenant.id, onboardNewProducts, startAt);
     if (stoppedAt) return { next: formatProductFetchCursor({ tenantId: tenant.id, ...stoppedAt }) };
+  }
+  // Every shop's photos are current now: "photos too small" errors they no longer bear out
+  // (and the same message left on the eBay listing) are closed, every 15 minutes, without
+  // waiting for someone to open the error list (decision 95). Database only, no fetch.
+  try {
+    await resolveOutdatedPhotoErrors(db, null);
+  } catch (err) {
+    console.error("outdated photo errors", err);
   }
   return {};
 }
