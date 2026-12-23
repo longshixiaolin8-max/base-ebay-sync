@@ -4,12 +4,14 @@ const redriveFailedJobsMock = vi.fn();
 const isEbayProductSyncRetryableMock = vi.fn();
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const getDbMock = vi.fn(() => ({}));
+const resolveOutdatedPhotoErrorsMock = vi.fn().mockResolvedValue(0);
 
 vi.mock("@ai-ec/lambda-shared", () => ({
   getDb: () => getDbMock(),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   redriveFailedJobs: (...args: unknown[]) => redriveFailedJobsMock(...args),
   isEbayProductSyncRetryable: (...args: unknown[]) => isEbayProductSyncRetryableMock(...args),
+  resolveOutdatedPhotoErrors: (...args: unknown[]) => resolveOutdatedPhotoErrorsMock(...args),
 }));
 
 const { handler } = await import("./handler.js");
@@ -89,5 +91,15 @@ describe("dlq-redrive handler", () => {
     expect(redriveFailedJobsMock).toHaveBeenCalledWith("ai_generate");
     expect(redriveFailedJobsMock).toHaveBeenCalledWith("inventory_sync");
     expect(recordAuditLogMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("closes the photo errors the photos no longer bear out, for every shop, and a failure there stops nothing", async () => {
+    resolveOutdatedPhotoErrorsMock.mockClear().mockResolvedValueOnce(2);
+    await handler();
+    expect(resolveOutdatedPhotoErrorsMock).toHaveBeenCalledWith(expect.anything(), null);
+    resolveOutdatedPhotoErrorsMock.mockRejectedValueOnce(new Error("db down"));
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(handler()).resolves.toBeUndefined();
+    quiet.mockRestore();
   });
 });
