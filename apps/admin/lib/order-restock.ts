@@ -1,0 +1,36 @@
+/** What the order's "put the stock back" box says (see services/lambdas/admin-api/src/order-restock.ts). */
+export interface OrderRestockState {
+  eligible: boolean;
+  reason?: string;
+  quantity: number;
+  stock: number | null;
+  restocked?: { at: string; before: number; after: number };
+}
+
+export const RESTOCK_STATUSES = ["CANCELLED", "RETURNED", "REFUNDED"] as const;
+
+export function showsRestockBox(status: string): boolean {
+  return (RESTOCK_STATUSES as readonly string[]).includes(status);
+}
+
+/** The line above the button: why it is there and what it will do, with the exact numbers. */
+export function restockPrompt(state: OrderRestockState, status: string): string {
+  const why = status === "CANCELLED" ? "この注文はキャンセルされました。" : "この注文の商品は返品されました。";
+  const now = state.stock ?? 0;
+  return (
+    `${why}売れたときに在庫を ${state.quantity} 個減らしたままです。` +
+    `商品が手元にあるなら、在庫を ${now} 個 → ${now + state.quantity} 個 に戻して、BASE と eBay でまた売れるようにできます。`
+  );
+}
+
+export function restockDoneText(restocked: NonNullable<OrderRestockState["restocked"]>): string {
+  const at = new Date(restocked.at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return `${at} に在庫を戻しました(${restocked.before} 個 → ${restocked.after} 個)。`;
+}
+
+/** After a press: what happened on each site. */
+export function restockResultText(result: { before: number; after: number; base?: { status: string; message?: string }; ebay?: { status: string } }): string {
+  if (result.base?.status === "failed") return `BASE に反映できなかったため、在庫は変えていません。${result.base.message ?? ""} 少し待ってからもう一度押してください。`;
+  const ebay = result.ebay?.status === "queued" ? "eBay にも続けて反映します(結果は商品ページの履歴に出ます)。" : "";
+  return `在庫を ${result.before} 個 → ${result.after} 個 に戻しました。${ebay}`;
+}

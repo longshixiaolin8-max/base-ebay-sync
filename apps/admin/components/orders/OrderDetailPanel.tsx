@@ -3,7 +3,9 @@ import { EmptyState } from "@/components/Skeleton";
 import { Tabs } from "@/components/ui/Tabs";
 import { LinkIcon } from "@/components/icons";
 import { isOrderStatusTerminal, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, validNextOrderStatuses } from "@/lib/order-copy";
+import { OrderRestockBox } from "./OrderRestockBox";
 import { OrderTimeline } from "./OrderTimeline";
+import { showsRestockBox } from "@/lib/order-restock";
 import type { OrderRow } from "./types";
 import type { OrderStatus } from "@ai-ec/core";
 
@@ -164,6 +166,8 @@ export function OrderDetailPanel({
             )}
           </dl>
           <p className="inventory-detail-hint">支払い方法・配送先住所は現在記録されていません。</p>
+
+          {showsRestockBox(order.status) && <OrderRestockBox orderId={order.id} status={order.status} />}
 
           {!order.profitFinalizedAt && (
             <>

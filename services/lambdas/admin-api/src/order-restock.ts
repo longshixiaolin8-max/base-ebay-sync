@@ -1,0 +1,115 @@
+/**
+ * After a sale: an order that was cancelled (before shipping) or whose item came back (returned,
+ * then refunded) leaves the item in the seller's hands, but the sale already took it off both
+ * sites' stock. Nothing puts it back on its own: this service does not learn of cancellations
+ * from BASE or eBay. So the order offers the seller one step: put the order's units back, the
+ * same way as setting the stock on the product page (BASE first, then here, then eBay; refused
+ * when the stock moved since the seller looked). Done at most once per order.
+ */
+import { auditLog, type Database, inventoryMaster, orders } from "@ai-ec/db";
+import { and, desc, eq } from "drizzle-orm";
+import { type ProductEditDeps, ProductEditError } from "./product-edit.js";
+import { editStock, STOCK_MAX, type StockEditResult } from "./product-stock.js";
+
+/** The item is back with the seller: cancelled before shipping, or returned. */
+export const RESTOCKABLE_STATUSES: readonly string[] = ["CANCELLED", "RETURNED", "REFUNDED"];
+
+export const ORDER_RESTOCKED_ACTION = "order_restocked";
+
+export interface OrderRestockState {
+  /** Whether the button is offered. */
+  eligible: boolean;
+  /** Why not, in Japanese, when the order's state allows it but something else does not. */
+  reason?: string;
+  /** Units the order took. */
+  quantity: number;
+  /** The product's stock now (what the seller sees), or null without an inventory record. */
+  stock: number | null;
+  /** Already put back from this order. */
+  restocked?: { at: string; before: number; after: number };
+}
+
+async function loadOrder(db: Database, tenantId: string, orderId: string) {
+  const [order] = await db
+    .select({ id: orders.id, productId: orders.productId, quantity: orders.quantity, status: orders.status })
+    .from(orders)
+    .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)))
+    .limit(1);
+  if (!order) throw new ProductEditError("product_not_found", "この注文が見つかりません。");
+  return order;
+}
+
+async function previousRestock(db: Database, tenantId: string, orderId: string): Promise<OrderRestockState["restocked"]> {
+  const [row] = await db
+    .select({ at: auditLog.createdAt, before: auditLog.before, after: auditLog.after })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.tenantId, tenantId),
+        eq(auditLog.action, ORDER_RESTOCKED_ACTION),
+        eq(auditLog.entityType, "order"),
+        eq(auditLog.entityId, orderId),
+      ),
+    )
+    .orderBy(desc(auditLog.createdAt))
+    .limit(1);
+  if (!row) return undefined;
+  const before = (row.before as { stock?: number } | null)?.stock ?? 0;
+  const after = (row.after as { stock?: number } | null)?.stock ?? 0;
+  return { at: row.at.toISOString(), before, after };
+}
+
+export async function orderRestockState(db: Database, tenantId: string, orderId: string): Promise<OrderRestockState> {
+  const order = await loadOrder(db, tenantId, orderId);
+  const [inventory] = await db
+    .select({ quantity: inventoryMaster.quantity })
+    .from(inventoryMaster)
+    .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, order.productId)))
+    .limit(1);
+  const stock = inventory?.quantity ?? null;
+  const base = { quantity: order.quantity, stock };
+  if (!RESTOCKABLE_STATUSES.includes(order.status)) return { ...base, eligible: false };
+  const restocked = await previousRestock(db, tenantId, orderId);
+  if (restocked) return { ...base, eligible: false, restocked };
+  if (stock === null) return { ...base, eligible: false, reason: "この商品の在庫の記録がありません。" };
+  if (stock + order.quantity > STOCK_MAX) return { ...base, eligible: false, reason: `在庫数が上限(${STOCK_MAX.toLocaleString()}個)を超えるため戻せません。` };
+  return { ...base, eligible: true };
+}
+
+/**
+ * Puts the order's units back. `seen` is the stock the seller saw next to the button: the new
+ * number is seen + the order's quantity, and nothing is written when the stock is no longer
+ * `seen` (a sale or a change on BASE since).
+ */
+export async function restockOrder(
+  deps: ProductEditDeps,
+  orderId: string,
+  seen: number,
+): Promise<StockEditResult & { before: number; after: number }> {
+  const { db, tenantId } = deps;
+  if (!Number.isInteger(seen) || seen < 0) throw new ProductEditError("invalid_edit", "画面を読み込み直してから押してください。");
+  const order = await loadOrder(db, tenantId, orderId);
+  if (!RESTOCKABLE_STATUSES.includes(order.status)) {
+    throw new ProductEditError("invalid_edit", "在庫を戻せるのは、キャンセル・返品済み・返金済みの注文だけです。");
+  }
+  if (await previousRestock(db, tenantId, orderId)) {
+    throw new ProductEditError("nothing_to_restore", "この注文の在庫はもう戻してあります。");
+  }
+  const after = seen + order.quantity;
+  if (after > STOCK_MAX) throw new ProductEditError("invalid_edit", `在庫数が上限(${STOCK_MAX.toLocaleString()}個)を超えるため戻せません。`);
+  const result = await editStock(deps, order.productId, { seen, stock: after });
+  // Recorded once BASE (or this service, for a product without BASE) holds the new number; a
+  // failure on BASE changed nothing and leaves the button for another try.
+  if (result.base?.status !== "failed") {
+    await db.insert(auditLog).values({
+      tenantId,
+      actor: deps.actor,
+      action: ORDER_RESTOCKED_ACTION,
+      entityType: "order",
+      entityId: orderId,
+      before: { stock: seen },
+      after: { stock: after, productId: order.productId, changeId: result.changeId, ebay: result.ebay?.status ?? null },
+    });
+  }
+  return { ...result, before: seen, after };
+}

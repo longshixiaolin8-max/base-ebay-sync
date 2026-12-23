@@ -16,6 +16,7 @@ import { ProductPhotoDraftError, productPhotoDraftInput } from "./product-photo-
 import { addProductToBase, addProductToEbay, CrossListError } from "./cross-list.js";
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
+import { orderRestockState, restockOrder } from "./order-restock.js";
 import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
   discardListing,
@@ -1727,6 +1728,29 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && /^\/admin\/products\/[^/]+\/changes$/.test(path)) {
       const id = path.split("/")[3]!;
       return json(200, { changes: await listProductChanges(db, tenantId, id) });
+    }
+
+    // After a sale: put a cancelled/returned order's units back on sale. See order-restock.ts.
+    if (method === "GET" && /^\/admin\/orders\/[^/]+\/restock$/.test(path)) {
+      const orderId = path.split("/")[3]!;
+      try {
+        return json(200, await orderRestockState(db, tenantId, orderId));
+      } catch (err) {
+        if (err instanceof ProductEditError) return productEditErrorResponse(err);
+        throw err;
+      }
+    }
+    if (method === "POST" && /^\/admin\/orders\/[^/]+\/restock$/.test(path)) {
+      const orderId = path.split("/")[3]!;
+      try {
+        const body = (event.body ? JSON.parse(event.body) : {}) as { seen?: unknown };
+        const result = await restockOrder(productEditDeps(db, tenantId, actorFromEvent(event)), orderId, body.seen as number);
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
     }
 
     // V2 一元管理: set the stock (BASE first, then here, then eBay). See product-stock.ts.
