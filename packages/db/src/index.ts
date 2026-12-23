@@ -42,3 +42,4 @@ export * from "./listing-templates.js";
 export * from "./v2-tables.js";
 export * from "./ebay-account-switch.js";
 export * from "./sandbox-photos.js";
+export * from "./product-photos.js";

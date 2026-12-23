@@ -5292,6 +5292,58 @@ a.home-stat:hover {
   font-size: 0.85rem;
 }
 
+/* V2 写真の並べ替え・削除 */
+.photo-order-open {
+  margin-top: 0.7rem;
+}
+.photo-order-note,
+.photo-order-help {
+  margin: 0.6rem 0 0;
+  font-size: 0.82rem;
+  color: var(--fg-muted);
+}
+.photo-order {
+  margin-top: 0.8rem;
+  display: grid;
+  gap: 0.6rem;
+}
+.photo-order-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.45rem;
+}
+.photo-order-item {
+  display: grid;
+  grid-template-columns: 56px 1fr auto;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.photo-order-item img {
+  width: 56px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--neutral-soft);
+  display: block;
+}
+.photo-order-no {
+  font-size: 0.85rem;
+}
+.photo-order-actions {
+  display: flex;
+  gap: 0.25rem;
+}
+.photo-order-buttons {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
 /* V2 一元管理: product edit panel and its history */
 .product-edit-form {
   display: grid;
