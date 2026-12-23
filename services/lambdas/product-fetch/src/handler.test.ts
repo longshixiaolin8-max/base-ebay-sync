@@ -35,7 +35,9 @@ const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const resolveRecoveredSyncErrorsMock = vi.fn().mockResolvedValue(0);
 const listConnectedAccountIdsMock = vi.fn(async (..._args: unknown[]) => ["ebay-account"]);
+const resolveOutdatedPhotoErrorsMock = vi.fn(async (..._args: unknown[]) => 0);
 vi.mock("@ai-ec/lambda-shared", () => ({
+  resolveOutdatedPhotoErrors: (...args: unknown[]) => resolveOutdatedPhotoErrorsMock(...args),
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),

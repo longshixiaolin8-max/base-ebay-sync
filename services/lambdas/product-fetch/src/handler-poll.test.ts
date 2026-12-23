@@ -59,7 +59,9 @@ const getImportSelectionMock = vi.fn(async (..._args: unknown[]) => ({ selective
 const recordProductCandidatesMock = vi.fn(async (..._args: unknown[]) => undefined);
 /** BASE calls left under the shop's quota share (Infinity: no quota pressure). */
 let quotaLeft = Infinity;
+const resolveOutdatedPhotoErrorsMock = vi.fn(async (..._args: unknown[]) => 0);
 vi.mock("@ai-ec/lambda-shared", () => ({
+  resolveOutdatedPhotoErrors: (...args: unknown[]) => resolveOutdatedPhotoErrorsMock(...args),
   resolveRecoveredSyncErrors: async () => 0,
   baseQuotaScope: (shop: string) => `base:${shop}`,
   runResumableJob: (_db: unknown, _job: string, after: string | undefined, run: (a?: string) => unknown) => run(after),
@@ -155,6 +157,19 @@ describe("product-fetch handler", () => {
     expect(recordSyncErrorMock).not.toHaveBeenCalled();
   });
 
+  it("closes, for every shop, the photo errors the photos no longer bear out once every shop is done; a failure there stops nothing", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    resolveOutdatedPhotoErrorsMock.mockClear();
+    await handler();
+    expect(resolveOutdatedPhotoErrorsMock).toHaveBeenCalledWith(expect.anything(), null);
+
+    resolveOutdatedPhotoErrorsMock.mockRejectedValueOnce(new Error("db down"));
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(handler()).resolves.toEqual({});
+    quiet.mockRestore();
+  });
+
   it("still records product_fetch_failed when a connected shop's credentials are missing", async () => {
     listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
     getAppCredentialsMock.mockRejectedValue(new Error("Missing BASE_APP_CREDENTIALS"));
@@ -196,6 +211,16 @@ describe("product-fetch handler", () => {
     expect(getProductMock).toHaveBeenCalledTimes(4);
     // The 4 fetched products were upserted before handing on.
     expect(upsertSpy.mock.calls.at(-1)?.[2]).toHaveLength(4);
+  });
+
+  it("leaves the photo-error clean-up to the call that finishes the round", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    listProductsMock.mockResolvedValue({ items: Array.from({ length: 10 }, (_, i) => product(String(i), 6)), nextCursor: undefined });
+    resolveOutdatedPhotoErrorsMock.mockClear();
+    budget = 5;
+    expect((await handler()).next).toBeDefined();
+    expect(resolveOutdatedPhotoErrorsMock).not.toHaveBeenCalled();
   });
 
   it("skips BASE items that are another product's BASE listing (sent there from this service): no detail call, no import", async () => {
