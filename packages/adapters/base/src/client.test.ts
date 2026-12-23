@@ -356,6 +356,33 @@ describe("BaseAdapter", () => {
     expect(form(init)).toEqual({ item_id: "98765", image_no: "2", image_url: "https://storage.example/p/2.jpg?token=t" });
   });
 
+  it("reads photos by number, gaps included, and removes or adds one by number", async () => {
+    const item = { item_id: 5, title: "t", detail: "d", price: 100, stock: 1, modified: 1, img1_origin: "https://b/1.jpg", img2_origin: null, img3_origin: "https://b/3.jpg" };
+    let fetchMock = mockFetchOnce({ item });
+    vi.stubGlobal("fetch", fetchMock);
+    const read = await new BaseAdapter(config).getItemWithImageSlots("at", "5");
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example-base.test/1/items/detail/5");
+    expect(read!.slots.slice(0, 4)).toEqual(["https://b/1.jpg", null, "https://b/3.jpg", null]);
+    expect(read!.slots).toHaveLength(20);
+    expect(read!.item.images).toEqual(["https://b/1.jpg", "https://b/3.jpg"]);
+
+    fetchMock = mockFetchOnce({ item: { ...item, img3_origin: null } });
+    vi.stubGlobal("fetch", fetchMock);
+    const deleted = await new BaseAdapter(config).deleteImage("at", "5", 3);
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example-base.test/1/items/delete_image");
+    expect(form(fetchMock.mock.calls[0]![1])).toEqual({ item_id: "5", image_no: "3" });
+    expect(deleted.slots.slice(0, 3)).toEqual(["https://b/1.jpg", null, null]);
+
+    fetchMock = mockFetchOnce({ item: { ...item, img2_origin: "https://b/new.jpg" } });
+    vi.stubGlobal("fetch", fetchMock);
+    const added = await new BaseAdapter(config).addImageToSlot("at", "5", 2, "https://storage.example/c.jpg?token=t");
+    expect(form(fetchMock.mock.calls[0]![1])).toEqual({ item_id: "5", image_no: "2", image_url: "https://storage.example/c.jpg?token=t" });
+    expect(added.slots[1]).toBe("https://b/new.jpg");
+
+    vi.stubGlobal("fetch", mockFetchOnce({}));
+    await expect(new BaseAdapter(config).deleteImage("at", "5", 1)).rejects.toThrow(/delete_image/);
+  });
+
   it("finds an item created earlier by its 商品コード among the newest items", async () => {
     const fetchMock = mockFetchOnce({
       items: [

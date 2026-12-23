@@ -5296,6 +5296,25 @@ a.home-stat:hover {
 .photo-order-open {
   margin-top: 0.7rem;
 }
+.photo-order-progress {
+  position: relative;
+  margin: 0.7rem 0 0;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  font-size: 0.82rem;
+  color: var(--fg-muted);
+}
+.photo-order-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  transition: width 0.3s ease;
+}
+.photo-order-progress span {
+  position: relative;
+}
 .photo-order-note,
 .photo-order-help {
   margin: 0.6rem 0 0;

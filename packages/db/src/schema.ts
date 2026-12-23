@@ -1002,6 +1002,47 @@ export const productChangeTargets = pgTable(
 );
 
 /**
+ * V2 写真の並べ替え・削除 on BASE: one reorder of a product's BASE photos, and how far it got.
+ * BASE numbers photos 1-20 and does not move later photos up when one is deleted, so the new
+ * order is made by copying the photos to be put back (BASE may stop serving a deleted photo),
+ * deleting from the last number down to the photos that stay as they are, then adding the
+ * copies in order. Each step is read back from BASE, so a reorder cut short resumes where BASE
+ * really is. While it runs, the change's BASE target stays pending, which keeps the BASE import
+ * from taking in a half-done state.
+ */
+export const basePhotoReorders = pgTable(
+  "base_photo_reorders",
+  {
+    changeId: uuid("change_id")
+      .primaryKey()
+      .references(() => productChanges.id, { onDelete: "cascade" }),
+    tenantId: uuid("tenant_id")
+      .notNull()
+      .references(() => tenants.id),
+    productId: uuid("product_id")
+      .notNull()
+      .references(() => productMaster.id, { onDelete: "cascade" }),
+    baseItemId: text("base_item_id").notNull(),
+    /** BASE's photos when it started, by number (photo 1 first, no gaps). */
+    beforeImages: jsonb("before_images").notNull().$type<string[]>(),
+    /** The new order, as places in beforeImages. Photos left out are removed. */
+    photoOrder: jsonb("photo_order").notNull().$type<number[]>(),
+    /** How many photos at the front are already where they belong and are never touched. */
+    keep: integer("keep").notNull(),
+    /** Storage paths of the copies of the photos to add back, in the order they go in. */
+    copies: jsonb("copies").notNull().$type<string[]>().default([]),
+    /** copy | delete | add | done | failed */
+    phase: text("phase").notNull().default("copy"),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    productIdx: index("base_photo_reorders_product_idx").on(t.tenantId, t.productId),
+  }),
+);
+
+/**
  * V2 直接出品: a product the seller is listing from this app (spec 2B and 5). Holds what the
  * seller entered and where publishing has got to, so a publish cut short (a closed tab, a
  * BASE error, a Workers limit) resumes where it stopped and never creates the BASE item twice.

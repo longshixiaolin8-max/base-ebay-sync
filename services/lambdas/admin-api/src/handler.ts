@@ -1,5 +1,6 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
-import { editProductPhotos, validatePhotoOrderEdit } from "./product-photos.js";
+import { continueProductPhotos, editProductPhotos, validatePhotoOrderEdit } from "./product-photos.js";
+import type { PhotoReorderDeps } from "./base-photo-reorder.js";
 import { movePhotosOffEbaySandbox, type SandboxPhotoDeps } from "./sandbox-photos.js";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
 import {
@@ -107,6 +108,7 @@ import {
   getRepricesToday,
   loadGuardProduct,
   setProfitPolicy,
+  activeBasePhotoReorder,
   aiListingDraft,
   aspectSpecsCacheKey,
   listListingHolds,
@@ -187,6 +189,8 @@ import {
   hasSubrequestBudget,
   runWithApiQuota,
   supabasePhotoStorage,
+  supabasePhotoCopies,
+  PHOTO_COPY_MAX_BYTES,
   hasAppCredentials,
   admitAiProcessing,
   aiCapacityMessage,
@@ -383,6 +387,33 @@ function productEditDeps(db: Database, tenantId: string, actor: string): Product
       const retry = new Date().toISOString();
       await enqueue(getQueueUrls().aiGenerate, { type: "ai_generate", tenantId, productId, retry }, `${tenantId}:ai-generate:${productId}:retry:${retry}`);
     },
+  };
+}
+
+/** Photo reorders: the edit dependencies plus BASE's photo calls, the copy storage and the call allowance. */
+function photoReorderDeps(db: Database, tenantId: string, actor: string): PhotoReorderDeps {
+  return {
+    ...productEditDeps(db, tenantId, actor),
+    basePhotos: async () => {
+      const base = await connectBase(db, tenantId);
+      if (!base) return null;
+      const { adapter, accessToken, quotaScope } = base;
+      return {
+        read: (itemId) => withBaseQuota(db, quotaScope, () => adapter.getItemWithImageSlots(accessToken, itemId)),
+        deleteImage: (itemId, no) => withBaseQuota(db, quotaScope, () => adapter.deleteImage(accessToken, itemId, no)),
+        addImage: (itemId, no, url) => withBaseQuota(db, quotaScope, () => adapter.addImageToSlot(accessToken, itemId, no, url)),
+      };
+    },
+    copies: supabasePhotoCopies(),
+    fetchPhoto: async (url) => {
+      if (!/^https:\/\//.test(url)) throw new Error("写真の場所が正しくありません。");
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`写真を読み込めませんでした(${res.status})。`);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (bytes.byteLength > PHOTO_COPY_MAX_BYTES) throw new Error("写真が大きすぎて控えを作れませんでした。");
+      return bytes;
+    },
+    canCall: (n) => hasSubrequestBudget(n),
   };
 }
 
@@ -1653,13 +1684,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
     }
 
-    // V2 写真の並べ替え・削除 (see product-photos.ts).
+    // V2 写真の並べ替え・削除 (see product-photos.ts and, for BASE, base-photo-reorder.ts).
     if (method === "POST" && /^\/admin\/products\/[^/]+\/photos$/.test(path)) {
       const id = path.split("/")[3]!;
       const actor = actorFromEvent(event);
       try {
         const edit = validatePhotoOrderEdit(event.body ? JSON.parse(event.body) : null);
-        const result = await editProductPhotos(productEditDeps(db, tenantId, actor), id, edit);
+        const result = await editProductPhotos(photoReorderDeps(db, tenantId, actor), id, edit);
         await recordAuditLog(db, {
           tenantId,
           actor,
@@ -1667,14 +1698,29 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           entityType: "product",
           entityId: id,
           before: { photos: edit.seen.length },
-          after: { photos: edit.images.length, changeId: result.changeId, ebay: result.ebay.status },
+          after: { photos: edit.images.length, changeId: result.changeId, ebay: result.ebay?.status, base: result.base?.status },
         });
         return json(200, result);
       } catch (err) {
-        if (err instanceof ProductEditError) return productEditErrorResponse(err);
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
         if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
         throw err;
       }
+    }
+
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/photos\/continue$/.test(path)) {
+      const id = path.split("/")[3]!;
+      try {
+        return json(200, { base: await continueProductPhotos(photoReorderDeps(db, tenantId, actorFromEvent(event)), id) });
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        throw err;
+      }
+    }
+
+    if (method === "GET" && /^\/admin\/products\/[^/]+\/photos\/reorder$/.test(path)) {
+      const job = await activeBasePhotoReorder(db, tenantId, path.split("/")[3]!);
+      return json(200, { reorder: job ? { changeId: job.changeId, phase: job.phase, lastError: job.lastError, updatedAt: job.updatedAt } : null });
     }
 
     if (method === "GET" && /^\/admin\/products\/[^/]+\/changes$/.test(path)) {
