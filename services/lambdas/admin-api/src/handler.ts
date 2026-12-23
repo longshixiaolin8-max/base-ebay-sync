@@ -1,4 +1,5 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
+import { editProductPhotos, validatePhotoOrderEdit } from "./product-photos.js";
 import { movePhotosOffEbaySandbox, type SandboxPhotoDeps } from "./sandbox-photos.js";
 import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
 import {
@@ -1647,6 +1648,30 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         return json(200, result);
       } catch (err) {
         if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
+    // V2 写真の並べ替え・削除 (see product-photos.ts).
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/photos$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const actor = actorFromEvent(event);
+      try {
+        const edit = validatePhotoOrderEdit(event.body ? JSON.parse(event.body) : null);
+        const result = await editProductPhotos(productEditDeps(db, tenantId, actor), id, edit);
+        await recordAuditLog(db, {
+          tenantId,
+          actor,
+          action: "product_photos_reordered",
+          entityType: "product",
+          entityId: id,
+          before: { photos: edit.seen.length },
+          after: { photos: edit.images.length, changeId: result.changeId, ebay: result.ebay.status },
+        });
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError) return productEditErrorResponse(err);
         if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
         throw err;
       }

@@ -7,6 +7,7 @@ import { EbayPageLink } from "@/components/products/EbayPageLink";
 import { ProductPhotos } from "@/components/products/ProductPhotos";
 import { BaseSaleProfit } from "@/components/products/BaseSaleProfit";
 import { ProductEditPanel } from "@/components/products/ProductEditPanel";
+import { photoEditPlace, ProductPhotoOrder } from "@/components/products/ProductPhotoOrder";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { CONFIDENCE_LABEL, FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
@@ -408,6 +409,17 @@ function ProductDetailInner() {
             {/* 1. 商品写真 */}
             <section className="card card-pad">
               <ProductPhotos images={product.images} title={product.title} />
+              <ProductPhotoOrder
+                key={product.images.join("|")}
+                productId={product.id}
+                images={product.images}
+                place={photoEditPlace(product, listings.some((l) => l.channel === "base" && l.status === "published" && Boolean(l.externalId)))}
+                ebayPublished={listings.some((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId))}
+                onSaved={(message, ok) => {
+                  notify(message, ok ? "success" : undefined);
+                  void load();
+                }}
+              />
             </section>
 
             {/* 2. 元の商品情報 */}

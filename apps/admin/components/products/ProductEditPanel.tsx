@@ -17,6 +17,7 @@ const FIELD_LABEL: Record<string, string> = {
   titleEn: "英語タイトル(eBay)",
   descriptionHtmlEn: "英語説明(eBay)",
   stock: "在庫数",
+  images: "写真",
 };
 
 /** Fields a later "この変更の前に戻す" can put back. Stock is not one: sales move it on their own. */
@@ -93,6 +94,7 @@ function serverCode(err: unknown): string | null {
 }
 
 function shortValue(v: unknown, key?: string): string {
+  if (Array.isArray(v)) return `${v.length}枚`;
   if (typeof v === "number") return key === "stock" ? `${v.toLocaleString()}個` : `¥${v.toLocaleString()}`;
   const s = String(v ?? "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   return s.length > 90 ? `${s.slice(0, 90)}…` : s || "(空)";

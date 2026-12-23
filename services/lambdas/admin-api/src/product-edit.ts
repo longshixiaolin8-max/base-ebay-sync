@@ -78,7 +78,8 @@ export class ProductEditError extends Error {
       | "nothing_to_restore"
       | "stock_changed"
       | "stock_busy"
-      | "has_variations",
+      | "has_variations"
+      | "photos_changed",
     message: string,
   ) {
     super(message);
