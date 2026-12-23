@@ -6163,3 +6163,40 @@ a.home-stat:hover {
 .ebay-sandbox-notice strong {
   margin-right: 0.4rem;
 }
+
+/* A cancelled/returned order: put its stock back (OrderRestockBox). */
+.order-restock {
+  margin-top: 0.9rem;
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  font-size: 0.85rem;
+}
+
+.order-restock-title {
+  font-weight: 700;
+  color: var(--accent);
+}
+
+.order-restock p {
+  margin: 0.35rem 0 0;
+  line-height: 1.6;
+}
+
+.order-restock button {
+  margin-top: 0.6rem;
+}
+
+.order-restock-note {
+  font-size: 0.78rem;
+  color: var(--fg-muted);
+}
+
+.order-restock-done {
+  color: var(--success);
+  font-weight: 600;
+}
+
+.order-restock-error {
+  color: var(--danger, #b3412f);
+}
