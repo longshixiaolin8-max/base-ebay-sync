@@ -187,6 +187,7 @@ import {
 import {
   baseQuotaScope,
   hasSubrequestBudget,
+  resolveOutdatedPhotoErrors,
   runWithApiQuota,
   supabasePhotoStorage,
   supabasePhotoCopies,
@@ -2432,6 +2433,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && path === "/admin/sync-errors") {
       const resolvedOnly = event.queryStringParameters?.resolved === "true";
       const productId = event.queryStringParameters?.productId;
+      // A "photos too small" error the product's photos no longer bear out is closed first,
+      // so the seller is never told to replace photos that are fine (decision 94).
+      if (!resolvedOnly) await resolveOutdatedPhotoErrors(db, tenantId).catch((err) => console.error("outdated photo errors", err));
       // Additive left-joins for the チャネル同期 page's error table (product name/SKU, the
       // job type that failed) -- every existing field stays on the row unchanged (see the
       // {...r.error} spread below), so the original /sync-errors page keeps working exactly

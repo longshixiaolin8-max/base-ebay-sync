@@ -406,6 +406,7 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
   ),
   baseQuotaScope: (shopId: string) => `base:${shopId}`,
   hasSubrequestBudget: () => true,
+  resolveOutdatedPhotoErrors: vi.fn(async () => 0),
   runWithApiQuota: async (_db: unknown, _scope: string, fn: () => Promise<unknown>) => ({ ran: true, value: await fn() }),
   supabasePhotoStorage: () => ({ signedReadUrls: signedReadUrlsMock }),
   admitAiProcessing: (...args: unknown[]) => admitAiProcessingMock(...args),
