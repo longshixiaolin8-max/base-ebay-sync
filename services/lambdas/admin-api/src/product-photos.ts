@@ -4,21 +4,20 @@
  *
  * - A product of this service's own (its photos are held here) that is not on BASE: the new
  *   order is saved here and sent to eBay through the usual eBay update, recorded on the edit.
- * - A product of this service's own that is also on BASE: not yet. BASE holds its own copies
- *   numbered 1 to 20, and changing them safely (delete from the end, add in order, read back,
- *   resume after a cut) needs a record of how far it got. Refused with the reason.
- * - A BASE product: its photos are BASE's. The seller changes them on BASE; the BASE import
- *   notices within minutes and eBay follows, as for any BASE change.
+ * - A BASE product, or one of this service's own that is also on BASE: BASE's photos are put
+ *   in the new order first, safely and resumably (base-photo-reorder.ts), then the product and
+ *   eBay follow.
  */
-import { reorderAppProductPhotos } from "@ai-ec/db";
+import { photoOrderProblem, reorderAppProductPhotos } from "@ai-ec/db";
+import { advanceBaseReorder, startBaseReorder, type BaseReorderOutcome, type PhotoReorderDeps } from "./base-photo-reorder.js";
 import {
+  baseItemIdOf,
   baseListingIdOf,
   isEbayPublished,
   loadProduct,
   ProductEditError,
   productHome,
   sendToEbay,
-  type ProductEditDeps,
 } from "./product-edit.js";
 
 export interface PhotoOrderEdit {
@@ -30,13 +29,11 @@ export interface PhotoOrderEdit {
 
 export interface PhotoOrderResult {
   changeId: string;
-  ebay: { status: "queued" | "not_listed" };
+  /** Without BASE: where eBay got to. */
+  ebay?: { status: "queued" | "not_listed" };
+  /** With BASE: how far BASE's photos got (eBay follows once BASE is done). */
+  base?: BaseReorderOutcome;
 }
-
-export const PHOTOS_ON_BASE_MESSAGE =
-  "この商品の写真は BASE で並べ替え・削除してください。数分で取り込まれ、eBay にも反映されます。";
-export const APP_PHOTOS_ON_BASE_MESSAGE =
-  "BASE にも出品している商品の写真の並べ替え・削除には、まだ対応していません。BASE と eBay で写真がずれないよう、今は変更できません。";
 
 const MAX_PHOTOS = 24;
 
@@ -54,21 +51,35 @@ export function validatePhotoOrderEdit(raw: unknown): PhotoOrderEdit {
   return { seen, images };
 }
 
-export async function editProductPhotos(deps: ProductEditDeps, productId: string, edit: PhotoOrderEdit): Promise<PhotoOrderResult> {
+function refusal(reason: "invalid" | "unchanged"): never {
+  if (reason === "unchanged") throw new ProductEditError("invalid_edit", "写真の並びは変わっていません。");
+  throw new ProductEditError("invalid_edit", "写真は1枚以上残してください。追加はここではできません。");
+}
+
+export async function editProductPhotos(deps: PhotoReorderDeps, productId: string, edit: PhotoOrderEdit): Promise<PhotoOrderResult> {
   const { db, tenantId } = deps;
   const product = await loadProduct(db, tenantId, productId);
   const home = productHome(product);
-  if (home === "base") throw new ProductEditError("not_a_base_product", PHOTOS_ON_BASE_MESSAGE);
-  if (home !== "app") throw new ProductEditError("not_a_base_product", "この商品の写真は、ここでは変更できません。");
-  if (await baseListingIdOf(db, tenantId, productId)) throw new ProductEditError("not_a_base_product", APP_PHOTOS_ON_BASE_MESSAGE);
+  if (!home) throw new ProductEditError("not_a_base_product", "この商品の写真は、ここでは変更できません。");
+  const problem = photoOrderProblem(edit.seen, edit.images);
+  if (problem) refusal(problem);
+  if (JSON.stringify(product.images) !== JSON.stringify(edit.seen)) {
+    throw new ProductEditError("photos_changed", "写真がほかの画面で先に変更されていました。画面を読み込み直してから、もう一度お試しください。");
+  }
+
+  const baseItem = home === "base" ? baseItemIdOf(product.sku) : await baseListingIdOf(db, tenantId, productId);
+  if (baseItem) {
+    const { changeId, base } = await startBaseReorder(deps, product, home, baseItem, edit.seen, edit.images);
+    return { changeId, base };
+  }
 
   const result = await reorderAppProductPhotos(db, { tenantId, productId, actor: deps.actor, seen: edit.seen, next: edit.images });
   if (!result.ok) {
     switch (result.reason) {
       case "unchanged":
-        throw new ProductEditError("invalid_edit", "写真の並びは変わっていません。");
       case "invalid":
-        throw new ProductEditError("invalid_edit", "写真は1枚以上残してください。追加はここではできません。");
+        refusal(result.reason);
+      // falls through: refusal never returns
       case "changed_meanwhile":
         throw new ProductEditError("photos_changed", "写真がほかの画面で先に変更されていました。画面を読み込み直してから、もう一度お試しください。");
       case "not_found":
@@ -82,4 +93,9 @@ export async function editProductPhotos(deps: ProductEditDeps, productId: string
     return { changeId: result.changeId, ebay: { status: "queued" } };
   }
   return { changeId: result.changeId, ebay: { status: "not_listed" } };
+}
+
+/** Carries on a reorder of the product's BASE photos that was not finished. */
+export async function continueProductPhotos(deps: PhotoReorderDeps, productId: string): Promise<BaseReorderOutcome> {
+  return advanceBaseReorder(deps, productId);
 }

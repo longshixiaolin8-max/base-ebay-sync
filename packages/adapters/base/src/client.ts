@@ -302,6 +302,35 @@ export class BaseAdapter implements ChannelAdapter {
     await this.authedPost(accessToken, `/1/items/add_image`, { item_id: itemId, image_no: imageNo, image_url: imageUrl });
   }
 
+  /**
+   * The item with its photos by number: slot i (0-based) is BASE's image_no i + 1, null when
+   * empty. `images` on the product drops the empty slots; changing photos needs the numbers.
+   */
+  async getItemWithImageSlots(accessToken: string, itemId: string): Promise<{ item: ExternalProduct; slots: Array<string | null> } | null> {
+    const res = await this.authedFetch(accessToken, `/1/items/detail/${itemId}`);
+    const json = (await res.json()) as { item: BaseItem | null };
+    return json.item ? { item: mapBaseItem(json.item), slots: imageSlotsOf(json.item) } : null;
+  }
+
+  /**
+   * Gives BASE one photo by URL into one number, and returns the item as BASE answers with it
+   * (POST /1/items/add_image). The same call as addImage, keeping BASE's answer.
+   */
+  async addImageToSlot(accessToken: string, itemId: string, imageNo: number, imageUrl: string): Promise<{ item: ExternalProduct; slots: Array<string | null> }> {
+    const res = await this.authedPost(accessToken, `/1/items/add_image`, { item_id: itemId, image_no: imageNo, image_url: imageUrl });
+    return itemAnswer(res, "add_image");
+  }
+
+  /**
+   * Removes the photo with one number (POST /1/items/delete_image: item_id, image_no 1-20,
+   * docs.thebase.in, checked 2026-12-19). The photos after it keep their numbers: BASE does not
+   * move them up. Returns the item as BASE answers.
+   */
+  async deleteImage(accessToken: string, itemId: string, imageNo: number): Promise<{ item: ExternalProduct; slots: Array<string | null> }> {
+    const res = await this.authedPost(accessToken, `/1/items/delete_image`, { item_id: itemId, image_no: imageNo });
+    return itemAnswer(res, "delete_image");
+  }
+
   /** The newest items' ids by 商品コード: recovers an items/add whose answer was lost. */
   async findItemIdByIdentifier(accessToken: string, identifier: string): Promise<string | null> {
     const search = new URLSearchParams({ order: "created", sort: "desc", limit: "100" });
@@ -372,6 +401,18 @@ function formatBaseDateTimeJst(date: Date): string {
   const jst = new Date(date.getTime() + 9 * 60 * 60 * 1000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${jst.getUTCFullYear()}-${pad(jst.getUTCMonth() + 1)}-${pad(jst.getUTCDate())} ${pad(jst.getUTCHours())}:${pad(jst.getUTCMinutes())}:${pad(jst.getUTCSeconds())}`;
+}
+
+function imageSlotsOf(item: BaseItem): Array<string | null> {
+  const slots: Array<string | null> = [];
+  for (let i = 1; i <= BASE_IMAGE_SLOT_COUNT; i++) slots.push(item[`img${i}_origin`] || null);
+  return slots;
+}
+
+async function itemAnswer(res: Response, call: string): Promise<{ item: ExternalProduct; slots: Array<string | null> }> {
+  const json = (await res.json()) as { item?: BaseItem | null };
+  if (!json.item) throw new BaseApiError(res.status, `BASE /1/items/${call} response had no item`);
+  return { item: mapBaseItem(json.item), slots: imageSlotsOf(json.item) };
 }
 
 function extractImages(item: BaseItem): string[] {

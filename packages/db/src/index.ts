@@ -43,3 +43,4 @@ export * from "./v2-tables.js";
 export * from "./ebay-account-switch.js";
 export * from "./sandbox-photos.js";
 export * from "./product-photos.js";
+export * from "./base-photo-reorder.js";

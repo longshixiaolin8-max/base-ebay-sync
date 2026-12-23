@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { dropIndex, movePhoto, movePhotoTo, photoEditPlace } from "./photo-order";
+import { baseReorderEndMessage, progressPercent } from "./photo-order";
 
 describe("photo order", () => {
   it("moves one photo a place earlier or later, never off the ends", () => {
@@ -32,5 +33,19 @@ describe("moving a photo by dragging", () => {
     expect(dropIndex(mids, 0, 160)).toBe(1);
     expect(dropIndex(mids, 0, 40)).toBe(0);
     expect(dropIndex(mids, 1, 999)).toBe(3);
+  });
+});
+
+describe("BASE reorder messages", () => {
+  it("says what happened, and how to carry on after a stop", () => {
+    expect(baseReorderEndMessage({ status: "done", ebay: "queued" })).toEqual({ text: expect.stringContaining("eBay にも送りました"), ok: true });
+    expect(baseReorderEndMessage({ status: "done", ebay: "not_listed" }).text).toBe("BASE の写真を新しい並びにしました。");
+    expect(baseReorderEndMessage({ status: "conflict", message: "BASE 側で写真が先に変わっていた" })).toEqual({ text: "BASE 側で写真が先に変わっていた", ok: false });
+    expect(baseReorderEndMessage({ status: "error", message: "止まりました。", progress: { done: 2, total: 7 } }).text).toContain("「続ける」");
+  });
+  it("turns steps into a percent", () => {
+    expect(progressPercent({ done: 2, total: 7 })).toBe(29);
+    expect(progressPercent({ done: 0, total: 0 })).toBe(0);
+    expect(progressPercent({ done: 9, total: 7 })).toBe(100);
   });
 });

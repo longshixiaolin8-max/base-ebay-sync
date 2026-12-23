@@ -7,7 +7,7 @@ import type { Database } from "./client.js";
  * migrations are applied separately, with the operator's approval. Until then the scheduled
  * jobs (the BASE import above all) must run exactly as before, so they ask first.
  */
-export type V2Table = "product_changes" | "product_change_targets" | "new_listings" | "listing_templates";
+export type V2Table = "product_changes" | "product_change_targets" | "new_listings" | "listing_templates" | "base_photo_reorders";
 
 const present = new Set<V2Table>();
 

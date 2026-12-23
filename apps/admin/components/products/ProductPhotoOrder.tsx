@@ -1,8 +1,18 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { apiErrorText, apiPost } from "@/lib/api-client";
-import { dropIndex, LONG_PRESS_MS, LONG_PRESS_SLOP_PX, movePhoto, movePhotoTo, type PhotoEditPlace } from "./photo-order";
+import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
+import {
+  baseReorderEndMessage,
+  dropIndex,
+  LONG_PRESS_MS,
+  LONG_PRESS_SLOP_PX,
+  movePhoto,
+  movePhotoTo,
+  progressPercent,
+  type BaseReorderOutcome,
+  type PhotoEditPlace,
+} from "./photo-order";
 
 export { photoEditPlace } from "./photo-order";
 
@@ -11,6 +21,10 @@ export { photoEditPlace } from "./photo-order";
  * (or the mouse) on it until it lifts, then dragging it to its place; a quick swipe still scrolls
  * the page. 外す takes one out; at least one stays. A focused photo also moves with the up and
  * down arrow keys. Nothing changes until 保存.
+ *
+ * On a product that is on BASE, saving puts BASE's photos in the new order first, a few steps
+ * per request (the screen keeps asking until BASE is done). If it stops part way (a closed tab,
+ * a BASE error), the page shows 続ける and resumes where BASE is.
  */
 export function ProductPhotoOrder({
   productId,
@@ -30,6 +44,9 @@ export function ProductPhotoOrder({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dragIndex, setDragIndex] = useState<number | null>(null);
+  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [unfinished, setUnfinished] = useState<string | null>(null);
+  const onBase = place === "base" || place === "app_on_base";
   const listRef = useRef<HTMLOListElement>(null);
   const dragging = useRef<number | null>(null);
   const press = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | null>(null);
@@ -45,12 +62,66 @@ export function ProductPhotoOrder({
     return () => list.removeEventListener("touchmove", hold);
   }, [editing]);
 
+  // A reorder of the BASE photos left unfinished earlier is offered to carry on.
+  useEffect(() => {
+    if (!onBase) return;
+    let live = true;
+    apiGet<{ reorder: { lastError: string | null } | null }>(`/admin/products/${productId}/photos/reorder`)
+      .then((r) => {
+        if (live && r.reorder) setUnfinished(r.reorder.lastError ?? "BASE の写真の入れ替えが途中で止まっています。");
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [onBase, productId]);
+
   if (place === "none" || images.length === 0) return null;
-  if (place === "base") {
-    return <p className="photo-order-note">写真の並べ替え・削除は BASE で行ってください。数分で取り込まれ、eBay にも反映されます。</p>;
+
+  /** Keeps asking the server to carry the BASE reorder on until it is done or stops. */
+  async function runBase(first: BaseReorderOutcome | null) {
+    let outcome = first ?? (await apiPost<{ base: BaseReorderOutcome }>(`/admin/products/${productId}/photos/continue`)).base;
+    for (let rounds = 0; outcome.status === "running" && rounds < 200; rounds++) {
+      setProgress(outcome.progress);
+      outcome = (await apiPost<{ base: BaseReorderOutcome }>(`/admin/products/${productId}/photos/continue`)).base;
+    }
+    if (outcome.status === "error") {
+      setProgress(outcome.progress);
+      setUnfinished(baseReorderEndMessage(outcome).text);
+      return;
+    }
+    setProgress(null);
+    setUnfinished(null);
+    setEditing(false);
+    const end = baseReorderEndMessage(outcome);
+    onSaved(end.text, end.ok);
   }
-  if (place === "app_on_base") {
-    return <p className="photo-order-note">BASE にも出品している商品の写真の並べ替え・削除には、まだ対応していません。</p>;
+
+  async function carryOn() {
+    setSaving(true);
+    setError(null);
+    try {
+      await runBase(null);
+    } catch (err) {
+      setUnfinished(apiErrorText(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (unfinished !== null) {
+    return (
+      <div className="photo-order">
+        <p className="product-edit-error">{unfinished}</p>
+        {progress && <PhotoReorderProgress progress={progress} />}
+        <p className="photo-order-help">終わるまで、BASE の写真が一時的に少なく見えることがあります。</p>
+        <div className="photo-order-buttons">
+          <button type="button" disabled={saving} onClick={() => void carryOn()}>
+            {saving ? "入れ替え中..." : "続ける"}
+          </button>
+        </div>
+      </div>
+    );
   }
 
   const changed = JSON.stringify(order) !== JSON.stringify(images);
@@ -115,13 +186,25 @@ export function ProductPhotoOrder({
   }
 
   async function save() {
-    if (ebayPublished && !window.confirm("eBay の商品ページの写真を、この並びに書き換えます。よろしいですか?")) return;
+    const confirmText = onBase
+      ? `BASE${ebayPublished ? " と eBay" : ""} の商品ページの写真を、この並びに入れ替えます。終わるまでの数十秒ほど、BASE の写真が一時的に少なく見えます。よろしいですか?`
+      : ebayPublished
+        ? "eBay の商品ページの写真を、この並びに書き換えます。よろしいですか?"
+        : null;
+    if (confirmText && !window.confirm(confirmText)) return;
     setSaving(true);
     setError(null);
     try {
-      const r = await apiPost<{ ebay: { status: "queued" | "not_listed" } }>(`/admin/products/${productId}/photos`, { seen: images, images: order });
+      const r = await apiPost<{ ebay?: { status: "queued" | "not_listed" }; base?: BaseReorderOutcome }>(`/admin/products/${productId}/photos`, {
+        seen: images,
+        images: order,
+      });
+      if (r.base) {
+        await runBase(r.base);
+        return;
+      }
       setEditing(false);
-      onSaved(r.ebay.status === "queued" ? "写真の並びを保存しました。eBay にも送りました(反映まで数分かかります)。" : "写真の並びを保存しました。", true);
+      onSaved(r.ebay?.status === "queued" ? "写真の並びを保存しました。eBay にも送りました(反映まで数分かかります)。" : "写真の並びを保存しました。", true);
     } catch (err) {
       setError(apiErrorText(err));
     } finally {
@@ -174,14 +257,27 @@ export function ProductPhotoOrder({
       </ol>
       {removed > 0 && <p className="photo-order-help">{removed}枚を外します。外した写真は、あとから戻せません。</p>}
       {error && <p className="product-edit-error">{error}</p>}
+      {saving && progress && <PhotoReorderProgress progress={progress} />}
       <div className="photo-order-buttons">
         <button type="button" disabled={!changed || saving} onClick={() => void save()}>
-          {saving ? "保存中..." : "この並びで保存"}
+          {saving ? (onBase ? "BASE の写真を入れ替え中..." : "保存中...") : "この並びで保存"}
         </button>
         <button type="button" className="ghost" disabled={saving} onClick={() => setEditing(false)}>
           やめる
         </button>
       </div>
+    </div>
+  );
+}
+
+function PhotoReorderProgress({ progress }: { progress: { done: number; total: number } }) {
+  const percent = progressPercent(progress);
+  return (
+    <div className="photo-order-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+      <div className="photo-order-progress-bar" style={{ width: `${percent}%` }} />
+      <span>
+        BASE の写真を入れ替えています({progress.done} / {progress.total})。この画面を閉じても、あとで続きから再開できます。
+      </span>
     </div>
   );
 }

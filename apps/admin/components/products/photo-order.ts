@@ -37,3 +37,33 @@ export function dropIndex(mids: number[], from: number, y: number): number {
 /** How long a finger rests on a photo before it can be moved, and how far it may drift meanwhile. */
 export const LONG_PRESS_MS = 350;
 export const LONG_PRESS_SLOP_PX = 8;
+
+/** How far a reorder of the BASE photos got, as the server reports it. */
+export type BaseReorderOutcome =
+  | { status: "running"; progress: { done: number; total: number } }
+  | { status: "error"; message: string; progress: { done: number; total: number } }
+  | { status: "conflict"; message: string }
+  | { status: "done"; ebay: "queued" | "not_listed" };
+
+/** What the seller is told when a reorder of the BASE photos ends (done or stopped). */
+export function baseReorderEndMessage(outcome: BaseReorderOutcome): { text: string; ok: boolean } {
+  switch (outcome.status) {
+    case "done":
+      return {
+        text: outcome.ebay === "queued" ? "BASE の写真を新しい並びにしました。eBay にも送りました(反映まで数分かかります)。" : "BASE の写真を新しい並びにしました。",
+        ok: true,
+      };
+    case "conflict":
+      return { text: outcome.message, ok: false };
+    case "error":
+      return { text: `${outcome.message} 「続ける」で、止まったところから再開できます。`, ok: false };
+    default:
+      return { text: "BASE の写真を入れ替えています。", ok: true };
+  }
+}
+
+/** "3 / 7" style progress, as a whole percent for the bar. */
+export function progressPercent(progress: { done: number; total: number }): number {
+  if (progress.total <= 0) return 0;
+  return Math.min(100, Math.round((progress.done / progress.total) * 100));
+}
