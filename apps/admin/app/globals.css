@@ -6310,3 +6310,20 @@ p.ebay-policy-detail {
 .market-prices-examples a {
   color: var(--accent);
 }
+
+/* 値下げオファー (V3 A2) */
+.watcher-offer-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+.watcher-offer-choices button[aria-checked="true"],
+.watcher-offer-choices button[aria-checked="true"]:hover:not(:disabled) {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+.watcher-offer > button {
+  margin-top: 0.6rem;
+}

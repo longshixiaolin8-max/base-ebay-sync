@@ -1089,7 +1089,7 @@ describe("EbayAdapter", () => {
       vi.stubGlobal(
         "fetch",
         byUrl({
-          "/offer?sku=base-1": jsonResponse({ offers: [{ offerId: "o1", sku: "base-1", status: "PUBLISHED", listing: { listingId: "1234567890" } }] }),
+          "/offer?sku=base-1": jsonResponse({ offers: [{ offerId: "o1", sku: "base-1", status: "PUBLISHED", listing: { listingId: "1234567890" }, pricingSummary: { price: { value: "88.50", currency: "USD" } } }] }),
           "/inventory_item/base-1": jsonResponse({ sku: "base-1", product: { title: "t", description: "d", imageUrls: ["https://a/1.jpg", "https://a/2.jpg"] } }),
         }),
       );
@@ -1099,6 +1099,7 @@ describe("EbayAdapter", () => {
         pageUrl: "https://www.ebay.com/itm/1234567890",
         offerStatus: "PUBLISHED",
         imageUrls: ["https://a/1.jpg", "https://a/2.jpg"],
+        price: { cents: 8850, currency: "USD" },
       });
     });
 
@@ -1119,7 +1120,7 @@ describe("EbayAdapter", () => {
 
       vi.stubGlobal("fetch", byUrl({}));
       const none = await new EbayAdapter(config).getListingSnapshot("token", "gone");
-      expect(none).toEqual({ listingId: null, pageUrl: null, offerStatus: null, imageUrls: [] });
+      expect(none).toEqual({ listingId: null, pageUrl: null, offerStatus: null, imageUrls: [], price: null });
     });
 
     it("still throws on a real eBay error (e.g. an expired token)", async () => {
@@ -1267,5 +1268,49 @@ describe("EbayAdapter.searchActiveListings", () => {
         { itemId: "v1|333|0", title: "Bangle", priceCents: 3000, currency: "USD", shippingCents: null, condition: null, url: null, imageUrl: null, country: null },
       ],
     });
+  });
+});
+
+describe("EbayAdapter offers to interested buyers", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+
+  it("looks through every page for the listing, reading only", async () => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+      url.includes("offset=0") ? jsonResponse({ eligibleItems: [{ listingId: "1" }], next: "more" }) : jsonResponse({ eligibleItems: [{ listingId: "2" }] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = new EbayAdapter(config);
+    expect(await adapter.hasInterestedBuyers("tok", "2")).toBe(true);
+    expect(await adapter.hasInterestedBuyers("tok", "3")).toBe(false);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://api.example-ebay.test/sell/negotiation/v1/find_eligible_items?limit=200&offset=0");
+    expect(init?.method ?? "GET").toBe("GET");
+    expect((init?.headers as Record<string, string>)["X-EBAY-C-MARKETPLACE-ID"]).toBe("EBAY_US");
+  });
+
+  it("treats eBay's 204 as nobody interested", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 204 })));
+    expect(await new EbayAdapter(config).hasInterestedBuyers("tok", "1")).toBe(false);
+  });
+
+  it("sends one listing's exact price for 2 days, once, without counter-offers", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => jsonResponse({ offers: [{ offerId: "a" }, { offerId: "b" }] }));
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await new EbayAdapter(config).sendOfferToInterestedBuyers("tok", { listingId: "1", priceCents: 7965, currency: "USD", message: "Hi" });
+    expect(out).toEqual({ offers: 2 });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://api.example-ebay.test/sell/negotiation/v1/send_offer_to_interested_buyers");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(init!.body as string)).toEqual({
+      allowCounterOffer: false,
+      message: "Hi",
+      offerDuration: { unit: "DAY", value: 2 },
+      offeredItems: [{ listingId: "1", quantity: 1, price: { value: "79.65", currency: "USD" } }],
+    });
+
+    const failing = vi.fn(async () => jsonResponse({ errors: [{ errorId: 150000 }] }, 500));
+    vi.stubGlobal("fetch", failing);
+    await expect(new EbayAdapter(config).sendOfferToInterestedBuyers("tok", { listingId: "1", priceCents: 1, currency: "USD", message: "" })).rejects.toBeInstanceOf(EbayApiError);
+    expect(failing).toHaveBeenCalledTimes(1);
   });
 });

@@ -18,6 +18,7 @@ import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { orderRestockState, restockOrder } from "./order-restock.js";
 import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
+import { sendWatcherOffer, WATCHER_OFFER_STATUS, WatcherOfferError, type WatcherOfferPort, watcherOfferState } from "./watcher-offer.js";
 import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
   discardListing,
@@ -1268,8 +1269,6 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(200, { policy: parsed.data });
     }
 
-    // V15: floor/target price and profit for one product with today's inputs -- the same
-    // numbers ebay-sync-worker and price-guard use, shown before anything is sent.
     // V3 A1: eBay の相場チェック (active listings like this one; read only).
     if (method === "GET" && /^\/admin\/products\/[^/]+\/market-prices$/.test(path)) {
       const id = path.split("/")[3]!;
@@ -1289,6 +1288,33 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
     }
 
+    // V3 A2: a discounted offer to the buyers watching this listing. Sent only on the
+    // seller's press. See watcher-offer.ts.
+    if ((method === "GET" || method === "POST") && /^\/admin\/products\/[^/]+\/watcher-offer$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+      if (!accountId) return json(409, { error: "no_ebay_account_connected", message: "先に eBay をつないでください。" });
+      const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+      let token: Promise<string> | undefined;
+      const accessToken = () => (token ??= getValidAccessToken(db, tenantId, adapter, accountId));
+      const port: WatcherOfferPort = {
+        fx: () => getFxQuote(db),
+        snapshot: async (sku) => adapter.getListingSnapshot(await accessToken(), sku),
+        hasInterestedBuyers: async (listingId) => adapter.hasInterestedBuyers(await accessToken(), listingId),
+        send: async (offer) => adapter.sendOfferToInterestedBuyers(await accessToken(), offer),
+      };
+      try {
+        if (method === "GET") return json(200, await watcherOfferState(db, tenantId, id, port));
+        return json(200, await sendWatcherOffer(db, tenantId, actorFromEvent(event), id, event.body ? JSON.parse(event.body) : null, port));
+      } catch (e) {
+        if (e instanceof WatcherOfferError) return json(WATCHER_OFFER_STATUS[e.code], { error: e.code, message: e.message });
+        if (e instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw e;
+      }
+    }
+
+    // V15: floor/target price and profit for one product with today's inputs -- the same
+    // numbers ebay-sync-worker and price-guard use, shown before anything is sent.
     if (method === "GET" && /^\/admin\/products\/[^/]+\/profit-preview$/.test(path)) {
       const id = path.split("/")[3]!;
       const [product] = await db

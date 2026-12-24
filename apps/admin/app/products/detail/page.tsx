@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ProductSlotActions } from "@/components/products/ProductSlotActions";
 import { EbayPageLink } from "@/components/products/EbayPageLink";
+import { WatcherOffer } from "@/components/products/WatcherOffer";
 import { ProductPhotos } from "@/components/products/ProductPhotos";
 import { BaseSaleProfit } from "@/components/products/BaseSaleProfit";
 import { ProductEditPanel } from "@/components/products/ProductEditPanel";
@@ -522,6 +523,13 @@ function ProductDetailInner() {
                     </div>
                   ))}
                 </div>
+              </section>
+            )}
+
+            {/* Outside the draft block: a linked listing that was already on eBay has no draft. */}
+            {listings.some((l) => l.channel === "ebay" && l.status === "published") && (
+              <section className="card card-pad">
+                <WatcherOffer key={product.id} productId={product.id} />
               </section>
             )}
 
