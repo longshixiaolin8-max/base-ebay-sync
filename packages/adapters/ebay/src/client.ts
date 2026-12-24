@@ -39,6 +39,7 @@ interface EbayOffer {
   sku: string;
   status?: string;
   listing?: { listingId?: string; listingStatus?: string };
+  pricingSummary?: { price?: { value: string; currency: string } };
 }
 
 /** What eBay itself currently shows for one SKU: the public page and the photos on it. */
@@ -51,6 +52,8 @@ export interface EbayListingSnapshot {
   offerStatus: string | null;
   /** Photo URLs on the inventory item, in eBay's order; empty when the item is gone. */
   imageUrls: string[];
+  /** The price eBay lists it at now, in cents; null without an offer or a readable price. */
+  price: { cents: number; currency: string } | null;
 }
 interface EbayOffersResponse {
   offers: EbayOffer[];
@@ -708,13 +711,58 @@ export class EbayAdapter implements ChannelAdapter {
     ]);
     const offer = offers?.offers?.[0];
     const listingId = offer?.listing?.listingId ?? null;
+    const listedPrice = offer?.pricingSummary?.price;
     const site = this.apiBaseUrl === EBAY_API_SANDBOX_HOST ? "https://sandbox.ebay.com" : "https://www.ebay.com";
     return {
       listingId,
       pageUrl: listingId ? `${site}/itm/${encodeURIComponent(listingId)}` : null,
       offerStatus: offer?.status ?? null,
       imageUrls: item?.product?.imageUrls ?? [],
+      price: listedPrice && Number.isFinite(Number(listedPrice.value)) ? { cents: Math.round(Number(listedPrice.value) * 100), currency: listedPrice.currency } : null,
     };
+  }
+
+  /**
+   * Whether a listing has buyers eBay lets the seller send an offer to (Negotiation API
+   * findEligibleItems; read only). eBay does not say how many. Null = not found within the
+   * pages read, so not known.
+   */
+  async hasInterestedBuyers(accessToken: string, listingId: string): Promise<boolean | null> {
+    const limit = 200;
+    for (let page = 0; page < 10; page++) {
+      const res = await this.authedFetch(accessToken, `/sell/negotiation/v1/find_eligible_items?limit=${limit}&offset=${page * limit}`, {
+        headers: { "X-EBAY-C-MARKETPLACE-ID": this.config.marketplaceId ?? "EBAY_US" },
+      });
+      if (res.status === 204) return false;
+      const json = (await res.json()) as { eligibleItems?: Array<{ listingId?: string }>; next?: string };
+      if (json.eligibleItems?.some((i) => i.listingId === listingId)) return true;
+      if (!json.next) return false;
+    }
+    return null;
+  }
+
+  /**
+   * Sends a discounted price to every buyer interested in one listing (Negotiation API
+   * sendOfferToInterestedBuyers). Reaches real buyers and cannot be taken back here, so it is
+   * only called on the seller's press; never retried. eBay fixes the duration at 2 days.
+   * Returns how many offers eBay says it made.
+   */
+  async sendOfferToInterestedBuyers(
+    accessToken: string,
+    offer: { listingId: string; priceCents: number; currency: string; message: string },
+  ): Promise<{ offers: number }> {
+    const res = await this.authedFetch(accessToken, "/sell/negotiation/v1/send_offer_to_interested_buyers", {
+      method: "POST",
+      headers: { "X-EBAY-C-MARKETPLACE-ID": this.config.marketplaceId ?? "EBAY_US" },
+      body: JSON.stringify({
+        allowCounterOffer: false,
+        message: offer.message,
+        offerDuration: { unit: "DAY", value: 2 },
+        offeredItems: [{ listingId: offer.listingId, quantity: 1, price: { value: (offer.priceCents / 100).toFixed(2), currency: offer.currency } }],
+      }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { offers?: unknown[] };
+    return { offers: json.offers?.length ?? 0 };
   }
 
   /**
