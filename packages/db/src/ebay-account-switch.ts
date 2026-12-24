@@ -1,6 +1,6 @@
-import { and, eq, inArray, isNotNull, like, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, like, ne, or, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
-import { auditLog, channelListings, idempotencyKeys, jobs, oauthConnections, tenants } from "./schema.js";
+import { auditLog, channelListings, ebayTaxonomyCache, idempotencyKeys, jobs, oauthConnections, tenants } from "./schema.js";
 
 /** Shown on each eBay listing that has to go out again on the newly connected eBay account. */
 export const EBAY_ACCOUNT_SWITCH_NOTE =
@@ -13,6 +13,42 @@ export interface EbayAccountSwitchResult {
   listingsToRelist: number;
   /** Queued eBay jobs (publish/update for the old account) that were dropped. */
   jobsDropped: number;
+  /** Auto-publish was on and is now off: the merchant turns it on again for the new account. */
+  autoPublishStopped: boolean;
+}
+
+const NOT_SWITCHED: EbayAccountSwitchResult = { switched: false, listingsToRelist: 0, jobsDropped: 0, autoPublishStopped: false };
+
+/** Cached answers read from eBay itself (categories, item specifics, market prices). */
+const EBAY_ANSWER_KEYS = ["suggest:%", "aspects:%", "aspectspec:%", "market:%"] as const;
+
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/**
+ * The eBay account this tenant was last on, when it has no eBay connection now (the merchant
+ * pressed 接続解除 before connecting the new account). From the audit log, which records the
+ * account id at every connect and switch. Null when there is none, or a connection exists.
+ */
+async function lastDisconnectedAccount(tx: Tx, tenantId: string): Promise<string | null> {
+  const [current] = await tx
+    .select({ id: oauthConnections.id })
+    .from(oauthConnections)
+    .where(and(eq(oauthConnections.tenantId, tenantId), eq(oauthConnections.channel, "ebay")))
+    .limit(1);
+  if (current) return null;
+  const [last] = await tx
+    .select({ entityId: auditLog.entityId })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.tenantId, tenantId),
+        inArray(auditLog.action, ["oauth_connected", "ebay_account_switched"]),
+        like(auditLog.entityId, "ebay/%"),
+      ),
+    )
+    .orderBy(desc(auditLog.createdAt))
+    .limit(1);
+  return last ? last.entityId.slice("ebay/".length) : null;
 }
 
 /**
@@ -27,7 +63,12 @@ export interface EbayAccountSwitchResult {
  *     account), so onboarding asks for them again;
  *   - queued publish/update jobs, and the "done once" records of past eBay publishes and
  *     updates, which would otherwise make a re-listing replay the old account's result
- *     instead of listing for real.
+ *     instead of listing for real;
+ *   - auto-publish: it was agreed to for the old account (often the Sandbox, where nothing is
+ *     really sold), so it is turned off, and the merchant agrees again for the new one;
+ *   - eBay's cached answers (categories, required item specifics, market prices), which the
+ *     Sandbox gives differently. Shared by every shop; they are simply read again.
+ * Also applies when the merchant disconnected the old account first.
  * The same account reconnecting changes nothing. Runs in one transaction; safe to repeat.
  */
 export async function switchEbayAccount(db: Database, tenantId: string, newAccountId: string): Promise<EbayAccountSwitchResult> {
@@ -42,7 +83,10 @@ export async function switchEbayAccount(db: Database, tenantId: string, newAccou
         ),
       )
       .returning({ externalAccountId: oauthConnections.externalAccountId });
-    if (others.length === 0) return { switched: false, listingsToRelist: 0, jobsDropped: 0 };
+    if (others.length === 0) {
+      const last = await lastDisconnectedAccount(tx, tenantId);
+      if (last === null || last === newAccountId) return NOT_SWITCHED;
+    }
 
     const now = new Date();
     const cleared = {
@@ -85,10 +129,20 @@ export async function switchEbayAccount(db: Database, tenantId: string, newAccou
         ),
       );
 
+    const [tenant] = await tx.select({ autoPublish: tenants.autoPublishPolicy }).from(tenants).where(eq(tenants.id, tenantId)).for("update").limit(1);
+    const autoPublish = tenant?.autoPublish ?? null;
+    const autoPublishStopped = autoPublish?.enabled === true;
     await tx
       .update(tenants)
-      .set({ ebayFulfillmentPolicyId: null, ebayPaymentPolicyId: null, ebayReturnPolicyId: null, ebayLocationKey: null })
+      .set({
+        ebayFulfillmentPolicyId: null,
+        ebayPaymentPolicyId: null,
+        ebayReturnPolicyId: null,
+        ebayLocationKey: null,
+        ...(autoPublish && autoPublishStopped ? { autoPublishPolicy: { ...autoPublish, enabled: false, acknowledgedListingFees: false } } : {}),
+      })
       .where(eq(tenants.id, tenantId));
+    await tx.delete(ebayTaxonomyCache).where(or(...EBAY_ANSWER_KEYS.map((k) => like(ebayTaxonomyCache.key, k))));
 
     const dropped = await tx
       .delete(jobs)
@@ -111,9 +165,9 @@ export async function switchEbayAccount(db: Database, tenantId: string, newAccou
       action: "ebay_account_switched",
       entityType: "oauth_connection",
       entityId: `ebay/${newAccountId}`,
-      after: { previousAccounts: others.length, listingsToRelist: relisted.length, jobsDropped: dropped.length },
+      after: { previousAccounts: Math.max(others.length, 1), listingsToRelist: relisted.length, jobsDropped: dropped.length, autoPublishStopped },
     });
 
-    return { switched: true, listingsToRelist: relisted.length, jobsDropped: dropped.length };
+    return { switched: true, listingsToRelist: relisted.length, jobsDropped: dropped.length, autoPublishStopped };
   });
 }
