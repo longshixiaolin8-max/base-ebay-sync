@@ -107,7 +107,9 @@ describe.skipIf(!DATABASE_URL)("eBay market prices for one product (real Postgre
 
   it("stops at the shop's hourly cap without calling eBay", async () => {
     await draft();
-    const now = new Date("2026-12-24T03:00:00Z");
+    // Later than the clock capacity-governor's tests use (2027-03): their cleanup, running at the
+    // same time on the shared test database, drops counters older than three days before it.
+    const now = new Date("2027-12-24T03:00:00Z");
     for (let i = 0; i < MARKET_TENANT_QUOTA.perHour; i++) {
       await db.execute(sql`DELETE FROM ebay_taxonomy_cache WHERE key = ${marketCacheKey(TITLE, "261988")}`);
       await marketPrices(db, tenantId, productId, port, now);

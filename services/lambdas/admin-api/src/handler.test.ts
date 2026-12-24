@@ -2653,7 +2653,7 @@ describe("admin-api handler", () => {
           [{ productId: "p1", categoryCandidates: [{ ebayCategoryId: "1", label: "ホビー" }], createdAt: new Date() }], // productDraftsForCategory
         ]);
         getLiveOrderProfitMock.mockReturnValue({ revenueUsdCents: 3600, costUsdCents: 1750, netProfitUsdCents: 1350, profitMarginBasisPoints: 3750 });
-        countChannelListingsByStatusMock.mockResolvedValueOnce(5).mockResolvedValueOnce(3); // ebayPublishedCount, basePublishedCount
+        countChannelListingsByStatusMock.mockResolvedValueOnce(5); // ebayPublishedCount
 
         const res = await callHandler(makeEvent("GET", "/admin/analytics/summary"));
         expect(res.statusCode).toBe(200);
@@ -3386,7 +3386,7 @@ describe("admin-api handler", () => {
         [{ id: "p1", title: "T1", sku: "sku-1" }], // products
         [{ channel: "base", lastSyncedAt: "2024-04-30T14:24:00.000Z" }], // lastSyncedRows
       ]);
-      countChannelListingsByStatusMock.mockResolvedValueOnce(5);
+      countChannelListingsByStatusMock.mockResolvedValueOnce(5).mockResolvedValueOnce(3); // eBay, then BASE
       getInventoryTotalsMock.mockResolvedValueOnce({ totalAvailable: 2, lowStockCount: 1 });
       getLiveOrderProfitMock.mockReturnValueOnce({ revenueUsdCents: 10000, costUsdCents: 6000, netProfitUsdCents: 4000, profitMarginBasisPoints: 4000 });
 
