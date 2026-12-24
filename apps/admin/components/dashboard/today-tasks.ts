@@ -23,6 +23,10 @@ export interface TodaySummary {
   syncErrors: number;
   /** Unresolved double sales (part of syncErrors); absent from an older API. */
   doubleSales?: number;
+  /** eBay orders whose buyer asked to cancel (part of syncErrors); absent from an older API. */
+  cancelRequests?: number;
+  /** Recently cancelled orders whose stock was not put back yet; absent from an older API. */
+  cancelledNotRestocked?: number;
   profitPolicySet: boolean;
   /** Drafts waiting for review (the menu badge); absent from an older API. */
   reviewPending?: number;
@@ -90,6 +94,26 @@ export function todayTasks(s: TodaySummary): TodayTask[] {
       hint: "在庫が足りない注文があります。用意できないときは BASE の注文を取り消してください(eBay で取り消すと評価に響きます)",
     });
   }
+  const cancelRequests = s.cancelRequests ?? 0;
+  if (cancelRequests > 0) {
+    out.push({
+      key: "cancelRequests",
+      label: `eBay でキャンセルの申し出 ${cancelRequests}件`,
+      href: "/sync-errors/",
+      urgent: true,
+      hint: "eBay のセラーハブで、受けるか断ってください",
+    });
+  }
+  const cancelled = s.cancelledNotRestocked ?? 0;
+  if (cancelled > 0) {
+    out.push({
+      key: "cancelled",
+      label: `キャンセルされた注文 ${cancelled}件`,
+      href: "/orders/?status=CANCELLED",
+      urgent: false,
+      hint: "商品が手元にあれば、注文を開いて「在庫を戻す」を押すとまた売れます",
+    });
+  }
   if (s.unshipped.count > 0) {
     out.push({
       key: "unshipped",
@@ -115,7 +139,7 @@ export function todayTasks(s: TodaySummary): TodayTask[] {
   if (s.listingHolds > 0) {
     out.push({ key: "holds", label: `入力待ちの出品 ${s.listingHolds}件`, href: "/drafts/", urgent: false, hint: "カテゴリ・状態・必須項目の確認" });
   }
-  const otherErrors = s.syncErrors - doubleSales;
+  const otherErrors = s.syncErrors - doubleSales - cancelRequests;
   if (otherErrors > 0) {
     out.push({
       key: "errors",

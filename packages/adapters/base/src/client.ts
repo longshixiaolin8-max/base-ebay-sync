@@ -77,6 +77,8 @@ interface BaseOrderDetailItem {
   amount: number;
   /** price * amount, in whole JPY (BASE has no minor currency unit). */
   total: number;
+  /** ordered:未対応、cancelled:キャンセル、dispatched:対応済 (docs.thebase.in/api/orders/detail). */
+  status?: string;
 }
 interface BaseOrderDetail {
   unique_key: string;
@@ -90,6 +92,16 @@ interface BaseOrderDetail {
   mail_address?: string;
   first_name?: string;
   last_name?: string;
+  /** unshippable / ordered / cancelled / dispatched / unpaid / shipping (BASE reference). */
+  dispatch_status?: string;
+}
+
+/** What BASE says about cancelling one order (see getOrderCancelState). */
+export interface BaseOrderCancelState {
+  /** The whole order is cancelled. */
+  cancelled: boolean;
+  /** Items cancelled out of an order that is not cancelled as a whole. */
+  cancelledItemIds: string[];
 }
 interface BaseOrderDetailResponse {
   order: BaseOrderDetail;
@@ -351,6 +363,15 @@ export class BaseAdapter implements ChannelAdapter {
   async getInventory(accessToken: string, externalId: string): Promise<number | null> {
     const product = await this.getProduct(accessToken, externalId);
     return product?.quantity ?? null;
+  }
+
+  /** Whether this order, or some of its items, was cancelled (GET /1/orders/detail/:unique_key). */
+  async getOrderCancelState(accessToken: string, uniqueKey: string): Promise<BaseOrderCancelState> {
+    const res = await this.authedFetch(accessToken, `/1/orders/detail/${encodeURIComponent(uniqueKey)}`);
+    const { order } = (await res.json()) as BaseOrderDetailResponse;
+    const cancelled = order.dispatch_status === "cancelled";
+    const cancelledItemIds = cancelled ? [] : order.order_items.filter((i) => i.status === "cancelled").map((i) => String(i.item_id));
+    return { cancelled, cancelledItemIds };
   }
 
   async listRecentSales(accessToken: string, since: Date, options: ListRecentSalesOptions = {}): Promise<SaleEvent[]> {

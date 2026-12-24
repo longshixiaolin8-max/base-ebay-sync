@@ -1,6 +1,9 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
 import { isChannelIsolated, listWorkerEligibleTenants } from "@ai-ec/db";
 import {
+  type CancelCheckSites,
+  cancelCheckDue,
+  checkOrderCancellations,
   baseQuotaScope,
   createEbayAdapter,
   emitChannelIsolatedMetric,
@@ -142,6 +145,24 @@ export async function handler(opts: { after?: string } = {}): Promise<{ next?: s
     }
 
     if (!complete) return { next: formatSalesPollCursor(minuteIndex, tenant.id) };
+
+    // After a sale: every 15 minutes (each shop at its own minute), look up this shop's
+    // unshipped orders again for cancellations on BASE or eBay. Skipped, not continued, when
+    // the invocation's budget is short: the next check comes 15 minutes later.
+    if (cancelCheckDue(tenant.id, minuteIndex) && hasSubrequestBudget(MIN_FETCHES_TO_START_TENANT)) {
+      try {
+        const sites: CancelCheckSites = {};
+        if (await hasConnectedAccount(db, tenant.id, "base")) {
+          sites.base = { adapter: new BaseAdapter(await getAppCredentials<{ clientId: string; clientSecret: string }>("base")) };
+        }
+        if (await hasConnectedAccount(db, tenant.id, "ebay")) {
+          sites.ebay = { adapter: createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay")) };
+        }
+        await checkOrderCancellations(db, tenant.id, sites, () => hasSubrequestBudget(1));
+      } catch (err) {
+        console.error("order cancellation check", (err as Error).message);
+      }
+    }
   }
   return {};
 }

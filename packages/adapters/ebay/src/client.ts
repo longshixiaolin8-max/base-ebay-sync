@@ -103,6 +103,15 @@ interface EbayOrder {
   creationDate: string;
   lineItems: EbayOrderLineItem[];
   fulfillmentStartInstructions?: EbayFulfillmentStartInstruction[];
+  /** Always returned by getOrders: cancelState NONE_REQUESTED when nobody asked to cancel;
+   *  cancelledDate only once the order was cancelled (Fulfillment API, CancelStatus). */
+  cancelStatus?: { cancelState?: string; cancelledDate?: string };
+}
+
+/** What eBay says about cancelling one order (see getOrderCancelStates). */
+export interface EbayOrderCancelState {
+  cancelled: boolean;
+  requested: boolean;
 }
 interface EbayOrdersResponse {
   orders: EbayOrder[];
@@ -874,6 +883,26 @@ export class EbayAdapter implements ChannelAdapter {
   async getInventory(accessToken: string, externalId: string): Promise<number | null> {
     const product = await this.getProduct(accessToken, externalId);
     return product?.quantity ?? null;
+  }
+
+  /**
+   * Whether these orders were cancelled, or a cancellation was asked for (getOrders with
+   * orderIds: at most 50 per call, per eBay's reference; other query parameters are ignored
+   * then). Orders eBay does not return are left out of the answer.
+   */
+  async getOrderCancelStates(accessToken: string, orderIds: readonly string[]): Promise<Map<string, EbayOrderCancelState>> {
+    if (orderIds.length === 0) return new Map();
+    if (orderIds.length > 50) throw new Error("eBay getOrders takes at most 50 orderIds");
+    const res = await this.authedFetch(accessToken, `/sell/fulfillment/v1/order?orderIds=${orderIds.map(encodeURIComponent).join(",")}`);
+    const json = (await res.json()) as EbayOrdersResponse;
+    const out = new Map<string, EbayOrderCancelState>();
+    for (const order of json.orders ?? []) {
+      const status = order.cancelStatus ?? {};
+      const cancelled = Boolean(status.cancelledDate);
+      const requested = !cancelled && Boolean(status.cancelState) && status.cancelState !== "NONE_REQUESTED";
+      out.set(order.orderId, { cancelled, requested });
+    }
+    return out;
   }
 
   async listRecentSales(accessToken: string, since: Date): Promise<SaleEvent[]> {

@@ -52,6 +52,21 @@ describe("todayTasks", () => {
     expect(tasks[2]!.label).toBe("同期エラー 2件");
   });
 
+  it("shows an eBay cancellation request as urgent and a cancelled order to restock, without counting the request as an error", () => {
+    const tasks = todayTasks({ ...empty, syncErrors: 2, cancelRequests: 1, cancelledNotRestocked: 2 });
+    expect(tasks.map((t) => [t.key, t.urgent])).toEqual([
+      ["cancelRequests", true],
+      ["cancelled", false],
+      ["errors", false],
+    ]);
+    expect(tasks[0]!.label).toBe("eBay でキャンセルの申し出 1件");
+    expect(tasks[0]!.hint).toContain("セラーハブ");
+    expect(tasks[1]).toMatchObject({ label: "キャンセルされた注文 2件", href: "/orders/?status=CANCELLED" });
+    expect(tasks[1]!.hint).toContain("在庫を戻す");
+    expect(tasks[2]!.label).toBe("同期エラー 1件");
+    expect(todayTasks({ ...empty, syncErrors: 1, cancelRequests: 1 }).map((t) => t.key)).toEqual(["cancelRequests"]);
+  });
+
   it("shows no ordinary-error item when every unresolved error is a double sale", () => {
     expect(todayTasks({ ...empty, syncErrors: 2, doubleSales: 2 }).map((t) => t.key)).toEqual(["doubleSale"]);
   });

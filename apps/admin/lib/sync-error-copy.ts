@@ -94,6 +94,18 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     steps: [...DOUBLE_SALE_STEPS],
     retryable: false,
   },
+  ebay_cancel_requested: {
+    title: "eBay でキャンセルの申し出があります",
+    summary: "買い手が eBay で注文のキャンセルを申し出ています。まだ発送しないでください。",
+    cause: "eBay では、発送前なら買い手がキャンセルを申し出ることができます。受けるか断るかは出品者が eBay で決めます。",
+    steps: [
+      "eBay のセラーハブを開き、注文 → キャンセルの申し出を確認します。",
+      "受ける場合は、eBay の画面でキャンセルを承認します。",
+      "次の確認(15分ごと)で、このサービスでも注文が「キャンセル」になります。商品が手元にあれば、注文を開いて「在庫を戻す」を押してください。",
+      "断る場合は、eBay の画面で理由を選んで断り、いつもどおり発送します。このお知らせは自動で消えます。",
+    ],
+    retryable: false,
+  },
   product_quota_exceeded: {
     title: "商品登録数の上限に達しました",
     summary: "契約中のプランの商品登録数の上限に達しました。",

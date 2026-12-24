@@ -15,7 +15,11 @@ const getAppCredentialsMock = vi.fn();
 const listConnectedAccountIdsMock = vi.fn();
 const pollChannelSalesMock = vi.fn().mockResolvedValue({ complete: true });
 let budget = Infinity;
+const checkOrderCancellationsMock = vi.fn(async (..._args: unknown[]) => ({ cancelled: 0, requested: 0 }));
+const cancelCheckDueMock = vi.fn((..._args: unknown[]) => false);
 vi.mock("@ai-ec/lambda-shared", () => ({
+  cancelCheckDue: (...args: unknown[]) => cancelCheckDueMock(...args),
+  checkOrderCancellations: (...args: unknown[]) => checkOrderCancellationsMock(...args),
   baseQuotaScope: (shop: string) => `base:${shop}`,
   createEbayAdapter: vi.fn(),
   emitChannelIsolatedMetric: (...args: unknown[]) => emitChannelIsolatedMetricMock(...args),
@@ -60,6 +64,35 @@ describe("handler", () => {
     expect(getAppCredentialsMock).toHaveBeenCalledTimes(1);
     expect(getAppCredentialsMock).toHaveBeenCalledWith("ebay");
     expect(pollChannelSalesMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("looks for cancelled orders on the shop's own minute, on the sites it connected, and a failure there stops nothing", async () => {
+    const connected = async (_db: unknown, _t: string, channel: string) => (channel === "ebay" ? ["seller-1"] : []);
+    listWorkerEligibleTenantsMock.mockResolvedValueOnce([{ id: "tenant-a", plan: "standard" }]);
+    listConnectedAccountIdsMock.mockImplementation(connected);
+    isChannelIsolatedMock.mockResolvedValue({ channel: "ebay", isolated: false, reasons: [], windowMinutes: 15 });
+    getAppCredentialsMock.mockReset().mockResolvedValue({ clientId: "cid", clientSecret: "sec", ruName: "r", merchantLocationKey: "" });
+    pollChannelSalesMock.mockReset().mockResolvedValue({ complete: true });
+    checkOrderCancellationsMock.mockClear();
+
+    cancelCheckDueMock.mockReturnValueOnce(false);
+    await handler();
+    expect(checkOrderCancellationsMock).not.toHaveBeenCalled();
+
+    listWorkerEligibleTenantsMock.mockResolvedValueOnce([{ id: "tenant-a", plan: "standard" }]);
+    cancelCheckDueMock.mockReturnValueOnce(true);
+    await handler();
+    expect(checkOrderCancellationsMock).toHaveBeenCalledTimes(1);
+    const [, tenantId, sites] = checkOrderCancellationsMock.mock.calls[0]! as [unknown, string, Record<string, unknown>];
+    expect(tenantId).toBe("tenant-a");
+    expect(Object.keys(sites)).toEqual(["ebay"]);
+
+    listWorkerEligibleTenantsMock.mockResolvedValueOnce([{ id: "tenant-a", plan: "standard" }]);
+    cancelCheckDueMock.mockReturnValueOnce(true);
+    checkOrderCancellationsMock.mockRejectedValueOnce(new Error("eBay 500"));
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(handler()).resolves.toEqual({});
+    quiet.mockRestore();
   });
 });
 
