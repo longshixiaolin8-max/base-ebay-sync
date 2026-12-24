@@ -1,5 +1,6 @@
 "use client";
 
+import { channelStateText } from "@/lib/channel-state-copy";
 import type { AuditLogEntry } from "@ai-ec/core";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
@@ -289,11 +290,11 @@ export default function CommercePage() {
               <div className="connection-badges">
                 <span className="connection-badge">
                   <span className={`status-dot ${baseState ? (baseState.state === "HEALTHY" ? "ok" : "warn") : "warn"}`} />
-                  BASE {baseState ? (baseState.state === "HEALTHY" ? "接続済み" : baseState.state) : "確認中..."}
+                  BASE {channelStateText(baseState?.state)}
                 </span>
                 <span className="connection-badge">
                   <span className={`status-dot ${ebayState ? (ebayState.state === "HEALTHY" ? "ok" : "warn") : "warn"}`} />
-                  eBay {ebayState ? (ebayState.state === "HEALTHY" ? "接続済み" : ebayState.state) : "確認中..."}
+                  eBay {channelStateText(ebayState?.state)}
                   {ebayState && ebayState.state !== "HEALTHY" && (
                     <button type="button" onClick={reconnectEbay} className="reconnect-link">
                       再接続

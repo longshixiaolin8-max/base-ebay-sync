@@ -1,6 +1,7 @@
 import { and, eq, gte, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
-import { channelListings, inventoryEvents, syncErrors } from "./schema.js";
+import { EBAY_ACCOUNT_SWITCHED_ACTION } from "./ebay-account-switch.js";
+import { auditLog, channelListings, inventoryEvents, syncErrors } from "./schema.js";
 
 export interface SyncConfidence {
   channel: string;
@@ -87,6 +88,11 @@ export async function computeSyncConfidence(
   // one stuck listing alone crash the score to 0 and block every *other* product's publish
   // too. Hence counting distinct failing products; a row with no productId (e.g. an
   // OAuth/connection-level error) isn't tied to any one listing, so it counts on its own.
+  //
+  // Confirmed live (Dec 2026): moving from eBay's Sandbox to the real eBay, the six polls made
+  // between changing the keys and reconnecting failed with 401, which would have paused every
+  // new eBay listing for a day. Errors from before the switch say nothing about the account
+  // connected now, so they are left out.
   const [failures] = await db
     .select({
       count: sql<number>`count(distinct coalesce('product:' || ${syncErrors.productId}::text, 'row:' || ${syncErrors.id}::text))::int`,
@@ -98,6 +104,9 @@ export async function computeSyncConfidence(
         eq(syncErrors.channel, channel),
         gte(syncErrors.createdAt, since),
         sql`${syncErrors.errorMessage} ~ ${API_ERROR_STATUS_SQL_PATTERN}`,
+        channel === "ebay"
+          ? sql`NOT EXISTS (SELECT 1 FROM ${auditLog} WHERE ${auditLog.tenantId} = ${tenantId} AND ${auditLog.action} = ${EBAY_ACCOUNT_SWITCHED_ACTION} AND ${auditLog.createdAt} > ${syncErrors.createdAt})`
+          : undefined,
       ),
     );
 

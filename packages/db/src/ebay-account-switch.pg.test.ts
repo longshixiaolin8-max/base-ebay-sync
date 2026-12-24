@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
 import { EBAY_ACCOUNT_SWITCH_NOTE, switchEbayAccount } from "./ebay-account-switch.js";
+import { computeSyncConfidence } from "./sync-confidence.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const NAME = "ebay-account-switch-test";
@@ -45,7 +46,7 @@ describe.skipIf(!DATABASE_URL)("switching a tenant to another eBay account (real
 
   beforeEach(async () => {
     const scoped = sql`tenant_id IN (${tenantId}, ${otherTenantId})`;
-    for (const table of ["audit_log", "idempotency_keys", "oauth_connections", "channel_listings", "product_master"]) {
+    for (const table of ["sync_errors", "audit_log", "idempotency_keys", "oauth_connections", "channel_listings", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${scoped}`);
     }
     await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (${tenantId}, ${otherTenantId})`);
@@ -58,7 +59,7 @@ describe.skipIf(!DATABASE_URL)("switching a tenant to another eBay account (real
   afterAll(async () => {
     if (!db) return;
     const scoped = sql`tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`;
-    for (const table of ["audit_log", "idempotency_keys", "oauth_connections", "channel_listings", "product_master"]) {
+    for (const table of ["sync_errors", "audit_log", "idempotency_keys", "oauth_connections", "channel_listings", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${scoped}`);
     }
     await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (SELECT id::text FROM tenants WHERE name = ${NAME})`);
@@ -200,5 +201,27 @@ describe.skipIf(!DATABASE_URL)("switching a tenant to another eBay account (real
     await setPolicy(tenantId);
     expect((await switchEbayAccount(db, tenantId, "seller-1")).switched).toBe(false);
     expect(await policyOf(tenantId)).toEqual(POLICY);
+  });
+
+  it("does not hold the old account's errors against the new one, but still counts new errors", async () => {
+    const pollFailed = (tenant: string, ago: string) =>
+      db.execute(
+        sql`INSERT INTO sync_errors (tenant_id, channel, error_code, error_message, created_at)
+            VALUES (${tenant}, 'ebay', 'sales_poll_failed', 'eBay API error 401: Invalid access token', now() - ${ago}::interval)`,
+      );
+    await connection(tenantId, "sandbox-user");
+    for (let i = 1; i <= 6; i++) {
+      await pollFailed(tenantId, `${i} minutes`);
+      await pollFailed(otherTenantId, `${i} minutes`);
+    }
+    expect(await computeSyncConfidence(db, tenantId, "ebay")).toMatchObject({ score: 0, failureCount: 6 });
+
+    await switchEbayAccount(db, tenantId, "real-user");
+    expect(await computeSyncConfidence(db, tenantId, "ebay")).toMatchObject({ score: 100, failureCount: 0 });
+    // Another shop did not switch: its errors still count.
+    expect(await computeSyncConfidence(db, otherTenantId, "ebay")).toMatchObject({ score: 0, failureCount: 6 });
+
+    await pollFailed(tenantId, "-1 seconds");
+    expect(await computeSyncConfidence(db, tenantId, "ebay")).toMatchObject({ score: 0, failureCount: 1 });
   });
 });
