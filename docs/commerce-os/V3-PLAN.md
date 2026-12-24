@@ -1,0 +1,64 @@
+# V3 計画: BASE・eBay の公式機能を使い切る + 出品者の「あったらいいな」
+
+2026-12-24、利用者の指示「BASE と eBay の公式ドキュメントで色々できるのは全て利用するようにして完璧で唯一無二のサービス向上してください。ネットの声を拾いこんなんあったらいいな的な機能もつけれるならつけてください」。
+
+継続開発ループ(30分ごと)は、V2-PLAN の残りより先に、この表の上から1つずつ作る。
+
+## 調べたこと
+
+### 公式ドキュメント(2026-12-24 に読んだもの)
+
+- eBay: developer.ebay.com の OpenAPI(Inventory, Fulfillment, Account, Negotiation, Recommendation, Analytics, Finances, Marketing, Logistics, Metadata, Stores, Browse, commerce Feedback, commerce Message)。各呼び出しに必要な権限(scope)も OpenAPI から読んだ。
+- eBay の「1日の呼び出し上限」の公式ページ(developer.ebay.com/develop/get-started/api-call-limits)は、ここからは 403 で読めなかった。上限は推測で決めず、このサービス側で控えめな上限を置く。
+- BASE: docs.thebase.in/api の全28ページの一覧。orders/edit_status、items/edit_stock、categories、savings、delivery_companies を本文まで読んだ。
+
+### 今使っているもの
+
+- eBay: Inventory(商品・出品・場所)、Fulfillment(注文・追跡番号・キャンセルの確認)、Account(送料などの設定・プログラム)、Taxonomy、Media(写真)、Identity、Notification、Metadata(一部)。権限は sell.inventory / sell.fulfillment / sell.account / commerce.identity.readonly。
+- BASE: items(一覧・詳細・追加・編集・写真)、orders(一覧・詳細)、users/me。権限は read_items / write_items / read_orders / read_users。
+
+### ネットの声(検索した範囲。体験談の多くは有料記事で本文は読めていない)
+
+- 出品と在庫の手作業: 転記ミス、手元で売れた商品が eBay に残る。eBay は在庫切れに厳しく、アカウント停止もある。
+- 相場を調べるのに時間がかかる。
+- 英語のメッセージ対応が負担。機械翻訳をそのまま載せると誤解を招く(eBay の出品ガイド)。
+- 返品の悪用、返品時の関税、国ごとの通関、米国向け DDP(関税元払い)の必須化。
+- 評価(フィードバック)のお願い・お礼を自動にしたい。
+- eBay の「ウォッチしている人へのオファー送信」が使いにくい・動かないという声(eBay Community)。
+- BASE は 2026-03 から「かんたん海外販売」(BASE が海外発送を代行)を全ショップに標準提供。BASE の自分の店に来た海外客に売る仕組みで、eBay の買い手に届けるこのサービスとは役割が違う。
+
+## 作る順番
+
+### A. 今の権限のまま作れるもの(お店の再接続なし)
+
+| 順 | 機能 | 使う公式機能 | 書き込み | 状態 |
+|---|---|---|---|---|
+| A1 | eBay の相場チェック(出品中の同じような商品の価格帯) | Browse API item_summary/search(アプリの権限) | なし | 決定 99 |
+| A2 | ウォッチしている人に値下げオファーを送る(赤字の下限より下げない) | Negotiation API findEligibleItems / sendOfferToInterestedBuyers(sell.inventory) | お店が押したときだけ eBay に送る | |
+| A3 | バリエーション(サイズ・色)のある BASE 商品を eBay に出す | Inventory API inventory_item_group、BASE items/edit_stock(variation_stock) | 出品時 | |
+| A4 | eBay 注文の発送先を、その場で eBay から読んで見せる(保存しない) | Fulfillment getOrder(sell.fulfillment) | なし | |
+| A5 | 在庫・価格の更新をまとめて送る(呼び出し回数を減らす) | Inventory bulkUpdatePriceQuantity(25件ずつ) | 今と同じ | |
+| A6 | カテゴリごとの出品ルール確認(状態・返品・安全表示の要件) | Metadata getItemConditionPolicies / getReturnPolicies / getProductSafetyLabels / getRegulatoryPolicies | なし | |
+| A7 | BASE のショップカテゴリから eBay カテゴリを推定 | BASE categories / item_categories(read_items) | なし | |
+| A8 | 出品前の出品手数料の見積もり | Inventory offer/get_listing_fees | なし | |
+
+### B. eBay・BASE の権限を足す必要があるもの(利用者の判断が必要)
+
+権限を足すと、お店は eBay(または BASE)をつなぎ直す必要がある。さらに eBay は、このアプリの鍵に許可されていない権限を求めると、すべてのトークン更新を断る(sell.listing.read で実際に起きた、config.ts の注記)。そのため、本番の鍵でその権限が許可されているかを、利用者が eBay の開発者画面で確かめてから行う。
+
+| 機能 | 必要な権限 |
+|---|---|
+| 閲覧数・表示回数・売れやすさ | sell.analytics.readonly |
+| 注文ごとの本当の手数料と入金予定(利益を正確に) | sell.finances(apiz.ebay.com) |
+| 評価の自動お礼・評価への返信 | commerce.feedback |
+| 買い手メッセージを日本語で読み、返事を英語で送る | commerce.message |
+| セール(値下げ)・まとめ買い割引(無料の販促) | sell.marketing |
+| 支払いの異議(チャージバック)のお知らせ | sell.payment.dispute |
+| BASE の注文を「発送済み」にし、追跡番号を送る | BASE write_orders |
+| BASE の振込申請の一覧 | BASE read_savings |
+
+### 作らないもの
+
+- Promoted Listings(広告)の自動化: 広告費がかかる。お店が自分で決めること。
+- eBay Logistics(ラベル購入): 料金がかかり、主に米国内向け。
+- 公式に無いことの推測: 売れた価格(Sold)の相場は Browse API では取れない(出品中のみ)。「売れた相場」とは書かない。

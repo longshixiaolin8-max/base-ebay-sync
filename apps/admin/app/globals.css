@@ -6259,3 +6259,54 @@ p.ebay-policy-detail {
 .ebay-policy-note.error {
   color: var(--danger);
 }
+
+/* eBay の相場 (V3 A1) */
+.market-prices {
+  margin-top: 0.7rem;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.85rem;
+}
+.market-prices-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.market-prices p {
+  margin: 0.35rem 0 0;
+}
+.market-prices-range {
+  font-size: 1rem;
+  font-weight: 600;
+}
+.market-prices-verdict[data-level="low"],
+.market-prices-verdict[data-level="high"] {
+  color: var(--warn);
+}
+.market-prices-lines,
+.market-prices-examples ul {
+  margin: 0.35rem 0 0;
+  padding-left: 1.1rem;
+}
+.market-prices-examples {
+  margin-top: 0.35rem;
+}
+.market-prices-examples li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  align-items: baseline;
+}
+.market-prices-examples small,
+.market-prices-note {
+  color: var(--fg-subtle);
+  font-size: 0.78rem;
+}
+.market-prices-error {
+  color: var(--danger);
+}
+.market-prices-examples a {
+  color: var(--accent);
+}

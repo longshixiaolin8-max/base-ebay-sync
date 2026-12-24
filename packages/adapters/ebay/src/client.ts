@@ -8,7 +8,7 @@ import type {
   SaleEvent,
   UpdateListingInput,
 } from "@ai-ec/core";
-import { fetchWithRetry, type ItemAspectSpec } from "@ai-ec/core";
+import { fetchWithRetry, type ItemAspectSpec, type MarketListing } from "@ai-ec/core";
 import {
   EBAY_API_DEFAULT_HOST,
   EBAY_API_SANDBOX_HOST,
@@ -325,6 +325,62 @@ export class EbayAdapter implements ChannelAdapter {
       scope: "https://api.ebay.com/oauth/api_scope",
     });
     return accessToken;
+  }
+
+  /**
+   * Active fixed-price listings like this one (Browse API item_summary/search, application
+   * token). Active only: Browse does not return sold listings. Read only.
+   */
+  async searchActiveListings(
+    appAccessToken: string,
+    params: { q: string; categoryId?: string; limit: number },
+  ): Promise<{ total: number; listings: MarketListing[] }> {
+    const query = new URLSearchParams({ q: params.q, limit: String(params.limit), filter: "buyingOptions:{FIXED_PRICE}" });
+    if (params.categoryId) query.set("category_ids", params.categoryId);
+    const res = await fetchWithRetry(`${this.apiBaseUrl}/buy/browse/v1/item_summary/search?${query.toString()}`, {
+      headers: {
+        Authorization: `Bearer ${appAccessToken}`,
+        "X-EBAY-C-MARKETPLACE-ID": this.config.marketplaceId ?? "EBAY_US",
+      },
+    });
+    if (!res.ok) throw new EbayApiError(res.status, await res.text());
+    const json = (await res.json()) as {
+      total?: number;
+      itemSummaries?: Array<{
+        itemId: string;
+        legacyItemId?: string;
+        title?: string;
+        price?: { value?: string; currency?: string };
+        shippingOptions?: Array<{ shippingCost?: { value?: string; currency?: string } }>;
+        condition?: string;
+        itemWebUrl?: string;
+        image?: { imageUrl?: string };
+        itemLocation?: { country?: string };
+      }>;
+    };
+    const cents = (v?: string) => (v !== undefined && Number.isFinite(Number(v)) ? Math.round(Number(v) * 100) : null);
+    const listings: MarketListing[] = [];
+    for (const it of json.itemSummaries ?? []) {
+      const price = cents(it.price?.value);
+      if (price === null || !it.price?.currency) continue;
+      const shipping = (it.shippingOptions ?? [])
+        .filter((o) => o.shippingCost?.currency === it.price!.currency)
+        .map((o) => cents(o.shippingCost?.value))
+        .filter((c): c is number => c !== null);
+      listings.push({
+        // The listing number shown on ebay.com/itm/..., the same id this service stores.
+        itemId: it.legacyItemId ?? it.itemId,
+        title: it.title ?? "",
+        priceCents: price,
+        currency: it.price.currency,
+        shippingCents: shipping.length ? Math.min(...shipping) : null,
+        condition: it.condition ?? null,
+        url: it.itemWebUrl ?? null,
+        imageUrl: it.image?.imageUrl ?? null,
+        country: it.itemLocation?.country ?? null,
+      });
+    }
+    return { total: json.total ?? listings.length, listings };
   }
 
   /** Lists real eBay Notification API topics (id, description, filterable) — used to find the

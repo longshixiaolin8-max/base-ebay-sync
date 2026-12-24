@@ -3,6 +3,7 @@ import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import type { AiListingDraftRow, DynamicPrice, PreflightCheck, ProductDetailRow } from "./types";
 import { Badge } from "@/components/ui/Badge";
 import { ProfitPreview, type ProfitPreviewData } from "./ProfitPreview";
+import { MarketPrices } from "@/components/products/MarketPrices";
 
 interface DraftEditorPanelProps {
   product: ProductDetailRow;
@@ -138,6 +139,7 @@ export function DraftEditorPanel({
           )}
         </div>
         <ProfitPreview preview={profitPreview} priceInput={priceInput} />
+        <MarketPrices productId={product.id} />
       </section>
 
       <section className="card card-pad">
