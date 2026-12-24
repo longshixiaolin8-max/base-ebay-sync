@@ -6,6 +6,9 @@ import { auditLog, channelListings, ebayTaxonomyCache, idempotencyKeys, jobs, oa
 export const EBAY_ACCOUNT_SWITCH_NOTE =
   "eBay のつなぎ先が変わったので、新しい eBay にはまだ出ていません。確認してから出品してください。";
 
+/** Audit action recorded by each switch; read back to tell the old account's history apart. */
+export const EBAY_ACCOUNT_SWITCHED_ACTION = "ebay_account_switched";
+
 export interface EbayAccountSwitchResult {
   /** False when the tenant had no other eBay account: nothing was changed. */
   switched: boolean;
@@ -42,7 +45,7 @@ async function lastDisconnectedAccount(tx: Tx, tenantId: string): Promise<string
     .where(
       and(
         eq(auditLog.tenantId, tenantId),
-        inArray(auditLog.action, ["oauth_connected", "ebay_account_switched"]),
+        inArray(auditLog.action, ["oauth_connected", EBAY_ACCOUNT_SWITCHED_ACTION]),
         like(auditLog.entityId, "ebay/%"),
       ),
     )
@@ -162,7 +165,7 @@ export async function switchEbayAccount(db: Database, tenantId: string, newAccou
     await tx.insert(auditLog).values({
       tenantId,
       actor: "system:oauth-ebay-callback",
-      action: "ebay_account_switched",
+      action: EBAY_ACCOUNT_SWITCHED_ACTION,
       entityType: "oauth_connection",
       entityId: `ebay/${newAccountId}`,
       after: { previousAccounts: Math.max(others.length, 1), listingsToRelist: relisted.length, jobsDropped: dropped.length, autoPublishStopped },

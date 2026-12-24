@@ -14,6 +14,7 @@ import { useMobileNav } from "@/components/MobileNav";
 import { NavIcon } from "@/components/NavIcon";
 import { PlanUsageWidget } from "@/components/dashboard/PlanUsageWidget";
 import { BrandMark } from "@/components/BrandMark";
+import { channelStateText } from "@/lib/channel-state-copy";
 
 interface ChannelState {
   state: "HEALTHY" | "DEGRADED" | "ISOLATED" | "RECOVERING" | "RECONCILING";
@@ -137,11 +138,11 @@ export function Sidebar() {
       <div className="sidebar-status">
         <div className="sidebar-status-row">
           <span className={`status-dot ${statusDotClass(baseState?.state)}`} />
-          BASE {baseState ? (baseState.state === "HEALTHY" ? "接続済み" : baseState.state) : "確認中..."}
+          BASE {channelStateText(baseState?.state)}
         </div>
         <div className="sidebar-status-row">
           <span className={`status-dot ${statusDotClass(ebayState?.state)}`} />
-          eBay {ebayState ? (ebayState.state === "HEALTHY" ? "接続済み" : ebayState.state) : "確認中..."}
+          eBay {channelStateText(ebayState?.state)}
           {ebayState && ebayState.state !== "HEALTHY" && (
             <button type="button" onClick={reconnectEbay} className="reconnect-link">
               再接続
