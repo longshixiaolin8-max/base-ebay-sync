@@ -85,6 +85,20 @@
 - BASE Developers のアプリのコールバック URL: `<Worker の URL>/oauth/base/callback`(`BASE_OAUTH_REDIRECT_URI` と完全一致が必要)。
 - eBay Sandbox で出品を試すには、Sandbox のテストユーザー(売り手)を作り、管理画面の eBay 連携でそのユーザーでログインする。BASE には Sandbox がないため、実際の BASE ショップをつなぐ。
 
+### eBay を本番に切り替える
+
+順番を守る。1つ目を先にしないと、確認なしで本物の eBay に出品されうる(決定 100 で、つなぎ替えのときに自動でオフにもなる)。
+
+1. 管理画面の「自動出品の設定」で、自動出品をオフにする。
+2. 検証トークンを自分で決める(32〜80文字、英数字と `_` `-` だけ)。Worker の `EBAY_APP_WEBHOOK_VERIFICATION_TOKEN` と、次の手順の eBay の画面に、同じ値を入れる。チャットやリポジトリには書かない。
+3. eBay 開発者ポータルで本番の鍵を有効にする。Alerts and Notifications → Production → Marketplace Account Deletion に、連絡先メール、通知先 `<Worker の URL>/webhooks/ebay/notifications`(`EBAY_WEBHOOK_ENDPOINT_URL` と完全一致)、検証トークンを入れて保存する。このサービスは eBay の利用者 ID と注文を保存するので、「データを保存しない」の免除は選ばない。
+4. Production の鍵で RuName を作り、「Your auth accepted URL」を `<Worker の URL>/oauth/ebay/callback` にする。
+5. Worker の `EBAY_APP_CLIENT_ID`・`EBAY_APP_CLIENT_SECRET`・`EBAY_APP_RU_NAME` を Production の値にし、`EBAY_APP_SANDBOX` を `false` にする。4つをまとめて反映する(混ざった状態ではつながらない)。
+6. すぐに管理画面で eBay をつなぎ直す。つなぎ直すまでは古い接続が使えず、同期エラーが出る。eBay の出品は「確認待ち」に戻り、送料・支払い・返品の設定と発送元は空になる。
+7. 送料・支払い・返品の設定と発送元を選び直し、1件だけ承認して、出品・価格・写真・在庫を確かめる。そのあとで自動出品をオンに戻す。
+
+本番の鍵のシークレットを変えると、eBay の通知先 URL の署名も変わる。「売れたらすぐ知らせる」はつなぎ直したあとでもう一度オンにする。
+
 独自ドメインを使う場合は、ドメインを Cloudflare に追加して Worker の Custom Domain に設定する(無料)。そのときは手順6の URL を独自ドメインで登録する。
 
 ## 5. 開発者向けコマンド(`apps/admin`)

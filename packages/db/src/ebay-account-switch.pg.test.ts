@@ -50,7 +50,7 @@ describe.skipIf(!DATABASE_URL)("switching a tenant to another eBay account (real
     }
     await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (${tenantId}, ${otherTenantId})`);
     await db.execute(
-      sql`UPDATE tenants SET ebay_fulfillment_policy_id = 'fp', ebay_payment_policy_id = 'pp', ebay_return_policy_id = 'rp', ebay_location_key = 'loc'
+      sql`UPDATE tenants SET ebay_fulfillment_policy_id = 'fp', ebay_payment_policy_id = 'pp', ebay_return_policy_id = 'rp', ebay_location_key = 'loc', auto_publish_policy = NULL
           WHERE id IN (${tenantId}, ${otherTenantId})`,
     );
   });
@@ -70,7 +70,7 @@ describe.skipIf(!DATABASE_URL)("switching a tenant to another eBay account (real
     await connection(tenantId, "seller-1");
     const p = await product(tenantId, "A");
     await listing(tenantId, p, "published", "A");
-    expect(await switchEbayAccount(db, tenantId, "seller-1")).toEqual({ switched: false, listingsToRelist: 0, jobsDropped: 0 });
+    expect(await switchEbayAccount(db, tenantId, "seller-1")).toEqual({ switched: false, listingsToRelist: 0, jobsDropped: 0, autoPublishStopped: false });
     expect((await ebayListings(tenantId))[0]).toMatchObject({ status: "published", external_id: "A" });
     const [t] = await db.execute<{ ebay_location_key: string | null }>(sql`SELECT ebay_location_key FROM tenants WHERE id = ${tenantId}`);
     expect(t!.ebay_location_key).toBe("loc");
@@ -100,7 +100,7 @@ describe.skipIf(!DATABASE_URL)("switching a tenant to another eBay account (real
     }
 
     const result = await switchEbayAccount(db, tenantId, "real-seller");
-    expect(result).toEqual({ switched: true, listingsToRelist: 3, jobsDropped: 1 });
+    expect(result).toEqual({ switched: true, listingsToRelist: 3, jobsDropped: 1, autoPublishStopped: false });
 
     const rows = await ebayListings(tenantId);
     expect(rows.map((r) => [r.sku, r.status, r.external_id])).toEqual([
@@ -140,9 +140,65 @@ describe.skipIf(!DATABASE_URL)("switching a tenant to another eBay account (real
     const [audit] = await db.execute<{ action: string; after: Record<string, number> }>(
       sql`SELECT action, after FROM audit_log WHERE tenant_id = ${tenantId} AND action = 'ebay_account_switched'`,
     );
-    expect(audit!.after).toEqual({ previousAccounts: 1, listingsToRelist: 3, jobsDropped: 1 });
+    expect(audit!.after).toEqual({ previousAccounts: 1, listingsToRelist: 3, jobsDropped: 1, autoPublishStopped: false });
 
     // Running it again (a retry of the same connect) is a no-op.
-    expect(await switchEbayAccount(db, tenantId, "real-seller")).toEqual({ switched: false, listingsToRelist: 0, jobsDropped: 0 });
+    expect(await switchEbayAccount(db, tenantId, "real-seller")).toEqual({ switched: false, listingsToRelist: 0, jobsDropped: 0, autoPublishStopped: false });
+  });
+
+  const POLICY = { enabled: true, acknowledgedListingFees: true, minPriceJpy: null, maxPriceJpy: 50000, maxPerDay: 2, allowSellerStatedBrands: false };
+  const setPolicy = (tenant: string) => db.execute(sql`UPDATE tenants SET auto_publish_policy = ${JSON.stringify(POLICY)}::jsonb WHERE id = ${tenant}`);
+  const policyOf = async (tenant: string) =>
+    (await db.execute<{ auto_publish_policy: Record<string, unknown> }>(sql`SELECT auto_publish_policy FROM tenants WHERE id = ${tenant}`))[0]!.auto_publish_policy;
+  const audited = (tenant: string, action: string, entityId: string, at: string) =>
+    db.execute(
+      sql`INSERT INTO audit_log (tenant_id, actor, action, entity_type, entity_id, created_at) VALUES (${tenant}, 'x', ${action}, 'oauth_connection', ${entityId}, ${at}::timestamptz)`,
+    );
+
+  it("turns auto-publish off on the new account, for this seller only, and forgets eBay's cached answers", async () => {
+    await connection(tenantId, "sandbox-user");
+    await setPolicy(tenantId);
+    await setPolicy(otherTenantId);
+    for (const key of ["suggest:switch-test", "aspectspec:v1:switch-test", "market:v1:switch-test", "tr:switch-test"]) {
+      await db.execute(sql`INSERT INTO ebay_taxonomy_cache (key, value) VALUES (${key}, '[]'::jsonb) ON CONFLICT (key) DO NOTHING`);
+    }
+    expect(await switchEbayAccount(db, tenantId, "real-seller")).toMatchObject({ switched: true, autoPublishStopped: true });
+    // Only the two agreements go; the seller's own conditions stay.
+    expect(await policyOf(tenantId)).toEqual({ ...POLICY, enabled: false, acknowledgedListingFees: false });
+    expect(await policyOf(otherTenantId)).toEqual(POLICY);
+    const left = await db.execute<{ key: string }>(sql`SELECT key FROM ebay_taxonomy_cache WHERE key LIKE '%switch-test'`);
+    expect(left.map((r) => r.key)).toEqual(["tr:switch-test"]);
+    await db.execute(sql`DELETE FROM ebay_taxonomy_cache WHERE key LIKE '%switch-test'`);
+  });
+
+  it("keeps auto-publish on when the same account connects again", async () => {
+    await connection(tenantId, "seller-1");
+    await setPolicy(tenantId);
+    expect((await switchEbayAccount(db, tenantId, "seller-1")).switched).toBe(false);
+    expect(await policyOf(tenantId)).toEqual(POLICY);
+  });
+
+  it("also cleans up when the seller disconnected the old account first", async () => {
+    await audited(tenantId, "oauth_connected", "ebay/sandbox-user", "2026-12-15T00:00:00Z");
+    await audited(tenantId, "oauth_connected", "base/shop", "2026-12-16T00:00:00Z");
+    await audited(tenantId, "oauth_disconnected", "ebay", "2026-12-20T00:00:00Z");
+    const a = await product(tenantId, "A");
+    await listing(tenantId, a, "published", "A");
+    await setPolicy(tenantId);
+
+    // The same account coming back changes nothing.
+    expect((await switchEbayAccount(db, tenantId, "sandbox-user")).switched).toBe(false);
+    expect((await ebayListings(tenantId))[0]).toMatchObject({ status: "published", external_id: "A" });
+
+    expect(await switchEbayAccount(db, tenantId, "real-seller")).toEqual({ switched: true, listingsToRelist: 1, jobsDropped: 0, autoPublishStopped: true });
+    expect((await ebayListings(tenantId))[0]).toMatchObject({ status: "pending_approval", external_id: null });
+    // Saving the connection failed and the seller tries again: already cleaned up.
+    expect((await switchEbayAccount(db, tenantId, "real-seller")).switched).toBe(false);
+  });
+
+  it("does nothing on a seller's very first eBay connection", async () => {
+    await setPolicy(tenantId);
+    expect((await switchEbayAccount(db, tenantId, "seller-1")).switched).toBe(false);
+    expect(await policyOf(tenantId)).toEqual(POLICY);
   });
 });
