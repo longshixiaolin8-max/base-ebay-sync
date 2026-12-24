@@ -1217,3 +1217,55 @@ describe("EbayAdapter.listBusinessPolicies", () => {
     expect(await new EbayAdapter(config).listBusinessPolicies("tok")).toEqual({ fulfillment: [], payment: [], return: [] });
   });
 });
+
+describe("EbayAdapter.searchActiveListings", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+
+  it("searches active fixed-price listings with the app token and keeps price, cheapest shipping and country", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) =>
+      jsonResponse({
+        total: 812,
+        itemSummaries: [
+          {
+            itemId: "v1|111|0",
+            legacyItemId: "111",
+            title: "Silver Bangle",
+            price: { value: "45.50", currency: "USD" },
+            shippingOptions: [{ shippingCost: { value: "20.00", currency: "USD" } }, { shippingCost: { value: "12.00", currency: "USD" } }],
+            condition: "Pre-owned",
+            itemWebUrl: "https://www.ebay.com/itm/111",
+            image: { imageUrl: "https://i.ebayimg.com/1.jpg" },
+            itemLocation: { country: "JP" },
+          },
+          { itemId: "v1|222|0", title: "No price" },
+          { itemId: "v1|333|0", title: "Bangle", price: { value: "30", currency: "USD" } },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await new EbayAdapter(config).searchActiveListings("app", { q: "silver bangle", categoryId: "261988", limit: 50 });
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe(
+      "https://api.example-ebay.test/buy/browse/v1/item_summary/search?q=silver+bangle&limit=50&filter=buyingOptions%3A%7BFIXED_PRICE%7D&category_ids=261988",
+    );
+    expect(init?.method ?? "GET").toBe("GET");
+    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer app");
+    expect(out).toEqual({
+      total: 812,
+      listings: [
+        {
+          itemId: "111",
+          title: "Silver Bangle",
+          priceCents: 4550,
+          currency: "USD",
+          shippingCents: 1200,
+          condition: "Pre-owned",
+          url: "https://www.ebay.com/itm/111",
+          imageUrl: "https://i.ebayimg.com/1.jpg",
+          country: "JP",
+        },
+        { itemId: "v1|333|0", title: "Bangle", priceCents: 3000, currency: "USD", shippingCents: null, condition: null, url: null, imageUrl: null, country: null },
+      ],
+    });
+  });
+});

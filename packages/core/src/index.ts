@@ -46,3 +46,4 @@ export * from "./double-sale.js";
 export * from "./listing-images.js";
 export * from "./image-metadata.js";
 export * from "./ai-model-pool.js";
+export * from "./market-prices.js";

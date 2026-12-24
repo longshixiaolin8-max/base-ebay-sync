@@ -17,6 +17,7 @@ import { addProductToBase, addProductToEbay, CrossListError } from "./cross-list
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { orderRestockState, restockOrder } from "./order-restock.js";
+import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
 import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
   discardListing,
@@ -1269,6 +1270,25 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     // V15: floor/target price and profit for one product with today's inputs -- the same
     // numbers ebay-sync-worker and price-guard use, shown before anything is sent.
+    // V3 A1: eBay の相場チェック (active listings like this one; read only).
+    if (method === "GET" && /^\/admin\/products\/[^/]+\/market-prices$/.test(path)) {
+      const id = path.split("/")[3]!;
+      try {
+        const creds = await getAppCredentials<EbayAppCredentials>("ebay");
+        const adapter = createEbayAdapter(creds);
+        const port: MarketSearchPort = {
+          search: async (params) => adapter.searchActiveListings(await adapter.getApplicationAccessToken(), params),
+        };
+        return json(200, await marketPrices(db, tenantId, id, port));
+      } catch (e) {
+        if (e instanceof MarketPriceError) {
+          const status = { not_found: 404, busy: 429, ebay_failed: 502, no_english_title: 409 }[e.code];
+          return json(status, { error: e.code, message: e.message });
+        }
+        throw e;
+      }
+    }
+
     if (method === "GET" && /^\/admin\/products\/[^/]+\/profit-preview$/.test(path)) {
       const id = path.split("/")[3]!;
       const [product] = await db
