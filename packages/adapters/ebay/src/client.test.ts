@@ -1155,3 +1155,65 @@ describe("EbayAdapter.getOrderCancelStates", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("EbayAdapter.listBusinessPolicies", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+
+  it("reads the seller's own three kinds of policies for the marketplace, read only", async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("/fulfillment_policy"))
+        return jsonResponse({
+          total: 1,
+          fulfillmentPolicies: [
+            {
+              fulfillmentPolicyId: "f1",
+              name: "Japan Post EMS",
+              handlingTime: { value: 3, unit: "DAY" },
+              shippingOptions: [
+                { optionType: "INTERNATIONAL", shippingServices: [{ shippingServiceCode: "JP_EMS", shippingCost: { value: "25.00", currency: "USD" } }] },
+                { optionType: "DOMESTIC", shippingServices: [{ shippingServiceCode: "JP_Post", freeShipping: true }] },
+              ],
+            },
+          ],
+        });
+      if (url.includes("/payment_policy")) return jsonResponse({ paymentPolicies: [{ paymentPolicyId: "p1", name: "Pay now", immediatePay: true }] });
+      return jsonResponse({
+        returnPolicies: [
+          { returnPolicyId: "r1", name: "30 days", returnsAccepted: true, returnPeriod: { value: 30, unit: "DAY" }, returnShippingCostPayer: "BUYER" },
+          { returnPolicyId: "r2", name: "No returns", returnsAccepted: false },
+        ],
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await new EbayAdapter(config).listBusinessPolicies("tok");
+    expect(fetchMock.mock.calls.map((c) => c[0]).sort()).toEqual([
+      "https://api.example-ebay.test/sell/account/v1/fulfillment_policy?marketplace_id=EBAY_US",
+      "https://api.example-ebay.test/sell/account/v1/payment_policy?marketplace_id=EBAY_US",
+      "https://api.example-ebay.test/sell/account/v1/return_policy?marketplace_id=EBAY_US",
+    ]);
+    for (const call of fetchMock.mock.calls) expect((call as unknown as [string, RequestInit])[1]?.method ?? "GET").toBe("GET");
+    expect(out).toEqual({
+      fulfillment: [
+        {
+          id: "f1",
+          name: "Japan Post EMS",
+          handlingDays: 3,
+          services: [
+            { international: true, service: "JP_EMS", free: false, cost: { value: "25.00", currency: "USD" } },
+            { international: false, service: "JP_Post", free: true, cost: null },
+          ],
+        },
+      ],
+      payment: [{ id: "p1", name: "Pay now", immediatePay: true }],
+      return: [
+        { id: "r1", name: "30 days", accepted: true, periodDays: 30, buyerPaysReturn: true },
+        { id: "r2", name: "No returns", accepted: false, periodDays: null, buyerPaysReturn: false },
+      ],
+    });
+  });
+
+  it("gives empty lists when the seller has none", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ total: 0 })));
+    expect(await new EbayAdapter(config).listBusinessPolicies("tok")).toEqual({ fulfillment: [], payment: [], return: [] });
+  });
+});

@@ -9,6 +9,7 @@ import { EbaySandboxNotice } from "@/components/EbaySandboxNotice";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { BoxIcon, CartIcon, CheckIcon, PlugIcon } from "@/components/icons";
+import { EbayPolicyPicker } from "@/components/settings/EbayPolicyPicker";
 import { OnboardingStepper } from "@/components/OnboardingStepper";
 
 interface OAuthStatus {
@@ -29,7 +30,7 @@ interface EbayInventoryLocation {
  * unreachable-from-the-UI, backend capabilities: the authenticated per-tenant OAuth
  * authorize-url endpoints (GET /admin/oauth/{channel}/authorize-url -- mints a signed
  * state server-side from the caller's own JWT, unlike the legacy public /oauth/*
- * /authorize routes), eBay business-policy setup (POST /admin/ebay/policies), and the
+ * /authorize routes), eBay business-policy choice (GET/PATCH /admin/ebay/policies), and the
  * existing-eBay-listing linking flow (/products/link-existing, built and verified in an
  * earlier round -- reused here rather than re-implemented inline). Restructured as a
  * 4-step wizard (接続/設定/紐付け/初回出品) per the reference mockup.
@@ -45,7 +46,7 @@ export default function OnboardingPage() {
   const [locationForm, setLocationForm] = useState({ addressLine1: "", city: "大阪市", stateOrProvince: "大阪府", postalCode: "", country: "JP" });
   const [unmanagedCount, setUnmanagedCount] = useState<number | null>(null);
   const [pendingApprovalCount, setPendingApprovalCount] = useState<number | null>(null);
-  const [busy, setBusy] = useState<"base" | "ebay" | "policies" | "ebayNotifications" | "location" | null>(null);
+  const [busy, setBusy] = useState<"base" | "ebay" | "ebayNotifications" | "location" | null>(null);
   const [ebayNotificationsEnabled, setEbayNotificationsEnabled] = useState(false);
   const [step, setStep] = useState(0);
   const [stepInitialized, setStepInitialized] = useState(false);
@@ -83,7 +84,7 @@ export default function OnboardingPage() {
       .then((r) => setEbayNotificationsEnabled(r.enabled))
       .catch(() => undefined);
   }, [ebayDone]);
-  // Persisted server-side by POST /admin/ebay/policies (read back via this same status
+  // Persisted server-side by PATCH /admin/ebay/policies (read back via this same status
   // call), OR'd with the local optimistic flag set right after a successful call below --
   // otherwise a page reload after completing this step forgot it was done and let this
   // step's own "重複して作成される" warning actually happen, since nothing stopped a second click.
@@ -149,19 +150,6 @@ export default function OnboardingPage() {
       }
     } catch (err) {
       notify(`連携の開始に失敗しました: ${(err as Error).message}`);
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function setUpPolicies() {
-    setBusy("policies");
-    try {
-      await apiPost("/admin/ebay/policies");
-      setPoliciesDone(true);
-      notify("eBayの事業者ポリシー(配送・支払い・返品)を作成しました。", "success");
-    } catch (err) {
-      notify(`ポリシーの作成に失敗しました: ${(err as Error).message}`);
     } finally {
       setBusy(null);
     }
@@ -233,7 +221,7 @@ export default function OnboardingPage() {
           <div>
             <h1>導入設定</h1>
             <p className="page-lead">
-              BASE と eBay は、どちらか一方だけでも使えます。使うほうを接続してください。eBay を使う場合は、出品に必要な事業者ポリシーの設定と、既存の eBay 出品の紐付けも行います。
+              BASE と eBay は、どちらか一方だけでも使えます。使うほうを接続してください。eBay を使う場合は、先に eBay の出品者アカウントと、eBay での送料・支払い・返品の設定が必要です(次の手順で、その中から選びます)。
             </p>
           </div>
         </div>
@@ -351,17 +339,11 @@ export default function OnboardingPage() {
           {step === 1 && (
             <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
               <div className="card card-pad">
-                <h3 style={{ margin: 0 }}>eBayの事業者ポリシーを設定する</h3>
+                <h3 style={{ margin: 0 }}>eBay の送料・支払い・返品の設定を選ぶ</h3>
                 <p style={{ margin: "0.4rem 0 0.8rem", color: "var(--fg-muted)", fontSize: "0.85rem", lineHeight: 1.6 }}>
-                  配送・支払い・返品ポリシーをeBay側に作成します。eBayへの出品にはこの設定が必須です。
+                  eBay ですでに作ってある設定から選びます。eBay に出す商品は、すべてこの設定で出品します。
                 </p>
-                {policiesConfigured ? (
-                  <span className="badge ok">完了</span>
-                ) : (
-                  <button type="button" onClick={setUpPolicies} disabled={busy === "policies"}>
-                    {busy === "policies" ? "処理中..." : "ポリシーを作成"}
-                  </button>
-                )}
+                <EbayPolicyPicker onSaved={() => setPoliciesDone(true)} />
               </div>
               <div className="page-actions" style={{ position: "static", background: "none", border: "none", padding: 0 }}>
                 <button type="button" className="secondary" onClick={() => setStep(0)}>

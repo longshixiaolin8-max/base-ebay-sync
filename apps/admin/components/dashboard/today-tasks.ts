@@ -64,7 +64,7 @@ export function setupSteps(s: SetupState): SetupStep[] {
   return [
     { key: "baseConnected", label: "BASEを接続", href: "/onboarding/", done: s.baseConnected },
     { key: "ebayConnected", label: "eBayを接続", href: "/onboarding/", done: s.ebayConnected },
-    { key: "ebayPoliciesConfigured", label: "eBayの配送・支払・返品ポリシー", href: "/onboarding/", done: s.ebayPoliciesConfigured },
+    { key: "ebayPoliciesConfigured", label: "eBay の送料・支払い・返品の設定", href: "/onboarding/", done: s.ebayPoliciesConfigured },
     { key: "ebayLocationConfigured", label: "発送元の住所", href: "/onboarding/", done: s.ebayLocationConfigured },
     { key: "productsImported", label: "取り込む商品を選ぶ", href: "/products/select/", done: s.productsImported },
     { key: "profitPolicySet", label: "赤字防止の設定（手数料・最低利益）", href: "/auto-publish-setup/", done: s.profitPolicySet },
