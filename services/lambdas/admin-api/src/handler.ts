@@ -5339,6 +5339,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // breakdown (that endpoint answers a different question -- this dashboard just needs
       // the one number).
       const ebayPublishedCount = await countChannelListingsByStatus(db, tenantId, "ebay", "published");
+      // The home screen shows both sides, so a BASE shop is not left looking at "eBay 0".
+      const basePublishedCount = await countChannelListingsByStatus(db, tenantId, "base", "published");
 
       // Per-channel "最終同期" timestamp for the sync-topology card, from the same table's
       // own bookkeeping (channel_listings.last_synced_at) rather than a guessed cadence.
@@ -5357,6 +5359,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         inventory: { totalAvailable, lowStockCount },
         last24h,
         ebayPublishedCount,
+        basePublishedCount,
         lastSyncedAt: { base: lastSyncedByChannel.base ?? null, ebay: lastSyncedByChannel.ebay ?? null },
       });
     }

@@ -261,7 +261,7 @@ function ProductsPageInner() {
                 取り込む商品を選ぶ
               </Link>
               <Link href="/products/link-existing" className="button secondary">
-                eBayの出品と結びつける
+                すでにeBayにある商品とつなぐ
               </Link>
             </>
           }

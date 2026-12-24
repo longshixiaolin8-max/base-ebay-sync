@@ -1,5 +1,5 @@
 import type { AuditLogEntry } from "@ai-ec/core";
-import { AUDIT_ACTION_LABEL } from "@/lib/audit-action-copy";
+import { auditEntryText } from "@/lib/audit-action-copy";
 import { relativeTime } from "@/lib/format";
 import { EmptyState } from "@/components/Skeleton";
 
@@ -14,7 +14,7 @@ export function ActivityFeed({ entries }: { entries: AuditLogEntry[] }) {
       {entries.map((e) => (
         <li key={e.id} className="activity-feed-item">
           <span className="activity-feed-time">{relativeTime(e.createdAt)}</span>
-          <span className="activity-feed-text">{AUDIT_ACTION_LABEL[e.action] ?? e.action}</span>
+          <span className="activity-feed-text">{auditEntryText(e)}</span>
         </li>
       ))}
     </ul>

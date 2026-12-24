@@ -2653,7 +2653,7 @@ describe("admin-api handler", () => {
           [{ productId: "p1", categoryCandidates: [{ ebayCategoryId: "1", label: "ホビー" }], createdAt: new Date() }], // productDraftsForCategory
         ]);
         getLiveOrderProfitMock.mockReturnValue({ revenueUsdCents: 3600, costUsdCents: 1750, netProfitUsdCents: 1350, profitMarginBasisPoints: 3750 });
-        countChannelListingsByStatusMock.mockResolvedValueOnce(5); // ebayPublishedCount
+        countChannelListingsByStatusMock.mockResolvedValueOnce(5).mockResolvedValueOnce(3); // ebayPublishedCount, basePublishedCount
 
         const res = await callHandler(makeEvent("GET", "/admin/analytics/summary"));
         expect(res.statusCode).toBe(200);
@@ -3408,6 +3408,7 @@ describe("admin-api handler", () => {
       expect(getInventoryTotalsMock).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), ["p1"]);
       expect(parsed.trend).toHaveLength(14);
       expect(parsed.ebayPublishedCount).toBe(5);
+      expect(parsed.basePublishedCount).toBe(3);
       expect(parsed.lastSyncedAt).toEqual({ base: "2024-04-30T14:24:00.000Z", ebay: null });
     });
 
