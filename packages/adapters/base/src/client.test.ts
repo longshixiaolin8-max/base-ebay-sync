@@ -426,3 +426,22 @@ describe("BaseAdapter", () => {
     await expect(adapter.getAuthenticatedShopId("token")).rejects.toThrow(/shop_id/);
   });
 });
+
+describe("BaseAdapter.getOrderCancelState", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+
+  it("reads the order's dispatch_status and each item's status", async () => {
+    const order = (dispatch: string, items: Array<[number, string]>) => ({
+      order: { unique_key: "K1", ordered: 1, dispatch_status: dispatch, order_items: items.map(([item_id, status]) => ({ item_id, amount: 1, total: 100, status })) },
+    });
+    const adapter = new BaseAdapter(config);
+    vi.stubGlobal("fetch", mockFetchOnce(order("cancelled", [[1, "cancelled"]])));
+    expect(await adapter.getOrderCancelState("at", "K1")).toEqual({ cancelled: true, cancelledItemIds: [] });
+    vi.stubGlobal("fetch", mockFetchOnce(order("ordered", [[1, "ordered"], [2, "cancelled"]])));
+    expect(await adapter.getOrderCancelState("at", "K1")).toEqual({ cancelled: false, cancelledItemIds: ["2"] });
+    const fetchMock = mockFetchOnce(order("dispatched", [[1, "dispatched"]]));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await adapter.getOrderCancelState("at", "K1")).toEqual({ cancelled: false, cancelledItemIds: [] });
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example-base.test/1/orders/detail/K1");
+  });
+});

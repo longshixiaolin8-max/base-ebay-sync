@@ -1128,3 +1128,30 @@ describe("EbayAdapter", () => {
     });
   });
 });
+
+describe("EbayAdapter.getOrderCancelStates", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+
+  it("asks for up to 50 orders by id and reads cancelledDate and cancelState", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        orders: [
+          { orderId: "o-1", creationDate: "x", lineItems: [], cancelStatus: { cancelState: "NONE_REQUESTED", cancelRequests: [] } },
+          { orderId: "o-2", creationDate: "x", lineItems: [], cancelStatus: { cancelState: "IN_PROGRESS", cancelRequests: [] } },
+          { orderId: "o-3", creationDate: "x", lineItems: [], cancelStatus: { cancelState: "CANCELED", cancelledDate: "2026-12-23T01:00:00.000Z", cancelRequests: [] } },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const states = await new EbayAdapter(config).getOrderCancelStates("tok", ["o-1", "o-2", "o-3"]);
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example-ebay.test/sell/fulfillment/v1/order?orderIds=o-1,o-2,o-3");
+    expect(Object.fromEntries(states)).toEqual({
+      "o-1": { cancelled: false, requested: false },
+      "o-2": { cancelled: false, requested: true },
+      "o-3": { cancelled: true, requested: false },
+    });
+    await expect(new EbayAdapter(config).getOrderCancelStates("tok", Array.from({ length: 51 }, (_, i) => `o${i}`))).rejects.toThrow("at most 50");
+    expect((await new EbayAdapter(config).getOrderCancelStates("tok", [])).size).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

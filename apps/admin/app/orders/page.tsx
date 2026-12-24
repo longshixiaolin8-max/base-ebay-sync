@@ -1,7 +1,7 @@
 "use client";
 
 import type { OrderStatus } from "@ai-ec/core";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { ORDER_STATUS_LABEL } from "@/lib/order-copy";
@@ -69,6 +69,16 @@ export default function OrdersPage() {
   const [q, setQ] = useState("");
   const [channel, setChannel] = useState("all");
   const [status, setStatus] = useState("all");
+  // A link can open the list on one state (e.g. やること's "キャンセルされた注文" → ?status=CANCELLED).
+  useEffect(() => {
+    const fromLink = new URLSearchParams(window.location.search).get("status");
+    if (fromLink) {
+      setStatus(fromLink);
+      // A cancellation can come weeks after the order: look back further than the usual 30 days
+      // (orders are checked for cancellation up to 60 days, and stay on やること 14 days more).
+      setFrom(isoDate(new Date(Date.now() - 89 * 24 * 60 * 60 * 1000)));
+    }
+  }, []);
   const [profitStatus, setProfitStatus] = useState("all");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
@@ -93,7 +103,11 @@ export default function OrdersPage() {
     }
   }, [from, to, notify]);
 
+  // Only the latest request may fill the list: a filter set right after the first load (a
+  // link's ?status=) must not be overwritten by that first, slower answer.
+  const loadSeq = useRef(0);
   const loadOrders = useCallback(async () => {
+    const seq = ++loadSeq.current;
     setListLoading(true);
     try {
       const params = new URLSearchParams({ limit: String(pageSize), offset: String((page - 1) * pageSize) });
@@ -106,6 +120,7 @@ export default function OrdersPage() {
       const res = await apiGet<{ orders: OrderRow[]; total: number; avgProfitMarginBasisPoints: number | null; usdPerJpy: number }>(
         `/admin/orders?${params.toString()}`,
       );
+      if (seq !== loadSeq.current) return;
       setOrders(res.orders);
       setTotal(res.total);
       setAvgProfitMarginBasisPoints(res.avgProfitMarginBasisPoints);
@@ -113,7 +128,7 @@ export default function OrdersPage() {
     } catch (err) {
       notify(`注文一覧の取得に失敗しました: ${(err as Error).message}`);
     } finally {
-      setListLoading(false);
+      if (seq === loadSeq.current) setListLoading(false);
     }
   }, [page, pageSize, q, channel, status, profitStatus, from, to, notify]);
 
