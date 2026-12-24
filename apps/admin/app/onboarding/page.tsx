@@ -441,14 +441,16 @@ export default function OnboardingPage() {
           {step === 3 && (
             <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
               <div className="card card-pad">
-                <h3 style={{ margin: 0 }}>既存のeBay出品を紐付ける</h3>
+                <h3 style={{ margin: 0 }}>すでにeBayにある商品とつなぐ</h3>
                 <p style={{ margin: "0.4rem 0 0.8rem", color: "var(--fg-muted)", fontSize: "0.85rem", lineHeight: 1.6 }}>
                   導入前からeBayに出品していた商品がある場合、紐付けないまま出品を進めると重複して新規出品される可能性があります。
                 </p>
                 {unmanagedCount === null ? (
                   <p style={{ fontSize: "0.85rem", color: "var(--fg-subtle)" }}>確認中...</p>
                 ) : unmanagedCount === 0 ? (
-                  <span className="badge ok">紐付けが必要な出品はありません</span>
+                  <p style={{ fontSize: "0.85rem", margin: 0, lineHeight: 1.6 }}>
+                    つなぐ商品は見つかりませんでした。ただし、eBay のサイトで直接出した商品は、ここではまだ見つけられません。同じ商品を eBay に出している場合は、二重に出ないよう、このサービスから出品しないでください。
+                  </p>
                 ) : (
                   <>
                     <span className="badge warn">{unmanagedCount}件が未紐付けです</span>

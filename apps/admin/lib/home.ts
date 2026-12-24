@@ -107,3 +107,8 @@ export function yenFromUsdCents(cents: number, usdPerJpy: number | null): { usd:
   const usd = Math.round(cents) / 100;
   return { usd, yen: usdPerJpy && usdPerJpy > 0 ? usd / usdPerJpy : null };
 }
+
+/** Under 「今月の注文」: how many came from each shop, and last month's total. */
+export function ordersByShopText(byChannel: Record<string, number>, previousMonth: number): string {
+  return `BASE ${(byChannel.base ?? 0).toLocaleString()}・eBay ${(byChannel.ebay ?? 0).toLocaleString()}（先月 ${previousMonth.toLocaleString()}件）`;
+}

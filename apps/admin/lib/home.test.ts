@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Readiness } from "@ai-ec/core";
 import type { TodaySummary } from "../components/dashboard/today-tasks";
-import { homeStatus, homeTodo, yenFromUsdCents } from "./home";
+import { homeStatus, homeTodo, ordersByShopText, yenFromUsdCents } from "./home";
 
 const step = (key: string, ok: boolean, href: string | null = "/auto-publish-setup/") =>
   ({ key, ok, label: key, hint: `${key}のヒント`, href }) as Readiness["steps"][number];
@@ -62,5 +62,11 @@ describe("yenFromUsdCents", () => {
   it("converts with the day's rate and keeps dollars when there is none", () => {
     expect(yenFromUsdCents(10_000, 0.0062)).toEqual({ usd: 100, yen: 100 / 0.0062 });
     expect(yenFromUsdCents(10_000, null)).toEqual({ usd: 100, yen: null });
+  });
+});
+
+describe("orders by shop", () => {
+  it("always names both shops", () => {
+    expect(ordersByShopText({ base: 2 }, 1200)).toBe("BASE 2・eBay 0（先月 1,200件）");
   });
 });

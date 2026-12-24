@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet } from "@/lib/api-client";
 import { PlanUsageCard } from "@/components/dashboard/PlanUsageCard";
 import { EbaySandboxNotice } from "@/components/EbaySandboxNotice";
-import { homeStatus, homeTodo, yenFromUsdCents, type HomeTodo } from "@/lib/home";
+import { homeStatus, homeTodo, ordersByShopText, yenFromUsdCents, type HomeTodo } from "@/lib/home";
 import { useNavCounts } from "@/lib/use-nav-counts";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -16,10 +16,11 @@ import { TrendChart } from "@/components/TrendChart";
 import { ActivityFeed } from "@/components/dashboard/ActivityFeed";
 
 interface DashboardSummary {
-  currentMonth: { revenueUsdCents: number; netProfitUsdCents: number; orderCount: number };
+  currentMonth: { revenueUsdCents: number; netProfitUsdCents: number; orderCount: number; ordersByChannel: Record<string, number> };
   previousMonth: { revenueUsdCents: number; orderCount: number };
   trend: Array<{ date: string; channelRevenueUsdCents: Record<string, number> }>;
   ebayPublishedCount: number;
+  basePublishedCount: number;
 }
 
 interface ReadinessResponse extends Readiness {
@@ -179,6 +180,11 @@ export default function HomePage() {
 
             <div className="home-stats">
               <Link href="/products/" className="home-stat">
+                <div className="home-stat-label">BASEの商品</div>
+                <div className="home-stat-value">{summary ? summary.basePublishedCount.toLocaleString() : "—"}</div>
+                <div className="home-stat-sub">件（このサービスで管理）</div>
+              </Link>
+              <Link href="/products/" className="home-stat">
                 <div className="home-stat-label">eBayに出品中</div>
                 <div className="home-stat-value">{summary ? summary.ebayPublishedCount.toLocaleString() : "—"}</div>
                 <div className="home-stat-sub">件</div>
@@ -191,7 +197,7 @@ export default function HomePage() {
               <Link href="/orders/" className="home-stat">
                 <div className="home-stat-label">今月の注文</div>
                 <div className="home-stat-value">{summary ? summary.currentMonth.orderCount.toLocaleString() : "—"}</div>
-                <div className="home-stat-sub">先月 {summary ? summary.previousMonth.orderCount.toLocaleString() : "—"}件</div>
+                <div className="home-stat-sub">{summary ? ordersByShopText(summary.currentMonth.ordersByChannel, summary.previousMonth.orderCount) : "—"}</div>
               </Link>
               <Link href="/analytics/" className="home-stat">
                 <div className="home-stat-label">今月の売上</div>

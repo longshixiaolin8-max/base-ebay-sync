@@ -44,3 +44,12 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   pricing_defaults_updated: "価格設定のデフォルト値を更新しました",
   dlq_redrive_started: "失敗ジョブの再処理を開始しました",
 };
+
+const SHOP_NAME: Record<string, string> = { base: "BASE", ebay: "eBay", shopify: "Shopify" };
+
+/** One line for an entry: the label, with the shop's name for a connection (entityId "ebay/<id>"). */
+export function auditEntryText(entry: { action: string; entityId?: string | null }): string {
+  const shop = SHOP_NAME[entry.entityId?.split("/")[0] ?? ""];
+  if (entry.action === "oauth_connected" && shop) return `${shop} をつなぎました`;
+  return AUDIT_ACTION_LABEL[entry.action] ?? entry.action;
+}

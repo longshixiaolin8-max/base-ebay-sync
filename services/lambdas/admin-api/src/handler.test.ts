@@ -3386,7 +3386,7 @@ describe("admin-api handler", () => {
         [{ id: "p1", title: "T1", sku: "sku-1" }], // products
         [{ channel: "base", lastSyncedAt: "2024-04-30T14:24:00.000Z" }], // lastSyncedRows
       ]);
-      countChannelListingsByStatusMock.mockResolvedValueOnce(5);
+      countChannelListingsByStatusMock.mockResolvedValueOnce(5).mockResolvedValueOnce(3); // eBay, then BASE
       getInventoryTotalsMock.mockResolvedValueOnce({ totalAvailable: 2, lowStockCount: 1 });
       getLiveOrderProfitMock.mockReturnValueOnce({ revenueUsdCents: 10000, costUsdCents: 6000, netProfitUsdCents: 4000, profitMarginBasisPoints: 4000 });
 
@@ -3408,6 +3408,7 @@ describe("admin-api handler", () => {
       expect(getInventoryTotalsMock).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), ["p1"]);
       expect(parsed.trend).toHaveLength(14);
       expect(parsed.ebayPublishedCount).toBe(5);
+      expect(parsed.basePublishedCount).toBe(3);
       expect(parsed.lastSyncedAt).toEqual({ base: "2024-04-30T14:24:00.000Z", ebay: null });
     });
 

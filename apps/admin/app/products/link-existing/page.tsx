@@ -238,9 +238,9 @@ function LinkExistingListingsInner() {
         )}
         <div className="page-header">
           <div>
-            <h1>商品を紐付ける</h1>
+            <h1>すでにeBayにある商品とつなぐ</h1>
             <p className="page-lead">
-              導入前からeBayに出品していた商品を、BASE側の商品と紐付けます。紐付けないまま出品を承認すると、同じ商品が重複して新規出品される可能性があります。候補は自動判定した参考情報です。必ず内容を確認してから紐付けてください。
+              このサービスを使う前から eBay に出していた商品を、BASE の同じ商品とつなぎます。つながないまま出品すると、同じ商品が eBay に二重に出ることがあります。候補は自動で選んだ参考です。同じ商品か確かめてからつないでください。
             </p>
           </div>
           <Link href={exitHref} className="button secondary">
@@ -262,7 +262,7 @@ function LinkExistingListingsInner() {
         ) : !listings || listings.length === 0 ? (
           <div className="table-wrapper">
             <EmptyState>
-              紐付けが必要な出品は見つかりませんでした。eBayの出品はすべてこのプラットフォームで管理済みです。
+              つなぐ商品は見つかりませんでした。eBay のサイトで直接出した商品は、ここではまだ見つけられません。もし同じ商品を eBay に出している場合は、二重に出ないよう、このサービスから出品しないでください。
               {fromOnboarding && (
                 <>
                   <br />
@@ -277,7 +277,7 @@ function LinkExistingListingsInner() {
           <div className="card card-pad" style={{ textAlign: "center", padding: "2.5rem 1.5rem" }}>
             <p style={{ fontSize: "1.05rem", fontWeight: 700, margin: 0 }}>紐付けが完了しました</p>
             <p style={{ color: "var(--fg-subtle)", marginTop: "0.5rem" }}>
-              紐付けが必要な出品は残っていません。{fromOnboarding ? "続けて導入設定を進めてください。" : "商品マスターから確認できます。"}
+              見つかった商品は、すべて確認しました。{fromOnboarding ? "続けて導入設定を進めてください。" : "商品マスターから確認できます。"}
             </p>
             <Link href={exitHref} className="button" style={{ marginTop: "1.25rem", display: "inline-block" }}>
               {exitLabel}
