@@ -349,6 +349,12 @@ const optInToBusinessPoliciesMock = vi.fn().mockResolvedValue(undefined);
 const createFulfillmentPolicyMock = vi.fn().mockResolvedValue("fp-1");
 const createPaymentPolicyMock = vi.fn().mockResolvedValue("pp-1");
 const createReturnPolicyMock = vi.fn().mockResolvedValue("rp-1");
+const sellerPolicies = {
+  fulfillment: [{ id: "f-ems", name: "EMS", handlingDays: 3, services: [] }],
+  payment: [{ id: "p-1", name: "Pay", immediatePay: true }],
+  return: [{ id: "r-30", name: "30 days", accepted: true, periodDays: 30, buyerPaysReturn: true }],
+};
+const listBusinessPoliciesMock = vi.fn().mockResolvedValue(sellerPolicies);
 const createNotificationDestinationMock = vi.fn().mockResolvedValue({ destinationId: "dest-1" });
 const createNotificationSubscriptionMock = vi.fn().mockResolvedValue({ subscriptionId: "sub-1" });
 const updateNotificationConfigMock = vi.fn().mockResolvedValue(undefined);
@@ -368,6 +374,7 @@ const createEbayAdapterMock = vi.fn((..._args: unknown[]) => ({
   createFulfillmentPolicy: createFulfillmentPolicyMock,
   createPaymentPolicy: createPaymentPolicyMock,
   createReturnPolicy: createReturnPolicyMock,
+  listBusinessPolicies: listBusinessPoliciesMock,
   createNotificationDestination: createNotificationDestinationMock,
   createNotificationSubscription: createNotificationSubscriptionMock,
   updateNotificationConfig: updateNotificationConfigMock,
@@ -1747,6 +1754,40 @@ describe("admin-api handler", () => {
     });
     expect(optInToBusinessPoliciesMock).toHaveBeenCalledWith("token");
     expect((fakeDb as { update: ReturnType<typeof vi.fn> }).update).toHaveBeenCalledWith(expect.anything());
+  });
+
+  it("GET /admin/ebay/policies lists the seller's own eBay policies with the current choice, creating nothing", async () => {
+    createFulfillmentPolicyMock.mockClear();
+    optInToBusinessPoliciesMock.mockClear();
+    fakeDb = createFakeDb([[{ fulfillmentPolicyId: "f-ems", paymentPolicyId: "p-1", returnPolicyId: null }]]);
+    const res = await callHandler(makeEvent("GET", "/admin/ebay/policies"));
+    expect(res.statusCode).toBe(200);
+    expect(JSON.parse(res.body!)).toEqual({ ...sellerPolicies, selected: { fulfillmentPolicyId: "f-ems", paymentPolicyId: "p-1", returnPolicyId: null } });
+    expect(createFulfillmentPolicyMock).not.toHaveBeenCalled();
+    expect(optInToBusinessPoliciesMock).not.toHaveBeenCalled();
+  });
+
+  it("GET /admin/ebay/policies says plainly when eBay cannot be read", async () => {
+    listBusinessPoliciesMock.mockRejectedValueOnce(new Error("eBay API 400: not eligible"));
+    fakeDb = createFakeDb([]);
+    const res = await callHandler(makeEvent("GET", "/admin/ebay/policies"));
+    expect(res.statusCode).toBe(502);
+    expect(JSON.parse(res.body!)).toMatchObject({ error: "ebay_policies_unreadable", message: "eBay API 400: not eligible" });
+  });
+
+  it("PATCH /admin/ebay/policies saves only ids that are the seller's own, and records the names", async () => {
+    fakeDb = createFakeDb([]);
+    const bad = await callHandler(makeEvent("PATCH", "/admin/ebay/policies", {}, { fulfillmentPolicyId: "f-ems", paymentPolicyId: "p-1", returnPolicyId: "someone-else" }));
+    expect(bad.statusCode).toBe(400);
+    expect((fakeDb as { update: ReturnType<typeof vi.fn> }).update).not.toHaveBeenCalled();
+
+    const ok = await callHandler(makeEvent("PATCH", "/admin/ebay/policies", {}, { fulfillmentPolicyId: "f-ems", paymentPolicyId: "p-1", returnPolicyId: "r-30" }));
+    expect(ok.statusCode).toBe(200);
+    expect((fakeDb as { update: ReturnType<typeof vi.fn> }).update).toHaveBeenCalledTimes(1);
+    expect(recordAuditLogMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ action: "ebay_business_policies_selected", after: expect.objectContaining({ return: { id: "r-30", name: "30 days" } }) }),
+    );
   });
 
   it("POST /admin/ebay/policies is idempotent: reuses already-persisted ids instead of creating a second set", async () => {

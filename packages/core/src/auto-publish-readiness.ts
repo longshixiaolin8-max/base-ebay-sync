@@ -54,8 +54,8 @@ export function autoPublishReadiness(f: ReadinessFacts): Readiness {
     {
       key: "ebay_policies",
       ok: f.ebayPoliciesConfigured,
-      label: "eBayの配送・支払・返品ポリシー",
-      hint: "eBayの出品に必須です。接続画面から作成できます。",
+      label: "eBay の送料・支払い・返品の設定",
+      hint: "eBay の出品に必須です。eBay ですでに作ってある設定から選びます。",
       href: "/onboarding/",
     },
     { key: "ebay_location", ok: f.ebayLocationConfigured, label: "発送元の住所", hint: "eBayの出品に必須です。", href: "/onboarding/" },

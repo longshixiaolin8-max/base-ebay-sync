@@ -2632,6 +2632,60 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(201, { merchantLocationKey: body.merchantLocationKey, reused: false });
     }
 
+    // 出品の設定は、お店が eBay ですでに作ってある送料・支払い・返品の設定から選ぶ (decision 98).
+    // GET reads them from eBay (read only) with the current choice; PATCH saves a choice after
+    // checking each id against the seller's own list again.
+    if ((method === "GET" || method === "PATCH") && path === "/admin/ebay/policies") {
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+      if (!accountId) return json(409, { error: "no_ebay_account_connected" });
+      const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+      const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+      let policies: Awaited<ReturnType<typeof adapter.listBusinessPolicies>>;
+      try {
+        policies = await adapter.listBusinessPolicies(accessToken);
+      } catch (err) {
+        return json(502, { error: "ebay_policies_unreadable", message: (err as Error).message.slice(0, 500) });
+      }
+
+      if (method === "GET") {
+        const [current] = await db
+          .select({
+            fulfillmentPolicyId: tenants.ebayFulfillmentPolicyId,
+            paymentPolicyId: tenants.ebayPaymentPolicyId,
+            returnPolicyId: tenants.ebayReturnPolicyId,
+          })
+          .from(tenants)
+          .where(eq(tenants.id, tenantId))
+          .limit(1);
+        return json(200, { ...policies, selected: current ?? { fulfillmentPolicyId: null, paymentPolicyId: null, returnPolicyId: null } });
+      }
+
+      const body = JSON.parse(event.body ?? "{}") as { fulfillmentPolicyId?: unknown; paymentPolicyId?: unknown; returnPolicyId?: unknown };
+      const pick = <T extends { id: string }>(list: T[], id: unknown) => (typeof id === "string" ? list.find((x) => x.id === id) : undefined);
+      const fulfillment = pick(policies.fulfillment, body.fulfillmentPolicyId);
+      const payment = pick(policies.payment, body.paymentPolicyId);
+      const returns = pick(policies.return, body.returnPolicyId);
+      if (!fulfillment || !payment || !returns) return json(400, { error: "unknown_policy" });
+
+      await db
+        .update(tenants)
+        .set({ ebayFulfillmentPolicyId: fulfillment.id, ebayPaymentPolicyId: payment.id, ebayReturnPolicyId: returns.id })
+        .where(eq(tenants.id, tenantId));
+      await recordAuditLog(db, {
+        tenantId,
+        actor: actorFromEvent(event),
+        action: "ebay_business_policies_selected",
+        entityType: "ebay_account",
+        entityId: accountId,
+        after: {
+          fulfillment: { id: fulfillment.id, name: fulfillment.name },
+          payment: { id: payment.id, name: payment.name },
+          return: { id: returns.id, name: returns.name },
+        },
+      });
+      return json(200, { fulfillmentPolicyId: fulfillment.id, paymentPolicyId: payment.id, returnPolicyId: returns.id });
+    }
+
     if (method === "POST" && path === "/admin/ebay/policies") {
       // Idempotent: onboarding's own copy warns that re-running this duplicates the
       // policies on eBay's side, but nothing previously enforced that -- a second click

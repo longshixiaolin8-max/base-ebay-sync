@@ -108,6 +108,36 @@ interface EbayOrder {
   cancelStatus?: { cancelState?: string; cancelledDate?: string };
 }
 
+interface RawFulfillmentPolicy {
+  fulfillmentPolicyId: string;
+  name: string;
+  handlingTime?: { value?: number; unit?: string };
+  shippingOptions?: Array<{
+    optionType?: string;
+    shippingServices?: Array<{ shippingServiceCode?: string; freeShipping?: boolean; shippingCost?: { value?: string; currency?: string } }>;
+  }>;
+}
+interface RawReturnPolicy {
+  returnPolicyId: string;
+  name: string;
+  returnsAccepted?: boolean;
+  returnPeriod?: { value?: number; unit?: string };
+  returnShippingCostPayer?: string;
+}
+
+/** A seller's own eBay business policies, shortened (see listBusinessPolicies). */
+export interface EbayBusinessPolicies {
+  fulfillment: Array<{
+    id: string;
+    name: string;
+    /** Days to ship after payment, when eBay gives it in days. */
+    handlingDays: number | null;
+    services: Array<{ international: boolean; service: string; free: boolean; cost: { value: string; currency: string } | null }>;
+  }>;
+  payment: Array<{ id: string; name: string; immediatePay: boolean }>;
+  return: Array<{ id: string; name: string; accepted: boolean; periodDays: number | null; buyerPaysReturn: boolean }>;
+}
+
 /** What eBay says about cancelling one order (see getOrderCancelStates). */
 export interface EbayOrderCancelState {
   cancelled: boolean;
@@ -1035,6 +1065,47 @@ export class EbayAdapter implements ChannelAdapter {
     const res = await this.authedFetch(accessToken, `/sell/inventory/v1/location?limit=100`);
     const json = (await res.json()) as { locations?: EbayInventoryLocation[] };
     return json.locations ?? [];
+  }
+
+  /**
+   * The seller's own business policies on this marketplace, shortened to what a seller needs
+   * to tell them apart (Account API getFulfillmentPolicies / getPaymentPolicies /
+   * getReturnPolicies, marketplace_id required; sell.account or sell.account.readonly).
+   * Read only: nothing is created or changed on eBay.
+   */
+  async listBusinessPolicies(accessToken: string): Promise<EbayBusinessPolicies> {
+    const marketplaceId = encodeURIComponent(this.config.marketplaceId ?? "EBAY_US");
+    const get = async <T>(kind: string): Promise<T> =>
+      (await (await this.authedFetch(accessToken, `/sell/account/v1/${kind}?marketplace_id=${marketplaceId}`)).json()) as T;
+    const [f, p, r] = await Promise.all([
+      get<{ fulfillmentPolicies?: RawFulfillmentPolicy[] }>("fulfillment_policy"),
+      get<{ paymentPolicies?: Array<{ paymentPolicyId: string; name: string; immediatePay?: boolean }> }>("payment_policy"),
+      get<{ returnPolicies?: RawReturnPolicy[] }>("return_policy"),
+    ]);
+    const days = (d?: { value?: number; unit?: string }) => (d && d.unit === "DAY" && typeof d.value === "number" ? d.value : null);
+    return {
+      fulfillment: (f.fulfillmentPolicies ?? []).map((x) => ({
+        id: x.fulfillmentPolicyId,
+        name: x.name,
+        handlingDays: days(x.handlingTime),
+        services: (x.shippingOptions ?? []).flatMap((o) =>
+          (o.shippingServices ?? []).map((sv) => ({
+            international: o.optionType === "INTERNATIONAL",
+            service: sv.shippingServiceCode ?? "",
+            free: sv.freeShipping === true,
+            cost: sv.shippingCost?.value != null ? { value: sv.shippingCost.value, currency: sv.shippingCost.currency ?? "" } : null,
+          })),
+        ),
+      })),
+      payment: (p.paymentPolicies ?? []).map((x) => ({ id: x.paymentPolicyId, name: x.name, immediatePay: x.immediatePay === true })),
+      return: (r.returnPolicies ?? []).map((x) => ({
+        id: x.returnPolicyId,
+        name: x.name,
+        accepted: x.returnsAccepted === true,
+        periodDays: days(x.returnPeriod),
+        buyerPaysReturn: x.returnShippingCostPayer === "BUYER",
+      })),
+    };
   }
 
   /**

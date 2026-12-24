@@ -17,6 +17,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   ebay_listing_linked: "既存のeBay出品を紐付けしました",
   ebay_inventory_location_created: "eBayの在庫拠点を作成しました",
   ebay_business_policies_created: "eBayの事業者ポリシーを作成しました",
+  ebay_business_policies_selected: "eBay の送料・支払い・返品の設定を選びました",
   ebay_webhook_subscribed: "eBay Webhookを登録しました",
   sync_error_retried: "同期エラーを再試行しました",
   sync_error_resolved: "同期エラーを解決済みにしました",
