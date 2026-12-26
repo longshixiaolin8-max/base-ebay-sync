@@ -68,7 +68,7 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     title: "注文を記録できませんでした",
     summary: "BASE か eBay に入った注文が、このサービスの注文の一覧に出ていません。",
     cause: "このサービスの内部で、一時的な問題が起きました。",
-    steps: ["注文は、BASE か eBay の画面で確かめて発送してください。", "何度も続くときは、サポートにご連絡ください。"],
+    steps: ["自動で何度かやり直します。記録できると、このお知らせは消えます。", "急ぐときは、BASE か eBay の画面で注文を確かめて発送してください。", "何度も続くときは、サポートにご連絡ください。"],
     retryable: true,
   },
   inventory_diff_check_failed: {

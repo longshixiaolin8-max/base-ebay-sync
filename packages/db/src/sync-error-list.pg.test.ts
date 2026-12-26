@@ -2,7 +2,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
 import { syncErrors } from "./schema.js";
-import { closeSyncError, getSyncError, listSyncErrors } from "./sync-error-list.js";
+import { closeOrderRecordErrors, closeSyncError, getSyncError, listSyncErrors } from "./sync-error-list.js";
 import { getTodaySummary } from "./today.js";
 
 /** Real-Postgres test (skipped without DATABASE_URL, always run in CI). */
@@ -100,6 +100,22 @@ describe.skipIf(!DATABASE_URL)("the seller's error list (real Postgres)", () => 
   it("closes a row written in the same millisecond as the database's own clock gives it", async () => {
     const [r] = await db.insert(syncErrors).values({ tenantId, productId: ring, errorCode: "x", errorMessage: "x" }).returning({ id: syncErrors.id });
     expect(await closeSyncError(db, tenantId, r!.id)).toBe(1);
+  });
+
+  it("closes the errors of an order once it is recorded, and no other order's or product's", async () => {
+    const row = { productId: ring, channel: "base", errorCode: "order_record_failed" };
+    await add({ ...row, payload: { externalOrderId: "1" } });
+    await add({ ...row, payload: { externalOrderId: "1" } });
+    const left = [
+      await add({ ...row, payload: { externalOrderId: "11" } }),
+      await add({ ...row, productId: bag, payload: { externalOrderId: "1" } }),
+      await add({ ...row, channel: "ebay", payload: { externalOrderId: "1" } }),
+      await add({ ...row, errorCode: "possible_double_sale", payload: { externalOrderId: "1" } }),
+    ];
+    const order = { tenantId, channel: "base", externalOrderId: "1", productId: ring };
+    expect(await closeOrderRecordErrors(db, { ...order, tenantId: otherTenantId })).toBe(0);
+    expect(await closeOrderRecordErrors(db, order)).toBe(2);
+    expect((await open()).map((x) => x.id).sort()).toEqual([...left].sort());
   });
 
   it("reads one error by id, open or closed, only for its own shop", async () => {

@@ -6,6 +6,7 @@ const applySaleWithOutboxMock = vi.fn();
 const isChannelIsolatedMock = vi.fn().mockResolvedValue({ channel: "ebay", isolated: false, reasons: [], windowMinutes: 15 });
 const upsertOrderReceivedMock = vi.fn().mockResolvedValue(undefined);
 
+const closeOrderRecordErrorsMock = vi.fn().mockResolvedValue(0);
 const addApiUsageMock = vi.fn().mockResolvedValue(undefined);
 const markApiQuotaSpentMock = vi.fn().mockResolvedValue(undefined);
 const writeSoldElsewhereToBaseMock = vi.fn();
@@ -16,6 +17,7 @@ vi.mock("@ai-ec/db", async () => ({
   // the real rule: a copy here kept passing after the rule changed
   calculateChannelAvailableQuantity: (await vi.importActual<typeof import("@ai-ec/db")>("@ai-ec/db")).calculateChannelAvailableQuantity,
   channelListings: {},
+  closeOrderRecordErrors: (...args: unknown[]) => closeOrderRecordErrorsMock(...args),
   inventoryMaster: {},
   productMaster: {},
   syncJobs: {},
@@ -55,7 +57,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   failJob: (...args: unknown[]) => failJobMock(...args),
 }));
 
-const { runPhaseA, dispatchPhaseB, handler } = await import("./handler.js");
+const { runPhaseA, dispatchPhaseB, handler, orderRetrySeconds } = await import("./handler.js");
 
 const TENANT_ID = "tenant-a";
 
@@ -106,38 +108,6 @@ describe("runPhaseA", () => {
       externalEventId: "order-1",
       otherChannels: ["ebay", "shopify"],
     });
-  });
-
-  it("records an order for a genuine (non-duplicate) sale, snapshotting the product's cost", async () => {
-    applySaleWithOutboxMock.mockResolvedValue({ sale: { quantity: 4, soldOut: false, alreadyZero: false }, outboxJobs: [{ channel: "ebay", jobId: "job-1" }] });
-
-    await runPhaseA(createFakeDb([[{ costJpy: 3000 }]]), TENANT_ID, "product-1", sale);
-
-    expect(upsertOrderReceivedMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ productId: "product-1", channel: "base", externalOrderId: "order-1", quantity: 1, costJpy: 3000 }),
-    );
-  });
-
-  it("never lets an order-bookkeeping failure block or fail the sale processing", async () => {
-    applySaleWithOutboxMock.mockResolvedValue({ sale: { quantity: 4, soldOut: false, alreadyZero: false }, outboxJobs: [{ channel: "ebay", jobId: "job-1" }] });
-    upsertOrderReceivedMock.mockRejectedValue(new Error("boom"));
-
-    const result = await runPhaseA(createFakeDb([[]]), TENANT_ID, "product-1", sale);
-
-    expect(result.outboxJobs).toEqual([{ channel: "ebay", jobId: "job-1" }]);
-    expect(recordSyncErrorMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ errorCode: "order_record_failed" }));
-  });
-
-  it("still records the order when this sale lost the double-sell race", async () => {
-    applySaleWithOutboxMock.mockResolvedValue({ sale: { quantity: 0, soldOut: true, alreadyZero: true }, outboxJobs: [] });
-
-    await runPhaseA(createFakeDb([[{ costJpy: 3000 }]]), TENANT_ID, "product-1", sale);
-
-    expect(upsertOrderReceivedMock).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({ productId: "product-1", channel: "base", externalOrderId: "order-1" }),
-    );
   });
 });
 
@@ -543,6 +513,7 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
   beforeEach(() => {
     recordSyncErrorMock.mockClear();
     upsertOrderReceivedMock.mockClear().mockResolvedValue(undefined);
+    closeOrderRecordErrorsMock.mockClear();
     listConnectedAccountIdsMock.mockClear().mockResolvedValue(["acct-1"]);
     isChannelIsolatedMock.mockClear().mockResolvedValue({ channel: "ebay", isolated: false, reasons: [], windowMinutes: 15 });
     loadImplementedChannelAdaptersMock.mockReset().mockResolvedValue({ base: {}, ebay: {} });
@@ -572,11 +543,63 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
     expect(failJobMock).not.toHaveBeenCalled();
 
     claimJobsMock.mockResolvedValueOnce([job(sale)]);
-    getDbMock.mockReturnValue(createFakeDb([[{ productId: "product-1" }], ...outbox, [{ sourceChannel: "base" }], [{ quantity: 0, safetyStockBuffer: 0 }]]));
+    getDbMock.mockReturnValue(createFakeDb([[{ productId: "product-1" }], [{ costJpy: null }], ...outbox, [{ sourceChannel: "base" }], [{ quantity: 0, safetyStockBuffer: 0 }]]));
     expect(await handler()).toEqual({ processed: 1, failed: 0 });
     expect(setInventory).toHaveBeenCalledWith("token-123", "ebay-sku-1", 0);
     expect(tracker.stock).toBe(0);
     expect(applySaleWithOutboxMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("records the order of a sale that found no stock left", async () => {
+    applySaleWithOutboxMock.mockResolvedValue({ sale: { quantity: 0, soldOut: true, alreadyZero: true }, outboxJobs: [] });
+    getIdempotencyStoreMock.mockReturnValue(createInMemoryIdempotencyStore());
+    claimJobsMock.mockResolvedValueOnce([job(sale)]);
+    getDbMock.mockReturnValue(createFakeDb([[{ productId: "product-1" }], [{ costJpy: 3000 }]]));
+    closeOrderRecordErrorsMock.mockRejectedValueOnce(new Error("a leftover notice is no reason to retry"));
+    expect(await handler()).toEqual({ processed: 1, failed: 0 });
+    expect(upsertOrderReceivedMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ productId: "product-1", channel: "base", externalOrderId: "order-1", quantity: 1, costJpy: 3000 }),
+    );
+  });
+
+  it("an order that could not be recorded is recorded on the retry, without taking the stock twice", async () => {
+    const tracker = createStockTracker(1);
+    applySaleWithOutboxMock.mockImplementation(tracker.apply);
+    getIdempotencyStoreMock.mockReturnValue(createInMemoryIdempotencyStore());
+    const setInventory = vi.fn().mockResolvedValue(undefined);
+    loadImplementedChannelAdaptersMock.mockResolvedValue({ base: {}, ebay: { setInventory } });
+    upsertOrderReceivedMock.mockRejectedValueOnce(new Error("connection reset"));
+
+    claimJobsMock.mockResolvedValueOnce([{ ...job(sale), attempts: 1 }]);
+    getDbMock.mockReturnValue(
+      createFakeDb([
+        [{ productId: "product-1" }],
+        [{ costJpy: 3000 }],
+        [{ id: "job-1", status: "pending", attempts: 0 }],
+        [{ status: "published", externalId: "ebay-sku-1" }],
+        [{ sourceChannel: "base" }],
+        [{ quantity: 0, safetyStockBuffer: 0 }],
+      ]),
+    );
+    expect(await handler()).toEqual({ processed: 0, failed: 1 });
+    // The other site is still told at once: the order's record never holds back the stock.
+    expect(setInventory).toHaveBeenCalledWith("token-123", "ebay-sku-1", 0);
+    expect(completeJobMock).not.toHaveBeenCalled();
+    // Later each time, so a longer outage is outlasted too.
+    expect(failJobMock).toHaveBeenCalledWith(expect.anything(), "job-1", "connection reset", 240);
+    expect(recordSyncErrorMock.mock.calls.map((c) => (c[1] as { errorCode: string }).errorCode)).toEqual(["order_record_failed"]);
+    expect(closeOrderRecordErrorsMock).not.toHaveBeenCalled();
+
+    claimJobsMock.mockResolvedValueOnce([{ ...job(sale), attempts: 2 }]);
+    getDbMock.mockReturnValue(createFakeDb([[{ productId: "product-1" }], [{ costJpy: 3000 }], [{ id: "job-1", status: "completed" }]]));
+    expect(await handler()).toEqual({ processed: 1, failed: 0 });
+    expect(upsertOrderReceivedMock).toHaveBeenCalledTimes(2);
+    expect(upsertOrderReceivedMock).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ externalOrderId: "order-1", productId: "product-1", costJpy: 3000 }));
+    expect(closeOrderRecordErrorsMock).toHaveBeenCalledWith(expect.anything(), { tenantId: TENANT_ID, channel: "base", externalOrderId: "order-1", productId: "product-1" });
+    expect(applySaleWithOutboxMock).toHaveBeenCalledTimes(1);
+    expect(setInventory).toHaveBeenCalledTimes(1);
+    expect(tracker.stock).toBe(0);
   });
 
   it("never decrements central stock more than once for the same sale, even across repeated job redeliveries where the external push keeps failing", async () => {
@@ -615,6 +638,7 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
       getDbMock.mockReturnValue(
         createFakeDb([
           [{ productId: "product-1" }],
+          [{ costJpy: null }],
           [{ id: "job-1", status: "pending", attempts: attempt }],
           [{ status: "published", externalId: "ebay-sku-1" }],
           [{ sourceChannel: "base" }],
@@ -767,5 +791,14 @@ describe("pushStock", () => {
     addApiUsageMock.mockClear();
     await pushStock({} as never, "ebay", "acct", vi.fn().mockResolvedValue(undefined));
     expect(addApiUsageMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("orderRetrySeconds", () => {
+  it("waits longer each time, over an hour in all before the job gives up", () => {
+    const waits = [0, 1, 2, 3].map(orderRetrySeconds);
+    expect(waits).toEqual([60, 240, 960, 3840]);
+    expect(waits.reduce((a, b) => a + b)).toBeGreaterThan(3600);
+    expect(orderRetrySeconds(40)).toBe(3840);
   });
 });
