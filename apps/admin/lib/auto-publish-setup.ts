@@ -5,8 +5,8 @@ import { EMPTY_PROFIT_POLICY_FORM, formToPolicy, type FeeRow, type ProfitPolicyB
  * 自動出品をはじめる: the one-page setup's form -> the three existing settings requests
  * (pricing defaults, profit policy, auto-publish policy), checked before anything is sent.
  * A first setup starts from shown, changeable starting values (eBay's published standard fees,
- * a small minimum profit and markup, 2 a day), so the merchant types only the shipping cost
- * and agrees once. Nothing is saved until they do.
+ * a small minimum profit and markup), so the merchant types only the shipping cost, picks
+ * whether each product waits for their approval, and agrees once. Nothing is saved until they do.
  */
 export interface AutoPublishSetupForm {
   /** ebay_standard = eBay's published standard fees (safe side, nothing to type); custom = the merchant's own. */
@@ -15,7 +15,8 @@ export interface AutoPublishSetupForm {
   domesticShippingJpy: string;
   profit: ProfitPolicyForm;
   feesConfirmed: boolean;
-  enableAutoPublish: boolean;
+  /** null = not chosen yet: listing without approval is never picked for the merchant. */
+  enableAutoPublish: boolean | null;
   acknowledgedListingFees: boolean;
   minPriceJpy: string;
   maxPriceJpy: string;
@@ -53,21 +54,31 @@ export const NEW_SETUP_FORM: AutoPublishSetupForm = {
     targetMarkupPercent: RECOMMENDED_MARKUP_PERCENT,
   },
   feesConfirmed: false,
-  enableAutoPublish: true,
+  enableAutoPublish: null,
   acknowledgedListingFees: false,
   minPriceJpy: "",
   maxPriceJpy: "",
 };
 
+/**
+ * What the page opens with. A merchant who has been set up before sees the switch exactly as it
+ * is saved: this page used to open with it on, so saving a new shipping cost turned on a switch
+ * the merchant (or the move to another eBay account) had turned off. A first setup starts unchosen.
+ */
+export function initialAutoPublishChoice(saved: { enabled: boolean }, setUpBefore: boolean): boolean | null {
+  return saved.enabled || setUpBefore ? saved.enabled : NEW_SETUP_FORM.enableAutoPublish;
+}
+
 /** The page asks for one agreement: to the fees shown and, when auto-publish is on, to eBay's listing fees. */
 export function setAgreement(f: AutoPublishSetupForm, agreed: boolean): AutoPublishSetupForm {
-  return { ...f, feesConfirmed: agreed, acknowledgedListingFees: agreed };
+  return { ...f, feesConfirmed: agreed, acknowledgedListingFees: agreed && f.enableAutoPublish === true };
 }
 
 export function isAgreed(f: AutoPublishSetupForm): boolean {
   return f.feesConfirmed && (!f.enableAutoPublish || f.acknowledgedListingFees);
 }
 
+const CHOICE_ERROR = "「② 出品のしかた」を選んでください。";
 const AGREE_ERROR = "いちばん下の「同意します」の欄にチェックしてください。";
 
 export interface SetupRequests {
@@ -89,6 +100,8 @@ export function buildSetupRequests(f: AutoPublishSetupForm): { ok: true; request
   if (typeof intl === "string") return { ok: false, error: intl };
   const domestic = yen(f.domesticShippingJpy, "国内送料", false);
   if (typeof domestic === "string") return { ok: false, error: domestic };
+
+  if (f.enableAutoPublish === null) return { ok: false, error: CHOICE_ERROR };
 
   // A blank BASE fee counts as 0: that only raises the eBay floor (the BASE take-home looks
   // larger), so leaving it out can make a price a little high but never a loss.

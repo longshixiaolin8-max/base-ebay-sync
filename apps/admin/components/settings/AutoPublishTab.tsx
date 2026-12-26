@@ -72,7 +72,7 @@ export default function AutoPublishTab() {
       {!state.policy.enabled && (
         <Card>
           <p style={{ margin: 0 }}>
-            送料・赤字防止・自動出品の3つを1ページで設定できます: <Link href="/auto-publish-setup/">自動出品をはじめる</Link>
+            送料・赤字防止・自動出品の3つを1ページで設定できます: <Link href="/auto-publish-setup/">自動出品の設定</Link>
           </p>
         </Card>
       )}
