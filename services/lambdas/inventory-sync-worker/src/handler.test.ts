@@ -7,6 +7,7 @@ const isChannelIsolatedMock = vi.fn().mockResolvedValue({ channel: "ebay", isola
 const upsertOrderReceivedMock = vi.fn().mockResolvedValue(undefined);
 
 const closeOrderRecordErrorsMock = vi.fn().mockResolvedValue(0);
+const isLeftOutBaseProductMock = vi.fn().mockResolvedValue(false);
 const addApiUsageMock = vi.fn().mockResolvedValue(undefined);
 const markApiQuotaSpentMock = vi.fn().mockResolvedValue(undefined);
 const writeSoldElsewhereToBaseMock = vi.fn();
@@ -17,6 +18,7 @@ vi.mock("@ai-ec/db", async () => ({
   // the real rule: a copy here kept passing after the rule changed
   calculateChannelAvailableQuantity: (await vi.importActual<typeof import("@ai-ec/db")>("@ai-ec/db")).calculateChannelAvailableQuantity,
   channelListings: {},
+  isLeftOutBaseProduct: (...args: unknown[]) => isLeftOutBaseProductMock(...args),
   closeOrderRecordErrors: (...args: unknown[]) => closeOrderRecordErrorsMock(...args),
   inventoryMaster: {},
   productMaster: {},
@@ -721,12 +723,66 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
   });
 });
 
+describe("handler: a sale of a product this service does not have", () => {
+  const run = async (saleEvent: SaleEvent, attempts: number) => {
+    claimJobsMock.mockResolvedValueOnce([{ id: "job-9", type: "inventory_sync", payload: { type: "sale_detected", tenantId: TENANT_ID, sale: saleEvent }, attempts, maxAttempts: 5 }]);
+    getDbMock.mockReturnValue(createFakeDb([[]]));
+    return handler();
+  };
+  const ebaySale: SaleEvent = { ...sale, channel: "ebay", externalProductId: "SHOP-1", title: "Vintage Ring" };
+
+  beforeEach(() => {
+    for (const m of [recordSyncErrorMock, completeJobMock, failJobMock, applySaleWithOutboxMock, upsertOrderReceivedMock]) m.mockClear();
+    isLeftOutBaseProductMock.mockReset().mockResolvedValue(false);
+  });
+
+  it("is nothing to do when the seller left that BASE product out: no error, no retry", async () => {
+    isLeftOutBaseProductMock.mockResolvedValue(true);
+    expect(await run(sale, 0)).toEqual({ processed: 1, failed: 0 });
+    expect(isLeftOutBaseProductMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, "base-item-1");
+    expect(completeJobMock).toHaveBeenCalledWith(expect.anything(), "job-9");
+    expect(failJobMock).not.toHaveBeenCalled();
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
+    expect(applySaleWithOutboxMock).not.toHaveBeenCalled();
+  });
+
+  it("waits, saying nothing, while a new product may still be read in; then lets the BASE sale go", async () => {
+    await run(sale, 0);
+    expect(failJobMock).toHaveBeenCalledWith(expect.anything(), "job-9", expect.any(String), 300);
+    expect(completeJobMock).not.toHaveBeenCalled();
+    await run(sale, 4);
+    expect(failJobMock).toHaveBeenCalledTimes(1);
+    expect(completeJobMock).toHaveBeenCalledTimes(1);
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("tells the seller once about an eBay sale, by its title: the same item may still be for sale on BASE", async () => {
+    await run(ebaySale, 0);
+    expect(failJobMock).toHaveBeenCalledWith(expect.anything(), "job-9", expect.any(String), 60);
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
+    await run(ebaySale, 4);
+    expect(completeJobMock).toHaveBeenCalledTimes(1);
+    expect(isLeftOutBaseProductMock).not.toHaveBeenCalled();
+    expect(recordSyncErrorMock).toHaveBeenCalledTimes(1);
+    expect(recordSyncErrorMock).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ channel: "ebay", errorCode: "ebay_sale_not_linked", errorMessage: "売れた商品: Vintage Ring(eBay の注文 order-1)" }),
+    );
+  });
+
+  it("does the same for an eBay listing without a SKU, never matching it to a product", async () => {
+    await run(JSON.parse(JSON.stringify({ ...ebaySale, externalProductId: undefined, title: undefined })) as SaleEvent, 4);
+    expect(recordSyncErrorMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ errorCode: "ebay_sale_not_linked", errorMessage: "売れた商品: eBay の注文 order-1" }));
+  });
+});
+
 describe("handler: draining several sales per run", () => {
   const sale = { channel: "base", externalProductId: "p", externalOrderId: "o", quantitySold: 1, occurredAt: new Date() } as SaleEvent;
   const job = (id: string) => ({ id, type: "inventory_sync", payload: { type: "sale_detected", tenantId: TENANT_ID, sale }, attempts: 0, maxAttempts: 5 });
 
   beforeEach(() => {
-    // Every job fails fast here (no listing mapped): enough to count the loop's claims.
+    // Every job ends at once here (a product left out): enough to count the loop's claims.
+    isLeftOutBaseProductMock.mockResolvedValue(true);
     getDbMock.mockReturnValue(createFakeDb([]));
     getIdempotencyStoreMock.mockReturnValue(createInMemoryIdempotencyStore());
     loadImplementedChannelAdaptersMock.mockReset().mockResolvedValue({ base: {}, ebay: {} });

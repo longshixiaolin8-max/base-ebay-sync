@@ -1155,7 +1155,7 @@ describe("EbayAdapter", () => {
           {
             orderId: "order-1",
             creationDate: "2026-08-01T00:00:00.000Z",
-            lineItems: [{ lineItemId: "li-1", sku: "SKU-1", quantity: 2, total: { value: "39.98", currency: "USD" } }],
+            lineItems: [{ lineItemId: "li-1", sku: "SKU-1", title: "Vintage Ring", quantity: 2, total: { value: "39.98", currency: "USD" } }],
           },
         ],
       }),
@@ -1169,6 +1169,7 @@ describe("EbayAdapter", () => {
       {
         channel: "ebay",
         externalProductId: "SKU-1",
+        title: "Vintage Ring",
         externalOrderId: "order-1",
         externalLineItemId: "li-1",
         quantitySold: 2,

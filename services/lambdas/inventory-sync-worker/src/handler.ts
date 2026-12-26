@@ -7,6 +7,7 @@ import {
   closeOrderRecordErrors,
   inventoryMaster,
   isChannelIsolated,
+  isLeftOutBaseProduct,
   markApiQuotaSpent,
   productMaster,
   syncJobs,
@@ -121,21 +122,24 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       // defense-in-depth: BASE/eBay item ids are only unique within one seller's own account,
       // so without tenantId here a second tenant's sale could resolve to -- and decrement --
       // the wrong tenant's inventory.
-      const [listing] = await db
-        .select()
-        .from(channelListings)
-        .where(
-          and(
-            eq(channelListings.tenantId, tenantId),
-            eq(channelListings.channel, sale.channel),
-            eq(channelListings.externalId, sale.externalProductId),
-          ),
-        )
-        .limit(1);
+      // An eBay listing made without a SKU gives no product id at all: it matches nothing.
+      const [listing] = sale.externalProductId
+        ? await db
+            .select()
+            .from(channelListings)
+            .where(
+              and(
+                eq(channelListings.tenantId, tenantId),
+                eq(channelListings.channel, sale.channel),
+                eq(channelListings.externalId, sale.externalProductId),
+              ),
+            )
+            .limit(1)
+        : [];
       if (!listing) {
-        throw new Error(
-          `No channel_listings row maps ${sale.channel}:${sale.externalProductId} to a product — cannot apply sale`,
-        );
+        if (await letUnknownSaleGo(db, tenantId, sale, job)) processed++;
+        else waiting++;
+        continue;
       }
 
       // Phase A: the inventory decrement, its ledger entry, and (atomically
@@ -192,6 +196,42 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
   }
 
   return { processed, failed };
+}
+
+/** A new BASE product is read in every 15 minutes: the retries have to outlast that. */
+const UNKNOWN_PRODUCT_RETRY_SECONDS: Partial<Record<ChannelType, number>> = { base: 5 * 60 };
+
+/**
+ * A sale of something this service does not have (decision 153). There is no stock here to
+ * lower, so it is not a failure. It used to be recorded as one, five times a sale, telling the
+ * seller that the item might sell twice. Returns false while the product may still turn up: one
+ * just added to BASE, or an eBay listing whose id is being saved at this moment.
+ */
+async function letUnknownSaleGo(
+  db: ReturnType<typeof getDb>,
+  tenantId: string,
+  sale: SaleEvent,
+  job: { id: string; attempts: number; maxAttempts: number },
+): Promise<boolean> {
+  const leftOut = sale.channel === "base" && (await isLeftOutBaseProduct(db, tenantId, sale.externalProductId));
+  if (!leftOut && job.attempts + 1 < job.maxAttempts) {
+    await failJob(db, job.id, "this sale's product is not in this service (yet)", UNKNOWN_PRODUCT_RETRY_SECONDS[sale.channel] ?? 60);
+    return false;
+  }
+  if (sale.channel !== "base") {
+    // Worth knowing: the same item may still be for sale on BASE, and nothing here will lower it.
+    const order = `eBay の注文 ${sale.externalOrderId}`;
+    await recordSyncError(db, {
+      tenantId,
+      channel: sale.channel,
+      productId: null,
+      errorCode: "ebay_sale_not_linked",
+      errorMessage: `売れた商品: ${sale.title ? `${sale.title}(${order})` : order}`,
+      payload: { externalOrderId: sale.externalOrderId, externalProductId: sale.externalProductId ?? null },
+    });
+  }
+  await completeJob(db, job.id);
+  return true;
 }
 
 /**

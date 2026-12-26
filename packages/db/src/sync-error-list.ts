@@ -13,6 +13,7 @@ import { productMaster, syncErrors, syncJobs } from "./schema.js";
 const PER_ORDER_CODES = [
   "possible_double_sale",
   "ebay_cancel_requested",
+  "ebay_sale_not_linked",
   "order_record_failed",
   "inventory_sync_failed",
   "channel_inventory_push_failed",

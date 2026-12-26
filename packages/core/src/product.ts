@@ -72,6 +72,8 @@ export interface ExternalProduct {
 export interface SaleEvent {
   channel: ChannelType;
   externalProductId: string;
+  /** The listing's title, when the order gives one (eBay). Only to name an item we do not have. */
+  title?: string;
   /** Idempotency source: same order should never be double-processed. */
   externalOrderId: string;
   /** eBay's own line-item id within externalOrderId -- needed to later call eBay's

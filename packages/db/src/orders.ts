@@ -477,7 +477,8 @@ export async function listReservedOrdersForProduct(db: Database, tenantId: strin
 
 /**
  * Of these channel order ids, the ones this platform already has in hand: recorded as an
- * order (the sale's Phase A ran) or waiting as a pending/processing inventory_sync job.
+ * order (the sale's Phase A ran), waiting as a pending/processing inventory_sync job, or done
+ * with in the last hour without an order: a product this service does not have (decision 153).
  *
  * The sales poll looks back several minutes on every run, so without this every order was
  * fetched (BASE: one detail call each) and enqueued again on each run inside that window --
@@ -502,7 +503,8 @@ export async function findHandledSaleOrderIds(
   const queued = await db.execute<{ id: string }>(sql`
     SELECT DISTINCT payload -> 'sale' ->> 'externalOrderId' AS id
     FROM jobs
-    WHERE type = 'inventory_sync' AND status IN ('pending', 'processing')
+    WHERE type = 'inventory_sync'
+      AND (status IN ('pending', 'processing') OR (status = 'completed' AND available_at > now() - interval '1 hour'))
       AND payload ->> 'tenantId' = ${tenantId}
       AND payload -> 'sale' ->> 'channel' = ${channel}
       AND payload -> 'sale' ->> 'externalOrderId' IN ${sql`(${sql.join(externalOrderIds.map((id) => sql`${id}`), sql`, `)})`}

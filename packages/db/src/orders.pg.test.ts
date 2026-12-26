@@ -29,6 +29,9 @@ describe.skipIf(!DATABASE_URL)("findHandledSaleOrderIds (real Postgres)", () => 
     await sale(tenantId, "queued", "pending");
     await sale(tenantId, "running", "processing");
     await sale(tenantId, "finished", "completed");
+    await sale(tenantId, "finished-long-ago", "completed");
+    await sale(tenantId, "gave-up", "dead");
+    await db.execute(sql`UPDATE jobs SET available_at = now() - interval '3 hours' WHERE payload -> 'sale' ->> 'externalOrderId' = 'finished-long-ago'`);
     await sale(otherTenantId, "other-tenant", "pending");
   });
 
@@ -52,9 +55,9 @@ describe.skipIf(!DATABASE_URL)("findHandledSaleOrderIds (real Postgres)", () => 
     expect(await list()).toHaveLength(6);
   });
 
-  it("finds recorded orders and queued or running sale jobs, of this tenant and channel only", async () => {
-    const handled = await findHandledSaleOrderIds(db, tenantId, "base", ["recorded", "queued", "running", "finished", "other-tenant", "new"]);
-    expect([...handled].sort()).toEqual(["queued", "recorded", "running"]);
+  it("finds recorded orders and queued, running or just finished sale jobs, of this tenant and channel only", async () => {
+    const handled = await findHandledSaleOrderIds(db, tenantId, "base", ["recorded", "queued", "running", "finished", "finished-long-ago", "gave-up", "other-tenant", "new"]);
+    expect([...handled].sort()).toEqual(["finished", "queued", "recorded", "running"]);
     expect(await findHandledSaleOrderIds(db, tenantId, "ebay", ["recorded", "queued"])).toEqual(new Set());
     expect(await findHandledSaleOrderIds(db, tenantId, "base", [])).toEqual(new Set());
   });
