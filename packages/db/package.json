@@ -14,7 +14,7 @@
   "dependencies": {
     "@ai-ec/core": "workspace:*",
     "drizzle-orm": "0.45.2",
-    "postgres": "^4.2.0",
+    "postgres": "^4.3.0",
     "zod": "^4.6.6"
   },
   "devDependencies": {
