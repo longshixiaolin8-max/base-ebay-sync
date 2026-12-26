@@ -94,6 +94,12 @@ describe("evaluateAutoPublish", () => {
     expect(evaluateAutoPublish(ON, z)).toMatchObject({ matchedKeywords: ["sword"] });
   });
 
+  it("holds a description that names another product, and what the seller was asked to confirm", () => {
+    expect(evaluateAutoPublish(ON, { ...clean(), anotherProduct: true })).toMatchObject({ publish: false, reasons: ["other_product_in_description"] });
+    expect(evaluateAutoPublish(ON, { ...clean(), confirmFirst: true })).toMatchObject({ publish: false, reasons: ["confirm_first"] });
+    expect(evaluateAutoPublish(ON, { ...clean(), anotherProduct: false, confirmFirst: false })).toEqual({ publish: true });
+  });
+
   it("respects the merchant's price range", () => {
     expect(evaluateAutoPublish({ ...ON, minPriceJpy: 10_000, maxPriceJpy: null }, clean())).toMatchObject({ reasons: ["price_below_min"] });
     expect(evaluateAutoPublish({ ...ON, minPriceJpy: null, maxPriceJpy: 5_000 }, clean())).toMatchObject({ reasons: ["price_above_max"] });

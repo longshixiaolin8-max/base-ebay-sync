@@ -75,7 +75,9 @@ export type AutoPublishHoldReason =
   | "branded_item"
   | "authenticity_claim"
   | "restricted_keyword"
-  | "no_category";
+  | "no_category"
+  | "other_product_in_description"
+  | "confirm_first";
 
 export interface AutoPublishInput {
   product: { priceJpy: number; title: string; descriptionJa: string; brand: string | null };
@@ -86,6 +88,10 @@ export interface AutoPublishInput {
     itemSpecifics: Record<string, string | null>;
     categoryCandidates: Array<{ ebayCategoryId: string }>;
   };
+  /** describesAnotherProduct (title-mismatch.ts). */
+  anotherProduct?: boolean;
+  /** The seller was told to look at this product before it is listed (sellerMustConfirm in @ai-ec/db). */
+  confirmFirst?: boolean;
 }
 
 export type AutoPublishDecision = { publish: true } | { publish: false; reasons: AutoPublishHoldReason[]; matchedKeywords: string[] };
@@ -153,6 +159,8 @@ export function evaluateAutoPublish(policy: AutoPublishPolicy, input: AutoPublis
   const haystack = `${product.title}\n${product.descriptionJa}\n${english}`.toLowerCase();
   const matchedKeywords = RESTRICTED_KEYWORDS.filter((k) => matchesKeyword(haystack, k.toLowerCase()));
   if (matchedKeywords.length > 0) reasons.add("restricted_keyword");
+  if (input.anotherProduct) reasons.add("other_product_in_description");
+  if (input.confirmFirst) reasons.add("confirm_first");
 
   return reasons.size === 0 ? { publish: true } : { publish: false, reasons: [...reasons], matchedKeywords };
 }
@@ -181,4 +189,6 @@ export const AUTO_PUBLISH_HOLD_LABELS: Record<AutoPublishHoldReason, string> = {
   authenticity_claim: "英文に真贋を保証する表現が含まれています",
   restricted_keyword: "eBayで禁止・制限される可能性のある語句が含まれています",
   no_category: "eBayカテゴリが決まっていません",
+  other_product_in_description: "商品名と説明が別の商品のように見えます",
+  confirm_first: "前に確認をお願いした商品です。内容を見て承認してください",
 };

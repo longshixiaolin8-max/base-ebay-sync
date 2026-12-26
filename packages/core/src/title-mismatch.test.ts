@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { otherProductNames } from "./title-mismatch.js";
+import { describesAnotherProduct, otherProductNames } from "./title-mismatch.js";
 
 describe("otherProductNames", () => {
   it("finds a description about another product", () => {
@@ -29,5 +29,14 @@ describe("otherProductNames", () => {
 
   it("says nothing about a title that names nothing", () => {
     expect(otherProductNames("新品 美品", "SEKIRO ps4")).toEqual([]);
+  });
+});
+
+describe("describesAnotherProduct", () => {
+  it("is sure only when the title is nothing but a name", () => {
+    expect(describesAnotherProduct("ストリートファイター", "SEKIRO ps4")).toBe(true);
+    expect(describesAnotherProduct("ストリートファイター", "ストリートファイター6 PS4")).toBe(false);
+    expect(describesAnotherProduct("花柄ワンピース", "ZARA Lサイズ 美品")).toBe(false);
+    expect(describesAnotherProduct("レザーバッグ", "COACH 目立った傷なし")).toBe(false);
   });
 });

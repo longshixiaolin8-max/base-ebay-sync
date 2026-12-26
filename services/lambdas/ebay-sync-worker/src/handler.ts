@@ -47,6 +47,7 @@ import {
   markSyncJobFailed,
   resolveTrackingErrors,
   approvedContentKey,
+  CHANGED_AFTER_APPROVAL,
   predictStockoutRisk,
   PREEMPTIVE_STOCKOUT_BUFFER,
   productMaster,
@@ -251,9 +252,6 @@ interface EbaySyncMessage {
   /** ebay_publish: what was approved (approvedContentKey). Absent on jobs queued before it existed. */
   approvedContent?: string;
 }
-
-const CHANGED_AFTER_APPROVAL =
-  "承認したあとに出品内容が変わったため、まだ eBay に出していません。今の内容を確かめてください。";
 
 /**
  * The worker's own replay guard for an ebay_update job must change whenever
