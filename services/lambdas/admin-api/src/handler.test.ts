@@ -411,6 +411,7 @@ const deleteOAuthConnectionsForTenantMock = vi.fn().mockResolvedValue([]);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const sendEmailMock = vi.fn().mockResolvedValue(undefined);
 const resolveProductSyncErrorsMock = vi.fn().mockResolvedValue(1);
+const checkConditionMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ status: "ok", send: _args[3] }));
 vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
   // Photo path rules are the real ones: they are what keeps one shop off another's photos.
   ...(({ ownsPhotoPath, newPhotoPath, photoPathPrefix }) => ({ ownsPhotoPath, newPhotoPath, photoPathPrefix }))(
@@ -418,6 +419,7 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
   ),
   baseQuotaScope: (shopId: string) => `base:${shopId}`,
   checkBaseItemForEbay: async () => "ok",
+  checkConditionForCategory: (...args: unknown[]) => checkConditionMock(...args),
   BASE_ITEM_HOLD_MESSAGES: { variations: "種類がある商品" },
   hasSubrequestBudget: () => true,
   resolveOutdatedPhotoErrors: vi.fn(async () => 0),
@@ -2464,7 +2466,7 @@ describe("admin-api handler", () => {
     expect(res.statusCode).toBe(200);
     // Brand is null but eBay's own "Unbranded" fallback fills it (applyStandardAspectFallbacks),
     // so only the aspect with no correct generic fallback (Metal) should be reported missing.
-    expect(JSON.parse(res.body!)).toEqual({ categoryId: "262003", missingAspects: ["Metal"] });
+    expect(JSON.parse(res.body!)).toMatchObject({ categoryId: "262003", missingAspects: ["Metal"] });
   });
 
   it("GET /admin/products/{id}/preflight-check returns no missing aspects once everything required is present", async () => {
@@ -2475,7 +2477,19 @@ describe("admin-api handler", () => {
     getRequiredItemAspectsMock.mockResolvedValueOnce(["Brand", "Type"]);
     const res = await callHandler(makeEvent("GET", "/admin/products/p1/preflight-check"));
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!)).toEqual({ categoryId: "262003", missingAspects: [] });
+    expect(JSON.parse(res.body!)).toMatchObject({ categoryId: "262003", missingAspects: [] });
+  });
+
+  it("GET /admin/products/{id}/preflight-check says which conditions the category takes", async () => {
+    fakeDb = createFakeDb([
+      [{ id: "draft-1", categoryCandidates: [{ ebayCategoryId: "262003", label: "Jewelry" }], itemSpecifics: {}, condition: "USED_GOOD" }],
+      [{ merchantAspects: {} }],
+    ]);
+    const answer = { status: "not_allowed", allowed: ["NEW", "USED_EXCELLENT"] };
+    checkConditionMock.mockResolvedValueOnce(answer);
+    const res = await callHandler(makeEvent("GET", "/admin/products/p1/preflight-check"));
+    expect(JSON.parse(res.body!).condition).toEqual(answer);
+    expect(checkConditionMock).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), "262003", "USED_GOOD");
   });
 
   it("GET /admin/products/{id}/preflight-check counts the merchant's own item specifics, like publish does", async () => {
@@ -2485,7 +2499,7 @@ describe("admin-api handler", () => {
     ]);
     getRequiredItemAspectsMock.mockResolvedValueOnce(["Brand", "Type", "Metal"]);
     const res = await callHandler(makeEvent("GET", "/admin/products/p1/preflight-check"));
-    expect(JSON.parse(res.body!)).toEqual({ categoryId: "262003", missingAspects: [] });
+    expect(JSON.parse(res.body!)).toMatchObject({ categoryId: "262003", missingAspects: [] });
   });
 
   it("GET /admin/ebay/category-suggestions returns eBay's real category suggestions", async () => {

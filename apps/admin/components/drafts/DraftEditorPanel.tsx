@@ -1,4 +1,4 @@
-import { EBAY_ITEM_CONDITIONS } from "@/lib/ai-draft-copy";
+import { EBAY_ITEM_CONDITIONS, ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import type { AiListingDraftRow, DynamicPrice, PreflightCheck, ProductDetailRow } from "./types";
 import { Badge } from "@/components/ui/Badge";
@@ -45,6 +45,11 @@ export function DraftEditorPanel({
   const priceNum = Number(priceInput);
   const referenceJpy = Number.isFinite(priceNum) && dynamicPrice ? Math.round(priceNum / dynamicPrice.fxRateUsdPerJpy) : null;
   const missingAspectsCount = preflight?.missingAspects.length ?? 0;
+  // About the saved condition: once another is picked, saving checks that one.
+  const conditionCheck = condition === draft.condition ? preflight?.condition : null;
+  const conditionBlocked = conditionCheck != null && conditionCheck.status !== "ok";
+  const allowed = preflight?.condition?.status === "not_allowed" ? preflight.condition.allowed : null;
+  const conditionOptions = [...new Set([condition, ...(allowed ?? EBAY_ITEM_CONDITIONS)])];
 
   return (
     <div className="draft-editor-panel">
@@ -62,9 +67,10 @@ export function DraftEditorPanel({
         </div>
       </div>
 
-      {(missingAspectsCount > 0 || draft.freshness !== "current" || draft.needsHumanReview) && (
+      {(missingAspectsCount > 0 || conditionBlocked || draft.freshness !== "current" || draft.needsHumanReview) && (
         <div className="draft-editor-warnings">
           {missingAspectsCount > 0 && <Badge tone="error">必須項目不足({missingAspectsCount}件)</Badge>}
+          {conditionBlocked && <Badge tone="error">商品の状態を選び直してください</Badge>}
           {draft.freshness === "stale" && <Badge tone="error">ソース内容不一致</Badge>}
           {draft.freshness === "price_changed" && <Badge tone="warn">BASEの価格変更あり(eBay価格は自動で再計算)</Badge>}
           {draft.needsHumanReview && <Badge tone="warn">要確認</Badge>}
@@ -143,11 +149,21 @@ export function DraftEditorPanel({
       </section>
 
       <section className="card card-pad">
-        <div className="section-eyebrow">コンディション</div>
-        <select value={condition} onChange={(e) => onConditionChange(e.target.value)}>
-          {EBAY_ITEM_CONDITIONS.map((c) => (
+        <div className="section-eyebrow">商品の状態</div>
+        {conditionCheck?.status === "not_allowed" && (
+          <p className="auth-error" role="alert">
+            今の状態は、eBay のこのカテゴリでは使えません。実物にいちばん近いものを下から選んで、「保存」を押してください。
+          </p>
+        )}
+        {conditionCheck?.status === "needs_details" && (
+          <p className="auth-error" role="alert">
+            このカテゴリ（トレーディングカードなど）では、eBay がカードの状態の細かい項目を必ず求めます。このアプリからはまだ送れないため、出品できません。
+          </p>
+        )}
+        <select aria-label="商品の状態" value={condition} onChange={(e) => onConditionChange(e.target.value)}>
+          {conditionOptions.map((c) => (
             <option key={c} value={c}>
-              {c}
+              {ebayConditionLabel(c)}
             </option>
           ))}
         </select>
@@ -160,7 +176,7 @@ export function DraftEditorPanel({
         <button type="button" className="secondary" onClick={onSave} disabled={!dirty || saving}>
           {saving ? "保存中..." : "保存"}
         </button>
-        <button type="button" className="button" onClick={onApprove} disabled={approving}>
+        <button type="button" className="button" onClick={onApprove} disabled={approving || conditionBlocked}>
           {approving ? "公開中..." : "承認して出品"}
         </button>
       </div>

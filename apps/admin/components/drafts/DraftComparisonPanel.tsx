@@ -1,3 +1,4 @@
+import { ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import { EbayPageLink } from "@/components/products/EbayPageLink";
 import type { AiListingDraftRow, ChannelListingRow, ProductDetailRow } from "./types";
@@ -77,7 +78,7 @@ export function DraftComparisonPanel({ product, draft, ebayListing, ebayPriceUsd
           </div>
           <div>
             <dt>コンディション</dt>
-            <dd>{draft.condition}</dd>
+            <dd>{ebayConditionLabel(draft.condition)}</dd>
           </div>
           <div>
             <dt>商品説明</dt>

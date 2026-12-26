@@ -22,8 +22,8 @@ export interface EbayAccountSwitchResult {
 
 const NOT_SWITCHED: EbayAccountSwitchResult = { switched: false, listingsToRelist: 0, jobsDropped: 0, autoPublishStopped: false };
 
-/** Cached answers read from eBay itself (categories, item specifics, market prices). */
-const EBAY_ANSWER_KEYS = ["suggest:%", "aspects:%", "aspectspec:%", "market:%"] as const;
+/** Cached answers read from eBay itself (categories, item specifics, conditions, market prices). */
+const EBAY_ANSWER_KEYS = ["suggest:%", "aspects:%", "aspectspec:%", "conditions:%", "market:%"] as const;
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 

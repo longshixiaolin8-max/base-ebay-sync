@@ -11,6 +11,9 @@ export const TAXONOMY_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 /** Cache key of eBay's aspect details (ItemAspectSpec[]) for one category. */
 export const aspectSpecsCacheKey = (categoryId: string) => `aspectspec:v1:${categoryId}`;
 
+/** Cache key of the conditions eBay takes in one category (CategoryCondition[]). */
+export const categoryConditionsCacheKey = (categoryId: string) => `conditions:v1:${categoryId}`;
+
 /** A cached eBay Taxonomy answer, or undefined when there is none younger than maxAgeMs. */
 export async function readTaxonomyCache<T>(db: Db, key: string, now = new Date(), maxAgeMs = TAXONOMY_CACHE_MAX_AGE_MS): Promise<T | undefined> {
   const [row] = await db.select().from(ebayTaxonomyCache).where(eq(ebayTaxonomyCache.key, key)).limit(1);

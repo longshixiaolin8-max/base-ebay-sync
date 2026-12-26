@@ -1,7 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { apiErrorText, apiPost } from "@/lib/api-client";
+import type { ConditionCheck } from "@/lib/ai-draft-copy";
+import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
+import { EbayConditionChoice } from "./EbayConditionChoice";
 
 /**
  * It was on eBay once and is not now. Not only "delisted": listing it again can be held (its
@@ -16,10 +18,34 @@ export function canRelistOnEbay(l: { channel: string; status: string; externalId
  * The product's eBay listing has ended (on eBay itself, or because the service was cancelled).
  * It goes back on eBay only from here, after the seller confirms.
  */
-export function EbayEnded({ productId, ended, reason, available }: { productId: string; ended: boolean; reason: string | null; available: number | null }) {
-  const [state, setState] = useState<"idle" | "confirming" | "sending" | "sent">("idle");
+export function EbayEnded({
+  productId,
+  ended,
+  reason,
+  available,
+  condition,
+  onConditionChange,
+}: {
+  productId: string;
+  ended: boolean;
+  reason: string | null;
+  available: number | null;
+  /** The draft's condition; null without a draft. */
+  condition: string | null;
+  onConditionChange: (condition: string) => void;
+}) {
+  const [check, setCheck] = useState<ConditionCheck | null>(null);
+  const [state, setState] = useState<"idle" | "checking" | "confirming" | "sending" | "sent">("idle");
   const [error, setError] = useState<string | null>(null);
   const soldOut = available !== null && available <= 0;
+
+  /** The category may not take the condition the item was listed with; publishing checks again. */
+  async function start() {
+    setState("checking");
+    const answer = await apiGet<{ condition?: ConditionCheck | null }>(`/admin/products/${productId}/preflight-check`).catch(() => null);
+    setCheck(answer?.condition ?? null);
+    setState("confirming");
+  }
 
   async function relist() {
     setState("sending");
@@ -41,15 +67,25 @@ export function EbayEnded({ productId, ended, reason, available }: { productId: 
         <p style={{ margin: 0, color: "var(--success)" }}>✓ 出し直しを受け付けました。順番が来ると eBay に出ます。</p>
       ) : soldOut ? (
         <p style={{ margin: 0 }}>在庫が0のため、今は出し直せません。在庫が入ったら、ここから出し直せます。</p>
-      ) : state === "idle" ? (
+      ) : state === "idle" || state === "checking" ? (
         <>
           <p className="inventory-detail-hint" style={{ marginTop: 0 }}>
             自動では出し直しません。もう一度売るときだけ、ボタンを押してください。
           </p>
-          <button type="button" onClick={() => setState("confirming")}>
-            eBay にもう一度出す
+          <button type="button" onClick={start} disabled={state === "checking"}>
+            {state === "checking" ? "確認しています..." : "eBay にもう一度出す"}
           </button>
         </>
+      ) : check && check.status !== "ok" && condition ? (
+        <EbayConditionChoice
+          productId={productId}
+          current={condition}
+          check={check}
+          onSaved={(next) => {
+            onConditionChange(next);
+            setCheck(null);
+          }}
+        />
       ) : (
         <>
           <p style={{ margin: "0 0 0.5rem" }}>

@@ -160,7 +160,7 @@ describe.skipIf(!DATABASE_URL)("switching a tenant to another eBay account (real
     await connection(tenantId, "sandbox-user");
     await setPolicy(tenantId);
     await setPolicy(otherTenantId);
-    for (const key of ["suggest:switch-test", "aspectspec:v1:switch-test", "market:v1:switch-test", "tr:switch-test"]) {
+    for (const key of ["suggest:switch-test", "aspectspec:v1:switch-test", "conditions:v1:switch-test", "market:v1:switch-test", "tr:switch-test"]) {
       await db.execute(sql`INSERT INTO ebay_taxonomy_cache (key, value) VALUES (${key}, '[]'::jsonb) ON CONFLICT (key) DO NOTHING`);
     }
     expect(await switchEbayAccount(db, tenantId, "real-seller")).toMatchObject({ switched: true, autoPublishStopped: true });

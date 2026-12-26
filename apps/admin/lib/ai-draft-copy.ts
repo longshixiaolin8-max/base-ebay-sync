@@ -40,9 +40,40 @@ export const EBAY_ITEM_CONDITIONS = [
   "USED_ACCEPTABLE",
   "FOR_PARTS_OR_NOT_WORKING",
   "PRE_OWNED_EXCELLENT",
-  "PRE_OWNED_GOOD",
   "PRE_OWNED_FAIR",
 ] as const;
+
+/** Whether eBay takes the draft's condition in its category: @ai-ec/core's ConditionCheck, as
+ *  GET /admin/products/{id}/preflight-check returns it. */
+export type ConditionCheck =
+  | { status: "ok"; send: string }
+  | { status: "not_allowed"; allowed: string[] }
+  | { status: "needs_details" };
+
+const CONDITION_LABEL: Record<string, string> = {
+  NEW: "新品（未開封・タグ付き）",
+  LIKE_NEW: "ほぼ新品",
+  NEW_OTHER: "未使用（箱やタグなし・開封済み）",
+  NEW_WITH_DEFECTS: "新品（傷や不具合あり）",
+  CERTIFIED_REFURBISHED: "メーカー認定の整備済み品",
+  EXCELLENT_REFURBISHED: "整備済み品（とても良い）",
+  VERY_GOOD_REFURBISHED: "整備済み品（良い）",
+  GOOD_REFURBISHED: "整備済み品（使用感あり）",
+  SELLER_REFURBISHED: "出品者が整備した品",
+  USED_EXCELLENT: "中古（軽い使用感・良い状態）",
+  USED_VERY_GOOD: "中古（小さな傷あり）",
+  USED_GOOD: "中古（使用感・傷や汚れあり）",
+  USED_ACCEPTABLE: "中古（傷や汚れが目立つ）",
+  FOR_PARTS_OR_NOT_WORKING: "ジャンク・部品取り",
+  PRE_OWNED_EXCELLENT: "中古（使用感がほとんどない）",
+  // Older drafts only; eBay's "Pre-owned - Good" is USED_EXCELLENT.
+  PRE_OWNED_GOOD: "中古（軽い使用感・良い状態）",
+  PRE_OWNED_FAIR: "中古（大きな傷や強い使用感あり）",
+};
+
+export function ebayConditionLabel(condition: string): string {
+  return CONDITION_LABEL[condition] ?? condition;
+}
 
 export const CONFIDENCE_LABEL: Record<string, string> = { confirmed: "確認済み", uncertain: "未確認", unknown: "不明" };
 

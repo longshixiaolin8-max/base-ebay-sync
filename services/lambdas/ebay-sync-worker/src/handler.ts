@@ -12,6 +12,7 @@ import {
   ebayImagePlan,
   type EbayImagePlan,
   type ImageSizeMap,
+  type ConditionCheck,
   findMissingRequiredAspects,
   finalSafetyCheckForNewListing,
   finalSafetyCheckForUpdate,
@@ -68,6 +69,7 @@ import {
   getIdempotencyStore,
   getQueueUrls,
   getValidAccessToken,
+  checkConditionForCategory,
   hasSubrequestBudget,
   listConnectedAccountIds,
   measureImageSize,
@@ -149,6 +151,18 @@ export class BaseItemHoldError extends Error {
   }
 }
 
+/** eBay does not take this condition in the listing's category: waits for the merchant. */
+export class ConditionNotAllowedError extends Error {
+  constructor(readonly check: Exclude<ConditionCheck, { status: "ok" }>) {
+    super(
+      check.status === "needs_details"
+        ? "このカテゴリ（トレーディングカードなど）では、eBay がカードの状態の細かい項目を必ず求めます。このアプリからはまだ送れないため、eBay への出品を止めました。"
+        : "選んでいる「商品の状態」は、eBay のこのカテゴリでは使えません。下書きの「商品の状態」を選び直してから、もう一度承認してください。",
+    );
+    this.name = "ConditionNotAllowedError";
+  }
+}
+
 async function enforceBaseItemListable(db: ReturnType<typeof getDb>, tenantId: string, sku: string): Promise<void> {
   let result: Awaited<ReturnType<typeof checkBaseItemForEbay>>;
   try {
@@ -208,7 +222,7 @@ export const RESOLVED_BY_UPDATE = [
   "ebay_publish_failed",
   "ebay_update_failed",
 ] as const;
-export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold", "base_item_hold", "ebay_listing_ended"] as const;
+export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold", "base_item_hold", "ebay_condition_not_allowed", "ebay_listing_ended"] as const;
 
 interface EbaySyncMessage {
   type: "ebay_publish" | "ebay_update" | "ebay_tracking_upload";
@@ -796,6 +810,24 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         processed++;
         continue;
       }
+      if (error instanceof ConditionNotAllowedError) {
+        // Waits for the merchant to choose a condition the category has.
+        await recordSyncError(db, {
+          tenantId: message.tenantId,
+          channel: "ebay",
+          productId: message.productId,
+          errorCode: "ebay_condition_not_allowed",
+          errorMessage: error.message,
+          payload: { jobId: job.id, ...error.check },
+        });
+        await db
+          .update(channelListings)
+          .set({ status: "pending_approval", lastError: error.message, updatedAt: new Date() })
+          .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
+        await completeJob(db, job.id);
+        processed++;
+        continue;
+      }
       if (error instanceof NoUsableImagesError) {
         // Retrying cannot help until the merchant replaces the photos in BASE: the listing
         // waits for approval again, with the reason shown, as a price hold does.
@@ -1001,6 +1033,9 @@ export async function publish(
     );
   }
 
+  const conditionCheck = await checkConditionForCategory(db, adapter, primaryCategory.ebayCategoryId, draft.condition);
+  if (conditionCheck.status !== "ok") throw new ConditionNotAllowedError(conditionCheck);
+
   const listingPayload = {
     titleEn: draft.titleEn,
     descriptionHtmlEn: await withShopTemplate(db, tenantId, draft.descriptionHtmlEn, primaryCategory.ebayCategoryId),
@@ -1008,7 +1043,7 @@ export async function publish(
     quantity: availableQuantity,
     images: imagePlan.use,
     categoryId: primaryCategory.ebayCategoryId,
-    condition: draft.condition,
+    condition: conditionCheck.send,
   };
   // Item #3 of the third hardening round ("多段階フェイルセーフ", stage 3 -- 最終安全ルール).
   // Every field this actually sends to eBay, checked against plain, unconditional
@@ -1131,13 +1166,17 @@ export async function update(
         )
       : draft?.itemSpecifics;
 
+  // A live listing already has a condition its category takes. One the category does not take
+  // is left out (eBay keeps the current one) rather than stopping a price or stock change.
+  const conditionCheck = draft && primaryCategory ? await checkConditionForCategory(db, adapter, primaryCategory.ebayCategoryId, draft.condition) : null;
+
   const updatePayload = {
     titleEn: draft?.titleEn,
     descriptionHtmlEn: draft ? await withShopTemplate(db, tenantId, draft.descriptionHtmlEn, primaryCategory?.ebayCategoryId) : undefined,
     images: imagePlan.use.length > 0 ? imagePlan.use : undefined,
     priceUsd: priceUsd === undefined ? undefined : Math.round(priceUsd * 100) / 100,
     quantity: availableQuantity,
-    condition: draft?.condition,
+    condition: conditionCheck?.status === "ok" ? conditionCheck.send : undefined,
   };
   // Item #3 of the third hardening round ("多段階フェイルセーフ", stage 3 -- 最終安全ルール).
   // Only the fields actually being changed are checked -- update() only ever sends a

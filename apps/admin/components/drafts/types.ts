@@ -1,3 +1,5 @@
+import type { ConditionCheck } from "@/lib/ai-draft-copy";
+
 export interface DraftListItem {
   id: string;
   productId: string;
@@ -87,4 +89,6 @@ export interface DynamicPrice {
 export interface PreflightCheck {
   categoryId: string | null;
   missingAspects: string[];
+  /** Null without a category; missing from an answer of the version before this one. */
+  condition?: ConditionCheck | null;
 }
