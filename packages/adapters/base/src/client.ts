@@ -19,6 +19,14 @@ interface BaseTokenResponse {
   scope?: string;
 }
 
+/** One of GET /1/categories: parent_number is the parent's `number`, 0 at the top level. */
+interface BaseCategory {
+  category_id: number | string;
+  name: string;
+  number: number | string;
+  parent_number: number | string;
+}
+
 /** GET /1/users/me response -- verified against BASE's own reference
  *  (gist.github.com/baseinc/9759577): shop_id is documented as "a unique string ID that
  *  identifies the user" ("ユーザーを識別するユニークなID。文字列型"). */
@@ -354,6 +362,27 @@ export class BaseAdapter implements ChannelAdapter {
 
   async delistProduct(accessToken: string, externalId: string): Promise<void> {
     await this.authedPost(accessToken, `/1/items/edit`, { item_id: externalId, visible: 0 });
+  }
+
+  /**
+   * The names of the shop's own categories one item is in (docs.thebase.in/api/item_categories/detail
+   * and /api/categories, scope read_items, checked 2026-12-26). `own`: the most specific ones
+   * the item is in. `above`: every category those sit under (up to three levels).
+   */
+  async getItemCategories(accessToken: string, itemId: string): Promise<{ own: string[]; above: string[] }> {
+    const res = await this.authedFetch(accessToken, `/1/item_categories/detail/${itemId}`);
+    const ids = new Set((((await res.json()) as { item_categories?: Array<{ category_id: number | string }> }).item_categories ?? []).map((c) => String(c.category_id)));
+    if (ids.size === 0) return { own: [], above: [] };
+    const list = await this.authedFetch(accessToken, "/1/categories");
+    const all = ((await list.json()) as { categories?: BaseCategory[] }).categories ?? [];
+    const byNumber = new Map(all.map((c) => [String(c.number), c]));
+    const above = new Set<BaseCategory>();
+    const mine = all.filter((c) => ids.has(String(c.category_id)));
+    for (const c of mine) {
+      let parent = byNumber.get(String(c.parent_number));
+      for (; parent && parent !== c && !above.has(parent); parent = byNumber.get(String(parent.parent_number))) above.add(parent);
+    }
+    return { own: mine.filter((c) => !above.has(c)).map((c) => c.name), above: [...above].map((c) => c.name) };
   }
 
   async setInventory(accessToken: string, externalId: string, quantity: number): Promise<void> {

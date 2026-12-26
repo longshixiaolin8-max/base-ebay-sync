@@ -39,6 +39,7 @@ export * from "./disclosures.js";
 export * from "./ebay-tracking.js";
 export * from "./keyword-lines.js";
 export * from "./title-mismatch.js";
+export * from "./shop-category.js";
 export * from "./new-listing.js";
 export * from "./listing-template.js";
 export * from "./writing-style.js";
