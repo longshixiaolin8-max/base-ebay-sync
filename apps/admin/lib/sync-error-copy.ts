@@ -145,6 +145,15 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     steps: ["商品のページで承認（または「eBay にもう一度出す」）を押すと、使える状態が並びます。実物にいちばん近いものを選んでください。", "選び直したら、もう一度承認してください。"],
     retryable: false,
   },
+  ebay_listing_setup_missing: {
+    title: "eBay に出すための設定が終わっていません",
+    summary: "eBay に断られる前に、出品を止めました。",
+    cause: "eBay は、発送元の住所と、送料・返品・支払いの設定がない出品を受け付けません。eBay のアカウントをつなぎ替えたときも、もう一度選ぶ必要があります。",
+    steps: ["「はじめに」を開いて、「送料・返品・支払いの設定」と「発送元の住所」を決めてください。", "終わったら、商品をもう一度承認してください。"],
+    retryable: false,
+    actionHref: "/onboarding",
+    actionLabel: "はじめにを開く",
+  },
   ebay_listing_on_hold: {
     title: "eBay が出品を一時的に止めています",
     summary: "買い手から見えず、買うこともできません。",

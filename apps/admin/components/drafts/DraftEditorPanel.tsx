@@ -7,6 +7,7 @@ import { MarketPrices } from "@/components/products/MarketPrices";
 import { FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { Fold } from "./Fold";
+import { guessedAspects } from "./guessed-aspects";
 import { PhotoStrip } from "./PhotoStrip";
 import { useState, type ReactNode } from "react";
 
@@ -65,7 +66,8 @@ export function DraftEditorPanel({
 
   // A required one the draft never named has no entry yet: it still needs a place to be typed.
   const specificKeys = [...new Set([...(preflight?.missingAspects ?? []), ...Object.keys(itemSpecifics)])];
-  const specificsFirst = missingAspectsCount > 0;
+  const guesses = guessedAspects(draft.reviewNotes, itemSpecifics);
+  const specificsFirst = missingAspectsCount > 0 || guesses.length > 0;
   const title = (
     <>
       <p className="draft-editor-readonly-note">
@@ -200,10 +202,23 @@ export function DraftEditorPanel({
         </div>
       )}
 
+      {guesses.length > 0 && (
+        <div className="auth-error" role="alert">
+          BASE の説明からの推測で入れた内容があります。実物と違うまま出すと、返品や返金につながります。違うものは「商品の詳細項目」で直してください。
+          <ul>
+            {guesses.map((g) => (
+              <li key={g.name}>
+                {aspectWord(g.name)}: {g.value}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       {phone ? (
         <>
           {specificsFirst && (
-            <Fold title="商品の詳細項目（入力してください）" open>
+            <Fold title={missingAspectsCount > 0 ? "商品の詳細項目（入力してください）" : "商品の詳細項目（確かめてください）"} open>
               {specifics}
             </Fold>
           )}
@@ -262,7 +277,9 @@ export function DraftEditorPanel({
       )}
       {phone && confirming ? (
         <div className="draft-action-bar review-action-bar">
-          <p className="review-confirm">{priceInput.trim() ? `約$${priceInput} で ` : ""}eBay に出します。よろしいですか？</p>
+          <p className="review-confirm">{priceInput.trim() ? `約$${priceInput} で ` : ""}eBay に出します。よろしいですか？
+            {guesses.length > 0 && ` 推測のままの内容: ${guesses.map((g) => `${aspectWord(g.name)} ${g.value}`).join("、")}`}
+          </p>
           <button type="button" className="secondary" onClick={() => setConfirming(false)} disabled={approving}>
             やめる
           </button>

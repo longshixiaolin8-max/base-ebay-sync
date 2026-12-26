@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
 import { EBAY_ACCOUNT_SWITCH_NOTE, switchEbayAccount } from "./ebay-account-switch.js";
+import { getEbayListingSetup } from "./ebay-listing-setup.js";
 import { computeSyncConfidence } from "./sync-confidence.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -65,6 +66,15 @@ describe.skipIf(!DATABASE_URL)("switching a tenant to another eBay account (real
     await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (SELECT id::text FROM tenants WHERE name = ${NAME})`);
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
     await db.$client.end();
+  });
+
+  it("gives each shop its own ship-from place and policies, and nothing while one is missing", async () => {
+    await db.execute(sql`UPDATE tenants SET ebay_location_key = 'other' WHERE id = ${otherTenantId}`);
+    const setup = { merchantLocationKey: "loc", fulfillmentPolicyId: "fp", paymentPolicyId: "pp", returnPolicyId: "rp" };
+    expect(await getEbayListingSetup(db, tenantId)).toEqual(setup);
+    expect(await getEbayListingSetup(db, otherTenantId)).toEqual({ ...setup, merchantLocationKey: "other" });
+    await db.execute(sql`UPDATE tenants SET ebay_return_policy_id = NULL WHERE id = ${tenantId}`);
+    expect(await getEbayListingSetup(db, tenantId)).toBeNull();
   });
 
   it("changes nothing when the same eBay account connects again", async () => {

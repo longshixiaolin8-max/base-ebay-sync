@@ -9,6 +9,14 @@ export interface OAuthTokenSet {
   scope: string | null;
 }
 
+/** eBay refuses to publish an offer without these; they belong to the seller's own account. */
+export interface EbayListingSetup {
+  merchantLocationKey: string;
+  fulfillmentPolicyId: string;
+  paymentPolicyId: string;
+  returnPolicyId: string;
+}
+
 export interface CreateListingInput {
   productId: string;
   titleEn: string;
@@ -21,9 +29,11 @@ export interface CreateListingInput {
   sku: string;
   /** eBay ConditionEnum value (e.g. "NEW", "USED_VERY_GOOD") — never guessed by the adapter. */
   condition: string;
+  /** eBay only: the seller's own ship-from location and policies for a new offer. */
+  ebay?: EbayListingSetup;
 }
 
-export interface UpdateListingInput extends Partial<Omit<CreateListingInput, "productId" | "sku">> {}
+export interface UpdateListingInput extends Partial<Omit<CreateListingInput, "productId" | "sku" | "ebay">> {}
 
 export interface ListProductsParams {
   since?: Date;

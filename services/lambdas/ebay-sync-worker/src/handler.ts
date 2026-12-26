@@ -51,6 +51,7 @@ import {
   tryReserveMonthlyEbaySync,
   settleChangeTarget,
   listListingTemplates,
+  getEbayListingSetup,
 } from "@ai-ec/db";
 import {
   BASE_ITEM_HOLD_MESSAGES,
@@ -163,6 +164,14 @@ export class ConditionNotAllowedError extends Error {
   }
 }
 
+/** The shop has not finished choosing its ship-from place and policies: waits for the merchant. */
+export class ListingSetupMissingError extends Error {
+  constructor() {
+    super("eBay に出すための「発送元の住所」か「送料・返品・支払いの設定」が、まだ決まっていません。「はじめに」で設定してから、もう一度承認してください。");
+    this.name = "ListingSetupMissingError";
+  }
+}
+
 async function enforceBaseItemListable(db: ReturnType<typeof getDb>, tenantId: string, sku: string): Promise<void> {
   let result: Awaited<ReturnType<typeof checkBaseItemForEbay>>;
   try {
@@ -222,7 +231,7 @@ export const RESOLVED_BY_UPDATE = [
   "ebay_publish_failed",
   "ebay_update_failed",
 ] as const;
-export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold", "base_item_hold", "ebay_condition_not_allowed", "ebay_listing_ended"] as const;
+export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold", "base_item_hold", "ebay_condition_not_allowed", "ebay_listing_setup_missing", "ebay_listing_ended"] as const;
 
 interface EbaySyncMessage {
   type: "ebay_publish" | "ebay_update" | "ebay_tracking_upload";
@@ -828,6 +837,23 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         processed++;
         continue;
       }
+      if (error instanceof ListingSetupMissingError) {
+        await recordSyncError(db, {
+          tenantId: message.tenantId,
+          channel: "ebay",
+          productId: message.productId,
+          errorCode: "ebay_listing_setup_missing",
+          errorMessage: error.message,
+          payload: { jobId: job.id },
+        });
+        await db
+          .update(channelListings)
+          .set({ status: "pending_approval", lastError: error.message, updatedAt: new Date() })
+          .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
+        await completeJob(db, job.id);
+        processed++;
+        continue;
+      }
       if (error instanceof NoUsableImagesError) {
         // Retrying cannot help until the merchant replaces the photos in BASE: the listing
         // waits for approval again, with the reason shown, as a price hold does.
@@ -972,6 +998,9 @@ export async function publish(
     );
   }
 
+  const ebaySetup = await getEbayListingSetup(db, tenantId);
+  if (!ebaySetup) throw new ListingSetupMissingError();
+
   const [product] = await db.select().from(productMaster).where(eq(productMaster.id, productId)).limit(1);
   if (!product) throw new Error(`product not found: ${productId}`);
 
@@ -1062,6 +1091,7 @@ export async function publish(
       sku: product.sku,
       ...listingPayload,
       itemSpecifics,
+      ebay: ebaySetup,
     }));
   } catch (err) {
     // The reservation above already consumed one unit of quota; refund it so a failed

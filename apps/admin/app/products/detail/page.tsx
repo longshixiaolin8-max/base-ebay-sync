@@ -15,6 +15,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { CONFIDENCE_LABEL, ebayConditionLabel, FIELD_LABEL_JA, type ConditionCheck } from "@/lib/ai-draft-copy";
 import { EbayConditionChoice } from "@/components/products/EbayConditionChoice";
+import { guessedAspects } from "@/components/drafts/guessed-aspects";
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import { channelStatusList } from "@/lib/channel-status";
@@ -785,6 +786,14 @@ function ProductDetailInner() {
                         <dd>{editedKeys.length > 0 ? `item specifics ${editedKeys.length}件を変更` : "変更なし"}</dd>
                       </div>
                     </dl>
+                    {draft && guessedAspects(draft.reviewNotes, mergedSpecifics).length > 0 && (
+                      <p className="auth-error" role="alert">
+                        推測で入れた内容です。実物と違うときは「修正に戻る」で直してください:{" "}
+                        {guessedAspects(draft.reviewNotes, mergedSpecifics)
+                          .map((g) => `${aspectWord(g.name)} ${g.value}`)
+                          .join("、")}
+                      </p>
+                    )}
                     {conditionCheck && conditionCheck.status !== "ok" && draft ? (
                       <EbayConditionChoice
                         productId={product.id}

@@ -100,11 +100,14 @@ export interface AspectEstimateTexts {
 
 /**
  * Opt-in estimate (the merchant chose "fill from the BASE information"): for each required
- * aspect still empty, the eBay value the BASE text points to most. A value named in the
- * title beats one named in the description; a value whose words only partly appear scores
- * lower; ties go to eBay's own order. When nothing is named, the list's "none" value
- * ("No Stone") is used -- the BASE text describes the item and does not mention one. Free-
- * text aspects with nothing to go on get "Does Not Apply". Rules only, no AI.
+ * aspect still empty, the eBay value the BASE text names in full. One named in the title
+ * beats one named in the description; ties go to eBay's own order.
+ *
+ * A value sharing only a word with the text is never used: "a black accent" is not "Black
+ * Opal", and "a cross charm" is not the brand "Adorable Charms". It does mean the text says
+ * something about the matter, so the aspect stays empty for the merchant to answer. Only
+ * when not even a word is shared is the list's "none" value ("No Stone") used, and free-text
+ * aspects get "Does Not Apply". A brand is never estimated. Rules only, no AI.
  */
 export function estimateAspectsFromText(
   specs: readonly ItemAspectSpec[],
@@ -117,7 +120,8 @@ export function estimateAspectsFromText(
   const secondarySet = new Set(secondary);
   const estimated: Record<string, string> = {};
   for (const spec of specs) {
-    if (!spec.required || itemSpecifics[spec.name]) continue;
+    if (!spec.required || itemSpecifics[spec.name] || spec.name.toLowerCase() === "brand") continue;
+    let hinted = false;
     let best: { value: string; score: number } | null = null;
     for (const value of spec.values) {
       if (value.length < 3 || PLACEHOLDER_VALUE.test(value.trim()) || ABSENT_VALUE.test(value.trim())) continue;
@@ -128,7 +132,7 @@ export function estimateAspectsFromText(
       else if (containsSequence(secondary, seq)) score = 20 + seq.length;
       else {
         const strong = seq.filter((w) => w.length >= 4 && !WEAK_WORDS.has(w));
-        score = strong.filter((w) => primarySet.has(w)).length * 5 + strong.filter((w) => secondarySet.has(w)).length;
+        hinted ||= strong.some((w) => primarySet.has(w) || secondarySet.has(w));
       }
       if (score > 0 && (!best || score > best.score)) best = { value, score };
     }
@@ -136,9 +140,10 @@ export function estimateAspectsFromText(
       estimated[spec.name] = best.value;
       continue;
     }
+    if (hinted) continue;
     const absent = spec.values.find((v) => ABSENT_VALUE.test(v.trim()));
     if (absent) estimated[spec.name] = absent;
-    else if (!spec.selectionOnly && spec.name.toLowerCase() !== "brand") estimated[spec.name] = "Does Not Apply";
+    else if (!spec.selectionOnly) estimated[spec.name] = "Does Not Apply";
   }
   return estimated;
 }
