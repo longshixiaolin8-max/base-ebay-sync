@@ -1346,6 +1346,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const current = listing?.repricedUsdCents ?? listing?.lastSyncedPriceUsdCents ?? null;
       return json(200, {
         ok: true,
+        // Whether 利益 is after the purchase cost, or what is left beyond a BASE sale.
+        costBasis: policy?.costBasis ?? null,
         floorUsdCents: r.bands.floorUsdCents,
         targetUsdCents: r.bands.targetUsdCents,
         basisJpy: r.bands.basisJpy,

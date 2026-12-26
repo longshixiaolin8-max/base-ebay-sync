@@ -15,6 +15,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { CONFIDENCE_LABEL, ebayConditionLabel, FIELD_LABEL_JA, type ConditionCheck } from "@/lib/ai-draft-copy";
 import { EbayConditionChoice } from "@/components/products/EbayConditionChoice";
+import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import { channelStatusList } from "@/lib/channel-status";
 import { useRequireAuth } from "@/lib/use-require-auth";
@@ -573,9 +574,9 @@ function ProductDetailInner() {
                 <section className="card card-pad">
                   <div className="section-eyebrow">Item Specifics(編集可能)</div>
                   <div className="specifics-grid">
-                    {Object.keys(mergedSpecifics).map((key) => (
+                    {[...new Set([...(missingAspects ?? []), ...Object.keys(mergedSpecifics)])].map((key) => (
                       <label key={key} className="specifics-field">
-                        <span>{key}</span>
+                        <span>{aspectLabel(key)}</span>
                         <input
                           type="text"
                           value={mergedSpecifics[key] ?? ""}
@@ -796,7 +797,7 @@ function ProductDetailInner() {
                       />
                     ) : missingAspects && missingAspects.length > 0 ? (
                       <div className="auth-error">
-                        以下の必須項目が未入力のため承認できません: {missingAspects.join("、")}
+                        以下の必須項目が未入力のため承認できません: {missingAspects.map(aspectWord).join("、")}
                       </div>
                     ) : (
                       <div className="page-actions">

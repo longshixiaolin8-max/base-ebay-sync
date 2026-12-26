@@ -42,6 +42,13 @@ export function reviewRows(drafts: readonly DraftListItem[], holds: readonly Lis
   ];
 }
 
+/** Where the open product stands in the list (1 = first, 0 = no longer there), and the ones around it. */
+export function neighbours(rows: readonly ReviewRow[], open: OpenReview): { position: number; previous: OpenReview | null; next: OpenReview | null } {
+  const i = rows.findIndex((r) => r.kind === open.kind && r.productId === open.productId);
+  const at = (n: number): OpenReview | null => (i >= 0 && rows[n] ? { kind: rows[n]!.kind, productId: rows[n]!.productId } : null);
+  return { position: i + 1, previous: at(i - 1), next: at(i + 1) };
+}
+
 /** The open product is in the address, so the phone's back button returns to the list. */
 export function openReviewFromSearch(search: string): OpenReview | null {
   const params = new URLSearchParams(search);

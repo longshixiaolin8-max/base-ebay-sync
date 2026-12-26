@@ -3,6 +3,7 @@
 import type { AuditLogEntry } from "@ai-ec/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
+import { aspectWord } from "@/lib/aspect-label";
 import { PHONE_QUERY, useIsPhone } from "@/lib/use-is-phone";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -19,7 +20,7 @@ import { SeoKeywordsEditor } from "@/components/drafts/SeoKeywordsEditor";
 import { Fold } from "@/components/drafts/Fold";
 import { HoldDetail, HoldsEstimateCallout, ListingHoldsPanel, useListingHolds } from "@/components/drafts/ListingHoldsPanel";
 import { PhoneReviewList } from "@/components/drafts/PhoneReviewList";
-import { openReviewFromSearch, openReviewSearch, reviewRows, type OpenReview } from "@/components/drafts/review-list";
+import { neighbours, openReviewFromSearch, openReviewSearch, reviewRows, type OpenReview } from "@/components/drafts/review-list";
 import type { ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import type {
   AiListingDraftRow,
@@ -129,6 +130,13 @@ export default function DraftsPage() {
   function openReview(next: OpenReview) {
     listScroll.current = window.scrollY;
     window.history.pushState(null, "", openReviewSearch(next));
+    setOpen(next);
+    if (next.kind === "draft") setSelectedProductId(next.productId);
+  }
+
+  /** From one product to another without the list between: "back" still returns to the list. */
+  function moveTo(next: OpenReview) {
+    window.history.replaceState(null, "", openReviewSearch(next));
     setOpen(next);
     if (next.kind === "draft") setSelectedProductId(next.productId);
   }
@@ -257,15 +265,18 @@ export default function DraftsPage() {
         if (edited) void loadDetail(selectedProductId);
         notify(
           check.missingAspects.length > 0
-            ? `まだ出品できません。eBayの必須項目を入力してください: ${check.missingAspects.join("、")}`
+            ? `まだ出品できません。eBayの必須項目を入力してください: ${check.missingAspects.map(aspectWord).join("、")}`
             : "まだ出品できません。商品の状態を選び直してください。",
         );
         return;
       }
       await apiPost(`/admin/products/${selectedProductId}/approve-ebay-listing`, {});
-      notify("eBayへの出品を承認しました。");
+      // On a phone the next product follows at once; the last one ends at the list.
+      const next = open ? neighbours(reviewRows(drafts, holds.holds), open).next : null;
+      notify(next ? "eBayへの出品を承認しました。次の商品を表示します。" : "eBayへの出品を承認しました。", "success");
       setSelectedProductId(null);
-      if (open) backToList();
+      if (next) moveTo(next);
+      else if (open) backToList();
       void loadDrafts();
     } catch (err) {
       notify(`承認に失敗しました: ${apiErrorText(err)}`);
@@ -341,6 +352,10 @@ export default function DraftsPage() {
     const rows = reviewRows(drafts, holds.holds);
     const openHold = open?.kind === "hold" ? holds.holds.find((h) => h.productId === open.productId) : undefined;
     const openDraft = open?.kind === "draft" && detail?.product.id === open.productId && !detailLoading;
+    const around = open ? neighbours(rows, open) : null;
+    const leave = (go: () => void) => {
+      if (!dirty || window.confirm("保存していない変更があります。このまま別の商品に移ると消えます。よろしいですか？")) go();
+    };
     const loadingOpen = open?.kind === "hold" ? !holds.loaded : detailLoading || listLoading;
     return (
       <>
@@ -348,9 +363,24 @@ export default function DraftsPage() {
         <div className="page page-wide">
           {open ? (
             <>
-              <button type="button" className="review-back" onClick={backToList}>
-                ← 一覧に戻る
-              </button>
+              <div className="review-nav">
+                <button type="button" className="review-back" onClick={backToList}>
+                  ← 一覧に戻る
+                </button>
+                {around && around.position > 0 && rows.length > 1 && (
+                  <div className="review-nav-move">
+                    <button type="button" className="secondary" aria-label="前の商品" disabled={!around.previous} onClick={() => around.previous && leave(() => moveTo(around.previous!))}>
+                      前へ
+                    </button>
+                    <span>
+                      {around.position} / {rows.length}
+                    </span>
+                    <button type="button" className="secondary" aria-label="次の商品" disabled={!around.next} onClick={() => around.next && leave(() => moveTo(around.next!))}>
+                      次へ
+                    </button>
+                  </div>
+                )}
+              </div>
               {openHold ? (
                 <HoldDetail hold={openHold} state={holds} />
               ) : openDraft ? (
