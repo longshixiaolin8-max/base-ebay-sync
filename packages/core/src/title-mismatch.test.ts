@@ -23,6 +23,11 @@ describe("otherProductNames", () => {
     }
   });
 
+  it("does not take headings, colours or places written in English for another item", () => {
+    const real = "純銀（含有率92.5%シルバー）です。\n⚫︎ condition\n軽研磨仕上げ\n\nカラー : silver\nサイズ : 全長約21.5cm\n\nMexico";
+    expect(otherProductNames("ボールビーズブレスレット", real)).toEqual([]);
+  });
+
   it("does not take a list of search words for the item's name", () => {
     expect(otherProductNames("バングル", "キーワード: Mexico / Taxco / Hopi")).toEqual([]);
   });

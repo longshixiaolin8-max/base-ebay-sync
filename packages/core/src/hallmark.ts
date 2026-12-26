@@ -12,6 +12,8 @@ export interface StatedHallmark {
   state: "stated" | "none" | "unclear";
   /** As engraved: "925", "TIFFANY&Co.". Empty when the seller only wrote 刻印あり. */
   marks: string[];
+  /** Where it is, when they wrote that too: "on the back of the cross". */
+  place?: string;
   /** Part of what they wrote has no English here: the reader is sent to the Japanese text. */
   seeOriginal: boolean;
 }
@@ -27,6 +29,27 @@ const NONE = new RegExp(`${WORD}[^。、]{0,8}(?:なし|無し|無い|ない|ま
 const UNCLEAR = /不明|未確認|判読|読めな|読み取れ|わかりません|分かりません|確認でき/u;
 const MEASURE = /^(?:約?\d+(?:\.\d+)?(?:mm|cm|g|kg|m)|\d+(?:\.\d+)?(?:mm|cm|g|kg))$/i;
 
+/** Where on an item a mark is, as sellers write it: "十字架の裏", "リング内側", "留め具". */
+const PARTS: Record<string, string> = {
+  十字架: "cross", クロス: "cross", チャーム: "charm", ペンダントトップ: "pendant", トップ: "pendant", ペンダント: "pendant", プレート: "plate", タグ: "tag",
+  留め具: "clasp", 留具: "clasp", 金具: "clasp", クラスプ: "clasp", バックル: "buckle", チェーン: "chain", リング: "ring", 指輪: "ring", 腕: "band", バングル: "bangle",
+  本体: "body", ケース: "case", ファスナー: "zipper", 引き手: "zipper pull", 台座: "setting", 石座: "setting",
+};
+const SIDES: Record<string, string> = {
+  裏側: "on the back", 裏面: "on the back", 裏: "on the back", 背面: "on the back", 内側: "on the inside", 内面: "on the inside", 内: "on the inside",
+  外側: "on the outside", 表面: "on the front", 表: "on the front", 側面: "on the side", 横: "on the side", 底面: "on the bottom", 底: "on the bottom", 端: "at the end",
+};
+
+/** The place in English, or null when any of it is not in the lists above. */
+function placeEn(ja: string): string | null {
+  const text = ja.replace(/\s+/g, "").replace(/(?:部分|部|あたり|付近)?(?:に(?:あり(?:ます)?|ございます)?|です)?$/u, "");
+  if (SIDES[text]) return SIDES[text]!;
+  if (PARTS[text]) return `on the ${PARTS[text]}`;
+  const side = Object.keys(SIDES).find((s) => text.endsWith(s));
+  const part = side && PARTS[text.slice(0, -side.length).replace(/の$/u, "")];
+  return side && part ? `${SIDES[side]} of the ${part}` : null;
+}
+
 function clean(part: string): string {
   return part
     .replace(/[「」『』"]/g, " ")
@@ -41,6 +64,16 @@ export function statedHallmark(titleJa: string, descriptionJa: string): StatedHa
   const marks: string[] = [];
   let found = false;
   let seeOriginal = false;
+  let place: string | undefined;
+  /** "925(十字架の裏)": what stands in brackets says something about the mark, not what it is. */
+  const withoutBrackets = (text: string) =>
+    text.replace(/[(\[【]([^)\]】]*)[)\]】]/gu, (_, inner: string) => {
+      if (/^[\x20-\x7e]*$/.test(inner)) return ` ${inner} `;
+      const en = placeEn(inner);
+      if (en) place ??= en;
+      else seeOriginal = true;
+      return " ";
+    });
   let state: StatedHallmark["state"] | null = null;
   const add = (text: string, labelled: boolean) => {
     for (const raw of text.split(/[、,/・]|」\s*「|」と「|(?<=[A-Za-z0-9.])と(?=[A-Za-z0-9「])/u)) {
@@ -69,15 +102,16 @@ export function statedHallmark(titleJa: string, descriptionJa: string): StatedHa
       continue;
     }
     found = true;
-    if (label) add(label[1]!, true);
+    const said = withoutBrackets(about);
+    if (label) add(said, true);
     else {
-      const before = BEFORE.exec(sentence);
-      const after = before ? null : AFTER.exec(sentence);
+      const before = BEFORE.exec(said);
+      const after = before ? null : AFTER.exec(said);
       if (before) add(before[1]!, false);
       else if (after) add(after[1]!, false);
     }
   }
-  if (found) return { state: "stated", marks: [...new Set(marks)].slice(0, 8), seeOriginal };
+  if (found) return { state: "stated", marks: [...new Set(marks)].slice(0, 8), ...(place ? { place } : {}), seeOriginal };
   return state ? { state, marks: [], seeOriginal: false } : null;
 }
 
@@ -86,7 +120,7 @@ export function hallmarkEn(h: StatedHallmark, originalBelow: boolean): string {
   if (h.state === "none") return "None";
   if (h.state === "unclear") return "Not confirmed";
   const see = h.seeOriginal || h.marks.length === 0 ? (originalBelow ? " (see the Japanese text below)" : "") : "";
-  return `${h.marks.length > 0 ? h.marks.join(", ") : "Yes"}${see}`;
+  return `${h.marks.length > 0 ? h.marks.join(", ") : "Yes"}${h.place ? ` (${h.place})` : ""}${see}`;
 }
 
 const PLATED = /\b(?:\d{1,2}K|K\d{1,2})?(?:GP|GF|GEP|HGE|HGP|RGP)\b|plated|filled/i;
