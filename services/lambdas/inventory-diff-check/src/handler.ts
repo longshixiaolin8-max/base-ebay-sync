@@ -13,6 +13,7 @@ import {
 } from "@ai-ec/lambda-shared";
 import { and, asc, eq, gt, inArray, isNotNull, type SQL } from "drizzle-orm";
 import { markListingEnded } from "./ended-listing.js";
+import { closeHold, reportHold, standingHolds } from "./listing-hold.js";
 
 type Db = ReturnType<typeof getDb>;
 type Adapters = Partial<Record<ChannelType, ChannelAdapter>>;
@@ -178,6 +179,7 @@ async function checkByListing(
 ): Promise<string | undefined> {
   if (!hasSubrequestBudget(MIN_FETCHES_TO_START)) return position;
   const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+  const held = adapter.getListingState ? await standingHolds(db, tenantId) : new Set<string>();
   let afterId = position;
   for (;;) {
     const rows = await loadListings(db, tenantId, channel, afterId ? gt(channelListings.id, afterId) : undefined, ITEM_PAGE);
@@ -192,6 +194,8 @@ async function checkByListing(
       if (!hasSubrequestBudget(asks ? 2 : 1)) return afterId;
       try {
         const state = asks ? await adapter.getListingState!(accessToken, row.externalId!) : "live";
+        if (state === "on_hold" && !held.has(row.productId)) await reportHold(db, tenantId, row.productId);
+        if (state !== "on_hold" && state !== "unknown" && asks && held.has(row.productId)) await closeHold(db, tenantId, row.productId);
         if (state === "ended_by_seller" || state === "ended_by_ebay") {
           await markListingEnded(db, tenantId, { listingId: row.listingId, productId: row.productId, externalId: row.externalId! }, state);
           afterId = row.listingId;
