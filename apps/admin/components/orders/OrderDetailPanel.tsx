@@ -2,7 +2,7 @@ import Link from "next/link";
 import { EmptyState } from "@/components/Skeleton";
 import { Tabs } from "@/components/ui/Tabs";
 import { LinkIcon } from "@/components/icons";
-import { isOrderStatusTerminal, ORDER_ACTION_LABEL, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, orderActionNote, orderActions } from "@/lib/order-copy";
+import { isOrderStatusTerminal, ORDER_ACTION_LABEL, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, orderActionNote, shippedOnSiteNote, orderActions } from "@/lib/order-copy";
 import { OrderRestockBox } from "./OrderRestockBox";
 import { OrderShipTo } from "./OrderShipTo";
 import { OrderTimeline } from "./OrderTimeline";
@@ -201,6 +201,7 @@ export function OrderDetailPanel({
             <p className="inventory-detail-hint">この注文は終わっています。</p>
           ) : (
             <>
+              {actions.main.includes("SHIPPED") && <p className="inventory-detail-hint">{shippedOnSiteNote(order)}</p>}
               <div className="inventory-detail-actions">
                 {actions.main.map(actionButton)}
               </div>

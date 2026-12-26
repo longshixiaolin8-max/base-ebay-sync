@@ -1,11 +1,13 @@
 /**
- * After a sale: orders cancelled on BASE or eBay. Neither site tells this service (no
+ * After a sale: orders cancelled or sent on BASE or eBay. Neither site tells this service (no
  * webhook), so open orders are looked up again every 15 minutes per shop:
  * - BASE (docs.thebase.in/api/orders/detail): the order's dispatch_status "cancelled", or an
  *   order item's status "cancelled" (part of the order).
  * - eBay (Fulfillment getOrders, up to 50 orderIds a call): cancelStatus.cancelledDate set
  *   means cancelled; a cancelState other than NONE_REQUESTED without it means the buyer asked
  *   to cancel and the seller must accept or decline on eBay.
+ * An order the seller marked as sent there becomes SHIPPED here (decision 154), without a mail
+ * to the buyer: the site told them.
  * A cancelled order becomes CANCELLED here, which offers "在庫を戻す" (order-restock) and puts
  * it on the home's やること. Stock is never put back on its own: only the seller knows the
  * item is really in hand.
@@ -28,6 +30,7 @@ export const EBAY_ORDER_IDS_PER_CALL = 50;
 /** A buyer asked eBay to cancel: shown on やること until it is accepted or withdrawn. */
 export const EBAY_CANCEL_REQUEST_CODE = "ebay_cancel_requested";
 export const ORDER_CANCELLED_ACTION = "order_cancelled_on_marketplace";
+export const ORDER_SHIPPED_ACTION = "order_shipped_on_marketplace";
 
 export interface MarketplaceOrderState {
   /** The whole order is cancelled. */
@@ -36,6 +39,17 @@ export interface MarketplaceOrderState {
   requested?: boolean;
   /** BASE: items cancelled out of an order that is not cancelled as a whole (BASE item ids). */
   cancelledItemIds?: string[];
+  /** BASE: the whole order was sent, and when. */
+  shipped?: boolean;
+  shippedAt?: Date;
+  /** Items sent out of an order: BASE item ids, or eBay line item ids. */
+  shippedItemIds?: string[];
+}
+
+export interface OrderCheckCounts {
+  cancelled: number;
+  requested: number;
+  shipped: number;
 }
 
 /** Open orders of this shop on one site, newest first, as the site's order ids. */
@@ -77,37 +91,40 @@ function cancelRequestMessage(externalOrderId: string): string {
 /**
  * Records what BASE or eBay said about this shop's orders: cancelled orders (or BASE items)
  * become CANCELLED; an eBay cancellation request is put on やること once, and taken off when it
- * is decided. Orders already shipped or closed are left alone.
+ * is decided. What was sent there becomes SHIPPED. Orders already shipped or closed are left alone.
  */
 export async function applyOrderStates(
   db: Database,
   tenantId: string,
   channel: "base" | "ebay",
   states: ReadonlyMap<string, MarketplaceOrderState>,
-): Promise<{ cancelled: number; requested: number }> {
+): Promise<OrderCheckCounts> {
   let cancelled = 0;
   let requested = 0;
+  let shipped = 0;
   for (const [externalOrderId, state] of states) {
     const rows = await db
-      .select({ id: orders.id, productId: orders.productId, status: orders.status, sku: productMaster.sku })
+      .select({ id: orders.id, productId: orders.productId, status: orders.status, lineItemId: orders.ebayLineItemId, sku: productMaster.sku })
       .from(orders)
       .innerJoin(productMaster, eq(productMaster.id, orders.productId))
       .where(and(eq(orders.tenantId, tenantId), eq(orders.channel, channel), eq(orders.externalOrderId, externalOrderId)));
     const open = rows.filter((r) => (OPEN_ORDER_STATUSES as readonly string[]).includes(r.status));
 
-    let hit = state.cancelled ? open : [];
-    if (!state.cancelled && channel === "base" && state.cancelledItemIds?.length && open.length > 0) {
-      const items = new Set(state.cancelledItemIds);
+    // The site's own id of each open row's item: eBay's line item, or BASE's item.
+    let itemOf = (r: (typeof open)[number]) => r.lineItemId;
+    if (channel === "base" && open.length > 0 && (state.cancelledItemIds?.length || state.shippedItemIds?.length)) {
       const listed = await db
         .select({ productId: channelListings.productId, externalId: channelListings.externalId })
         .from(channelListings)
         .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.channel, "base"), inArray(channelListings.productId, open.map((r) => r.productId))));
-      const itemOf = (r: (typeof open)[number]) => listed.find((l) => l.productId === r.productId)?.externalId ?? (r.sku.startsWith("base-") ? r.sku.slice(5) : null);
-      hit = open.filter((r) => {
-        const item = itemOf(r);
-        return item !== null && items.has(item);
-      });
+      itemOf = (r) => listed.find((l) => l.productId === r.productId)?.externalId ?? (r.sku.startsWith("base-") ? r.sku.slice(5) : null);
     }
+    const among = (ids: string[] | undefined) => (r: (typeof open)[number]) => {
+      const item = itemOf(r);
+      return item !== null && (ids ?? []).includes(item);
+    };
+    const hit = state.cancelled ? open : open.filter(among(state.cancelledItemIds));
+    const sent = open.filter((r) => !hit.includes(r) && (state.shipped || among(state.shippedItemIds)(r)));
     for (const row of hit) {
       await transitionOrderStatus(db, tenantId, row.id, "CANCELLED");
       await db.insert(auditLog).values({
@@ -120,6 +137,19 @@ export async function applyOrderStates(
       });
       cancelled++;
     }
+    for (const row of sent) {
+      await transitionOrderStatus(db, tenantId, row.id, "SHIPPED", { shippedOnMarketplace: { at: state.shippedAt } });
+      await db.insert(auditLog).values({
+        tenantId,
+        actor: `system:${channel}`,
+        action: ORDER_SHIPPED_ACTION,
+        entityType: "order",
+        entityId: row.id,
+        after: { externalOrderId, productId: row.productId },
+      });
+      shipped++;
+    }
+    const waiting = open.filter((r) => !hit.includes(r) && !sent.includes(r));
 
     if (channel !== "ebay") continue;
     const openRequest = await db
@@ -133,14 +163,14 @@ export async function applyOrderStates(
           sql`${syncErrors.payload}->>'orderId' = ${externalOrderId}`,
         ),
       );
-    if (state.requested && !state.cancelled && open.length > 0) {
+    if (state.requested && waiting.length > 0) {
       if (openRequest.length === 0) {
         // No channel: a buyer's request is not a failure of the eBay connection, so it must
         // not count toward isolating eBay (isChannelIsolated reads errors per channel).
         await recordSyncError(db, {
           tenantId,
           channel: null,
-          productId: open[0]!.productId,
+          productId: waiting[0]!.productId,
           errorCode: EBAY_CANCEL_REQUEST_CODE,
           errorMessage: cancelRequestMessage(externalOrderId),
           payload: { orderId: externalOrderId },
@@ -151,7 +181,7 @@ export async function applyOrderStates(
       await db.update(syncErrors).set({ resolved: true }).where(inArray(syncErrors.id, openRequest.map((r) => r.id)));
     }
   }
-  return { cancelled, requested };
+  return { cancelled, requested, shipped };
 }
 
 /** At most this many BASE orders are looked up per shop and check (one call each). */
@@ -172,11 +202,12 @@ export async function checkOrderCancellations(
   tenantId: string,
   sites: CancelCheckSites,
   canFetch: () => boolean,
-): Promise<{ cancelled: number; requested: number }> {
-  const total = { cancelled: 0, requested: 0 };
-  const add = (r: { cancelled: number; requested: number }) => {
+): Promise<OrderCheckCounts> {
+  const total: OrderCheckCounts = { cancelled: 0, requested: 0, shipped: 0 };
+  const add = (r: OrderCheckCounts) => {
     total.cancelled += r.cancelled;
     total.requested += r.requested;
+    total.shipped += r.shipped;
   };
 
   if (sites.ebay) {

@@ -501,12 +501,24 @@ describe("BaseAdapter.getOrderCancelState", () => {
     });
     const adapter = new BaseAdapter(config);
     vi.stubGlobal("fetch", mockFetchOnce(order("cancelled", [[1, "cancelled"]])));
-    expect(await adapter.getOrderCancelState("at", "K1")).toEqual({ cancelled: true, cancelledItemIds: [] });
+    expect(await adapter.getOrderCancelState("at", "K1")).toEqual({ cancelled: true, cancelledItemIds: [], shipped: false, shippedItemIds: [] });
     vi.stubGlobal("fetch", mockFetchOnce(order("ordered", [[1, "ordered"], [2, "cancelled"]])));
-    expect(await adapter.getOrderCancelState("at", "K1")).toEqual({ cancelled: false, cancelledItemIds: ["2"] });
+    expect(await adapter.getOrderCancelState("at", "K1")).toEqual({ cancelled: false, cancelledItemIds: ["2"], shipped: false, shippedItemIds: [] });
     const fetchMock = mockFetchOnce(order("dispatched", [[1, "dispatched"]]));
     vi.stubGlobal("fetch", fetchMock);
-    expect(await adapter.getOrderCancelState("at", "K1")).toEqual({ cancelled: false, cancelledItemIds: [] });
+    expect(await adapter.getOrderCancelState("at", "K1")).toEqual({ cancelled: false, cancelledItemIds: [], shipped: true, shippedItemIds: ["1"] });
     expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example-base.test/1/orders/detail/K1");
+  });
+
+  it("tells sent orders from those waiting for money or for their turn, and one sent item from the rest", async () => {
+    const adapter = new BaseAdapter(config);
+    const state = async (dispatch_status: string, items: string[], dispatched: number | null = null) => {
+      vi.stubGlobal("fetch", mockFetchOnce({ order: { unique_key: "K1", ordered: 1, dispatched, dispatch_status, order_items: items.map((status, i) => ({ item_id: i + 1, amount: 1, total: 100, status })) } }));
+      return adapter.getOrderCancelState("at", "K1");
+    };
+    for (const waiting of ["ordered", "unpaid", "unshippable"]) expect((await state(waiting, ["ordered"])).shipped, waiting).toBe(false);
+    expect((await state("shipping", ["ordered"])).shipped).toBe(true);
+    expect((await state("dispatched", ["dispatched"], 1396509935)).shippedAt).toEqual(new Date(1396509935000));
+    expect(await state("ordered", ["ordered", "dispatched"])).toMatchObject({ shipped: false, shippedItemIds: ["2"] });
   });
 });

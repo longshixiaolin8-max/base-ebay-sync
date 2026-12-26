@@ -34,11 +34,19 @@ export function orderActions(status: OrderStatus): { main: OrderStatus[]; option
   return { main: next.filter((s) => !OPTIONAL_STATUSES.includes(s)), optional: next.filter((s) => OPTIONAL_STATUSES.includes(s)) };
 }
 
+/** An order still to be sent: what the seller does on the site itself comes back here (decision 154). */
+export function shippedOnSiteNote(order: { channel: string; quantity: number }): string {
+  if (order.channel !== "ebay") return "BASE の管理画面で発送を済ませると、しばらくして、ここも自動で「発送済み」になります。";
+  return order.quantity > 1
+    ? "2個以上の注文です。eBay の画面で発送を済ませたときは、全部送ったあとで、ここでも「発送した」を押してください。"
+    : "eBay の画面で発送を済ませると、しばらくして、ここも自動で「発送済み」になります。";
+}
+
 /** What else happens, or does not, when an order is moved to this status: said before the button is pressed. */
 export function orderActionNote(next: OrderStatus, order: { channel: string; buyerEmail: string | null }): string | null {
   const site = order.channel === "ebay" ? "eBay" : "BASE";
   if (next === "SHIPPED" && site === "BASE") {
-    return `BASE には送られません。BASE の管理画面でも発送済みにしてください。${order.buyerEmail ? "更新すると、このサービスから購入者に発送のお知らせメールを送ります。" : ""}`;
+    return `BASE には送られません。BASE の管理画面でも発送済みにしてください(先に BASE で済ませると、ここは押さなくて大丈夫です)。${order.buyerEmail ? "更新すると、このサービスから購入者に発送のお知らせメールを送ります。" : ""}`;
   }
   if (next === "CANCELLED" || next === "REFUNDED") {
     return `ここで変わるのは、このサービスの記録だけです。購入者への${next === "CANCELLED" ? "キャンセルと返金" : "返金"}は、${site} の管理画面で行ってください。`;
