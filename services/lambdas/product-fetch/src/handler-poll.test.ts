@@ -103,6 +103,8 @@ const { handler, resolveListedItem, parseProductFetchCursor, formatProductFetchC
 const upsertSpy = vi.spyOn(pollDeps, "upsertProducts").mockResolvedValue(undefined);
 // Reading the BASE listings of this service's own products is tested on Postgres (app-base-edits.pg.test.ts).
 const reconcileSpy = vi.spyOn(pollDeps, "reconcileAppBaseItems").mockResolvedValue(0);
+// Likewise the notice about variations added to an item on eBay (live-variations.pg.test.ts).
+const variationsSpy = vi.spyOn(pollDeps, "reportLiveVariations").mockResolvedValue({ reported: 0, closed: 0 });
 
 const T0 = new Date("2026-12-01T00:00:00Z");
 function product(id: string, images: number, updatedAt = T0): ExternalProduct {
@@ -154,6 +156,22 @@ describe("product-fetch handler", () => {
     await handler();
     expect(getAppCredentialsMock).toHaveBeenCalledWith("base");
     expect(listProductsMock).toHaveBeenCalledWith("token", { cursor: undefined });
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("checks every listed item for variations added after it went to eBay; a failure there does not stop the import", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    const varied = { ...product("1", 1), hasVariations: true };
+    listProductsMock.mockResolvedValue({ items: [varied], nextCursor: undefined });
+    variationsSpy.mockRejectedValueOnce(new Error("db down"));
+    upsertSpy.mockClear();
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await handler();
+    expect(quiet).toHaveBeenCalledWith("live variations check failed", expect.objectContaining({ error: "db down" }));
+    quiet.mockRestore();
+    expect(variationsSpy).toHaveBeenCalledWith(db, expect.any(String), [varied]);
+    expect(upsertSpy).toHaveBeenCalledTimes(2); // once per tenant
     expect(recordSyncErrorMock).not.toHaveBeenCalled();
   });
 
