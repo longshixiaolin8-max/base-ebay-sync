@@ -1,8 +1,8 @@
 import { EBAY_ITEM_CONDITIONS, ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
-import type { AiListingDraftRow, DynamicPrice, PreflightCheck, ProductDetailRow } from "./types";
+import type { AiListingDraftRow, PreflightCheck, ProductDetailRow } from "./types";
 import { Badge } from "@/components/ui/Badge";
-import { ProfitPreview, TakeHomeLine, type ProfitPreviewData } from "./ProfitPreview";
+import { TakeHomeLine, type ProfitPreviewData } from "./ProfitPreview";
 import { MarketPrices } from "@/components/products/MarketPrices";
 import { FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
@@ -24,7 +24,6 @@ interface DraftEditorPanelProps {
   onConditionChange: (value: string) => void;
   priceInput: string;
   onPriceChange: (value: string) => void;
-  dynamicPrice: DynamicPrice | null;
   profitPreview: ProfitPreviewData | null;
   onSave: () => void;
   onApprove: () => void;
@@ -35,7 +34,7 @@ interface DraftEditorPanelProps {
   refusal?: string | null;
   /** What the description names, when it seems to be about another product than the title. */
   otherProductNames?: string[];
-  /** One product on a phone screen: price and condition first, the long parts folded. */
+  /** One product on a phone screen: the long parts are folded. */
   phone?: boolean;
   /** The English was made again from the current text (or needs the seller first). */
   onRedrafted?: () => void;
@@ -53,7 +52,6 @@ export function DraftEditorPanel({
   onConditionChange,
   priceInput,
   onPriceChange,
-  dynamicPrice,
   profitPreview,
   onSave,
   onApprove,
@@ -67,8 +65,6 @@ export function DraftEditorPanel({
   children,
 }: DraftEditorPanelProps) {
   const [confirming, setConfirming] = useState(false);
-  const priceNum = Number(priceInput);
-  const referenceJpy = Number.isFinite(priceNum) && dynamicPrice ? Math.round(priceNum / dynamicPrice.fxRateUsdPerJpy) : null;
   const outdated = draft.freshness === "stale";
   const missingAspectsCount = preflight?.missingAspects.length ?? 0;
   // About the saved condition: once another is picked, saving checks that one.
@@ -95,12 +91,6 @@ export function DraftEditorPanel({
       で直せます。
     </p>
   );
-  const title = (
-    <>
-      <h3>{draft.titleEn}</h3>
-      {englishEditLink}
-    </>
-  );
   const description = (
     <>
       <div className="ai-description-preview" dangerouslySetInnerHTML={{ __html: sanitizeDraftHtml(draft.descriptionHtmlEn) }} />
@@ -110,7 +100,7 @@ export function DraftEditorPanel({
   const category = (
     <>
       {draft.categoryCandidates.length === 0 ? (
-        <p className="draft-editor-readonly-note">カテゴリ候補がありません。</p>
+        <p className="draft-editor-readonly-note">カテゴリがまだ決まっていません。</p>
       ) : (
         <ul className="draft-category-list">
           {draft.categoryCandidates.map((c, i) => (
@@ -123,7 +113,7 @@ export function DraftEditorPanel({
         </ul>
       )}
       <p className="draft-editor-readonly-note">
-        カテゴリの切り替えには現在対応していません。最初の候補が常に使用されます。
+        カテゴリは、ここでは変えられません。「使用中」のカテゴリで出します。
       </p>
     </>
   );
@@ -144,34 +134,20 @@ export function DraftEditorPanel({
       </div>
     </>
   );
+  /** The price the settings give (fees, shipping and profit in it), to go back to after trying another. */
+  const target = profitPreview?.ok ? (profitPreview.targetUsdCents / 100).toFixed(2) : null;
   const price = (
-    <>
-      <div className="draft-price-row">
-        <label className="draft-price-field">
-          <span>eBay販売価格(USD)</span>
-          <input type="number" step="0.01" min="0" value={priceInput} onChange={(e) => onPriceChange(e.target.value)} />
-        </label>
-        <div className="draft-price-reference">
-          <span>参考価格(JPY)</span>
-          <strong>{referenceJpy != null ? `¥${referenceJpy.toLocaleString()}` : "—"}</strong>
-        </div>
-        {dynamicPrice && (
-          <button type="button" className="secondary" onClick={() => onPriceChange(dynamicPrice.recommendedPriceUsd.toFixed(2))}>
-            AI提案価格(${dynamicPrice.recommendedPriceUsd.toFixed(2)})を使用
-          </button>
-        )}
-      </div>
-      <ProfitPreview preview={profitPreview} priceInput={priceInput} />
-      <MarketPrices productId={product.id} />
-    </>
-  );
-  const phonePrice = (
     <>
       <label className="draft-price-field">
         <span>eBay で売る値段（ドル）</span>
         <input type="number" inputMode="decimal" step="0.01" min="0" value={priceInput} onChange={(e) => onPriceChange(e.target.value)} />
       </label>
       <TakeHomeLine preview={profitPreview} priceInput={priceInput} />
+      {target !== null && Number(priceInput) !== Number(target) && (
+        <button type="button" className="secondary" onClick={() => onPriceChange(target)}>
+          おすすめの価格に戻す（${target}）
+        </button>
+      )}
       <MarketPrices productId={product.id} />
     </>
   );
@@ -201,6 +177,18 @@ export function DraftEditorPanel({
     </>
   );
 
+  const part = (heading: string, body: ReactNode, open = false) =>
+    phone ? (
+      <Fold title={heading} open={open}>
+        {body}
+      </Fold>
+    ) : (
+      <section className="card card-pad">
+        <div className="section-eyebrow">{heading}</div>
+        {body}
+      </section>
+    );
+
   return (
     <div className="draft-editor-panel">
       {phone && <PhotoStrip images={product.images} title={product.title} />}
@@ -213,17 +201,16 @@ export function DraftEditorPanel({
         <div className="draft-editor-header-body">
           <h2>{product.title}</h2>
           <div className="draft-editor-meta">
-            {phone ? `BASE の価格 ¥${product.priceJpy.toLocaleString()}` : `SKU: ${product.sku} ・ 作成: ${new Date(draft.createdAt).toLocaleString("ja-JP")}`}
+            {phone ? `BASE の価格 ¥${product.priceJpy.toLocaleString()}` : `BASE の価格 ¥${product.priceJpy.toLocaleString()} ・ 商品番号 ${product.sku} ・ 作成 ${new Date(draft.createdAt).toLocaleString("ja-JP")}`}
           </div>
         </div>
       </div>
 
-      {(missingAspectsCount > 0 || conditionBlocked || draft.freshness === "price_changed" || (!phone && draft.needsHumanReview)) && (
+      {(missingAspectsCount > 0 || conditionBlocked || draft.freshness === "price_changed") && (
         <div className="draft-editor-warnings">
-          {missingAspectsCount > 0 && <Badge tone="error">{phone ? `入力が必要: ${preflight!.missingAspects.map(aspectWord).join("、")}` : `必須項目不足(${missingAspectsCount}件)`}</Badge>}
+          {missingAspectsCount > 0 && <Badge tone="error">入力が必要: {preflight!.missingAspects.map(aspectWord).join("、")}</Badge>}
           {conditionBlocked && <Badge tone="error">商品の状態を選び直してください</Badge>}
-          {draft.freshness === "price_changed" && <Badge tone="warn">BASEの価格変更あり(eBay価格は自動で再計算)</Badge>}
-          {!phone && draft.needsHumanReview && <Badge tone="warn">要確認</Badge>}
+          {draft.freshness === "price_changed" && <Badge tone="warn">BASE の価格が変わりました（eBay の価格は自動で計算し直します）</Badge>}
         </div>
       )}
 
@@ -244,69 +231,32 @@ export function DraftEditorPanel({
         </div>
       )}
 
-      {phone ? (
-        <>
-          {specificsFirst && (
-            <Fold title={missingAspectsCount > 0 ? "商品の詳細項目（入力してください）" : "商品の詳細項目（確かめてください）"} open>
-              {specifics}
-            </Fold>
-          )}
-          <section className="card card-pad">
-            <div className="section-eyebrow">価格</div>
-            {phonePrice}
-          </section>
-          <section className="card card-pad">
-            <div className="section-eyebrow">商品の状態</div>
-            {conditionChoice}
-          </section>
-          <section className="card card-pad">
-            <div className="section-eyebrow">英語のタイトル</div>
-            <h3>{draft.titleEn}</h3>
-            {englishEditLink}
-            {unknownFacts.length > 0 && (
-              <p className="draft-editor-readonly-note">
-                BASE の説明からは分からず、英語の文に書いていないこと: {unknownFacts.join("、")}
-              </p>
-            )}
-          </section>
-          <Fold title="英語の説明">{description}</Fold>
-          {!specificsFirst && <Fold title="商品の詳細項目">{specifics}</Fold>}
-          <Fold title="カテゴリ">{category}</Fold>
-          {children}
-        </>
-      ) : (
-        <>
-          <section className="card card-pad">
-            <div className="section-eyebrow">eBay タイトル(英語)</div>
-            {title}
-          </section>
-          <section className="card card-pad">
-            <div className="section-eyebrow">eBay 商品説明(HTML)</div>
-            {description}
-          </section>
-          <section className="card card-pad">
-            <div className="section-eyebrow">カテゴリ候補</div>
-            {category}
-          </section>
-          <section className="card card-pad">
-            <div className="section-eyebrow">商品詳細(Item Specifics)</div>
-            {specifics}
-          </section>
-          <section className="card card-pad">
-            <div className="section-eyebrow">価格設定</div>
-            {price}
-          </section>
-          <section className="card card-pad">
-            <div className="section-eyebrow">商品の状態</div>
-            {conditionChoice}
-          </section>
+      {specificsFirst &&
+        part(missingAspectsCount > 0 ? "商品の詳細項目（入力してください）" : "商品の詳細項目（確かめてください）", specifics, true)}
+      <section className="card card-pad">
+        <div className="section-eyebrow">価格</div>
+        {price}
+      </section>
+      <section className="card card-pad">
+        <div className="section-eyebrow">商品の状態</div>
+        {conditionChoice}
+      </section>
+      <section className="card card-pad">
+        <div className="section-eyebrow">英語のタイトル</div>
+        <h3>{draft.titleEn}</h3>
+        {englishEditLink}
+        {unknownFacts.length > 0 && (
           <p className="draft-editor-readonly-note">
-            日本語の内容を BASE で直すと、英語の文も新しく作り直します。
+            BASE の説明からは分からず、英語の文に書いていないこと: {unknownFacts.join("、")}
           </p>
-        </>
-      )}
-      {phone && confirming ? (
-        <div className="draft-action-bar review-action-bar">
+        )}
+      </section>
+      {part("英語の説明", description)}
+      {!specificsFirst && part("商品の詳細項目", specifics)}
+      {part("カテゴリ", category)}
+      {children}
+      {confirming ? (
+        <div className={`draft-action-bar${phone ? " review-action-bar" : ""}`}>
           <p className="review-confirm">{priceInput.trim() ? `約$${priceInput} で ` : ""}eBay に出します。よろしいですか？
             {guesses.length > 0 && ` 推測のままの内容: ${guesses.map((g) => `${aspectWord(g.name)} ${guessWords(g)}`).join("、")}`}
           </p>
@@ -329,8 +279,8 @@ export function DraftEditorPanel({
           <button type="button" className="secondary" onClick={onSave} disabled={!dirty || saving}>
             {saving ? "保存中..." : "保存"}
           </button>
-          <button type="button" className="button" onClick={phone ? () => setConfirming(true) : onApprove} disabled={approving || saving || conditionBlocked || outdated}>
-            {approving ? "公開中..." : "承認して出品"}
+          <button type="button" className="button" onClick={() => setConfirming(true)} disabled={approving || saving || conditionBlocked || outdated}>
+            {approving ? "送っています..." : "承認して出品"}
           </button>
         </div>
       )}

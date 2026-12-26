@@ -29,7 +29,6 @@ import type {
   ChannelListingRow,
   DraftListItem,
   DraftsKpi,
-  DynamicPrice,
   InventoryBreakdown,
   PreflightCheck,
   ProductDetailRow,
@@ -69,7 +68,6 @@ export default function DraftsPage() {
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [detail, setDetail] = useState<DraftDetail | null>(null);
   const [inventory, setInventory] = useState<InventoryBreakdown | null>(null);
-  const [dynamicPrice, setDynamicPrice] = useState<DynamicPrice | null>(null);
   const [preflight, setPreflight] = useState<PreflightCheck | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([]);
@@ -161,12 +159,11 @@ export default function DraftsPage() {
     async (productId: string) => {
       setDetailLoading(true);
       try {
-        const [d, inv, price, pre, profit] = await Promise.all([
+        const [d, inv, pre, profit] = await Promise.all([
           apiGet<{ product: ProductDetailRow; listings: ChannelListingRow[]; draft: AiListingDraftRow | null; otherProductNames?: string[] }>(
             `/admin/products/${productId}`,
           ),
           apiGet<InventoryBreakdown | null>(`/admin/products/${productId}/inventory-breakdown`).catch(() => null),
-          apiGet<DynamicPrice>(`/admin/products/${productId}/dynamic-price`).catch(() => null),
           apiGet<PreflightCheck>(`/admin/products/${productId}/preflight-check`).catch(() => null),
           apiGet<ProfitPreviewData>(`/admin/products/${productId}/profit-preview`).catch(() => null),
         ]);
@@ -187,7 +184,6 @@ export default function DraftsPage() {
         setSeoKeywords(d.draft.seoKeywords);
         setInternalNotes(d.draft.internalNotes ?? "");
         setInventory(inv);
-        setDynamicPrice(price);
         setPreflight(pre);
       } catch (err) {
         notify(`下書きの取得に失敗しました: ${(err as Error).message}`);
@@ -316,7 +312,6 @@ export default function DraftsPage() {
         onConditionChange={setCondition}
         priceInput={priceInput}
         onPriceChange={setPriceInput}
-        dynamicPrice={dynamicPrice}
         profitPreview={profitPreview}
         onSave={handleSave}
         onApprove={handleApprove}
@@ -339,6 +334,7 @@ export default function DraftsPage() {
       product={detail.product}
       draft={detail.draft}
       ebayListing={ebayListing}
+      priceTyped={priceInput !== initialPriceInput}
       ebayPriceUsdCents={priceInput.trim() && (profitPreview?.ok || detail.draft.priceSetBy === "merchant") ? Math.round(Number(priceInput) * 100) : null}
     />
   );
@@ -349,7 +345,7 @@ export default function DraftsPage() {
       className="draft-notes-textarea"
       value={internalNotes}
       onChange={(e) => setInternalNotes(e.target.value)}
-      placeholder="社内向けのメモを入力..."
+      placeholder="自分用のメモ（買い手には見えません）"
       rows={4}
     />
   );
@@ -448,9 +444,9 @@ export default function DraftsPage() {
 
               <div className="drafts-section-head">
                 <div>
-                  <h2 className="drafts-section-title">AIが作った出品文の確認（{kpi.reviewPending}件）</h2>
+                  <h2 className="drafts-section-title">出品する前の確認（{kpi.reviewPending}件）</h2>
                   <p className="drafts-section-lead">
-                    自動で作った英語の出品文のうち、念のため目で確認してほしいものです。
+                    自動で作った英語の出品文です。「承認して出品」を押すまで eBay には出ません。
                     {kpi.publishedToday > 0 ? `今日は${kpi.publishedToday}件をeBayに出品しました。` : ""}
                   </p>
                 </div>
@@ -471,14 +467,14 @@ export default function DraftsPage() {
               <div className="drafts-layout">
                 <Card className="drafts-list-card">
                   {filters}
-                  <div className="drafts-list-count">下書き一覧({drafts.length}件)</div>
+                  <div className="drafts-list-count">商品（{drafts.length}件）</div>
                   <DraftListPanel drafts={drafts} selectedProductId={selectedProductId} onSelect={setSelectedProductId} />
                 </Card>
 
                 <div className="drafts-main-col">
                   {detailLoading || !detail ? (
                     <Card>
-                      {detailLoading ? <SkeletonRows count={3} /> : <EmptyState>下書きを選択してください。</EmptyState>}
+                      {detailLoading ? <SkeletonRows count={3} /> : <EmptyState>左の一覧から商品を選んでください。</EmptyState>}
                     </Card>
                   ) : (
                     editor()
@@ -489,7 +485,7 @@ export default function DraftsPage() {
                   {detail && (
                     <>
                       <Card>
-                        <div className="section-eyebrow">比較</div>
+                        <div className="section-eyebrow">BASE の商品情報と見くらべる</div>
                         {comparison}
                       </Card>
                       <Card>
@@ -497,11 +493,11 @@ export default function DraftsPage() {
                         {history}
                       </Card>
                       <Card>
-                        <div className="section-eyebrow">SEOキーワード(推奨)</div>
+                        <div className="section-eyebrow">検索キーワード</div>
                         {keywords}
                       </Card>
                       <Card>
-                        <div className="section-eyebrow">作業メモ(社内向け)</div>
+                        <div className="section-eyebrow">自分用のメモ（買い手には見えません）</div>
                         {notes}
                       </Card>
                     </>
@@ -510,7 +506,7 @@ export default function DraftsPage() {
                     <Card>
                       <div className="section-eyebrow">在庫</div>
                       <p style={{ fontSize: "0.85rem" }}>
-                        手持在庫 {inventory.onHand}点 ・ 販売可能 {inventory.available}点
+                        手元に {inventory.onHand}点 ・ 売れるのは {inventory.available}点
                       </p>
                     </Card>
                   )}

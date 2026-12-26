@@ -79,13 +79,6 @@ export interface InventoryBreakdown {
   sellableByChannel: Record<string, number>;
 }
 
-export interface DynamicPrice {
-  recommendedPriceUsd: number;
-  netMarginRatio: number;
-  costMarkupRatio: number;
-  fxRateUsdPerJpy: number;
-}
-
 export interface PreflightCheck {
   categoryId: string | null;
   missingAspects: string[];

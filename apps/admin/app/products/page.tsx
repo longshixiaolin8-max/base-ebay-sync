@@ -20,6 +20,7 @@ import { Checkbox } from "@/components/ui/Checkbox";
 import { Pagination } from "@/components/ui/Pagination";
 import { DropdownMenu } from "@/components/ui/DropdownMenu";
 import { BoxIcon, TagIcon, FileIcon, CartIcon, AlertIcon } from "@/components/icons";
+import { lookFirstJa, splitForApproval } from "@/lib/bulk-approval";
 import { ProductPreviewDrawer } from "@/components/products/ProductPreviewDrawer";
 
 interface InventoryBreakdown {
@@ -172,11 +173,15 @@ function ProductsPageInner() {
   // would just 404/409 them. An ended listing is not waiting for approval either: it goes back
   // on eBay one by one, from the product's own page.
   async function bulkApprove() {
-    const targets = rows.filter((r) => selected.has(r.id) && r.ebayListingStatus && r.ebayListingStatus !== "published" && r.ebayListingStatus !== "delisted");
+    const { ready: targets, look } = splitForApproval(rows.filter((r) => selected.has(r.id)));
+    const left = lookFirstJa(look.length);
     if (targets.length === 0) {
-      notify("選択した商品の中に承認待ちのeBay出品がありません。");
+      notify(left || "選んだ商品の中に、承認を待っているものがありません。");
       return;
     }
+    const names = targets.slice(0, 5).map((t) => `・${t.title}`).join("\n") + (targets.length > 5 ? `\nほか${targets.length - 5}件` : "");
+    const feeNote = ebayFeeMatters ? `\n\n${EBAY_INSERTION_FEE_NOTICE}` : "";
+    if (!window.confirm(`${targets.length}件を eBay に出します。よろしいですか？\n\n${names}\n\n英語の文と価格は、「確認待ち」で1件ずつ見られます。${left ? `\n${left}` : ""}${feeNote}`)) return;
     setBulkRunning(true);
     let succeeded = 0;
     let failed = 0;
@@ -237,8 +242,8 @@ function ProductsPageInner() {
     setSelected(new Set());
     const parts = [
       counts.published ? `${label} に出品済み ${counts.published}件` : null,
-      counts.drafting ? `eBay の出品文を作成中 ${counts.drafting}件(数分後に「承認待ち」になったら一括承認してください)` : null,
-      counts.ready ? `承認待ち ${counts.ready}件(「選択したeBay出品を一括承認」で出品できます)` : null,
+      counts.drafting ? `eBay の出品文を作成中 ${counts.drafting}件(数分後に「承認待ち」になったら承認してください)` : null,
+      counts.ready ? `承認待ち ${counts.ready}件(「選んだ商品を承認して eBay に出す」で出品できます)` : null,
       counts.held ? `確認が必要 ${counts.held}件(商品ページで足りない情報を入れてください)` : null,
       counts.continuing ? `途中 ${counts.continuing}件(もう一度実行すると続きから出品します)` : null,
       failures.length ? `出品できなかった ${failures.length}件 — ${failures.slice(0, 3).join(" / ")}` : null,
@@ -335,7 +340,7 @@ function ProductsPageInner() {
                     }
                   >
                     <button type="button" className="dropdown-menu-item" disabled={selectedCount === 0 || bulkRunning} onClick={bulkApprove}>
-                      {bulkRunning ? "承認中..." : "選択したeBay出品を一括承認"}
+                      {bulkRunning ? "承認中..." : "選んだ商品を承認して eBay に出す"}
                     </button>
                     <button type="button" className="dropdown-menu-item" disabled={selectedCount === 0 || bulkRunning} onClick={() => void bulkCrossList("ebay")}>
                       選択した BASE の商品を eBay にも出品
