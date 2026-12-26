@@ -58,7 +58,7 @@ export const NAV_DETAILS: NavLink[] = [
   { href: "/sync-errors", label: "同期エラー", icon: "errors", badge: "errors" },
   { href: "/channel-sync", label: "同期の状況", icon: "sync" },
   { href: "/inventory", label: "在庫の監視", icon: "inventory" },
-  { href: "/commerce", label: "販売チャネル", icon: "commerce" },
+  { href: "/commerce", label: "利益と売れ行き", icon: "commerce" },
   { href: "/system-health", label: "システムの状態", icon: "health" },
   { href: "/audit-log", label: "操作の記録", icon: "audit" },
 ];

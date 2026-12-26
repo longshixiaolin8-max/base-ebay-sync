@@ -462,7 +462,7 @@ function ProductDetailInner() {
             <section className="card card-pad">
               <div className="section-eyebrow">仕入原価・価格設定</div>
               <p style={{ fontSize: "0.78rem", color: "var(--fg-subtle)", marginTop: "0.2rem" }}>
-                コマース統合・注文管理での利益計算に使われます。未入力の項目はプラットフォーム標準値で計算されます。
+                「利益と売れ行き」と「注文」での利益の計算に使われます。未入力の項目はプラットフォーム標準値で計算されます。
               </p>
               <div className="specifics-grid" style={{ marginTop: "0.6rem" }}>
                 <label className="specifics-field">

@@ -70,6 +70,8 @@ const traceSyncHistoryMock = vi.fn().mockResolvedValue({ productId: "product-1",
 
 const finalizeOrderProfitMock = vi.fn();
 const findStaleProductsMock = vi.fn();
+const listCommerceProductsMock = vi.fn();
+const lastSaleDatesMock = vi.fn(async (..._args: unknown[]) => new Map<string, Date>());
 const getInventoryBreakdownMock = vi.fn();
 const listCatalogProductsMock = vi.fn();
 const getInventoryTotalsMock = vi.fn().mockResolvedValue({ totalAvailable: 0, lowStockCount: 0 });
@@ -223,6 +225,8 @@ vi.mock("@ai-ec/db", () => ({
   traceSyncHistory: (...args: unknown[]) => traceSyncHistoryMock(...args),
   finalizeOrderProfit: (...args: unknown[]) => finalizeOrderProfitMock(...args),
   findStaleProducts: (...args: unknown[]) => findStaleProductsMock(...args),
+  listCommerceProducts: (...args: unknown[]) => listCommerceProductsMock(...args),
+  lastSaleDates: (...args: unknown[]) => lastSaleDatesMock(...args),
   getInventoryBreakdown: (...args: unknown[]) => getInventoryBreakdownMock(...args),
   listCatalogProducts: (...args: unknown[]) => listCatalogProductsMock(...args),
   getInventoryTotals: (...args: unknown[]) => getInventoryTotalsMock(...args),
@@ -2976,15 +2980,6 @@ describe("admin-api handler", () => {
         expect(res.avgProfitMarginBasisPoints).toBeNull();
         expect(res.orders[0].profit).toMatchObject({ revenueUsdCents: 6700, netProfitUsdCents: 0, costUsdCents: 0, profitMarginBasisPoints: null });
       });
-
-      it("per product, where a settled order also counts its sale, not its profit alone", async () => {
-        fakeDb = createFakeDb([[{ id: "p1", sku: "s", title: "T", status: "active", createdAt: new Date(), images: [] }], []]);
-        getInventoryBreakdownMock.mockResolvedValueOnce(null);
-        listOrdersForProductMock.mockResolvedValueOnce([sold, { ...sold, id: "settled", profitFinalizedAt: new Date(), finalizedNetProfitUsdCents: 1340 }, cancelled]);
-        getSnsContentMock.mockResolvedValueOnce(null);
-        const [row] = (await get("/admin/commerce-dashboard")).products;
-        expect(row).toMatchObject({ revenueUsdCents: 13400, netProfitUsdCents: 6700, profitMarginBasisPoints: 5000 });
-      });
     });
 
     it("GET /admin/products/{id}/orders lists that product's orders", async () => {
@@ -3354,8 +3349,10 @@ describe("admin-api handler", () => {
         [{ id: "p1", title: "T", descriptionJa: "d", brand: null, material: null, sizeLabel: null, priceJpy: 3000, images: [], createdAt: new Date(Date.now() - 45 * 86400000) }],
       ]);
       suggestStaleProductImprovementMock.mockResolvedValueOnce({ suggestion: "Cut the price.", suggestedActions: ["Cut price by 15%"] });
+      lastSaleDatesMock.mockResolvedValueOnce(new Map([["p1", new Date(Date.now() - 32 * 86400000)]]));
       const res = await callHandler(makeEvent("POST", "/admin/products/p1/stale-suggestion"));
       expect(res.statusCode).toBe(200);
+      expect(suggestStaleProductImprovementMock.mock.lastCall?.[2]).toBe(32); // since it last sold
       expect(JSON.parse(res.body!)).toMatchObject({ productId: "p1", suggestion: "Cut the price." });
       expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "standard", process.env);
       expect(settleAiCallsMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION, [], process.env);
@@ -3619,96 +3616,12 @@ describe("admin-api handler", () => {
       expect(JSON.parse(res.body!).dlqDepths).toBeNull();
     });
 
-    it("GET /admin/commerce-dashboard aggregates per-product commerce data into one view", async () => {
-      const lastSyncedAt = new Date("2026-09-01T00:00:00Z");
-      fakeDb = createFakeDb([
-        [
-          {
-            id: "p1",
-            sku: "sku-1",
-            title: "T1",
-            status: "active",
-            createdAt: new Date(Date.now() - 10 * 86400000),
-            images: ["https://example.com/photo.jpg"],
-          },
-        ], // products
-        [{ channel: "ebay", status: "published", lastSyncedAt }], // channel_listings for p1
-      ]);
-      getInventoryBreakdownMock.mockResolvedValueOnce({ onHand: 5, reserved: 0, available: 5, safetyBuffer: 0, sellableByChannel: { ebay: 5 } });
-      listOrdersForProductMock.mockResolvedValueOnce([]);
-      getSnsContentMock.mockResolvedValueOnce(null);
-
+    // The figures themselves are checked in packages/db/src/commerce.pg.test.ts.
+    it("GET /admin/commerce-dashboard reads the products in one go and gives today's rate with them", async () => {
+      listCommerceProductsMock.mockResolvedValueOnce({ products: [{ productId: "p1" }], total: 140, waitingApproval: 2 });
       const res = await callHandler(makeEvent("GET", "/admin/commerce-dashboard"));
-      expect(res.statusCode).toBe(200);
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.products).toHaveLength(1);
-      expect(parsed.products[0]).toMatchObject({
-        productId: "p1",
-        sku: "sku-1",
-        channelStatus: { ebay: "published" },
-        images: ["https://example.com/photo.jpg"],
-        lastSyncedAt: { ebay: lastSyncedAt.toISOString() },
-        revenueUsdCents: 0,
-        netProfitUsdCents: 0,
-        daysListed: 10,
-        staleLevel: "fresh",
-        hasReturn: false,
-      });
-      expect(parsed.products[0].costUsdCents).toBeNull();
-    });
-
-    it("GET /admin/commerce-dashboard gives the dollars last sent to eBay, not the yen price turned into dollars", async () => {
-      fakeDb = createFakeDb([
-        [{ id: "p1", sku: "sku-1", title: "T1", status: "active", createdAt: new Date(), images: [] }],
-        [{ channel: "ebay", status: "published", lastSyncedPriceJpy: 13000, lastSyncedPriceUsdCents: 12950, repricedUsdCents: null }],
-      ]);
-      getInventoryBreakdownMock.mockResolvedValueOnce({ onHand: 1, reserved: 0, available: 1, safetyBuffer: 0, sellableByChannel: {} });
-      listOrdersForProductMock.mockResolvedValueOnce([]);
-      getSnsContentMock.mockResolvedValueOnce(null);
-      fetchFxRateMock.mockResolvedValueOnce({ fxRateUsdPerJpy: 0.0067, source: "test", fetchedAt: new Date() });
-
-      const res = await callHandler(makeEvent("GET", "/admin/commerce-dashboard"));
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.products[0].currentEbayPriceUsdCents).toBe(12950);
-    });
-
-    it("GET /admin/commerce-dashboard reports a null current eBay price before any sync has ever succeeded", async () => {
-      fakeDb = createFakeDb([
-        [{ id: "p1", sku: "sku-1", title: "T1", status: "draft", createdAt: new Date(), images: [] }],
-        [],
-      ]);
-      getInventoryBreakdownMock.mockResolvedValueOnce(null);
-      listOrdersForProductMock.mockResolvedValueOnce([]);
-      getSnsContentMock.mockResolvedValueOnce(null);
-
-      const res = await callHandler(makeEvent("GET", "/admin/commerce-dashboard"));
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.products[0].currentEbayPriceUsdCents).toBeNull();
-    });
-
-    it("GET /admin/commerce-dashboard converts a product's real cost_jpy to costUsdCents, using the current FX rate", async () => {
-      fakeDb = createFakeDb([
-        [
-          {
-            id: "p1",
-            sku: "sku-1",
-            title: "T1",
-            status: "active",
-            createdAt: new Date(),
-            images: [],
-            costJpy: 3000,
-          },
-        ],
-        [],
-      ]);
-      getInventoryBreakdownMock.mockResolvedValueOnce({ onHand: 1, reserved: 0, available: 1, safetyBuffer: 0, sellableByChannel: {} });
-      listOrdersForProductMock.mockResolvedValueOnce([]);
-      getSnsContentMock.mockResolvedValueOnce(null);
-      fetchFxRateMock.mockResolvedValueOnce({ fxRateUsdPerJpy: 0.0067, source: "test", fetchedAt: new Date() });
-
-      const res = await callHandler(makeEvent("GET", "/admin/commerce-dashboard"));
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.products[0].costUsdCents).toBe(Math.round(3000 * 0.0067 * 100));
+      expect(JSON.parse(res.body!)).toEqual({ products: [{ productId: "p1" }], total: 140, waitingApproval: 2, usdPerJpy: 0.0067 });
+      expect(listCommerceProductsMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, 0.0067, 100);
     });
 
     it("GET /admin/dashboard/summary aggregates this-month/last-month KPIs, a daily trend, recent orders, and inventory", async () => {
