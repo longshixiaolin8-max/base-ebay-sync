@@ -61,6 +61,11 @@ export interface ProductEditDeps {
    * held product edited here stays held until the merchant presses 再判定.
    */
   recheckHold?: (productId: string) => Promise<void>;
+  /**
+   * Has the English of a product not on eBay yet written again from the Japanese just saved.
+   * It waits for the seller's approval, auto-publish or not.
+   */
+  redraft?: (productId: string) => Promise<void>;
 }
 
 export const EBAY_TITLE_MAX = 80;
@@ -94,8 +99,9 @@ export interface ProductEditResult {
   changeId: string | null;
   fields: FieldDiff;
   base?: { status: TargetOutcome; message?: string };
-  /** "queued": sent to eBay, result recorded later. "regenerating": the English is rewritten from the new Japanese first. */
-  ebay?: { status: "queued" | "regenerating" | "not_listed" | "rechecking" };
+  /** "queued": sent to eBay, result recorded later. "regenerating": the English is rewritten from
+   *  the new Japanese first. "redrafting": the same for a product waiting for approval. */
+  ebay?: { status: "queued" | "regenerating" | "not_listed" | "rechecking" | "redrafting" };
 }
 
 /** Checks and normalizes the edit. Throws ProductEditError("invalid_edit") with a Japanese reason. */
@@ -376,6 +382,11 @@ export async function editProduct(deps: ProductEditDeps, productId: string, edit
     // again from the new text, as BASE products are when their BASE text changes.
     await deps.recheckHold(productId);
     result.ebay = { status: "rechecking" };
+  } else if (japaneseApplied && (fields.titleJa || fields.descriptionJa) && draft && !englishChanged && deps.redraft) {
+    // Waiting for approval: the poll sees BASE holding exactly what this service saved, so
+    // nothing else would ever notice that the English still says the old thing.
+    await deps.redraft(productId);
+    result.ebay = { status: "redrafting" };
   } else if (englishChanged) {
     result.ebay = { status: "not_listed" };
   }

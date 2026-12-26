@@ -1,4 +1,4 @@
-import { appendBaseTemplate, BASE_DAILY_NEW_ITEMS, jstDayWindowStart, NEW_LISTING_MAX_PHOTOS, pickTemplate } from "@ai-ec/core";
+import { appendBaseTemplate, BASE_DAILY_NEW_ITEMS, draftFreshness, jstDayWindowStart, NEW_LISTING_MAX_PHOTOS, pickTemplate } from "@ai-ec/core";
 import {
   aiListingDraft,
   channelListings,
@@ -11,7 +11,7 @@ import {
   recordAppProductBaseFailure,
   type Database,
 } from "@ai-ec/db";
-import { and, eq, gte, like, sql } from "drizzle-orm";
+import { and, desc, eq, gte, like, sql } from "drizzle-orm";
 import { BASE_ITEM_HOLD_MESSAGES, type BaseItemHold } from "@ai-ec/lambda-shared";
 import { baseFailureMessage, type BaseShop, NewListingError } from "./new-listing.js";
 
@@ -157,6 +157,8 @@ export interface AddToEbayDeps {
   baseItem(sku: string): Promise<"ok" | "quota" | BaseItemHold | null>;
   /** Asks for the product's eBay draft (the usual ai-generate job, rules first). */
   requestDraft(productId: string): Promise<void>;
+  /** The seller asked for the English itself: one older than the product's text is made again. */
+  redraftStale?: boolean;
 }
 
 /**
@@ -166,12 +168,19 @@ export interface AddToEbayDeps {
 export async function addProductToEbay(deps: AddToEbayDeps, productId: string): Promise<AddToEbayResult> {
   const { db, tenantId } = deps;
   const [product] = await db
-    .select({ sourceChannel: productMaster.sourceChannel, sku: productMaster.sku })
+    .select()
     .from(productMaster)
     .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)))
     .limit(1);
   if (!product) throw new CrossListError("not_found", "商品が見つかりません。");
-  if (product.sourceChannel !== "base") throw new CrossListError("not_applicable", "この商品はもう eBay 向けの商品です。");
+  const [draft] = await db
+    .select({ sourceContentHash: aiListingDraft.sourceContentHash, sourcePriceJpy: aiListingDraft.sourcePriceJpy })
+    .from(aiListingDraft)
+    .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, productId)))
+    .orderBy(desc(aiListingDraft.createdAt))
+    .limit(1);
+  const redraft = deps.redraftStale === true && draft !== undefined && draftFreshness(draft, product) === "stale";
+  if (product.sourceChannel !== "base" && !redraft) throw new CrossListError("not_applicable", "この商品はもう eBay 向けの商品です。");
   if (!(await deps.ebayConnected())) throw new CrossListError("ebay_not_connected", "eBay が接続されていません。設定から eBay を接続してください。");
 
   const [onEbay] = await db
@@ -186,11 +195,10 @@ export async function addProductToEbay(deps: AddToEbayDeps, productId: string): 
     .where(and(eq(listingHolds.tenantId, tenantId), eq(listingHolds.productId, productId)))
     .limit(1);
   if (hold) return { status: "held" };
-  const [draft] = await db
-    .select({ id: aiListingDraft.id })
-    .from(aiListingDraft)
-    .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, productId)))
-    .limit(1);
+  if (redraft) {
+    await deps.requestDraft(productId);
+    return { status: "drafting" };
+  }
   if (draft) return { status: "ready" };
   // Told now rather than after the English is made. Only a hint: the publish itself asks again.
   if ((await deps.baseItem(product.sku)) === "variations") throw new CrossListError("has_variations", BASE_ITEM_HOLD_MESSAGES.variations);

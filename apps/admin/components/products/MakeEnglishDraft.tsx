@@ -11,8 +11,22 @@ const CHECKS = 24;
  * No English text yet: make it from here, without going through the list's bulk menu. Asked for
  * with `reviewFirst`, so it waits for the seller's approval even while auto-publish is on.
  */
-export function MakeEnglishDraft({ productId, held, onReady }: { productId: string; held: boolean; onReady: () => void }) {
-  const [state, setState] = useState<"idle" | "asking" | "making" | "slow">("idle");
+export function MakeEnglishDraft({
+  productId,
+  held,
+  outdated = false,
+  making = false,
+  onReady,
+}: {
+  productId: string;
+  held: boolean;
+  /** There is English, written for an older version of the Japanese. */
+  outdated?: boolean;
+  /** Already asked for (an edit just saved does it): only wait and show it. */
+  making?: boolean;
+  onReady: () => void;
+}) {
+  const [state, setState] = useState<"idle" | "asking" | "making" | "slow">(making ? "making" : "idle");
   const [error, setError] = useState<string | null>(null);
   const ready = useRef(onReady);
   ready.current = onReady;
@@ -26,14 +40,14 @@ export function MakeEnglishDraft({ productId, held, onReady }: { productId: stri
         setState("slow");
         return;
       }
-      apiGet<{ draft: unknown; hold?: unknown }>(`/admin/products/${productId}`)
+      apiGet<{ draft: { freshness: string } | null; hold?: unknown }>(`/admin/products/${productId}`)
         .then((d) => {
-          if (d.draft || d.hold) ready.current();
+          if ((d.draft && !(outdated && d.draft.freshness === "stale")) || d.hold) ready.current();
         })
         .catch(() => undefined); // the next check asks again
     }, CHECK_EVERY_MS);
     return () => clearInterval(timer);
-  }, [state, productId]);
+  }, [state, productId, outdated]);
 
   async function make() {
     setState("asking");
@@ -50,7 +64,7 @@ export function MakeEnglishDraft({ productId, held, onReady }: { productId: stri
 
   return (
     <section className="card card-pad">
-      <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>eBay に出すための英語の文は、まだありません</h2>
+      <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>{outdated ? "英語の文が、直す前の内容のままです" : "eBay に出すための英語の文は、まだありません"}</h2>
       {held ? (
         <p style={{ margin: 0 }}>
           足りない情報があるため、作るのを止めています。<Link href="/drafts/">「確認待ち」で足りない情報を入れる</Link>
@@ -58,7 +72,9 @@ export function MakeEnglishDraft({ productId, held, onReady }: { productId: stri
       ) : (
         <>
           <p className="inventory-detail-hint" style={{ marginTop: 0 }}>
-            BASE の商品名と説明文から、英語のタイトルと説明文を作ります。作るだけなので、内容を見て「承認」を押すまで eBay には出ません。（自動出品がオンの場合、このあと BASE の商品を直すと、条件を満たせば自動で出品されます。）
+            {outdated
+              ? "商品名・説明・写真のどれかが、英語の文を作ったあとに変わりました。今の内容から作り直してください。作り直しても、「承認」を押すまで eBay には出ません。"
+              : "BASE の商品名と説明文から、英語のタイトルと説明文を作ります。作るだけなので、内容を見て「承認」を押すまで eBay には出ません。（自動出品がオンの場合、このあと BASE の商品を直すと、条件を満たせば自動で出品されます。）"}
           </p>
           {state === "making" && <p role="status">作っています。数分かかることがあります。できたら、この画面に自動で出ます。</p>}
           {state === "slow" && <p role="status">まだできていません。このページを離れても作業は続きます。しばらくしてから、もう一度開いてください。</p>}
@@ -69,7 +85,7 @@ export function MakeEnglishDraft({ productId, held, onReady }: { productId: stri
           )}
           {(state === "idle" || state === "asking") && (
             <button type="button" onClick={() => void make()} disabled={state === "asking"}>
-              {state === "asking" ? "お願いしています..." : "英語の出品文を作る"}
+              {state === "asking" ? "お願いしています..." : outdated ? "英語の文を作り直す" : "英語の出品文を作る"}
             </button>
           )}
         </>

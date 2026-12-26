@@ -53,7 +53,7 @@ interface EditResult {
   changeId: string | null;
   fields: Record<string, unknown>;
   base?: { status: string; message?: string };
-  ebay?: { status: "queued" | "regenerating" | "not_listed" | "rechecking" };
+  ebay?: { status: "queued" | "regenerating" | "not_listed" | "rechecking" | "redrafting" };
 }
 
 export interface EditableProduct {
@@ -115,6 +115,7 @@ export function describeEditResult(r: EditResult): string[] {
   if (r.ebay?.status === "queued") lines.push("eBay に送信しました(反映結果は下の履歴に出ます)。");
   if (r.ebay?.status === "regenerating") lines.push("新しい日本語から英語の出品文を作り直してから、eBay を更新します。");
   if (r.ebay?.status === "rechecking") lines.push("eBay の英語の下書きを、直した日本語からもう一度作ります(数分で「確認待ち」に出ます)。");
+  if (r.ebay?.status === "redrafting") lines.push("直した日本語から、eBay の英語の文を作り直しています(ふつうは数分)。「承認」を押すまで eBay には出ません。");
   if (r.ebay?.status === "not_listed") lines.push("英語の下書きを更新しました(eBay にはまだ出品されていません)。");
   return lines;
 }
@@ -135,7 +136,8 @@ export function ProductEditPanel({
   /** Stock on hand in this service (BASE is its source); null when there is no record yet. */
   stock: number | null;
   /** After a save: the outcome in a sentence, and whether every part of it went through. */
-  onSaved: (message: string, ok: boolean) => void;
+  /** `redrafting`: the English is being written again from what was just saved. */
+  onSaved: (message: string, ok: boolean, redrafting?: boolean) => void;
 }) {
   const isBase = (product.sourceChannel ?? "base") === "base" && product.sku.startsWith("base-");
   // Listed from this service to eBay alone: no BASE item, this service holds the Japanese and the stock.
@@ -259,7 +261,7 @@ export function ProductEditPanel({
       const lines = describeEditResult(r);
       setResult(lines);
       // The page reloads the product after this, so the outcome goes out in the notice too.
-      onSaved(lines.join(" ") || "変更を保存しました。", !r.base || r.base.status === "applied");
+      onSaved(lines.join(" ") || "変更を保存しました。", !r.base || r.base.status === "applied", r.ebay?.status === "redrafting");
       await loadChanges();
     } catch (err) {
       setError(serverMessage(err));
@@ -280,7 +282,7 @@ export function ProductEditPanel({
       const r = await apiPost<EditResult>(`/admin/products/${product.id}/changes/${c.id}/restore`, {});
       const text = describeEditResult(r);
       setResult(["変更の前の内容に戻しました。", ...text]);
-      if (r.base?.status === "applied" || r.ebay) onSaved(text.join(" "), r.base?.status === "applied");
+      if (r.base?.status === "applied" || r.ebay) onSaved(text.join(" "), r.base?.status === "applied", r.ebay?.status === "redrafting");
       await loadChanges();
     } catch (err) {
       setError(serverMessage(err));

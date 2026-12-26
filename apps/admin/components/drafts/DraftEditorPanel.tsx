@@ -8,6 +8,7 @@ import { FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { LastRefusal, OtherProduct } from "@/components/products/DraftChecks";
 import { Fold } from "./Fold";
+import { MakeEnglishDraft } from "@/components/products/MakeEnglishDraft";
 import { guessedAspects, guessWords } from "./guessed-aspects";
 import { PhotoStrip } from "./PhotoStrip";
 import Link from "next/link";
@@ -36,6 +37,8 @@ interface DraftEditorPanelProps {
   otherProductNames?: string[];
   /** One product on a phone screen: price and condition first, the long parts folded. */
   phone?: boolean;
+  /** The English was made again from the current text (or needs the seller first). */
+  onRedrafted?: () => void;
   /** Phone only: more folded parts, above the buttons. */
   children?: ReactNode;
 }
@@ -60,11 +63,13 @@ export function DraftEditorPanel({
   refusal = null,
   otherProductNames,
   phone = false,
+  onRedrafted,
   children,
 }: DraftEditorPanelProps) {
   const [confirming, setConfirming] = useState(false);
   const priceNum = Number(priceInput);
   const referenceJpy = Number.isFinite(priceNum) && dynamicPrice ? Math.round(priceNum / dynamicPrice.fxRateUsdPerJpy) : null;
+  const outdated = draft.freshness === "stale";
   const missingAspectsCount = preflight?.missingAspects.length ?? 0;
   // About the saved condition: once another is picked, saving checks that one.
   const conditionCheck = condition === draft.condition ? preflight?.condition : null;
@@ -213,16 +218,16 @@ export function DraftEditorPanel({
         </div>
       </div>
 
-      {(missingAspectsCount > 0 || conditionBlocked || draft.freshness !== "current" || (!phone && draft.needsHumanReview)) && (
+      {(missingAspectsCount > 0 || conditionBlocked || draft.freshness === "price_changed" || (!phone && draft.needsHumanReview)) && (
         <div className="draft-editor-warnings">
           {missingAspectsCount > 0 && <Badge tone="error">{phone ? `入力が必要: ${preflight!.missingAspects.map(aspectWord).join("、")}` : `必須項目不足(${missingAspectsCount}件)`}</Badge>}
           {conditionBlocked && <Badge tone="error">商品の状態を選び直してください</Badge>}
-          {draft.freshness === "stale" && <Badge tone="error">BASEの内容が変わり、出品文が古くなっています</Badge>}
           {draft.freshness === "price_changed" && <Badge tone="warn">BASEの価格変更あり(eBay価格は自動で再計算)</Badge>}
           {!phone && draft.needsHumanReview && <Badge tone="warn">要確認</Badge>}
         </div>
       )}
 
+      {outdated && <MakeEnglishDraft productId={product.id} held={false} outdated onReady={() => onRedrafted?.()} />}
       <LastRefusal reason={refusal} />
       <OtherProduct names={otherProductNames} />
 
@@ -324,7 +329,7 @@ export function DraftEditorPanel({
           <button type="button" className="secondary" onClick={onSave} disabled={!dirty || saving}>
             {saving ? "保存中..." : "保存"}
           </button>
-          <button type="button" className="button" onClick={phone ? () => setConfirming(true) : onApprove} disabled={approving || saving || conditionBlocked}>
+          <button type="button" className="button" onClick={phone ? () => setConfirming(true) : onApprove} disabled={approving || saving || conditionBlocked || outdated}>
             {approving ? "公開中..." : "承認して出品"}
           </button>
         </div>
