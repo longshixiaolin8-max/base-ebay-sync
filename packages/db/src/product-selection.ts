@@ -1,4 +1,4 @@
-import { and, asc, count, desc, eq, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { channelListings, inventoryEvents, inventoryMaster, jobs, orders, productCandidates, productMaster, tenants } from "./schema.js";
 import { countManagedProducts } from "./usage.js";
@@ -58,6 +58,19 @@ export async function recordProductCandidates(db: Pick<Database, "insert">, tena
         lastSeenAt: sql`excluded.last_seen_at`,
       },
     });
+}
+
+/**
+ * Whether BASE lists this product but the seller did not take it into this service (no slot
+ * left, or not picked). One that is picked is about to be read in, so it does not count.
+ */
+export async function isLeftOutBaseProduct(db: Pick<Database, "select">, tenantId: string, externalId: string): Promise<boolean> {
+  const rows = await db
+    .select({ sku: productCandidates.sku })
+    .from(productCandidates)
+    .where(and(eq(productCandidates.tenantId, tenantId), eq(productCandidates.externalId, externalId), isNull(productCandidates.pinnedAt)))
+    .limit(1);
+  return rows.length > 0;
 }
 
 export async function removeProductCandidates(db: Pick<Database, "delete">, tenantId: string, skus: string[]): Promise<void> {

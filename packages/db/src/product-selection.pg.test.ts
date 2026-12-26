@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
-import { getImportSelection, listProductCandidates, recordProductCandidates, setCandidatePinned, unimportProduct } from "./product-selection.js";
+import { getImportSelection, isLeftOutBaseProduct, listProductCandidates, recordProductCandidates, setCandidatePinned, unimportProduct } from "./product-selection.js";
 
 /** Real-Postgres test (skipped without DATABASE_URL, always run in CI). */
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -58,6 +58,12 @@ describe.skipIf(!DATABASE_URL)("V17 product selection (real Postgres)", () => {
     const list = await listProductCandidates(db, tenantId);
     expect(list).toMatchObject({ total: 2, pinned: 1 });
     expect(list.candidates[0]!.sku).toBe("base-11"); // pinned first
+
+    expect(await isLeftOutBaseProduct(db, tenantId, "10")).toBe(true);
+    // Picked: it is about to be read in, so a sale of it waits instead of being let go.
+    expect(await isLeftOutBaseProduct(db, tenantId, "11")).toBe(false);
+    expect(await isLeftOutBaseProduct(db, tenantId, "1")).toBe(false);
+    expect(await isLeftOutBaseProduct(db, "00000000-0000-4000-8000-000000000000", "10")).toBe(false);
     expect(list.candidates.find((x) => x.sku === "base-10")!.title).toBe("a renamed");
   });
 

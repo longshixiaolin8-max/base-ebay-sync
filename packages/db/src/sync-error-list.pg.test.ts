@@ -73,10 +73,11 @@ describe.skipIf(!DATABASE_URL)("the seller's error list (real Postgres)", () => 
   it("never merges two orders of one product, but does merge retries of the same order", async () => {
     for (const externalOrderId of ["1", "2", "2"]) await add({ productId: ring, errorCode: "possible_double_sale", payload: { externalOrderId } });
     for (const externalOrderId of ["1", "2"]) await add({ errorCode: "inventory_sync_failed", payload: { sale: { externalOrderId } } });
+    for (const externalOrderId of ["1", "2"]) await add({ errorCode: "ebay_sale_not_linked", payload: { externalOrderId } });
     await add({ productId: ring, errorCode: "shipping_notice_email_failed", channel: "base" });
     await add({ productId: ring, errorCode: "shipping_notice_email_failed", channel: "base" });
-    expect((await open()).map((x) => x.times).sort()).toEqual([1, 1, 1, 1, 1, 2]);
-    expect(await getTodaySummary(db, tenantId)).toMatchObject({ syncErrors: 6, doubleSales: 2 });
+    expect((await open()).map((x) => x.times).sort()).toEqual([1, 1, 1, 1, 1, 1, 1, 2]);
+    expect(await getTodaySummary(db, tenantId)).toMatchObject({ syncErrors: 8, doubleSales: 2 });
   });
 
   it("closes the entry with its earlier rows, and leaves other entries, later rows and other shops open", async () => {

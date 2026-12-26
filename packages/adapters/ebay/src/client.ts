@@ -150,7 +150,9 @@ interface EbayAmount {
 }
 interface EbayOrderLineItem {
   lineItemId: string;
+  /** Missing on a listing the seller made on eBay without one. */
   sku: string;
+  title?: string;
   quantity: number;
   total?: EbayAmount;
 }
@@ -1458,6 +1460,7 @@ export class EbayAdapter implements ChannelAdapter {
         return {
           channel: "ebay" as const,
           externalProductId: lineItem.sku,
+          title: lineItem.title,
           externalOrderId: order.orderId,
           externalLineItemId: lineItem.lineItemId,
           quantitySold: lineItem.quantity,
