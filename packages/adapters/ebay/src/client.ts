@@ -155,6 +155,40 @@ export interface EbayBusinessPolicies {
   return: Array<{ id: string; name: string; accepted: boolean; periodDays: number | null; buyerPaysReturn: boolean }>;
 }
 
+interface EbayAddress {
+  addressLine1?: string;
+  addressLine2?: string;
+  city?: string;
+  county?: string;
+  stateOrProvince?: string;
+  postalCode?: string;
+  countryCode?: string;
+}
+
+/** Where to send one order's parcel, and what to know before sending it (see getOrderShipTo). */
+export interface EbayOrderShipTo {
+  /** null when eBay gives no address (it stops giving names and streets after 90 days). */
+  address: {
+    name: string | null;
+    company: string | null;
+    line1: string | null;
+    line2: string | null;
+    city: string | null;
+    stateOrProvince: string | null;
+    postalCode: string | null;
+    countryCode: string | null;
+    phone: string | null;
+  } | null;
+  /** The parcel goes to eBay's partner (its shipping programs, authentication), who sends it
+   *  on: `address` is the partner's, never the buyer's home. */
+  viaEbayPartner: boolean;
+  /** Must be written on the label right above the street address, when eBay gives one. */
+  referenceId: string | null;
+  cancelled: boolean;
+  cancelRequested: boolean;
+  unpaid: boolean;
+}
+
 /** What eBay says about cancelling one order (see getOrderCancelStates). */
 export interface EbayOrderCancelState {
   cancelled: boolean;
@@ -1107,6 +1141,52 @@ export class EbayAdapter implements ChannelAdapter {
       out.set(order.orderId, { cancelled, requested });
     }
     return out;
+  }
+
+  /**
+   * The delivery address of one order (Fulfillment getOrder), read when the seller asks for
+   * it. It is the buyer's personal data: callers show it and do not store or log it.
+   */
+  async getOrderShipTo(accessToken: string, orderId: string): Promise<EbayOrderShipTo> {
+    const res = await this.authedFetch(accessToken, `/sell/fulfillment/v1/order/${encodeURIComponent(orderId)}`);
+    const order = (await res.json()) as {
+      orderPaymentStatus?: string;
+      cancelStatus?: { cancelState?: string; cancelledDate?: string };
+      fulfillmentStartInstructions?: Array<{
+        ebaySupportedFulfillment?: boolean;
+        shippingStep?: {
+          shipToReferenceId?: string;
+          shipTo?: { fullName?: string; companyName?: string; primaryPhone?: { phoneNumber?: string }; contactAddress?: EbayAddress };
+        };
+      }>;
+    };
+    const instruction = order.fulfillmentStartInstructions?.find((i) => i.shippingStep?.shipTo);
+    const shipTo = instruction?.shippingStep?.shipTo;
+    const a = shipTo?.contactAddress ?? {};
+    const text = (v: string | undefined) => v?.trim() || null;
+    const cancelled = Boolean(order.cancelStatus?.cancelledDate);
+    const cancelState = order.cancelStatus?.cancelState;
+    return {
+      // Without a street there is nothing to send to, even when a city or country is left.
+      address: text(a.addressLine1)
+        ? {
+            name: text(shipTo?.fullName),
+            company: text(shipTo?.companyName),
+            line1: text(a.addressLine1),
+            line2: text(a.addressLine2),
+            city: text(a.city),
+            stateOrProvince: text(a.stateOrProvince),
+            postalCode: text(a.postalCode),
+            countryCode: text(a.countryCode),
+            phone: text(shipTo?.primaryPhone?.phoneNumber),
+          }
+        : null,
+      viaEbayPartner: instruction?.ebaySupportedFulfillment === true,
+      referenceId: text(instruction?.shippingStep?.shipToReferenceId),
+      cancelled,
+      cancelRequested: !cancelled && Boolean(cancelState) && cancelState !== "NONE_REQUESTED",
+      unpaid: order.orderPaymentStatus === "PENDING" || order.orderPaymentStatus === "FAILED",
+    };
   }
 
   async listRecentSales(accessToken: string, since: Date): Promise<SaleEvent[]> {
