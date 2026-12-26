@@ -4447,7 +4447,7 @@ describe("admin-api handler", () => {
       it("reports BASE as not connected instead of connecting to nothing", async () => {
         listConnectedAccountIdsMock.mockResolvedValueOnce([]);
         editProductMock.mockImplementationOnce(async (deps: { baseItem: (id: string) => Promise<unknown> }) => {
-          expect(await deps.baseItem("160273554")).toBeNull();
+          expect(await deps.baseItem("100000002")).toBeNull();
           return { changeId: null, fields: {} };
         });
         await callHandler(makeEvent("POST", "/admin/products/p-1/edit", {}, { titleJa: "x" }));

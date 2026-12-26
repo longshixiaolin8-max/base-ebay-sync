@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { newPhotoPath, ownsPhotoPath, photoPathPrefix } from "./photo-storage.js";
 
-const T = "0580e20b-57cc-4236-8e08-1d7230be53e7";
+const T = "11111111-2222-4333-8444-555555555555";
 const L = "11111111-0000-4000-8000-000000000001";
 
 describe("listing photo paths", () => {

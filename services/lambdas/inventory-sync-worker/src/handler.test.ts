@@ -278,7 +278,7 @@ describe("dispatchPhaseB", () => {
     await dispatchPhaseB(
       createFakeDb([
         [{ id: "job-1", status: "pending", attempts: 0 }], // sync_jobs lookup
-        [{ status: "published", externalId: "155939715" }], // otherListing (BASE)
+        [{ status: "published", externalId: "100000001" }], // otherListing (BASE)
       ]),
       TENANT_ID,
       adapters as never,
@@ -288,9 +288,9 @@ describe("dispatchPhaseB", () => {
     );
 
     expect(writeSoldElsewhereToBaseMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, "product-1", expect.anything());
-    expect(getProduct).toHaveBeenCalledWith("token-123", "155939715");
+    expect(getProduct).toHaveBeenCalledWith("token-123", "100000001");
     expect(setInventory).toHaveBeenCalledTimes(1); // only through writeSoldElsewhereToBase, never an absolute push
-    expect(setInventory).toHaveBeenCalledWith("token-123", "155939715", 4);
+    expect(setInventory).toHaveBeenCalledWith("token-123", "100000001", 4);
     expect(addApiUsageMock).toHaveBeenCalledTimes(2);
     expect(recordAuditLogMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -307,7 +307,7 @@ describe("dispatchPhaseB", () => {
     await dispatchPhaseB(
       createFakeDb([
         [{ id: "job-1", status: "pending", attempts: 0 }],
-        [{ status: "published", externalId: "155939715" }],
+        [{ status: "published", externalId: "100000001" }],
       ]),
       TENANT_ID,
       adapters as never,

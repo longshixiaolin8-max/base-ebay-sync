@@ -47,7 +47,7 @@ class FakeBase {
   slots: Array<string | null> = Array(20).fill(null);
   /** What each photo is a copy of, by its BASE address. */
   content = new Map<string, string>();
-  item: Omit<ExternalProduct, "images"> = { externalId: "160273554", title: "ブレスレット", descriptionHtml: "d", priceJpy: 56000, quantity: 1, updatedAt: new Date("2026-12-23T00:00:00Z") };
+  item: Omit<ExternalProduct, "images"> = { externalId: "100000002", title: "ブレスレット", descriptionHtml: "d", priceJpy: 56000, quantity: 1, updatedAt: new Date("2026-12-23T00:00:00Z") };
   calls: string[] = [];
   addsIntoTaken = 0;
   loseNextAnswer = false;
@@ -190,7 +190,7 @@ describe.skipIf(!DATABASE_URL)("editProductPhotos (real Postgres, fake BASE)", (
   });
 
   it("a BASE product: BASE gets the new order without ever adding into a taken number, then the product and eBay follow", async () => {
-    const id = await product("base-160273554", "base", B, [["ebay", "published"]]);
+    const id = await product("base-100000002", "base", B, [["ebay", "published"]]);
     base = new FakeBase(B);
     const r = await editProductPhotos(deps(), id, { seen: B, images: [B[3]!, B[0]!, B[2]!] });
     expect(r.base).toEqual({ status: "done", ebay: "queued" });
@@ -211,7 +211,7 @@ describe.skipIf(!DATABASE_URL)("editProductPhotos (real Postgres, fake BASE)", (
   });
 
   it("leaves the photos at the front that stay where they are untouched", async () => {
-    const id = await product("base-160273554", "base", B, []);
+    const id = await product("base-100000002", "base", B, []);
     base = new FakeBase(B);
     const r = await editProductPhotos(deps(), id, { seen: B, images: [B[0]!, B[1]!, B[3]!] });
     expect(r.base).toEqual({ status: "done", ebay: "not_listed" });
@@ -221,7 +221,7 @@ describe.skipIf(!DATABASE_URL)("editProductPhotos (real Postgres, fake BASE)", (
   });
 
   it("goes a few steps per request and resumes where BASE really is, even after a lost answer", async () => {
-    const id = await product("base-160273554", "base", B, [["ebay", "published"]]);
+    const id = await product("base-100000002", "base", B, [["ebay", "published"]]);
     base = new FakeBase(B);
     budget = 3;
     const first = await editProductPhotos(deps(), id, { seen: B, images: [B[2]!, B[1]!] });
@@ -247,7 +247,7 @@ describe.skipIf(!DATABASE_URL)("editProductPhotos (real Postgres, fake BASE)", (
   });
 
   it("stops and says so when BASE's photos were changed on BASE meanwhile", async () => {
-    const id = await product("base-160273554", "base", B, []);
+    const id = await product("base-100000002", "base", B, []);
     base = new FakeBase(B);
     budget = 2;
     const first = await editProductPhotos(deps(), id, { seen: B, images: [B[3]!, B[0]!] });
@@ -264,7 +264,7 @@ describe.skipIf(!DATABASE_URL)("editProductPhotos (real Postgres, fake BASE)", (
   });
 
   it("a product of this service's own on BASE: BASE's copies follow its order, its own photos stay its own", async () => {
-    const id = await product("app-2", "ebay", P, [["base", "published", "160273554"], ["ebay", "published"]]);
+    const id = await product("app-2", "ebay", P, [["base", "published", "100000002"], ["ebay", "published"]]);
     base = new FakeBase(B.slice(0, 3));
     const r = await editProductPhotos(deps(), id, { seen: P, images: [P[2]!, P[0]!] });
     expect(r.base).toEqual({ status: "done", ebay: "queued" });
@@ -273,11 +273,11 @@ describe.skipIf(!DATABASE_URL)("editProductPhotos (real Postgres, fake BASE)", (
   });
 
   it("refuses to start when BASE changed first, or BASE has a different number of photos", async () => {
-    const fromBase = await product("base-160273554", "base", B, []);
+    const fromBase = await product("base-100000002", "base", B, []);
     base = new FakeBase(B);
     base.item.title = "BASE で変えた名前";
     await expect(editProductPhotos(deps(), fromBase, { seen: B, images: [B[1]!] })).rejects.toThrow("BASE 側で商品が先に変更されていた");
-    const app = await product("app-3", "ebay", P, [["base", "published", "160273554"]]);
+    const app = await product("app-3", "ebay", P, [["base", "published", "100000002"]]);
     base = new FakeBase(B);
     await expect(editProductPhotos(deps(), app, { seen: P, images: [P[1]!] })).rejects.toThrow("枚数が違う");
     expect(base.calls.every((c) => c === "read")).toBe(true);

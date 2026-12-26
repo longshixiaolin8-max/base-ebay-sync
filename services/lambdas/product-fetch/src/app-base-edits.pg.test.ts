@@ -53,7 +53,7 @@ describe.skipIf(!DATABASE_URL)("reconcileAppBaseItems (real Postgres)", () => {
       .insert(productMaster)
       .values({
         tenantId,
-        sku: "app-NL38EC2897E4FA4D1F",
+        sku: "app-NL00000000000000A1",
         sourceChannel: "ebay",
         title: "ベルトモチーフ バングル シルバーカラー",
         descriptionJa: "ベルトのデザインのバングルです。\n\n【商品の状態】新品・未開封",
@@ -108,7 +108,7 @@ describe.skipIf(!DATABASE_URL)("reconcileAppBaseItems (real Postgres)", () => {
   });
 
   it("sends the change on to eBay when the product is listed there", async () => {
-    await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "app-NL38EC2897E4FA4D1F" });
+    await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "app-NL00000000000000A1" });
     expect(await reconcileAppBaseItems(db, tenantId, [baseItem({ title: "ベルトモチーフ バングル SV925" })])).toBe(1);
     const jobs = await ebayJobs();
     expect(jobs.map((j) => [j.type, j.status])).toEqual([["ebay_update", "pending"]]);

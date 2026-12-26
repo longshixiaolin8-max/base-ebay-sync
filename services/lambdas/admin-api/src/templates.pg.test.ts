@@ -179,7 +179,7 @@ describe.skipIf(!DATABASE_URL)("商品説明の書き方 (real Postgres)", () =>
         { sku: "MY-1", descriptionHtml: html("Vintage ring") },
         { sku: "MY-2", descriptionHtml: html("Silver bangle") },
         { sku: "MY-3", descriptionHtml: html("Brass necklace") },
-        { sku: "base-155939715", descriptionHtml: html("ours") },
+        { sku: "base-100000001", descriptionHtml: html("ours") },
         { sku: "app-NL1", descriptionHtml: html("ours too") },
       ]),
     ).toEqual({ listings: 3, body: "Ships from Japan with tracking.\nThank you for looking!" });

@@ -42,8 +42,8 @@ describe("channelStatusView", () => {
 
 describe("productOriginLabel", () => {
   it("never says a product made in this app came from eBay", () => {
-    expect(productOriginLabel({ sku: "app-NL38EC2897E4FA4D1F", sourceChannel: "ebay" })).toMatch(/^このサービス/);
-    expect(productOriginLabel({ sku: "base-155939715", sourceChannel: "base" })).toBe("BASE");
+    expect(productOriginLabel({ sku: "app-NL00000000000000A1", sourceChannel: "ebay" })).toMatch(/^このサービス/);
+    expect(productOriginLabel({ sku: "base-100000001", sourceChannel: "base" })).toBe("BASE");
     expect(productOriginLabel({ sku: "EB-1", sourceChannel: "ebay" })).toBe("eBay");
   });
 });
