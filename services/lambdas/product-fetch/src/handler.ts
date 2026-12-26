@@ -47,6 +47,7 @@ import {
   resolveOutdatedPhotoErrors,
 } from "@ai-ec/lambda-shared";
 import { and, eq, inArray, like } from "drizzle-orm";
+import { closeLeftOut, reportLeftOut } from "./limit-notice.js";
 import { reportLiveVariations } from "./live-variations.js";
 
 /** Structural subset of Database a Drizzle transaction's `tx` handle also satisfies --
@@ -406,6 +407,8 @@ async function pollTenant(
     // tenant's whole backlog of not-yet-completed jobs, not just ones this cycle created, so
     // a job that failed to dispatch on an earlier poll gets retried here too.
     await dispatchPendingOutboxJobs(db, queues, tenantId);
+    // The notice that products were left out goes when that is no longer so.
+    if (adapter) await pollDeps.closeLeftOut(db, tenantId, room.newProducts > 0).catch((err: unknown) => console.error("left-out notice", (err as Error).message));
     // This run went through: earlier whole-run failures (a timeout, a setting since fixed) are over.
     await resolveRecoveredSyncErrors(db, { tenantId, channel: "base", errorCode: "product_fetch_failed" });
   } catch (err) {
@@ -505,6 +508,7 @@ export const pollDeps = {
   upsertProducts: (...args: Parameters<typeof upsertProducts>) => upsertProducts(...args),
   reconcileAppBaseItems: (...args: Parameters<typeof reconcileAppBaseItems>) => reconcileAppBaseItems(...args),
   reportLiveVariations: (...args: Parameters<typeof reportLiveVariations>) => reportLiveVariations(...args),
+  closeLeftOut: (...args: Parameters<typeof closeLeftOut>) => closeLeftOut(...args),
 };
 
 /**
@@ -866,18 +870,10 @@ async function insertNewProducts(db: Database, tenantId: string, page: NewProduc
     return { created, currentCount, skipped: refused.map((p) => p.sku) };
   });
 
-  if (result.skipped.length > 0) {
-    // One row per page, not one per product: a tenant at its limit would otherwise add a
-    // page's worth of identical errors on every poll.
-    await recordSyncError(db, {
-      tenantId,
-      channel: "base",
-      productId: null,
-      errorCode: "product_quota_exceeded",
-      errorMessage: `Tenant has reached its plan's product limit (${limit}); ${result.skipped.length} new product(s) not imported`,
-      payload: { skus: result.skipped, currentCount: result.currentCount, limit },
-    });
-  }
+  // Only a notice to the seller: what was imported stays, and is recorded below.
+  await reportLeftOut(db, tenantId, { skus: result.skipped, currentCount: result.currentCount, limit }).catch((err: unknown) =>
+    console.error("left-out notice", (err as Error).message),
+  );
 
   // BASE登録 lifecycle stage (commercial-features round, item #4). This is the first
   // moment this platform ever knows about the product -- 仕入 (cost/purchase date) is a

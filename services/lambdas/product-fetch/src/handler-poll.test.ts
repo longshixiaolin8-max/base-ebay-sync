@@ -106,6 +106,9 @@ const reconcileSpy = vi.spyOn(pollDeps, "reconcileAppBaseItems").mockResolvedVal
 // Likewise the notice about variations added to an item on eBay (live-variations.pg.test.ts).
 const variationsSpy = vi.spyOn(pollDeps, "reportLiveVariations").mockResolvedValue({ reported: 0, closed: 0 });
 
+// And the notice about products left out (limit-notice.pg.test.ts).
+const closeLeftOutSpy = vi.spyOn(pollDeps, "closeLeftOut").mockResolvedValue(undefined);
+
 const T0 = new Date("2026-12-01T00:00:00Z");
 function product(id: string, images: number, updatedAt = T0): ExternalProduct {
   return {
@@ -135,6 +138,7 @@ describe("product-fetch handler", () => {
     listConnectedAccountIdsMock.mockReset();
     getAppCredentialsMock.mockReset();
     recordSyncErrorMock.mockClear();
+    closeLeftOutSpy.mockClear();
     selectWhereMock.mockClear();
     listProductsMock.mockReset().mockResolvedValue({ items: [], nextCursor: undefined });
     getProductMock.mockReset().mockImplementation(async (_t: string, id: string) => product(id, 8));
@@ -264,10 +268,26 @@ describe("product-fetch handler", () => {
 
     await handler();
 
+    // Neither shop has a free slot left at the end.
+    expect(closeLeftOutSpy.mock.calls.map((c) => [c[1], c[2]])).toEqual([["tenant-a", false], ["tenant-b", false]]);
     // tenant-a: room for one; tenant-b: none. Unfetched entries still reach the upsert,
     // which reports them as over the limit.
     expect(getProductMock).toHaveBeenCalledTimes(1);
     expect(upsertSpy.mock.calls.at(-1)?.[2]).toHaveLength(2);
+  });
+
+  it("tells the notice about products left out whether a slot is free after the import; a failure there stops nothing", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    countManagedProductsMock.mockResolvedValueOnce(1497).mockResolvedValueOnce(1498);
+    listProductsMock.mockResolvedValue({ items: [product("1", 6), product("2", 6)], nextCursor: undefined });
+    closeLeftOutSpy.mockRejectedValueOnce(new Error("connection reset"));
+
+    await handler();
+
+    // tenant-a has one slot left; tenant-b's last two were just taken.
+    expect(closeLeftOutSpy.mock.calls.map((c) => [c[1], c[2]])).toEqual([["tenant-a", true], ["tenant-b", false]]);
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
   });
 
   it("resumes at the cursor's tenant and page, skipping tenants before it", async () => {
