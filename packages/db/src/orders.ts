@@ -173,11 +173,17 @@ export interface TransitionOrderStatusOptions {
    *  DDP shipping method -- see assessDdpRequirement/DdpConfirmationRequiredError. Ignored for
    *  any transition other than SHIPPED, and for an order that doesn't require it. */
   ddpConfirmed?: boolean;
+  /**
+   * The seller already sent it on BASE or eBay itself, which is where this was read (decision
+   * 154). There is nothing left to ask about how it was sent, and eBay needs no tracking number
+   * from here; no duty confirmation is recorded, because nobody gave one.
+   */
+  shippedOnMarketplace?: { at?: Date };
 }
 
 /**
- * Every status change is human-triggered via the admin API (see admin-api's order routes) --
- * never automatic -- and always validated against @ai-ec/core's isValidOrderTransition first,
+ * Status changes come from the seller (admin-api's order routes) or from what BASE and eBay say
+ * happened there (lambda-shared's applyOrderStates), never from a guess -- and are always validated against @ai-ec/core's isValidOrderTransition first,
  * so a client can't force an illegal jump (e.g. straight to SHIPPED) or resurrect a terminal
  * order by calling this directly.
  */
@@ -205,7 +211,7 @@ export async function transitionOrderStatus(
   // in the admin-api route, so the check and the write happen against the same row and in one
   // round trip.
   let justConfirmedDdp = false;
-  if (toStatus === "SHIPPED" && !current.ddpConfirmedAt) {
+  if (toStatus === "SHIPPED" && !current.ddpConfirmedAt && !options.shippedOnMarketplace) {
     const ddp = assessDdpRequirement({
       channel: current.channel,
       shipToCountryCode: current.shipToCountryCode,
@@ -246,6 +252,9 @@ export async function transitionOrderStatus(
       // resurrect or corrupt an order's status.
       status: toStatus,
       ...(justConfirmedDdp ? { ddpConfirmedAt: now } : {}),
+      ...(toStatus === "SHIPPED" && options.shippedOnMarketplace
+        ? { shippedAt: options.shippedOnMarketplace.at ?? now, ...(current.channel === "ebay" ? { ebayTrackingSyncedAt: now } : {}) }
+        : {}),
       ...(invalidatesFinalizedProfit ? { profitFinalizedAt: null, finalizedNetProfitUsdCents: null } : {}),
       updatedAt: now,
     })

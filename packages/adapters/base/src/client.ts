@@ -104,14 +104,21 @@ interface BaseOrderDetail {
   last_name?: string;
   /** unshippable / ordered / cancelled / dispatched / unpaid / shipping (BASE reference). */
   dispatch_status?: string;
+  /** When it was sent, Unix seconds. */
+  dispatched?: number | null;
 }
 
-/** What BASE says about cancelling one order (see getOrderCancelState). */
+/** What BASE says became of one order: cancelled or sent (see getOrderCancelState). */
 export interface BaseOrderCancelState {
   /** The whole order is cancelled. */
   cancelled: boolean;
   /** Items cancelled out of an order that is not cancelled as a whole. */
   cancelledItemIds: string[];
+  /** The whole order was sent ("dispatched") or is on its way ("shipping"). */
+  shipped: boolean;
+  /** Items already sent, when the order as a whole may not be. */
+  shippedItemIds: string[];
+  shippedAt?: Date;
 }
 interface BaseOrderDetailResponse {
   order: BaseOrderDetail;
@@ -396,13 +403,15 @@ export class BaseAdapter implements ChannelAdapter {
     return product?.quantity ?? null;
   }
 
-  /** Whether this order, or some of its items, was cancelled (GET /1/orders/detail/:unique_key). */
+  /** Whether this order, or some of its items, was cancelled or sent (GET /1/orders/detail/:unique_key). */
   async getOrderCancelState(accessToken: string, uniqueKey: string): Promise<BaseOrderCancelState> {
     const res = await this.authedFetch(accessToken, `/1/orders/detail/${encodeURIComponent(uniqueKey)}`);
     const { order } = (await res.json()) as BaseOrderDetailResponse;
     const cancelled = order.dispatch_status === "cancelled";
     const cancelledItemIds = cancelled ? [] : order.order_items.filter((i) => i.status === "cancelled").map((i) => String(i.item_id));
-    return { cancelled, cancelledItemIds };
+    const shipped = order.dispatch_status === "dispatched" || order.dispatch_status === "shipping";
+    const shippedItemIds = cancelled ? [] : order.order_items.filter((i) => i.status === "dispatched").map((i) => String(i.item_id));
+    return { cancelled, cancelledItemIds, shipped, shippedItemIds, ...(order.dispatched ? { shippedAt: new Date(order.dispatched * 1000) } : {}) };
   }
 
   async listRecentSales(accessToken: string, since: Date, options: ListRecentSalesOptions = {}): Promise<SaleEvent[]> {

@@ -154,6 +154,8 @@ interface EbayOrderLineItem {
   sku: string;
   title?: string;
   quantity: number;
+  /** FULFILLED / IN_PROGRESS / NOT_STARTED (LineItemFulfillmentStatusEnum). */
+  lineItemFulfillmentStatus?: string;
   total?: EbayAmount;
 }
 /**
@@ -240,10 +242,15 @@ export interface EbayOrderShipTo {
   unpaid: boolean;
 }
 
-/** What eBay says about cancelling one order (see getOrderCancelStates). */
+/** What eBay says became of one order: cancelled or sent (see getOrderCancelStates). */
 export interface EbayOrderCancelState {
   cancelled: boolean;
   requested: boolean;
+  /**
+   * Line items sent. Only those of one unit: eBay calls a line item FULFILLED as soon as any one
+   * of its units is in a shipment, so with more than one the rest may still have to go.
+   */
+  shippedItemIds: string[];
 }
 interface EbayOrdersResponse {
   orders: EbayOrder[];
@@ -1344,7 +1351,8 @@ export class EbayAdapter implements ChannelAdapter {
       const status = order.cancelStatus ?? {};
       const cancelled = Boolean(status.cancelledDate);
       const requested = !cancelled && Boolean(status.cancelState) && status.cancelState !== "NONE_REQUESTED";
-      out.set(order.orderId, { cancelled, requested });
+      const shippedItemIds = cancelled ? [] : order.lineItems.filter((l) => l.quantity === 1 && l.lineItemFulfillmentStatus === "FULFILLED").map((l) => l.lineItemId);
+      out.set(order.orderId, { cancelled, requested, shippedItemIds });
     }
     return out;
   }

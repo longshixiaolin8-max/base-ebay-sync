@@ -1483,7 +1483,17 @@ describe("EbayAdapter.getOrderCancelStates", () => {
     const fetchMock = vi.fn().mockResolvedValue(
       jsonResponse({
         orders: [
-          { orderId: "o-1", creationDate: "x", lineItems: [], cancelStatus: { cancelState: "NONE_REQUESTED", cancelRequests: [] } },
+          {
+            orderId: "o-1",
+            creationDate: "x",
+            lineItems: [
+              { lineItemId: "l-1", quantity: 1, lineItemFulfillmentStatus: "FULFILLED" },
+              { lineItemId: "l-2", quantity: 1, lineItemFulfillmentStatus: "NOT_STARTED" },
+              // eBay says FULFILLED as soon as one of the three is sent.
+              { lineItemId: "l-3", quantity: 3, lineItemFulfillmentStatus: "FULFILLED" },
+              { lineItemId: "l-4", quantity: 1, lineItemFulfillmentStatus: "IN_PROGRESS" },
+            ],
+            cancelStatus: { cancelState: "NONE_REQUESTED", cancelRequests: [] } },
           { orderId: "o-2", creationDate: "x", lineItems: [], cancelStatus: { cancelState: "IN_PROGRESS", cancelRequests: [] } },
           { orderId: "o-3", creationDate: "x", lineItems: [], cancelStatus: { cancelState: "CANCELED", cancelledDate: "2026-12-23T01:00:00.000Z", cancelRequests: [] } },
         ],
@@ -1493,9 +1503,9 @@ describe("EbayAdapter.getOrderCancelStates", () => {
     const states = await new EbayAdapter(config).getOrderCancelStates("tok", ["o-1", "o-2", "o-3"]);
     expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example-ebay.test/sell/fulfillment/v1/order?orderIds=o-1,o-2,o-3");
     expect(Object.fromEntries(states)).toEqual({
-      "o-1": { cancelled: false, requested: false },
-      "o-2": { cancelled: false, requested: true },
-      "o-3": { cancelled: true, requested: false },
+      "o-1": { cancelled: false, requested: false, shippedItemIds: ["l-1"] },
+      "o-2": { cancelled: false, requested: true, shippedItemIds: [] },
+      "o-3": { cancelled: true, requested: false, shippedItemIds: [] },
     });
     await expect(new EbayAdapter(config).getOrderCancelStates("tok", Array.from({ length: 51 }, (_, i) => `o${i}`))).rejects.toThrow("at most 50");
     expect((await new EbayAdapter(config).getOrderCancelStates("tok", [])).size).toBe(0);

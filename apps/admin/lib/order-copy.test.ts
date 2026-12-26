@@ -1,6 +1,6 @@
 import { isValidOrderTransition, OrderStatus } from "@ai-ec/core";
 import { describe, expect, it } from "vitest";
-import { orderActionNote, orderActions, validNextOrderStatuses } from "./order-copy";
+import { orderActionNote, orderActions, shippedOnSiteNote, validNextOrderStatuses } from "./order-copy";
 
 describe("order-copy", () => {
   it("offers exactly the changes the server accepts", () => {
@@ -26,5 +26,9 @@ describe("order-copy", () => {
     expect(orderActionNote("CANCELLED", { channel: "ebay", buyerEmail: null })).toContain("eBay の管理画面");
     expect(orderActionNote("REFUNDED", base)).toContain("購入者への返金は、BASE");
     expect(orderActionNote("DELIVERED", base)).toBeNull();
+    expect(shippedOnSiteNote({ channel: "base", quantity: 3 })).toContain("自動で「発送済み」");
+    expect(shippedOnSiteNote({ channel: "ebay", quantity: 1 })).toContain("自動で「発送済み」");
+    // eBay calls three units sent when one is: never promised for those.
+    expect(shippedOnSiteNote({ channel: "ebay", quantity: 3 })).not.toContain("自動");
   });
 });

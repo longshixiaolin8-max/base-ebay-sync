@@ -73,20 +73,20 @@ describe.skipIf(!DATABASE_URL)("orders cancelled on BASE or eBay (real Postgres)
     const b = await order("ebay", "E-1", ring);
     const shipped = await order("ebay", "E-2", bracelet, "SHIPPED");
     const r = await applyOrderStates(db, tenantId, "ebay", new Map([["E-1", { cancelled: true }], ["E-2", { cancelled: true }]]));
-    expect(r).toEqual({ cancelled: 2, requested: 0 });
+    expect(r).toEqual({ cancelled: 2, requested: 0, shipped: 0 });
     expect(await statusOf(a)).toMatchObject({ s: "CANCELLED", c: expect.any(Date) });
     expect((await statusOf(b)).s).toBe("CANCELLED");
     expect((await statusOf(shipped)).s).toBe("SHIPPED");
     // Seen again: nothing more happens.
-    expect(await applyOrderStates(db, tenantId, "ebay", new Map([["E-1", { cancelled: true }]]))).toEqual({ cancelled: 0, requested: 0 });
+    expect(await applyOrderStates(db, tenantId, "ebay", new Map([["E-1", { cancelled: true }]]))).toEqual({ cancelled: 0, requested: 0, shipped: 0 });
     const logged = await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM audit_log WHERE tenant_id = ${tenantId} AND action = 'order_cancelled_on_marketplace'`);
     expect(logged[0]!.n).toBe(2);
   });
 
   it("puts a buyer's cancellation request on やること once, and takes it off once decided", async () => {
     const id = await order("ebay", "E-3", bracelet);
-    expect(await applyOrderStates(db, tenantId, "ebay", new Map([["E-3", { cancelled: false, requested: true }]]))).toEqual({ cancelled: 0, requested: 1 });
-    expect(await applyOrderStates(db, tenantId, "ebay", new Map([["E-3", { cancelled: false, requested: true }]]))).toEqual({ cancelled: 0, requested: 0 });
+    expect(await applyOrderStates(db, tenantId, "ebay", new Map([["E-3", { cancelled: false, requested: true }]]))).toEqual({ cancelled: 0, requested: 1, shipped: 0 });
+    expect(await applyOrderStates(db, tenantId, "ebay", new Map([["E-3", { cancelled: false, requested: true }]]))).toEqual({ cancelled: 0, requested: 0, shipped: 0 });
     let rows = await requests();
     expect(rows).toHaveLength(1);
     // Not tied to the eBay connection: must not count toward isolating eBay.
@@ -116,6 +116,57 @@ describe.skipIf(!DATABASE_URL)("orders cancelled on BASE or eBay (real Postgres)
     expect((await statusOf(partB)).s).toBe("CANCELLED");
     // BASE never makes a cancellation request entry.
     expect(await requests()).toHaveLength(0);
+  });
+
+  const shippedRow = async (id: string) =>
+    (await db.select({ s: orders.status, at: orders.shippedAt, synced: orders.ebayTrackingSyncedAt, ddp: orders.ddpConfirmedAt }).from(orders).where(eq(orders.id, id)))[0]!;
+
+  it("marks a BASE order shipped once it is on BASE, on BASE's date, without its cancelled items", async () => {
+    const at = new Date("2026-12-20T03:00:00Z");
+    const a = await order("base", "B-5", bracelet, "ORDER_RECEIVED");
+    const b = await order("base", "B-5", ring);
+    const r = await applyOrderStates(db, tenantId, "base", new Map([["B-5", { cancelled: false, cancelledItemIds: ["222"], shipped: true, shippedAt: at }]]));
+    expect(r).toEqual({ cancelled: 1, requested: 0, shipped: 1 });
+    expect(await shippedRow(a)).toMatchObject({ s: "SHIPPED", at, synced: null });
+    expect((await statusOf(b)).s).toBe("CANCELLED");
+    const logged = await db.execute<{ actor: string }>(sql`SELECT actor FROM audit_log WHERE tenant_id = ${tenantId} AND action = 'order_shipped_on_marketplace'`);
+    expect(logged.map((l) => l.actor)).toEqual(["system:base"]);
+  });
+
+  it("marks only the items of an order that were sent", async () => {
+    const a = await order("base", "B-6", bracelet);
+    const b = await order("base", "B-6", ring);
+    await applyOrderStates(db, tenantId, "base", new Map([["B-6", { cancelled: false, shippedItemIds: ["222"] }]]));
+    expect((await statusOf(a)).s).toBe("PAID");
+    expect((await statusOf(b)).s).toBe("SHIPPED");
+
+    const c = await order("ebay", "E-6", bracelet);
+    const d = await order("ebay", "E-6", ring);
+    const old = await order("ebay", "E-7", ring); // recorded before line ids were kept
+    await db.update(orders).set({ ebayLineItemId: "li-1" }).where(eq(orders.id, c));
+    await db.update(orders).set({ ebayLineItemId: "li-2" }).where(eq(orders.id, d));
+    await applyOrderStates(db, tenantId, "ebay", new Map([["E-6", { cancelled: false, shippedItemIds: ["li-2"] }], ["E-7", { cancelled: false, shippedItemIds: ["li-9"] }]]));
+    expect((await statusOf(c)).s).toBe("PAID");
+    expect((await statusOf(old)).s).toBe("PAID");
+    // eBay has the shipment already: no tracking number is asked for here again.
+    expect(await shippedRow(d)).toMatchObject({ s: "SHIPPED", at: expect.any(Date), synced: expect.any(Date) });
+  });
+
+  it("records what was sent even when a duty confirmation is missing, and does not invent one", async () => {
+    const id = await order("ebay", "E-8", bracelet);
+    await db.update(orders).set({ ebayLineItemId: "li-8", shipToCountryCode: "US", salePriceUsdCents: 5000 }).where(eq(orders.id, id));
+    await applyOrderStates(db, tenantId, "ebay", new Map([["E-8", { cancelled: false, requested: true, shippedItemIds: ["li-8"] }]]));
+    expect(await shippedRow(id)).toMatchObject({ s: "SHIPPED", ddp: null });
+    // Sent already: a request to cancel is no longer something to decide before sending.
+    expect(await requests()).toHaveLength(0);
+  });
+
+  it("a cancelled order is cancelled, whatever else is said of it, and a finished one stays as it is", async () => {
+    const a = await order("base", "B-7", bracelet);
+    const done = await order("base", "B-8", bracelet, "DELIVERED");
+    await applyOrderStates(db, tenantId, "base", new Map([["B-7", { cancelled: true, shipped: true }], ["B-8", { cancelled: false, shipped: true }]]));
+    expect((await statusOf(a)).s).toBe("CANCELLED");
+    expect((await statusOf(done)).s).toBe("DELIVERED");
   });
 
   it("never touches another shop's order with the same number", async () => {

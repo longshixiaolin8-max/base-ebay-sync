@@ -956,6 +956,11 @@ V14.4 から、これらは**プログラム(ルール・辞書・対応表・�
     - 取り込んでいないと分かっている BASE の商品は、何も記録せず終える。どちらか分からないときは、足したばかりの商品かもしれないので、5分おきに待ってから終える(取り込みは15分ごと)。
     - eBay でつないでいない商品が売れたときは、BASE の在庫が残っているかもしれないので、注文ごとに1件のお知らせにする(eBay の商品名と注文番号、つなぐ画面へのボタン)。SKU の無い出品も同じ扱い。
     - 終えた注文は1時間、もう一度取り込みの列に入れない(同じ注文を毎分調べ直さない)。
+154. **BASE・eBay の画面で発送した注文は、ここでも自動で「発送済み」にする(2026-12-27)。**
+    - 発送の状態は BASE に書き戻せない(権限なし)ので、BASE の注文は BASE とこのサービスの両方で発送済みにする必要があった。片方だけだと「これから発送」に残り続けた。キャンセルを見る15分ごとの確認(決定 97)が同じ答えに発送の状態も受け取っていたので、それを使う(通信は増えない)。
+    - BASE([公式](https://docs.thebase.in/api/orders/detail)): `dispatch_status` が dispatched(対応済)か shipping(配送中)なら注文全体、商品の `status` が dispatched ならその商品。発送日は BASE の `dispatched`。
+    - eBay([公式](https://developer.ebay.com/api-docs/sell/fulfillment/types/sel:LineItemFulfillmentStatusEnum)): 商品ごとの `lineItemFulfillmentStatus` が FULFILLED で、個数が1のときだけ。2個以上は1個送っただけで FULFILLED になるので、お店が押す。
+    - 購入者へのメールは送らない(サイトが知らせる)。関税の前払いの確認は求めず、確認したとも記録しない。eBay には追跡番号を送り直さない。
 
 ## Pricing Registry
 
