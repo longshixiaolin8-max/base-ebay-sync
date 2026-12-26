@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { EmptyState } from "@/components/Skeleton";
+import { traceText } from "@/lib/inventory-copy";
 import type { SyncTraceEntry } from "./types";
 
 const SOURCE_LABEL: Record<SyncTraceEntry["source"], string> = {
-  inventory_event: "在庫イベント",
-  audit_log: "操作ログ",
-  sync_error: "同期エラー",
+  inventory_event: "在庫",
+  audit_log: "操作",
+  sync_error: "お知らせ",
 };
 
 /**
@@ -29,11 +30,11 @@ export function EventTimeline({ entries }: { entries: SyncTraceEntry[] }) {
             <span className={`badge ${entry.source === "sync_error" ? "error" : "neutral"}`}>{SOURCE_LABEL[entry.source]}</span>
             <span className="event-timeline-time">{new Date(entry.occurredAt).toLocaleString("ja-JP")}</span>
           </div>
-          <div className="event-timeline-summary">{entry.summary}</div>
+          <div className="event-timeline-summary">{traceText(entry)}</div>
           {Object.keys(entry.detail ?? {}).length > 0 && (
             <>
               <button type="button" className="ghost event-timeline-toggle" onClick={() => setOpenIndex(openIndex === i ? null : i)}>
-                {openIndex === i ? "詳細を閉じる" : "詳細を見る"}
+                {openIndex === i ? "技術的な記録を閉じる" : "技術的な記録"}
               </button>
               {openIndex === i && <pre className="event-timeline-detail">{JSON.stringify(entry.detail, null, 2)}</pre>}
             </>

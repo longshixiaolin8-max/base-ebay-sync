@@ -62,12 +62,12 @@ export function InventoryTable({
           <input type="text" className="inventory-search-input" placeholder="商品名・SKUで検索..." value={q} onChange={(e) => onQChange(e.target.value)} />
           <Select label="状態" value={diffStatus} onChange={onDiffStatusChange}>
             <option value="all">すべての状態</option>
-            <option value="attention">要確認</option>
-            <option value="possible_double_sale">possible_double_sale</option>
+            <option value="attention">数の食い違い</option>
+            <option value="possible_double_sale">売り越しの疑い</option>
             <option value="sold_out">売り切れ</option>
           </Select>
-          <Select label="チャネル" value={channel} onChange={onChannelChange}>
-            <option value="all">すべてのチャネル</option>
+          <Select label="最初に登録したサイト" value={channel} onChange={onChannelChange}>
+            <option value="all">すべて</option>
             <option value="base">BASE</option>
             <option value="ebay">eBay</option>
           </Select>
@@ -96,14 +96,13 @@ export function InventoryTable({
                   <Checkbox checked={allSelected} onChange={onToggleSelectAll} label="すべて選択" labelHidden />
                 </th>
                 <th>商品</th>
-                <th>SKU</th>
-                <th>中央在庫</th>
-                <th>BASE表示在庫</th>
-                <th>eBay表示在庫</th>
-                <th>safety stock</th>
-                <th>差分判定</th>
-                <th>最終同期</th>
                 <th>状態</th>
+                <th>在庫</th>
+                <th>BASE に出す数</th>
+                <th>eBay に出す数</th>
+                <th>取り置き</th>
+                <th>違い</th>
+                <th>最後に確認</th>
               </tr>
             </thead>
             <tbody>
@@ -115,19 +114,21 @@ export function InventoryTable({
                   <td>
                     <div className="inventory-row-product">
                       {p.images[0] ? <img src={p.images[0]} alt="" className="inventory-row-thumb" /> : <div className="inventory-row-thumb inventory-row-thumb-empty" aria-hidden="true" />}
-                      {p.title}
+                      <div>
+                        {p.title}
+                        <div className="inventory-detail-meta">{p.sku}</div>
+                      </div>
                     </div>
                   </td>
-                  <td>{p.sku}</td>
+                  <td>
+                    <Badge tone={DIFF_STATUS_TONE[p.diffStatus.code] ?? "neutral"}>{DIFF_STATUS_LABEL[p.diffStatus.code] ?? p.diffStatus.code}</Badge>
+                  </td>
                   <td>{p.inventory?.onHand ?? "—"}</td>
                   <td>{p.inventory?.sellableByChannel.base ?? "—"}</td>
                   <td>{p.inventory?.sellableByChannel.ebay ?? "—"}</td>
                   <td>{p.safetyStockBuffer}</td>
                   <td>{diffLabel(p.diffStatus.code, p.diffStatus.diff)}</td>
                   <td>{p.lastSyncedAt ? relativeTime(p.lastSyncedAt) : "—"}</td>
-                  <td>
-                    <Badge tone={DIFF_STATUS_TONE[p.diffStatus.code] ?? "neutral"}>{DIFF_STATUS_LABEL[p.diffStatus.code] ?? p.diffStatus.code}</Badge>
-                  </td>
                 </tr>
               ))}
             </tbody>

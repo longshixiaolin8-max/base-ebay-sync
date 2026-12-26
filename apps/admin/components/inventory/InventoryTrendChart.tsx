@@ -30,7 +30,7 @@ export function InventoryTrendChart({ data }: { data: InventoryTrendPoint[] }) {
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         width="100%"
         role="img"
-        aria-label="在庫差分とpossible_double_saleの7日間推移"
+        aria-label="数の食い違いと売り越しの疑いの、7日間の件数"
         onMouseLeave={() => setHoverIndex(null)}
       >
         <line x1={PAD} y1={HEIGHT - PAD} x2={WIDTH - PAD} y2={HEIGHT - PAD} stroke="var(--border)" strokeWidth={1} />
@@ -66,19 +66,19 @@ export function InventoryTrendChart({ data }: { data: InventoryTrendPoint[] }) {
         >
           <div style={{ fontWeight: 700, marginBottom: 2 }}>{data[hoverIndex]!.date}</div>
           <div>
-            <span className="chart-legend-dot" style={{ background: "var(--warn)" }} /> 在庫差分 {data[hoverIndex]!.diffCount}
+            <span className="chart-legend-dot" style={{ background: "var(--warn)" }} /> 数の食い違い {data[hoverIndex]!.diffCount}
           </div>
           <div>
-            <span className="chart-legend-dot" style={{ background: "var(--danger)" }} /> possible_double_sale {data[hoverIndex]!.possibleDoubleSaleCount}
+            <span className="chart-legend-dot" style={{ background: "var(--danger)" }} /> 売り越しの疑い {data[hoverIndex]!.possibleDoubleSaleCount}
           </div>
         </div>
       )}
       <div className="chart-legend" style={{ marginTop: "0.5rem" }}>
         <span className="chart-legend-item">
-          <span className="chart-legend-dot" style={{ background: "var(--warn)" }} /> 在庫差分
+          <span className="chart-legend-dot" style={{ background: "var(--warn)" }} /> 数の食い違い
         </span>
         <span className="chart-legend-item">
-          <span className="chart-legend-dot" style={{ background: "var(--danger)" }} /> possible_double_sale
+          <span className="chart-legend-dot" style={{ background: "var(--danger)" }} /> 売り越しの疑い
         </span>
       </div>
     </div>

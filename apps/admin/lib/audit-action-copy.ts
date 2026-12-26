@@ -15,6 +15,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   ebay_listing_published: "eBayへ出品しました",
   ebay_listing_updated: "eBay出品を更新しました",
   dynamic_price_applied: "eBay の価格を変えました",
+  ebay_stock_matched: "eBay の在庫を正しい数に合わせました",
   ebay_watcher_offer_sent: "興味を持っている人に値下げのオファーを送りました",
   ebay_listing_linked: "既存のeBay出品を紐付けしました",
   ebay_inventory_location_created: "eBayの在庫拠点を作成しました",

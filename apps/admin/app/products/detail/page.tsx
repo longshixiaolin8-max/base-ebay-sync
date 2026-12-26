@@ -29,6 +29,7 @@ import { useToast } from "@/components/Toast";
 import { ChevronIcon } from "@/components/icons";
 import { ReplenishmentPlanner } from "@/components/inventory/ReplenishmentPlanner";
 import { StockRebuildBox } from "@/components/inventory/StockRebuildBox";
+import { traceText } from "@/lib/inventory-copy";
 
 interface ProductMasterRow {
   id: string;
@@ -695,7 +696,7 @@ function ProductDetailInner() {
                               {syncTrace.map((entry, i) => (
                                 <div key={i} className="recent-sync-item">
                                   <div>
-                                    <div>{entry.summary}</div>
+                                    <div>{traceText(entry)}</div>
                                     <div className="recent-sync-time">{new Date(entry.occurredAt).toLocaleString("ja-JP")}</div>
                                   </div>
                                 </div>

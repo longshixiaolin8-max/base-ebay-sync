@@ -18,6 +18,7 @@ interface ProductDetailPanelProps {
   onNotify: (message: string, kind?: "success") => void;
   onStockChanged: () => Promise<void>;
   possibleDoubleSaleErrorId: string | null;
+  mismatchErrorId: string | null;
   onClose: () => void;
 }
 
@@ -34,6 +35,7 @@ export function ProductDetailPanel({
   onNotify,
   onStockChanged,
   possibleDoubleSaleErrorId,
+  mismatchErrorId,
   onClose,
 }: ProductDetailPanelProps) {
   const categoryLabel = detail?.draft?.categoryCandidates[0]?.label ?? null;
@@ -59,7 +61,7 @@ export function ProductDetailPanel({
       <Tabs
         tabs={[
           { id: "overview", label: "概要" },
-          { id: "history", label: "イベント履歴" },
+          { id: "history", label: "これまでの動き" },
         ]}
         active={activeTab}
         onChange={(id) => onTabChange(id as "overview" | "history")}
@@ -72,31 +74,36 @@ export function ProductDetailPanel({
           <div className="inventory-detail-overview">
             <dl className="inventory-detail-rows">
               <div>
-                <dt>中央在庫</dt>
+                <dt>在庫</dt>
                 <dd>{detail.inventory?.onHand ?? "—"}</dd>
               </div>
               <div>
-                <dt>safety stock</dt>
+                <dt>取り置き</dt>
                 <dd>{row.safetyStockBuffer}</dd>
               </div>
               {detail.listings.map((l) => (
                 <div key={l.channel}>
-                  <dt>{l.channel === "base" ? "BASE" : "eBay"}表示在庫</dt>
+                  <dt>{l.channel === "base" ? "BASE" : "eBay"} に出す数</dt>
                   <dd>{detail.inventory?.sellableByChannel[l.channel] ?? "—"}</dd>
                 </div>
               ))}
             </dl>
 
+            {possibleDoubleSaleErrorId && (
+              <Link href={`/sync-errors/detail?id=${possibleDoubleSaleErrorId}`} className="inventory-detail-alert-link">
+                売り越しの疑いがあります。確かめる
+              </Link>
+            )}
+            {mismatchErrorId && (
+              <Link href={`/sync-errors/detail?id=${mismatchErrorId}`} className="inventory-detail-alert-link">
+                サイトに違う数が出ています。確かめる
+              </Link>
+            )}
+
             <div className="section-eyebrow" style={{ marginTop: "1rem" }}>
               在庫を記録と照らし合わせる
             </div>
             <StockRebuildBox productId={row.id} onNotify={onNotify} onApplied={onStockChanged} />
-
-            {possibleDoubleSaleErrorId && (
-              <Link href={`/sync-errors/detail?id=${possibleDoubleSaleErrorId}`} className="inventory-detail-alert-link">
-                異常を確認(possible_double_saleの原因を分析します)
-              </Link>
-            )}
           </div>
         )
       ) : (
@@ -108,7 +115,7 @@ export function ProductDetailPanel({
               <EventTimeline entries={syncTrace} />
               {!historyExpanded && syncTrace.length >= 20 && (
                 <button type="button" className="secondary" onClick={onExpandHistory}>
-                  イベント履歴をすべて見る
+                  もっと前の動きも見る
                 </button>
               )}
             </>
