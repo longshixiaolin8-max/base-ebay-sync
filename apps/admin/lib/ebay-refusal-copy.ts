@@ -23,7 +23,7 @@ const RULES: readonly (readonly [RegExp, string | ((m: RegExpExecArray) => strin
   [/invalid price/i, "値段を eBay が受け付けませんでした。値段を確かめてください。"],
   [/invalid quantity/i, "在庫の数を eBay が受け付けませんでした。在庫が1以上あるか確かめてください。"],
   [/invalid category|not a leaf category|not a valid category/i, "eBay のカテゴリが合っていません。商品名に、何の商品か(リング、バッグなど)が分かる言葉を入れてください。"],
-  [/Fulfillment policy|Shipping policy|fulfillment business policy/i, "eBay の「送料と発送」の設定を、eBay が受け付けませんでした。「BASE・eBayの接続」で選び直すか、eBay の「Seller Hub」のビジネスポリシーを確かめてください。"],
+  [/Fulfillment policy|Shipping policy|fulfillment business policy/i, "eBay の「送料(配送)」の設定を、eBay が受け付けませんでした。「BASE・eBayの接続」で選び直すか、eBay の「Seller Hub」のビジネスポリシーを確かめてください。"],
   [/Payment policy/i, "eBay の「支払い」の設定を、eBay が受け付けませんでした。「BASE・eBayの接続」で選び直すか、eBay の「Seller Hub」のビジネスポリシーを確かめてください。"],
   [/Return policy|Return window is required|Who pays for shipping is required/i, "eBay の「返品」の設定を、eBay が受け付けませんでした。「BASE・eBayの接続」で選び直すか、eBay の「Seller Hub」のビジネスポリシーを確かめてください。"],
   [/specified policy is not found|policy\(ies\) .* not of type/i, "選んだ送料・返品・支払いの設定が、eBay に見つかりません。「BASE・eBayの接続」で選び直してください。"],

@@ -104,7 +104,7 @@ export default function SelectProductsPage() {
             {data.candidates.length === 0 ? (
               <EmptyState>
                 取り込まれていないBASE商品はまだありません。商品枠が埋まると、ここに残りの商品が表示されます。
-                <Link href="/products/">商品マスターへ</Link>
+                <Link href="/products/">商品の一覧へ</Link>
               </EmptyState>
             ) : (
               <div className="table-wrapper">

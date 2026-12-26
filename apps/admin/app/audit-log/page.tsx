@@ -13,14 +13,14 @@ import { DownloadIcon } from "@/components/icons";
 const ENTITY_TYPE_LABEL: Record<string, string> = {
   product: "商品",
   order: "注文",
-  ai_listing_draft: "AIドラフト",
+  ai_listing_draft: "英語の下書き",
   sync_error: "同期エラー",
   tenant: "契約",
-  queue: "キュー",
-  ebay_location: "eBay在庫拠点",
+  queue: "自動の作業",
+  ebay_location: "発送元の住所",
   ebay_account: "eBayアカウント",
-  oauth_connection: "外部連携",
-  channel: "販路",
+  oauth_connection: "サイトとの接続",
+  channel: "出品先のサイト",
 };
 
 function csvEscape(value: string): string {
@@ -147,7 +147,7 @@ export default function AuditLogPage() {
       <div className="page">
         <div className="page-header">
           <div>
-            <h1>監査ログ</h1>
+            <h1>操作の記録</h1>
             <p className="page-lead">アカウントの操作履歴を時系列で確認できます(直近200件)。</p>
           </div>
           <button type="button" className="secondary" onClick={exportCsv} disabled={filtered.length === 0}>

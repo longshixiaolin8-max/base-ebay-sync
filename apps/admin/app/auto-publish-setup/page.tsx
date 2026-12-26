@@ -258,7 +258,7 @@ export default function AutoPublishSetupPage() {
                 )).reduce<React.ReactNode[]>((acc, el, i) => (i === 0 ? [el] : [...acc, "・", el]), [])}
                 ）。カテゴリによる違いは一番高い料率にそろえているため、価格は少し高めになることはあっても、手数料の見込み違いで赤字にはなりません。
                 eBayストア契約や取引量による割引がある方は、実際の手数料はこれより安くなります。
-                <strong>セラーレベルが「Below Standard」の方は手数料が6%上乗せされるため、「自分で入力する」を選んでください。</strong>
+                <strong>セラーレベルが「Below Standard」の方は手数料が6%上乗せされるため、「自分のeBayアカウントの手数料を入力する」を選んでください。</strong>
               </div>
             )}
             <label className="ui-checkbox">
@@ -316,7 +316,7 @@ export default function AutoPublishSetupPage() {
             )}
             {field("最低利益額(円)", p.minimumProfitJpy, (v) => setProfit("minimumProfitJpy", v), "例: 500", "これを下回る価格では出品しません。")}
             {field("通常価格の上乗せ率(%)", p.targetMarkupPercent, (v) => setProfit("targetMarkupPercent", v), "例: 30", "eBayでの通常の価格を決めるための上乗せです。")}
-            <p className="inventory-detail-hint">為替・送料の変化に合わせた自動の価格見直しは、あとから「請求・設定 &gt; 価格設定」でオンにできます。</p>
+            <p className="inventory-detail-hint">為替・送料の変化に合わせた自動の価格見直しは、あとから「プラン・各種設定」の「価格設定」でオンにできます。</p>
             {p.costBasis === "base_price" &&
               field("国内送料（BASEで売る場合の1商品あたり・円・任意）", form.domesticShippingJpy, (v) => set("domesticShippingJpy", v), "なければ空欄", "BASEで売った場合の手取りを計算するために使います。")}
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
