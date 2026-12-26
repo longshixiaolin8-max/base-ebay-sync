@@ -46,6 +46,7 @@ import {
   resolveOutdatedPhotoErrors,
 } from "@ai-ec/lambda-shared";
 import { and, eq, inArray, like } from "drizzle-orm";
+import { reportLiveVariations } from "./live-variations.js";
 
 /** Structural subset of Database a Drizzle transaction's `tx` handle also satisfies --
  *  mirrors InventoryWriteDb in packages/db/src/inventory.ts's own Phase-4 outbox helper. */
@@ -449,6 +450,12 @@ async function pollShop(
     // Their BASE listings are still read from this list (no extra call): a change the seller
     // made on BASE itself comes into this service.
     await pollDeps.reconcileAppBaseItems(db, tenantId, items.filter((i) => notOurs.has(i.externalId)));
+    // Only a notice to the seller: the import goes on without it.
+    try {
+      await pollDeps.reportLiveVariations(db, tenantId, items);
+    } catch (err) {
+      console.error("live variations check failed", { tenantId, error: err instanceof Error ? err.message.slice(0, 300) : String(err) });
+    }
     const page: ExternalProduct[] = [];
     let stop: "budget" | "quota" | undefined;
     for (const item of items) {
@@ -492,6 +499,7 @@ async function pollShop(
 export const pollDeps = {
   upsertProducts: (...args: Parameters<typeof upsertProducts>) => upsertProducts(...args),
   reconcileAppBaseItems: (...args: Parameters<typeof reconcileAppBaseItems>) => reconcileAppBaseItems(...args),
+  reportLiveVariations: (...args: Parameters<typeof reportLiveVariations>) => reportLiveVariations(...args),
 };
 
 /**

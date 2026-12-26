@@ -138,6 +138,17 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     ],
     retryable: false,
   },
+  base_variations_live: {
+    title: "eBay に出ている商品に、BASE でサイズや色が付きました",
+    summary: "eBay では1つの商品のままなので、買い手は種類を選べません。売り切れた種類が売れてしまうおそれがあります。",
+    cause: "eBay に出したあとで、BASE の商品に種類(サイズや色など)が付きました。このサービスは、種類を選べる形で eBay に出すことにまだ対応していません。eBay の出品は自動では止めていません。",
+    steps: [
+      "eBay で売り続けるときは、BASE の商品を種類なしに戻し、ほかの種類は BASE で別の商品として登録してください。",
+      "eBay で売るのをやめるときは、eBay のセラーハブで出品を終了し、このお知らせを「解決済みにする」で消してください。",
+      "BASE の種類がなくなると、このお知らせは次の取り込みで自動で消えます。",
+    ],
+    retryable: false,
+  },
   ebay_images_too_small: {
     title: "写真が小さすぎて eBay に載せられません",
     summary: "使える大きさの写真が1枚も無いため、出品を止めました。",
