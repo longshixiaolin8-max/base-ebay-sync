@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ProductSlotActions } from "@/components/products/ProductSlotActions";
+import { canRelistOnEbay, EbayEnded } from "@/components/products/EbayEnded";
 import { MakeEnglishDraft } from "@/components/products/MakeEnglishDraft";
 import { EbayPageLink } from "@/components/products/EbayPageLink";
 import { WatcherOffer } from "@/components/products/WatcherOffer";
@@ -733,7 +734,15 @@ function ProductDetailInner() {
                 </section>
 
                 {/* 8. 保存・確認・承認操作 */}
-                {product.status !== "ai_generated" ? (
+                {listings.some((l) => canRelistOnEbay(l, product.status)) ? (
+                  <EbayEnded
+                    key={product.id}
+                    productId={product.id}
+                    ended={listings.some((l) => l.channel === "ebay" && l.status === "delisted")}
+                    reason={listings.find((l) => l.channel === "ebay")?.lastError ?? null}
+                    available={inventory?.available ?? null}
+                  />
+                ) : product.status !== "ai_generated" ? (
                   <section className="card card-pad">
                     <p style={{ margin: 0 }}>
                       この商品は現在「{product.status}」の状態のため、この画面からの承認操作はできません。

@@ -451,6 +451,16 @@ describe("ai-generate-worker handler", () => {
       expect(enqueueMock).toHaveBeenCalledWith("ebay_sync", { type: "ebay_update", tenantId: "tenant-a", productId: "product-1" }, "tenant-a:ebay-update:product-1:hash-1");
     });
 
+    it("never puts a listing that ended back on eBay by itself, even with auto-publish on", async () => {
+      getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+      buildRuleDraftMock.mockResolvedValue({ ok: true, listing: RULE_LISTING });
+      fakeDb.select = sequencedSelect([[PRODUCT], [{ id: "old-draft" }], [{ status: "delisted", externalId: null }]]) as never;
+      await handler();
+      expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "ai_listing_generated" }));
+      expect(tryReserveAutoPublishSlotMock).not.toHaveBeenCalled();
+      expect(enqueueMock).not.toHaveBeenCalled();
+    });
+
     it("keeps the merchant's own English through a regeneration until the Japanese it was written for changes", async () => {
       const { japaneseBasis } = await vi.importActual<typeof import("@ai-ec/db")>("@ai-ec/db");
       const human = { titleEn: "Merchant Title", basisJa: japaneseBasis({ title: PRODUCT.title, descriptionJa: PRODUCT.descriptionJa }) };

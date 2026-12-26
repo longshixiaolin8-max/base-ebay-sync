@@ -1,5 +1,6 @@
 import type {
   ChannelAdapter,
+  ChannelListingState,
   CreateListingInput,
   ExternalProduct,
   ListProductsParams,
@@ -756,6 +757,33 @@ export class EbayAdapter implements ChannelAdapter {
     if (res.status === 404) return null;
     if (!res.ok) throw new EbayApiError(res.status, await res.text());
     return mapEbayInventoryItem((await res.json()) as EbayInventoryItem);
+  }
+
+  /**
+   * Whether this SKU's listing is still on eBay (one GET). From eBay's own definitions: offer
+   * status UNPUBLISHED is not a listing, and a published offer's listingStatus is ENDED ("has
+   * ended") or EBAY_ENDED ("eBay customer service has administratively ended" it). OUT_OF_STOCK
+   * is "still active". INACTIVE, any other value and a SKU without an offer are "unknown".
+   */
+  async getListingState(accessToken: string, sku: string): Promise<ChannelListingState> {
+    let offers: EbayOffer[];
+    try {
+      const res = await this.authedFetch(accessToken, `/sell/inventory/v1/offer?sku=${encodeURIComponent(sku)}`);
+      offers = ((await res.json()) as EbayOffersResponse).offers ?? [];
+    } catch (err) {
+      if (err instanceof EbayApiError && err.status === 404) return "unknown";
+      throw err;
+    }
+    const states = offers.map((o): ChannelListingState => {
+      if (o.status === "UNPUBLISHED") return "ended_by_seller";
+      const status = o.listing?.listingStatus;
+      if (status === "ACTIVE" || status === "OUT_OF_STOCK") return "live";
+      if (status === "ENDED") return "ended_by_seller";
+      if (status === "EBAY_ENDED") return "ended_by_ebay";
+      return "unknown";
+    });
+    // An auction and a fixed-price offer can share a SKU: ended only when every one has.
+    return states.find((s) => s === "live") ?? states.find((s) => s === "unknown") ?? states.find((s) => s === "ended_by_ebay") ?? states[0] ?? "unknown";
   }
 
   /** Raw inventory_item payload (aspects included) — useful for debugging category-required-aspect errors. */

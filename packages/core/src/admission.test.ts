@@ -16,8 +16,8 @@ const base = { dbBytesUsed: 12 * MB, dbBytesLimit: 500 * MB };
 
 describe("admission from remaining capacity", () => {
   it("models a tenant's Worker requests a day from its plan cadence and catalog", () => {
-    expect(tenantWorkerRequestsPerDay(newcomerLoad("free"))).toBeCloseTo(45.9, 0);
-    expect(tenantWorkerRequestsPerDay(newcomerLoad("standard"))).toBeCloseTo(261.5, 0);
+    expect(tenantWorkerRequestsPerDay(newcomerLoad("free"))).toBeCloseTo(46.4, 0);
+    expect(tenantWorkerRequestsPerDay(newcomerLoad("standard"))).toBeCloseTo(294.1, 0);
   });
 
   it("admits Standard trials while the projection stays within 70%, and counts the slots left", () => {

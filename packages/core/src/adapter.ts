@@ -67,10 +67,15 @@ export interface ChannelAdapter {
 
   setInventory(accessToken: string, externalId: string, quantity: number): Promise<void>;
   getInventory(accessToken: string, externalId: string): Promise<number | null>;
+  /** Whether the listing is still on sale there; only channels that can end one by themselves. */
+  getListingState?(accessToken: string, externalId: string): Promise<ChannelListingState>;
 
   /** Sales that happened since `since`, used to detect "sold on this channel" events. */
   listRecentSales(accessToken: string, since: Date, options?: ListRecentSalesOptions): Promise<SaleEvent[]>;
 }
+
+/** "unknown": the channel's answer does not say, so nothing may be concluded from it. */
+export type ChannelListingState = "live" | "ended_by_seller" | "ended_by_ebay" | "unknown";
 
 /**
  * Lets the caller spare per-order calls. A channel whose order list lacks line items (BASE)
