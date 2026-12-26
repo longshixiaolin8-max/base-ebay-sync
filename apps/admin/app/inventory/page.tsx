@@ -8,7 +8,7 @@ import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { KpiCard } from "@/components/ui/KpiCard";
-import { AlertIcon, BoxIcon, RefreshIcon, ShieldIcon, TrendUpIcon } from "@/components/icons";
+import { AlertIcon, BoxIcon, ShieldIcon } from "@/components/icons";
 import { InventoryHealthBar } from "@/components/inventory/InventoryHealthBar";
 import { InventoryTrendChart } from "@/components/inventory/InventoryTrendChart";
 import { HowItWorksCard } from "@/components/inventory/HowItWorksCard";
@@ -44,6 +44,7 @@ export default function InventoryPage() {
   const [syncTraceLoading, setSyncTraceLoading] = useState(false);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [possibleDoubleSaleErrorId, setPossibleDoubleSaleErrorId] = useState<string | null>(null);
+  const [mismatchErrorId, setMismatchErrorId] = useState<string | null>(null);
 
 
   const loadProducts = useCallback(async () => {
@@ -82,6 +83,7 @@ export default function InventoryPage() {
       setDetail(d);
       const doubleSale = errors.syncErrors.find((e) => e.errorCode === "possible_double_sale");
       setPossibleDoubleSaleErrorId(doubleSale?.id ?? null);
+      setMismatchErrorId(errors.syncErrors.find((e) => e.errorCode === "inventory_drift")?.id ?? null);
     } catch (err) {
       notify(`商品詳細の取得に失敗しました: ${(err as Error).message}`);
     } finally {
@@ -179,32 +181,30 @@ export default function InventoryPage() {
     <>
       <Topbar />
       <div className="page">
-        <PageHeader title="在庫監視" lead="中央在庫で一元管理し、安全在庫を考慮して即時同期。在庫の差分検知とダブル売りを未然に防ぎます。" />
+        <PageHeader title="在庫の監視" lead="BASE と eBay に出ている在庫の数が合っているかを、自動で見守ります。" />
 
         <div className="kpi-grid">
-          <KpiCard icon={BoxIcon} color="blue" value={inventoryKpi?.monitored ?? "..."} label="監視対象商品数" />
-          <KpiCard icon={AlertIcon} color="orange" value={inventoryKpi?.diffCount ?? "..."} label="在庫差分" />
-          <KpiCard icon={ShieldIcon} color="green" value={inventoryKpi?.safetyStockAppliedCount ?? "..."} label="safety stock適用数" />
-          <KpiCard icon={AlertIcon} color="red" value={inventoryKpi?.possibleDoubleSaleCount ?? "..."} label="possible_double_sale" />
-          <KpiCard icon={RefreshIcon} color="orange" value={inventoryKpi?.reconstructPendingCount ?? "..."} label="在庫の食い違い" />
-          <KpiCard icon={TrendUpIcon} color="green" value={inventoryKpi ? `${inventoryKpi.syncedRate}%` : "..."} label="同期済み率" />
+          <KpiCard icon={BoxIcon} color="blue" value={inventoryKpi?.monitored ?? "..."} label="見守っている商品" />
+          <KpiCard icon={AlertIcon} color="orange" value={inventoryKpi?.reconstructPendingCount ?? "..."} label="数の食い違い" />
+          <KpiCard icon={AlertIcon} color="red" value={inventoryKpi?.possibleDoubleSaleCount ?? "..."} label="売り越しの疑い" />
+          <KpiCard icon={ShieldIcon} color="green" value={inventoryKpi?.safetyStockAppliedCount ?? "..."} label="取り置きがある商品" />
         </div>
 
         <div className="inventory-charts-row">
           <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>チャネル別 在庫健全性</h2>
+            <h2 style={{ marginBottom: "0.75rem" }}>サイトごとの様子</h2>
             {healthByChannel && (
               <InventoryHealthBar
                 rows={[
                   { label: "BASE", bucket: healthByChannel.base },
                   { label: "eBay", bucket: healthByChannel.ebay },
-                  { label: "中央在庫", bucket: healthByChannel.central },
+                  { label: "全体", bucket: healthByChannel.central },
                 ]}
               />
             )}
           </div>
           <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>在庫差分の推移(件数)</h2>
+            <h2 style={{ marginBottom: "0.75rem" }}>この7日間に見つかった件数</h2>
             <InventoryTrendChart data={trend} />
           </div>
         </div>
@@ -266,6 +266,7 @@ export default function InventoryPage() {
                   await Promise.all([loadProducts(), loadDetail(selectedRow.id)]);
                 }}
                 possibleDoubleSaleErrorId={possibleDoubleSaleErrorId}
+                mismatchErrorId={mismatchErrorId}
                 onClose={() => setSelectedProductId(null)}
               />
             </div>

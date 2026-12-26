@@ -14,6 +14,7 @@ import {
 import { and, asc, eq, gt, inArray, isNotNull, type SQL } from "drizzle-orm";
 import { markListingEnded } from "./ended-listing.js";
 import { closeHold, reportHold, standingHolds } from "./listing-hold.js";
+import { closeMismatch, type OpenMismatches, openMismatches, reportMismatch } from "./stock-mismatch.js";
 
 type Db = ReturnType<typeof getDb>;
 type Adapters = Partial<Record<ChannelType, ChannelAdapter>>;
@@ -21,7 +22,7 @@ type Adapters = Partial<Record<ChannelType, ChannelAdapter>>;
 /**
  * Scheduled reconciliation job (every 6 hours): compares each published channel listing's
  * live quantity against the central inventory_master. Drift is surfaced as a sync_errors
- * row (errorCode "inventory_drift") for a human to review in the admin dashboard — it is
+ * row (errorCode "inventory_drift", see stock-mismatch.ts) for a human to review in the admin dashboard — it is
  * intentionally NOT auto-corrected, since silently overwriting either side could itself
  * cause a double-sell if the drift's root cause is a bug rather than an expected delay.
  *
@@ -148,6 +149,7 @@ async function checkBaseByList(db: Db, tenantId: string, adapter: ChannelAdapter
       const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
       let offset = Number(position) || 0;
       let cursor: string | undefined = offset > 0 ? String(offset) : undefined;
+      const open = await openMismatches(db, tenantId, "base");
       do {
         if (grant.remaining() < 1) return undefined;
         if (!hasSubrequestBudget(1)) return String(offset);
@@ -155,7 +157,7 @@ async function checkBaseByList(db: Db, tenantId: string, adapter: ChannelAdapter
         const live = new Map(items.map((item) => [item.externalId, item.quantity]));
         if (live.size > 0) {
           const rows = await loadListings(db, tenantId, "base", inArray(channelListings.externalId, [...live.keys()]), live.size * 2);
-          for (const row of rows) await compare(db, tenantId, row, live.get(row.externalId!) ?? null);
+          for (const row of rows) await compare(db, tenantId, row, live.get(row.externalId!) ?? null, open);
         }
         cursor = nextCursor;
         offset = nextCursor ? Number(nextCursor) : offset;
@@ -180,6 +182,7 @@ async function checkByListing(
   if (!hasSubrequestBudget(MIN_FETCHES_TO_START)) return position;
   const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
   const held = adapter.getListingState ? await standingHolds(db, tenantId) : new Set<string>();
+  const open = await openMismatches(db, tenantId, channel);
   let afterId = position;
   for (;;) {
     const rows = await loadListings(db, tenantId, channel, afterId ? gt(channelListings.id, afterId) : undefined, ITEM_PAGE);
@@ -201,7 +204,7 @@ async function checkByListing(
           afterId = row.listingId;
           continue;
         }
-        await compare(db, tenantId, row, await adapter.getInventory(accessToken, row.externalId!));
+        await compare(db, tenantId, row, await adapter.getInventory(accessToken, row.externalId!), open);
       } catch (err) {
         await recordSyncError(db, {
           tenantId,
@@ -256,7 +259,7 @@ async function loadListings(db: Db, tenantId: string, channel: ChannelType, filt
     .limit(limit);
 }
 
-async function compare(db: Db, tenantId: string, row: ListingRow, liveQuantity: number | null): Promise<void> {
+async function compare(db: Db, tenantId: string, row: ListingRow, liveQuantity: number | null, open: OpenMismatches): Promise<void> {
   if (liveQuantity === null) return;
   // eBay (or any secondary channel) deliberately publishes central quantity minus the
   // safety stock buffer, not the raw central quantity -- comparing liveQuantity straight
@@ -269,12 +272,11 @@ async function compare(db: Db, tenantId: string, row: ListingRow, liveQuantity: 
   const expectedQuantity = row.pausedReason
     ? 0
     : calculateChannelAvailableQuantity(row.quantity, row.safetyStockBuffer, row.channel, row.sourceChannel);
-  if (liveQuantity === expectedQuantity) return;
-  await recordSyncError(db, {
+  if (liveQuantity === expectedQuantity) return closeMismatch(db, open, row.productId);
+  await reportMismatch(db, open, {
     tenantId,
     channel: row.channel,
     productId: row.productId,
-    errorCode: "inventory_drift",
     errorMessage: `${row.channel} reports quantity=${liveQuantity} but expected ${expectedQuantity} (central=${row.quantity}, buffer=${row.safetyStockBuffer})`,
     payload: {
       liveQuantity,

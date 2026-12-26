@@ -21,6 +21,7 @@ import { refusedAspectsJa } from "./aspect-refusal.js";
 import { pushTrackingToEbay } from "./order-tracking.js";
 import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
 import { ebaySiteListings } from "./ebay-site-listings.js";
+import { EBAY_STOCK_STATUS, EbayStockError, type EbayStockPort, ebayStockState, matchEbayStock } from "./ebay-stock.js";
 import { sendWatcherOffer, WATCHER_OFFER_STATUS, WatcherOfferError, type WatcherOfferPort, watcherOfferState } from "./watcher-offer.js";
 import { editProduct, isEbayPublished, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
@@ -68,7 +69,6 @@ import {
   IMPLEMENTED_CHANNELS,
   assessCustomsRisk,
   assessDdpRequirement,
-  classifyInventoryDiffMagnitude,
   classifyStaleness,
   computeDynamicPrice,
   computeLearnedTargetMargin,
@@ -1330,6 +1330,27 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
     }
 
+    // The number eBay shows against the one it should, and lowering it. See ebay-stock.ts.
+    if ((method === "GET" || method === "POST") && /^\/admin\/products\/[^/]+\/ebay-stock$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+      if (!accountId) return json(409, { error: "no_ebay_account_connected", message: "先に eBay をつないでください。" });
+      const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+      const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+      const port: EbayStockPort = {
+        read: (sku) => adapter.getInventory(accessToken, sku),
+        write: (sku, quantity) => adapter.setInventory(accessToken, sku, quantity),
+      };
+      try {
+        if (method === "GET") return json(200, await ebayStockState(db, tenantId, id, port));
+        return json(200, await matchEbayStock(db, tenantId, actorFromEvent(event), id, event.body ? JSON.parse(event.body) : null, port));
+      } catch (e) {
+        if (e instanceof EbayStockError) return json(EBAY_STOCK_STATUS[e.code], { error: e.code, message: e.message });
+        if (e instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw e;
+      }
+    }
+
     // V15: floor/target price and profit for one product with today's inputs -- the same
     // numbers ebay-sync-worker and price-guard use, shown before anything is sent.
     if (method === "GET" && /^\/admin\/products\/[^/]+\/profit-preview$/.test(path)) {
@@ -1536,7 +1557,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       function diffStatusForProduct(productId: string): { code: string; diff: number | null } {
         if (doubleSaleProductIds.has(productId)) return { code: "possible_double_sale", diff: null };
         const drift = driftByProduct.get(productId);
-        if (drift) return { code: classifyInventoryDiffMagnitude(drift.diff ?? 0), diff: drift.diff };
+        if (drift) return { code: "attention", diff: drift.diff };
         return { code: "normal", diff: 0 };
       }
 

@@ -6,6 +6,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
+import { EbayStockBox } from "@/components/inventory/EbayStockBox";
 import { StockRebuildBox } from "@/components/inventory/StockRebuildBox";
 import { SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -174,10 +175,13 @@ function SyncErrorDetailInner() {
               <section className="card card-pad">
                 <div className="section-eyebrow">在庫を記録と照らし合わせる</div>
                 <StockRebuildBox productId={error.productId} checkNow onNotify={notify} onApplied={load} />
-                <p className="inventory-detail-hint">
-                  記録どおりのときは、BASE か eBay の画面に出ている数のほうが違っています。
-                  <Link href={`/products/detail?id=${error.productId}`}>商品のページ</Link>で確かめてください。
-                </p>
+              </section>
+            )}
+
+            {error.errorCode === "inventory_drift" && error.channel === "ebay" && !error.resolved && error.productId && (
+              <section className="card card-pad">
+                <div className="section-eyebrow">eBay に出ている在庫</div>
+                <EbayStockBox productId={error.productId} onNotify={notify} onMatched={load} />
               </section>
             )}
 

@@ -18,7 +18,6 @@ export * from "./sync-state.js";
 export * from "./plan-limits.js";
 export * from "./pricing-registry.js";
 export * from "./capacity-model.js";
-export * from "./inventory-status.js";
 export * from "./ebay-error-classification.js";
 
 export * from "./http.js";

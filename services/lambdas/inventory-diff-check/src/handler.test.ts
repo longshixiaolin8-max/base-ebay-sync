@@ -73,7 +73,7 @@ function fakeDb(listings: ListingRow[], master: MasterRow, product: ProductRow, 
   const chain = {
     from: () => chain,
     innerJoin: () => chain,
-    where: () => chain,
+    where: () => ({ ...chain, then: (r: (rows: unknown[]) => void) => r([]) }), // no open reports
     orderBy: () => chain,
     limit: async (n: number) => {
       const page = rows.slice(served, served + n);

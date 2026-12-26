@@ -1,3 +1,4 @@
+import { DIFF_STATUS_LABEL } from "@/lib/inventory-copy";
 import type { ChannelHealthBucket } from "./types";
 
 // --success/--warn/--danger are this app's existing semantic tokens (globals.css). "safety
@@ -5,10 +6,10 @@ import type { ChannelHealthBucket } from "./types";
 // convention, gray=inactive) -- defined locally here the same way TrendChart/DonutChart
 // define their own chart-only colors rather than adding app-wide tokens for a single chart.
 const SEGMENTS: Array<{ key: keyof ChannelHealthBucket; label: string; colorVar: string }> = [
-  { key: "normal", label: "正常", colorVar: "var(--success)" },
-  { key: "safetyStock", label: "safety stock", colorVar: "#3b82f6" },
-  { key: "drift", label: "在庫差分", colorVar: "var(--warn)" },
-  { key: "possibleDoubleSale", label: "possible_double_sale", colorVar: "var(--danger)" },
+  { key: "normal", label: DIFF_STATUS_LABEL.normal!, colorVar: "var(--success)" },
+  { key: "safetyStock", label: "取り置きあり", colorVar: "#3b82f6" },
+  { key: "drift", label: DIFF_STATUS_LABEL.attention!, colorVar: "var(--warn)" },
+  { key: "possibleDoubleSale", label: DIFF_STATUS_LABEL.possible_double_sale!, colorVar: "var(--danger)" },
   { key: "soldOut", label: "売り切れ", colorVar: "#9ca3af" },
 ];
 
