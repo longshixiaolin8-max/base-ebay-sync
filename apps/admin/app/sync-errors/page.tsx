@@ -2,7 +2,6 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { canRetrySyncError } from "@ai-ec/core/sync-error-retry";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { relativeTime } from "@/lib/format";
 import { useRequireAuth } from "@/lib/use-require-auth";
@@ -113,7 +112,7 @@ export default function SyncErrorsPage() {
                     </div>
                   </Link>
                   <div className="sync-error-card-actions">
-                    {canRetrySyncError(e) && (
+                    {e.canRetry && (
                       <button type="button" className="secondary" onClick={() => retry(e.id)} disabled={busyId === e.id}>
                         {busyId === e.id ? "処理中..." : "もう一度試す"}
                       </button>

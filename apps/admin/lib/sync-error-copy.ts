@@ -305,7 +305,7 @@ export function siteName(channel: string): string {
 }
 
 /** What the API adds to an error: its product, and how often the same thing happened while open. */
-export type ListedSyncError = SyncError & { productTitle: string | null; times: number; firstAt: string | Date };
+export type ListedSyncError = SyncError & { productTitle: string | null; times: number; firstAt: string | Date; canRetry: boolean };
 
 const JAPANESE = /[ぁ-んァ-ヴ一-龠]/;
 

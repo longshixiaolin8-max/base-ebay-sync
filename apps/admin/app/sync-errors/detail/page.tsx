@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
-import { canRetrySyncError } from "@ai-ec/core/sync-error-retry";
 import { ApiError, apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EbayStockBox } from "@/components/inventory/EbayStockBox";
@@ -170,7 +169,7 @@ function SyncErrorDetailInner() {
                 ))}
               </ol>
               <div className="page-actions" style={{ position: "static", background: "none", border: "none", padding: 0, marginTop: "0.9rem" }}>
-                {canRetrySyncError(error) && (
+                {error.canRetry && (
                   <button type="button" onClick={retry} disabled={busy}>
                     {busy ? "処理中..." : "もう一度試す"}
                   </button>

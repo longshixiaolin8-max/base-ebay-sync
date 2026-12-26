@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { canRetrySyncError, RETRY_BY_JOB, RETRY_BY_PRODUCT } from "@ai-ec/core/sync-error-retry";
+import { canRetrySyncError, RETRY_BY_JOB, RETRY_BY_PRODUCT } from "@ai-ec/core";
 import { NAV_DETAILS, NAV_MAIN, NAV_SETTINGS } from "./nav";
 import { ERROR_CODE_LABEL, errorLine, errorReason, laterOrderText } from "./sync-error-copy";
 

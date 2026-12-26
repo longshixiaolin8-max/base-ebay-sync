@@ -1,8 +1,7 @@
 "use client";
 
-import type { SyncError } from "@ai-ec/core";
+import type { ListedSyncError } from "@/lib/sync-error-copy";
 import { Fragment, useEffect, useState } from "react";
-import { canRetrySyncError } from "@ai-ec/core/sync-error-retry";
 import { apiErrorText, ApiError, apiGet, apiPost } from "@/lib/api-client";
 import { planLabel, relativeTime } from "@/lib/format";
 import { ERROR_CODE_LABEL } from "@/lib/sync-error-copy";
@@ -44,7 +43,7 @@ export default function OpsPage() {
   const [loading, setLoading] = useState(true);
   const [forbidden, setForbidden] = useState(false);
   const [expandedTenantId, setExpandedTenantId] = useState<string | null>(null);
-  const [tenantErrors, setTenantErrors] = useState<SyncError[]>([]);
+  const [tenantErrors, setTenantErrors] = useState<ListedSyncError[]>([]);
   const [errorsLoading, setErrorsLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
@@ -76,7 +75,7 @@ export default function OpsPage() {
     setExpandedTenantId(tenantId);
     setErrorsLoading(true);
     try {
-      const res = await apiGet<{ syncErrors: SyncError[] }>(`/admin/ops/tenants/${tenantId}/sync-errors`);
+      const res = await apiGet<{ syncErrors: ListedSyncError[] }>(`/admin/ops/tenants/${tenantId}/sync-errors`);
       setTenantErrors(res.syncErrors);
     } catch (err) {
       notify(`エラー一覧を読み込めませんでした: ${apiErrorText(err)}`);
@@ -91,7 +90,7 @@ export default function OpsPage() {
     try {
       await apiPost(`/admin/ops/tenants/${tenantId}/sync-errors/${errorId}/retry`);
       notify("再試行をキューに登録しました。", "success");
-      const res = await apiGet<{ syncErrors: SyncError[] }>(`/admin/ops/tenants/${tenantId}/sync-errors`);
+      const res = await apiGet<{ syncErrors: ListedSyncError[] }>(`/admin/ops/tenants/${tenantId}/sync-errors`);
       setTenantErrors(res.syncErrors);
       await load();
     } catch (err) {
@@ -216,7 +215,7 @@ export default function OpsPage() {
                                       <div className="sync-error-card-message">{copy?.summary ?? e.errorMessage}</div>
                                       <div className="sync-error-card-time">{relativeTime(e.createdAt)}</div>
                                     </div>
-                                    {canRetrySyncError(e) && (
+                                    {e.canRetry && (
                                       <button
                                         type="button"
                                         className="secondary"

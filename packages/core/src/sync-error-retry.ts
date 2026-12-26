@@ -1,6 +1,6 @@
 /**
- * Whether 「もう一度試す」 can do anything for a recorded failure (decision 158): the screens show
- * the button and the API acts on it by this one rule. The button used to need a job number, which
+ * Whether 「もう一度試す」 can do anything for a recorded failure (decision 158): the list says so
+ * to the screens and the API acts on it by this one rule. The button used to need a job number, which
  * a failed English draft never had, while its guidance told the seller to press it.
  */
 

@@ -65,6 +65,7 @@ describe.skipIf(!DATABASE_URL)("「もう一度試す」 on recorded work (real 
     it("drafts the product again as a new evaluation, and closes the entry once", async () => {
       await error("ai_generate_failed");
       const id = await error("ai_generate_failed");
+      expect(await listSyncErrors(db, tenantId, { resolved: false })).toMatchObject([{ id, times: 2, canRetry: true }]);
       expect(await retrySyncError(db, tenantId, id)).toBe("queued");
       expect(await queued()).toEqual([{ type: "ai_generate", payload: { type: "ai_generate", tenantId, productId: PRODUCT, retry: expect.stringMatching(/^2/) } }]);
       expect(await listSyncErrors(db, tenantId, { resolved: false })).toEqual([]);
@@ -84,7 +85,12 @@ describe.skipIf(!DATABASE_URL)("「もう一度試す」 on recorded work (real 
       expect(await retrySyncError(db, tenantId, await error("ai_generate_failed", { productId: null }))).toBe("error_has_no_retryable_job");
       expect(await retrySyncError(db, otherTenantId, await error("ebay_update_failed"))).toBe("not_found");
       expect(await queued()).toEqual([]);
-      expect(await listSyncErrors(db, tenantId, { resolved: false })).toHaveLength(3);
+      const open = await listSyncErrors(db, tenantId, { resolved: false });
+      expect(Object.fromEntries(open.map((e) => [`${e.errorCode}:${e.productId !== null}`, e.canRetry]))).toEqual({
+        "ebay_publish_failed:true": false,
+        "ai_generate_failed:false": false,
+        "ebay_update_failed:true": true,
+      });
     });
   });
 });
