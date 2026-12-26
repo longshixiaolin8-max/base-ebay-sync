@@ -8,11 +8,14 @@ vi.mock("./rate-control.js", () => ({
 
 const { isChannelIsolated } = await import("./channel-isolation.js");
 
-function fakeDb(recentErrors: { errorMessage: string }[]): Database {
+const FAILED_AT = new Date("2026-12-26T00:00:00Z");
+/** The shop's recent errors, all at FAILED_AT, then (asked only after an auth failure) its connections. */
+function fakeDb(recentErrors: { errorMessage: string }[], connectedAt: Date[] = []): Database {
+  const results: unknown[] = [recentErrors.map((e) => ({ ...e, createdAt: FAILED_AT })), connectedAt.map((updatedAt) => ({ updatedAt }))];
   return {
     select: () => ({
       from: () => ({
-        where: async () => recentErrors,
+        where: async () => results.shift(),
       }),
     }),
   } as unknown as Database;
@@ -42,6 +45,14 @@ describe("isChannelIsolated", () => {
 
     expect(result.isolated).toBe(true);
     expect(result.reasons[0]).toMatch(/authentication failure/);
+  });
+
+  it("counts an auth failure only until the shop connects again", async () => {
+    const failure = [{ errorMessage: "Access token for ebay/default expired and no refresh token is stored" }];
+    const after = await isChannelIsolated(fakeDb(failure, [new Date(FAILED_AT.getTime() + 1000)]), "tenant-a", "ebay");
+    expect(after.isolated).toBe(false);
+    const before = await isChannelIsolated(fakeDb(failure, [new Date(FAILED_AT.getTime() - 1000)]), "tenant-a", "ebay");
+    expect(before.isolated).toBe(true);
   });
 
   it("isolates when there is no OAuth connection stored at all", async () => {

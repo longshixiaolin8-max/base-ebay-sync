@@ -10,6 +10,7 @@ import {
   verifyState,
   type BaseAppCredentials,
 } from "@ai-ec/lambda-shared";
+import { resumeJobsAfterReconnect } from "@ai-ec/db";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 
 function redirectUri(): string {
@@ -69,6 +70,13 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
 
   const db = getDb();
   await saveOAuthToken(db, tenantId, "base", externalAccountId, tokens);
+  // eBay sales BASE's stock was never told about while the login was broken go now. The shop is
+  // connected either way, so a failure here only gets logged.
+  try {
+    await resumeJobsAfterReconnect(db, tenantId, "base");
+  } catch (err) {
+    console.error(`could not resume jobs after the BASE reconnect: ${(err as Error).message.slice(0, 300)}`);
+  }
   await recordAuditLog(db, {
     tenantId,
     actor: "system:oauth-base-callback",
