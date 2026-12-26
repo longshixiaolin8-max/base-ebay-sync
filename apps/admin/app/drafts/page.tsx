@@ -4,6 +4,7 @@ import type { AuditLogEntry } from "@ai-ec/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { aspectWord } from "@/lib/aspect-label";
+import { lastEbayRefusal } from "@/lib/channel-status";
 import { PHONE_QUERY, useIsPhone } from "@/lib/use-is-phone";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -295,6 +296,7 @@ export default function DraftsPage() {
         product={detail.product}
         draft={detail.draft}
         preflight={preflight}
+        refusal={lastEbayRefusal(detail.listings)}
         itemSpecifics={itemSpecifics}
         onItemSpecificChange={(key, value) => setItemSpecifics((s) => ({ ...s, [key]: value }))}
         condition={condition}

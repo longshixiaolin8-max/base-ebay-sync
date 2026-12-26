@@ -1,5 +1,6 @@
 "use client";
 
+import { ebayRefusalJa } from "@/lib/ebay-refusal-copy";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiGet } from "@/lib/api-client";
@@ -272,7 +273,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                 {ebayListing?.status === "error" && ebayListing.lastError && (
                   <div>
                     <dt>eBayエラー内容</dt>
-                    <dd style={{ color: "var(--color-error, #d33)", whiteSpace: "pre-wrap" }}>{ebayListing.lastError}</dd>
+                    <dd style={{ color: "var(--color-error, #d33)", whiteSpace: "pre-wrap" }}>{ebayRefusalJa(ebayListing.lastError)}</dd>
                   </div>
                 )}
               </dl>

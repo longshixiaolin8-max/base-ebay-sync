@@ -1,0 +1,52 @@
+import { guessedAspects } from "@/components/drafts/guessed-aspects";
+import { FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
+import { aspectWord } from "@/lib/aspect-label";
+import { reviewNotesJa } from "@/lib/review-note-copy";
+
+interface CheckedDraft {
+  confidenceFlags: Record<string, string>;
+  reviewNotes: string[];
+}
+
+/** What the seller should compare with the item in hand; red only for values nobody stated. */
+export function DraftChecks({ draft, specifics }: { draft: CheckedDraft; specifics: Record<string, string | null> }) {
+  const guesses = guessedAspects(draft.reviewNotes, specifics);
+  const unknown = Object.entries(draft.confidenceFlags)
+    .filter(([field, level]) => field !== "authenticity" && level !== "confirmed")
+    .map(([field]) => FIELD_LABEL_JA[field] ?? field);
+  const notes = reviewNotesJa(draft.reviewNotes);
+  return (
+    <>
+      {guesses.length > 0 && (
+        <div className="auth-error" role="alert" style={{ marginTop: "1rem" }}>
+          <strong>推測で入れた内容です。</strong>BASE には書いていません。実物と違うときは、上の欄を直してください。
+          <ul style={{ margin: "0.5rem 0 0", paddingLeft: "1.2rem" }}>
+            {guesses.map((g) => (
+              <li key={g.name}>
+                {aspectWord(g.name)}: {g.value}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <ul className="inventory-detail-hint" style={{ margin: "1rem 0 0", paddingLeft: "1.2rem" }}>
+        {unknown.length > 0 && <li>BASE の「{unknown.join("」「")}」の欄からは分かりませんでした。上の欄に入っていれば、説明文などから入れたものです。</li>}
+        {notes.map((n) => (
+          <li key={n}>{n}</li>
+        ))}
+        <li>本物かどうかは、機械では確かめていません。</li>
+      </ul>
+    </>
+  );
+}
+
+/** Why eBay (or this service) did not list it after the last approval. */
+export function LastRefusal({ reason }: { reason: string | null }) {
+  if (!reason) return null;
+  return (
+    <div className="auth-error" role="alert">
+      <strong>前回は eBay に出せませんでした。</strong>
+      <div>{reason}</div>
+    </div>
+  );
+}
