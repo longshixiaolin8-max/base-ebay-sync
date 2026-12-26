@@ -2767,6 +2767,40 @@ input.otp-digit {
   cursor: pointer;
 }
 
+.ebay-site-list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+}
+
+.ebay-site-list li {
+  display: flex;
+  gap: 0.75rem;
+  padding: 0.6rem 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.ebay-site-thumb {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--border);
+}
+
+.ebay-site-body {
+  display: grid;
+  gap: 0.15rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ebay-site-same {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
 /* ---------- Pagination ---------- */
 
 .pagination {

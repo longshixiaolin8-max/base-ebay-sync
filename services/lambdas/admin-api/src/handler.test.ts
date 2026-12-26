@@ -364,6 +364,7 @@ const getRequiredItemAspectsMock = vi.fn().mockResolvedValue([]);
 const getAuthorizationUrlMock = vi.fn().mockReturnValue("https://ebay.example/oauth?state=signed-state");
 const createShippingFulfillmentMock = vi.fn().mockResolvedValue(undefined);
 const getListingSnapshotMock = vi.fn();
+const listActiveSiteListingsMock = vi.fn();
 const createEbayAdapterMock = vi.fn((..._args: unknown[]) => ({
   createInventoryLocation: createInventoryLocationMock,
   listInventoryLocations: listInventoryLocationsMock,
@@ -383,6 +384,7 @@ const createEbayAdapterMock = vi.fn((..._args: unknown[]) => ({
   getRequiredItemAspects: getRequiredItemAspectsMock,
   createShippingFulfillment: createShippingFulfillmentMock,
   getListingSnapshot: getListingSnapshotMock,
+  listActiveSiteListings: listActiveSiteListingsMock,
 }));
 
 const getAuthorizationUrlShopifyMock = vi.fn().mockReturnValue("https://my-store.myshopify.com/oauth?state=signed-state");
@@ -1885,6 +1887,21 @@ describe("admin-api handler", () => {
     });
     expect(unmanagedListings[0]).not.toHaveProperty("priceJpy");
     expect(unmanagedListings[0]).not.toHaveProperty("price");
+  });
+
+  it("GET /admin/ebay/site-listings reads the asked page, and says so when eBay cannot be read", async () => {
+    const listing = { itemId: "1", title: "Old Coin", sku: null, price: null, quantityAvailable: 1, imageUrl: null, pageUrl: "https://www.ebay.com/itm/1" };
+    listActiveSiteListingsMock.mockResolvedValueOnce({ listings: [listing], total: 201, pages: 2 });
+    fakeDb = createFakeDb([[], [], []]);
+    const ok = await callHandler(makeEvent("GET", "/admin/ebay/site-listings", { page: "2" }));
+    expect(ok.statusCode).toBe(200);
+    expect(JSON.parse(ok.body!)).toEqual({ page: 2, pages: 2, listings: [{ ...listing, maybeSame: null }] });
+    expect(listActiveSiteListingsMock).toHaveBeenCalledWith(expect.anything(), 2);
+
+    listActiveSiteListingsMock.mockRejectedValueOnce(new Error("eBay 500"));
+    expect((await callHandler(makeEvent("GET", "/admin/ebay/site-listings"))).statusCode).toBe(502);
+    listConnectedAccountIdsMock.mockResolvedValueOnce([]);
+    expect((await callHandler(makeEvent("GET", "/admin/ebay/site-listings"))).statusCode).toBe(409);
   });
 
   it("GET /admin/products/{id}/ebay-page returns eBay's real page and compares its photos with BASE", async () => {

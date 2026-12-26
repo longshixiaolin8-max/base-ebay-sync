@@ -448,9 +448,14 @@ export default function OnboardingPage() {
                 {unmanagedCount === null ? (
                   <p style={{ fontSize: "0.85rem", color: "var(--fg-subtle)" }}>確認中...</p>
                 ) : unmanagedCount === 0 ? (
-                  <p style={{ fontSize: "0.85rem", margin: 0, lineHeight: 1.6 }}>
-                    つなぐ商品は見つかりませんでした。ただし、eBay のサイトで直接出した商品は、ここではまだ見つけられません。同じ商品を eBay に出している場合は、二重に出ないよう、このサービスから出品しないでください。
-                  </p>
+                  <>
+                    <p style={{ fontSize: "0.85rem", margin: 0, lineHeight: 1.6 }}>
+                      ここでつなげる商品はありませんでした。eBay のサイトで直接出した商品がある場合は、同じ商品を二重に出さないよう、次の画面で確かめてください。
+                    </p>
+                    <Link href="/products/link-existing?onboarding=1" className="button secondary" style={{ display: "block", textAlign: "center", marginTop: "0.8rem" }}>
+                      eBay に出ている商品を見る
+                    </Link>
+                  </>
                 ) : (
                   <>
                     <span className="badge warn">{unmanagedCount}件が未紐付けです</span>

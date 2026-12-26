@@ -55,6 +55,20 @@ export interface EbayListingSnapshot {
   /** The price eBay lists it at now, in cents; null without an offer or a readable price. */
   price: { cents: number; currency: string } | null;
 }
+
+/** One live listing on the seller's eBay, however it was made (eBay's own site included). */
+export interface EbaySiteListing {
+  itemId: string;
+  title: string;
+  /** The seller's own SKU, when the listing has one. */
+  sku: string | null;
+  price: { cents: number; currency: string } | null;
+  /** eBay's stated number still for sale; null when eBay does not say. */
+  quantityAvailable: number | null;
+  imageUrl: string | null;
+  pageUrl: string;
+}
+
 interface EbayOffersResponse {
   offers: EbayOffer[];
 }
@@ -723,6 +737,62 @@ export class EbayAdapter implements ChannelAdapter {
   }
 
   /**
+   * The seller's live listings, 200 a page (Trading API GetMyeBaySelling; read only). Unlike the
+   * Inventory API's list, this includes listings made on eBay's own site. eBay: "The traditional
+   * APIs do not use OAuth scopes", so the token shops already gave is enough.
+   */
+  async listActiveSiteListings(userAccessToken: string, page = 1): Promise<{ listings: EbaySiteListing[]; total: number; pages: number }> {
+    const body = [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      '<GetMyeBaySellingRequest xmlns="urn:ebay:apis:eBLBaseComponents">',
+      "  <ActiveList>",
+      "    <Include>true</Include>",
+      `    <Pagination><EntriesPerPage>200</EntriesPerPage><PageNumber>${Math.max(1, Math.trunc(page))}</PageNumber></Pagination>`,
+      "  </ActiveList>",
+      "  <HideVariations>true</HideVariations>",
+      "</GetMyeBaySellingRequest>",
+    ].join("\n");
+    const res = await fetchWithRetry(`${this.apiBaseUrl}/ws/api.dll`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "text/xml",
+        "X-EBAY-API-COMPATIBILITY-LEVEL": "1193",
+        "X-EBAY-API-CALL-NAME": "GetMyeBaySelling",
+        "X-EBAY-API-SITEID": "0",
+        "X-EBAY-API-IAF-TOKEN": userAccessToken,
+      },
+      body,
+    });
+    const text = await res.text();
+    // Only a stated success counts: anything else must not read as "no listings".
+    if (!res.ok || !/<Ack>(Success|Warning)<\/Ack>/.test(text)) throw new EbayApiError(res.status, text);
+    const site = this.apiBaseUrl === EBAY_API_SANDBOX_HOST ? "https://sandbox.ebay.com" : "https://www.ebay.com";
+    const active = xmlText(text, "ActiveList", false) ?? "";
+    const listings = [...active.matchAll(/<Item>([\s\S]*?)<\/Item>/g)].flatMap(([, item]) => {
+      const itemId = xmlText(item!, "ItemID");
+      if (!itemId) return [];
+      const price = /<CurrentPrice currencyID="([A-Z]{3})">([\d.]+)<\/CurrentPrice>/.exec(item!);
+      const available = Number(xmlText(item!, "QuantityAvailable") ?? NaN);
+      const image = xmlText(item!, "GalleryURL");
+      return [
+        {
+          itemId,
+          title: xmlText(item!, "Title") ?? "",
+          sku: xmlText(item!, "SKU"),
+          price: price ? { cents: Math.round(Number(price[2]) * 100), currency: price[1]! } : null,
+          quantityAvailable: Number.isInteger(available) ? available : null,
+          imageUrl: image ? image.replace(/^http:/, "https:") : null,
+          pageUrl: `${site}/itm/${encodeURIComponent(itemId)}`,
+        },
+      ];
+    });
+    // eBay leaves the container out when the seller has no live listing.
+    const total = Number(xmlText(active, "TotalNumberOfEntries") ?? listings.length);
+    const pages = Number(xmlText(active, "TotalNumberOfPages") ?? (listings.length > 0 ? 1 : 0));
+    return { listings, total, pages };
+  }
+
+  /**
    * Whether a listing has buyers eBay lets the seller send an offer to (Negotiation API
    * findEligibleItems; read only). eBay does not say how many. Null = not found within the
    * pages read, so not known.
@@ -1340,6 +1410,24 @@ function toAspects(itemSpecifics: Record<string, string | null>): Record<string,
     if (value !== null) aspects[key] = [value];
   }
   return aspects;
+}
+
+/** The first `<tag>` element's content (decoded unless it holds other elements), or null when absent or empty. */
+function xmlText(xml: string, tag: string, decode = true): string | null {
+  const raw = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`).exec(xml)?.[1];
+  if (!raw) return null;
+  if (!decode) return raw;
+  const text = raw
+    .replace(/^<!\[CDATA\[([\s\S]*)\]\]>$/, "$1")
+    .replace(/&#(\d+);/g, (_, n: string) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n: string) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+    .trim();
+  return text || null;
 }
 
 function escapeXml(value: string): string {

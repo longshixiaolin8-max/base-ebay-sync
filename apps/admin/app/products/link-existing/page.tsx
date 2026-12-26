@@ -11,6 +11,7 @@ import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { LinkIcon } from "@/components/icons";
+import { EbaySiteListings } from "@/components/products/EbaySiteListings";
 import { OnboardingStepper } from "@/components/OnboardingStepper";
 
 interface UnmanagedListing {
@@ -262,7 +263,7 @@ function LinkExistingListingsInner() {
         ) : !listings || listings.length === 0 ? (
           <div className="table-wrapper">
             <EmptyState>
-              つなぐ商品は見つかりませんでした。eBay のサイトで直接出した商品は、ここではまだ見つけられません。もし同じ商品を eBay に出している場合は、二重に出ないよう、このサービスから出品しないでください。
+              ここでつなげる商品はありませんでした。eBay のサイトで直接出した商品は、まだつなげませんが、下の一覧で確かめられます。
               {fromOnboarding && (
                 <>
                   <br />
@@ -458,6 +459,7 @@ function LinkExistingListingsInner() {
             </div>
           </div>
         ) : null}
+        {ready && !loading && !loadFailed && <EbaySiteListings linkableSkus={listings?.map((l) => l.externalId) ?? []} />}
       </div>
     </>
   );
