@@ -1,3 +1,4 @@
+import { EbayApiError } from "@ai-ec/adapter-ebay";
 import { contentHash, DEFAULT_SCALING_POLICY } from "@ai-ec/core";
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -127,6 +128,8 @@ const listTenantsOpsSummaryMock = vi.fn().mockResolvedValue([]);
 const deletePendingTenantMock = vi.fn().mockResolvedValue(undefined);
 const getTenantMarginHistoryMock = vi.fn().mockResolvedValue({ avgMarkupRatio: null, sampleSize: 0 });
 const markEbayTrackingSyncedMock = vi.fn().mockResolvedValue(undefined);
+const setEbayOrderTrackingMock = vi.fn();
+const resolveTrackingErrorsMock = vi.fn().mockResolvedValue(undefined);
 const insertSyncJobMock = vi.fn().mockResolvedValue({ id: "job-1", attempts: 0 });
 const markSyncJobCompletedMock = vi.fn().mockResolvedValue(undefined);
 const markSyncJobFailedMock = vi.fn().mockResolvedValue(undefined);
@@ -260,6 +263,8 @@ vi.mock("@ai-ec/db", () => ({
   deletePendingTenant: (...args: unknown[]) => deletePendingTenantMock(...args),
   getTenantMarginHistory: (...args: unknown[]) => getTenantMarginHistoryMock(...args),
   markEbayTrackingSynced: (...args: unknown[]) => markEbayTrackingSyncedMock(...args),
+  setEbayOrderTracking: (...args: unknown[]) => setEbayOrderTrackingMock(...args),
+  resolveTrackingErrors: (...args: unknown[]) => resolveTrackingErrorsMock(...args),
   insertSyncJob: (...args: unknown[]) => insertSyncJobMock(...args),
   markSyncJobCompleted: (...args: unknown[]) => markSyncJobCompletedMock(...args),
   markSyncJobFailed: (...args: unknown[]) => markSyncJobFailedMock(...args),
@@ -362,6 +367,7 @@ const subscribeToFixedPriceTransactionNotificationsMock = vi.fn().mockResolvedVa
 const listProductsMock = vi.fn().mockResolvedValue({ items: [], nextCursor: undefined });
 const getRequiredItemAspectsMock = vi.fn().mockResolvedValue([]);
 const getAuthorizationUrlMock = vi.fn().mockReturnValue("https://ebay.example/oauth?state=signed-state");
+const hasShippingFulfillmentMock = vi.fn().mockResolvedValue(false);
 const createShippingFulfillmentMock = vi.fn().mockResolvedValue(undefined);
 const getListingSnapshotMock = vi.fn();
 const listActiveSiteListingsMock = vi.fn();
@@ -384,6 +390,7 @@ const createEbayAdapterMock = vi.fn((..._args: unknown[]) => ({
   listProducts: listProductsMock,
   getRequiredItemAspects: getRequiredItemAspectsMock,
   createShippingFulfillment: createShippingFulfillmentMock,
+  hasShippingFulfillment: hasShippingFulfillmentMock,
   getListingSnapshot: getListingSnapshotMock,
   listActiveSiteListings: listActiveSiteListingsMock,
   getOrderShipTo: getOrderShipToMock,
@@ -2942,7 +2949,9 @@ describe("admin-api handler", () => {
       );
 
       expect(res.statusCode).toBe(200);
-      expect(JSON.parse(res.body!).ebayTrackingSyncStatus).toBe("failed");
+      // Not a refusal from eBay: the queue sends it again without the seller doing anything.
+      expect(JSON.parse(res.body!).ebayTrackingSyncStatus).toBe("retrying");
+      expect(enqueueMock).toHaveBeenCalledWith(expect.anything(), { type: "ebay_tracking_upload", tenantId: TENANT_A, orderId: "o1", productId: "product-1" }, expect.stringContaining("o1"));
       // jobId is the whole point of this fix: without it, POST /admin/sync-errors/{id}/retry
       // (which requires one) could never pick a failed tracking upload back up at all.
       expect(recordSyncErrorMock).toHaveBeenCalledWith(
@@ -2952,6 +2961,49 @@ describe("admin-api handler", () => {
       expect(markSyncJobFailedMock).toHaveBeenCalledWith(fakeDb, "job-1", 0);
       expect(markSyncJobCompletedMock).not.toHaveBeenCalled();
       expect(markEbayTrackingSyncedMock).not.toHaveBeenCalled();
+    });
+
+    describe("POST /admin/orders/{id}/tracking", () => {
+      const shipped = { id: "o1", status: "SHIPPED", channel: "ebay", externalOrderId: "ext-order-1", ebayLineItemId: "li-1", quantity: 1, productId: "product-1", trackingNumber: "EN 123-JP", shippingCarrierCode: "JapanPost" };
+      const send = (body: unknown) => callHandler(makeEvent("POST", "/admin/orders/o1/tracking", {}, body));
+      beforeEach(() => {
+        enqueueMock.mockClear();
+        resolveTrackingErrorsMock.mockClear();
+        hasShippingFulfillmentMock.mockReset().mockResolvedValue(false);
+        setEbayOrderTrackingMock.mockReset().mockResolvedValue(shipped);
+      });
+
+      it("saves eBay's carrier code and sends the corrected number, clearing the earlier error", async () => {
+        insertSyncJobMock.mockResolvedValueOnce({ id: "job-1", attempts: 1 });
+        const res = await send({ trackingNumber: " EN 123-JP ", shippingCarrierCode: "Japan Post" });
+        expect(JSON.parse(res.body!)).toEqual({ ebayTrackingSyncStatus: "synced" });
+        expect(setEbayOrderTrackingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "o1", { trackingNumber: "EN 123-JP", shippingCarrierCode: "JapanPost" });
+        expect(createShippingFulfillmentMock).toHaveBeenCalledWith("token", "ext-order-1", "li-1", 1, "EN 123-JP", "JapanPost");
+        expect(resolveTrackingErrorsMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "job-1");
+      });
+
+      it("does not register it twice when the earlier attempt had reached eBay", async () => {
+        insertSyncJobMock.mockResolvedValueOnce({ id: "job-1", attempts: 1 });
+        hasShippingFulfillmentMock.mockResolvedValueOnce(true);
+        expect(JSON.parse((await send({ trackingNumber: "EN123JP", shippingCarrierCode: "JapanPost" })).body!).ebayTrackingSyncStatus).toBe("synced");
+        expect(createShippingFulfillmentMock).not.toHaveBeenCalled();
+      });
+
+      it("leaves a refused number to the seller", async () => {
+        createShippingFulfillmentMock.mockRejectedValueOnce(new EbayApiError(400, "Invalid shipment tracking number or carrier"));
+        expect(JSON.parse((await send({ trackingNumber: "1", shippingCarrierCode: "Other" })).body!).ebayTrackingSyncStatus).toBe("failed");
+        expect(enqueueMock).not.toHaveBeenCalled();
+      });
+
+      it("takes only a usable number with a carrier, on an order eBay has none for", async () => {
+        expect((await send({ trackingNumber: "なし", shippingCarrierCode: "JapanPost" })).statusCode).toBe(400);
+        expect((await send({ trackingNumber: "EN1", shippingCarrierCode: "" })).statusCode).toBe(400);
+        expect((await send({ trackingNumber: 5 })).statusCode).toBe(400);
+        expect(setEbayOrderTrackingMock).not.toHaveBeenCalled();
+        setEbayOrderTrackingMock.mockResolvedValueOnce(undefined);
+        expect((await send({ trackingNumber: "EN1", shippingCarrierCode: "Other" })).statusCode).toBe(409);
+        expect(createShippingFulfillmentMock).not.toHaveBeenCalled();
+      });
     });
 
     it("POST /admin/orders/{id}/status never re-registers a shipment with eBay a second time once it's already synced", async () => {

@@ -45,6 +45,7 @@ import {
   markEbayTrackingSynced,
   markSyncJobCompleted,
   markSyncJobFailed,
+  resolveTrackingErrors,
   predictStockoutRisk,
   PREEMPTIVE_STOCKOUT_BUFFER,
   productMaster,
@@ -667,16 +668,23 @@ export async function processTrackingUploadRetry(
     if (!accountId) throw new Error("No eBay account connected — complete eBay OAuth first");
     const accessToken = await getValidAccessToken(db, message.tenantId, adapter, accountId);
 
-    await adapter.createShippingFulfillment(
-      accessToken,
-      order.externalOrderId,
-      order.ebayLineItemId,
-      order.quantity,
-      order.trackingNumber,
-      order.shippingCarrierCode,
-    );
+    // Every run here follows a failed attempt, which may have reached eBay though its answer
+    // never came back: a second call would register the same parcel twice.
+    if (!(await adapter.hasShippingFulfillment(accessToken, order.externalOrderId, order.ebayLineItemId, order.trackingNumber))) {
+      await adapter.createShippingFulfillment(
+        accessToken,
+        order.externalOrderId,
+        order.ebayLineItemId,
+        order.quantity,
+        order.trackingNumber,
+        order.shippingCarrierCode,
+      );
+    }
     await markEbayTrackingSynced(db, message.tenantId, orderId);
-    if (job) await markSyncJobCompleted(db, job.id);
+    if (job) {
+      await markSyncJobCompleted(db, job.id);
+      await resolveTrackingErrors(db, message.tenantId, job.id);
+    }
     return { retryable: false };
   } catch (err) {
     const error = err as Error;
@@ -690,7 +698,8 @@ export async function processTrackingUploadRetry(
       errorMessage: error.message,
       payload: { jobId },
     });
-    return { retryable: true };
+    // A refused number is not taken the next time either: it waits for the seller to correct it.
+    return { retryable: !(err instanceof EbayApiError && err.isRefusal) };
   }
 }
 

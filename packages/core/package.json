@@ -29,6 +29,10 @@
     "./ebay-fee-preset": {
       "types": "./dist/ebay-fee-preset.d.ts",
       "default": "./dist/ebay-fee-preset.js"
+    },
+    "./ebay-tracking": {
+      "types": "./dist/ebay-tracking.d.ts",
+      "default": "./dist/ebay-tracking.js"
     }
   },
   "scripts": {

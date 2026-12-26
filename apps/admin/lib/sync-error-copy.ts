@@ -252,8 +252,8 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
   ebay_tracking_sync_failed: {
     title: "eBayへの発送追跡番号の送信に失敗",
     summary: "発送した注文の追跡番号をeBayに送信できませんでした。",
-    cause: "eBay側の一時的なAPI障害、またはネットワークの問題が考えられます。注文自体は発送済みとして記録されています。",
-    steps: ["下の「再試行」で、同じ追跡番号を使って再送信できます。", "繰り返し失敗する場合はサポートにご連絡ください。"],
+    cause: "追跡番号か運送会社を eBay が受け付けなかったか、eBay が一時的に応答しませんでした。注文自体は発送済みとして記録されています。",
+    steps: ["「注文管理」でこの注文を開き、追跡番号と運送会社を確かめて「eBay に送る」を押してください。", "番号が正しいときは、下の「再試行」でも送り直せます。同じ荷物が二重に登録されることはありません。"],
     retryable: true,
   },
   shipping_notice_email_failed: {

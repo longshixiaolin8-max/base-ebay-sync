@@ -7,9 +7,9 @@ import {
   type OrderProfitResult,
   type OrderStatus,
 } from "@ai-ec/core";
-import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
-import { orders } from "./schema.js";
+import { orders, syncErrors } from "./schema.js";
 
 export type OrderRow = typeof orders.$inferSelect;
 
@@ -261,6 +261,41 @@ export async function markEbayTrackingSynced(db: Database, tenantId: string, ord
     .update(orders)
     .set({ ebayTrackingSyncedAt: new Date(), updatedAt: new Date() })
     .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)));
+}
+
+/**
+ * The seller adds or corrects the tracking number of an eBay order already marked shipped.
+ * Only until eBay has it: afterwards eBay's record would no longer match. Undefined when the
+ * order is not in that state.
+ */
+export async function setEbayOrderTracking(
+  db: Database,
+  tenantId: string,
+  orderId: string,
+  tracking: { trackingNumber: string; shippingCarrierCode: string },
+): Promise<OrderRow | undefined> {
+  const [row] = await db
+    .update(orders)
+    .set({ ...tracking, updatedAt: new Date() })
+    .where(
+      and(
+        eq(orders.tenantId, tenantId),
+        eq(orders.id, orderId),
+        eq(orders.channel, "ebay"),
+        inArray(orders.status, ["SHIPPED", "DELIVERED"]),
+        isNull(orders.ebayTrackingSyncedAt),
+      ),
+    )
+    .returning();
+  return row;
+}
+
+/** The tracking number reached eBay after all: its earlier failures leave the to-do list. */
+export async function resolveTrackingErrors(db: Database, tenantId: string, jobId: string): Promise<void> {
+  await db
+    .update(syncErrors)
+    .set({ resolved: true })
+    .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.jobId, jobId), eq(syncErrors.errorCode, "ebay_tracking_sync_failed"), eq(syncErrors.resolved, false)));
 }
 
 /** Used by ebay-sync-worker's ebay_tracking_upload retry path to re-check
