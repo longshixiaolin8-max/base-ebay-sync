@@ -7,7 +7,7 @@ import { aspectWord } from "./aspect-label";
  * specific ones come before the general ones.
  */
 const RULES: readonly (readonly [RegExp, string | ((m: RegExpExecArray) => string)])[] = [
-  [/Item\.Country/, "発送元の国が eBay に届いていませんでした。「はじめに」の「発送元の住所」が決まっていれば、もう一度承認すると送り直します。"],
+  [/Item\.Country/, "発送元の国が eBay に届いていませんでした。「BASE・eBayの接続」の「発送元の住所」が決まっていれば、もう一度承認すると送り直します。"],
   [/The item specific "?(.+?)"? is (?:missing|required)\b/i, (m) => `eBay の必須項目「${aspectWord(m[1]!.trim())}」が空です。「商品の詳細項目」に入れてください。`],
   [/item specific (.+?) (?:has|contains) an invalid value/i, (m) => `「${aspectWord(m[1]!.trim())}」の内容を eBay が受け付けませんでした。「商品の詳細項目」で直してください。`],
   [/Duplicate Listing policy|item you already have on eBay|listings for identical items/i, "同じ商品がもう eBay に出ています。eBay は同じ商品を2つ出すことを認めていません。先に出ているほうを終了するか、商品一覧の「すでにeBayにある商品とつなぐ」を使ってください。"],
@@ -23,11 +23,11 @@ const RULES: readonly (readonly [RegExp, string | ((m: RegExpExecArray) => strin
   [/invalid price/i, "値段を eBay が受け付けませんでした。値段を確かめてください。"],
   [/invalid quantity/i, "在庫の数を eBay が受け付けませんでした。在庫が1以上あるか確かめてください。"],
   [/invalid category|not a leaf category|not a valid category/i, "eBay のカテゴリが合っていません。商品名に、何の商品か(リング、バッグなど)が分かる言葉を入れてください。"],
-  [/Fulfillment policy|Shipping policy|fulfillment business policy/i, "eBay の「送料と発送」の設定を、eBay が受け付けませんでした。「はじめに」で選び直すか、eBay の「Seller Hub」のビジネスポリシーを確かめてください。"],
-  [/Payment policy/i, "eBay の「支払い」の設定を、eBay が受け付けませんでした。「はじめに」で選び直すか、eBay の「Seller Hub」のビジネスポリシーを確かめてください。"],
-  [/Return policy|Return window is required|Who pays for shipping is required/i, "eBay の「返品」の設定を、eBay が受け付けませんでした。「はじめに」で選び直すか、eBay の「Seller Hub」のビジネスポリシーを確かめてください。"],
-  [/specified policy is not found|policy\(ies\) .* not of type/i, "選んだ送料・返品・支払いの設定が、eBay に見つかりません。「はじめに」で選び直してください。"],
-  [/Invalid inventory location/i, "発送元の住所を eBay が受け付けませんでした。「はじめに」の「発送元の住所」を選び直してください。"],
+  [/Fulfillment policy|Shipping policy|fulfillment business policy/i, "eBay の「送料と発送」の設定を、eBay が受け付けませんでした。「BASE・eBayの接続」で選び直すか、eBay の「Seller Hub」のビジネスポリシーを確かめてください。"],
+  [/Payment policy/i, "eBay の「支払い」の設定を、eBay が受け付けませんでした。「BASE・eBayの接続」で選び直すか、eBay の「Seller Hub」のビジネスポリシーを確かめてください。"],
+  [/Return policy|Return window is required|Who pays for shipping is required/i, "eBay の「返品」の設定を、eBay が受け付けませんでした。「BASE・eBayの接続」で選び直すか、eBay の「Seller Hub」のビジネスポリシーを確かめてください。"],
+  [/specified policy is not found|policy\(ies\) .* not of type/i, "選んだ送料・返品・支払いの設定が、eBay に見つかりません。「BASE・eBayの接続」で選び直してください。"],
+  [/Invalid inventory location/i, "発送元の住所を eBay が受け付けませんでした。「BASE・eBayの接続」の「発送元の住所」を選び直してください。"],
   [/cannot be revised if the item has a bid|Cannot revise the listing/i, "値下げの相談(オファー)が来ているなどの理由で、eBay が今は変更を受け付けません。eBay でオファーに返事をすると変えられます。"],
   [/access token.*expired|no refresh token is stored|no oauth connection stored|API error 401/i, "eBay とのつながりが切れています。eBay をつなぎ直してください。"],
   [/A system error has occurred|Concurrent access|API error (?:5\d\d|429)|fetch failed|timed? ?out/i, "eBay が一時的に受け付けられませんでした。商品に問題はありません。少し時間をおいてください。"],
@@ -37,19 +37,26 @@ const NEXT_STEP = "\n\n次のステップ: ";
 const JAPANESE = /[ぁ-んァ-ヴ一-龠]/;
 const MAX_ORIGINAL = 300;
 
+function knownReason(text: string): string | null {
+  for (const [pattern, say] of RULES) {
+    const m = pattern.exec(text);
+    if (m) return typeof say === "string" ? say : say(m);
+  }
+  return null;
+}
+
+/** The reason alone, read from a recorded failure (eBay's raw answer, JSON included); null when it is not one we know. */
+export function ebayReasonJa(raw: string): string | null {
+  return knownReason(raw.replace(/\\"/g, '"').replace(/\s+/g, " "));
+}
+
 /** The reason in Japanese, with eBay's own words under it (they can name a detail the Japanese does not). */
 export function ebayRefusalJa(message: string): string {
   const [reason = "", ...rest] = message.split(NEXT_STEP);
   // This service's own reasons are in Japanese already.
   if (JAPANESE.test(reason)) return message;
   const text = reason.replace(/\s+/g, " ").trim();
-  let ja = "eBay に送れませんでした。";
-  for (const [pattern, say] of RULES) {
-    const m = pattern.exec(text);
-    if (!m) continue;
-    ja = typeof say === "string" ? say : say(m);
-    break;
-  }
+  const ja = knownReason(text) ?? "eBay に送れませんでした。";
   const original = text.length > MAX_ORIGINAL ? `${text.slice(0, MAX_ORIGINAL)}…` : text;
   return [`${ja}\n届いた英語の文: ${original}`, ...rest].join(NEXT_STEP);
 }

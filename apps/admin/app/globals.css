@@ -1319,6 +1319,13 @@ a.stat-card:hover {
   flex-wrap: wrap;
 }
 
+.sync-error-card-product {
+  font-weight: 700;
+  font-size: 0.92rem;
+  margin-top: 0.35rem;
+  overflow-wrap: anywhere;
+}
+
 .sync-error-card-message {
   font-size: 0.85rem;
   margin-top: 0.3rem;
@@ -1327,6 +1334,19 @@ a.stat-card:hover {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
+}
+
+.sync-error-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+@media (max-width: 900px) {
+  .sync-error-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
 }
 
 .sync-error-card-time {

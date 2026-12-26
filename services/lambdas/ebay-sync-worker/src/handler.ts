@@ -174,7 +174,7 @@ export class ConditionNotAllowedError extends Error {
 /** The shop has not finished choosing its ship-from place and policies: waits for the merchant. */
 export class ListingSetupMissingError extends Error {
   constructor() {
-    super("eBay に出すための「発送元の住所」か「送料・返品・支払いの設定」が、まだ決まっていません。「はじめに」で設定してから、もう一度承認してください。");
+    super("eBay に出すための「発送元の住所」か「送料・返品・支払いの設定」が、まだ決まっていません。「BASE・eBayの接続」で設定してから、もう一度承認してください。");
     this.name = "ListingSetupMissingError";
   }
 }
@@ -366,7 +366,7 @@ async function resolvePriceUsd(
       channel: "ebay",
       productId: product.id,
       errorCode: "price_guard_hold",
-      errorMessage: `eBay price left unchanged: ${guarded.reasons.join(", ")}`,
+      errorMessage: priceHoldMessage(guarded.reasons),
       payload: { reasons: guarded.reasons },
     });
     return { priceUsd: undefined, guarded: true };
@@ -970,7 +970,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
           channel: "ebay",
           productId: message.productId,
           errorCode: "price_guard_hold",
-          errorMessage: error.message,
+          errorMessage: priceHoldMessage(error.reasons),
           payload: { jobId: job.id, reasons: error.reasons },
         });
         await db

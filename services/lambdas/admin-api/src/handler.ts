@@ -159,7 +159,10 @@ import {
   finalizeOrderProfit,
   findStaleProducts,
   lastSaleDates,
+  closeSyncError,
+  getSyncError,
   listCommerceProducts,
+  listSyncErrors,
   orderStatusCondition,
   getInventoryBreakdown,
   listCatalogProducts,
@@ -2607,29 +2610,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // A "photos too small" error the product's photos no longer bear out is closed first,
       // so the seller is never told to replace photos that are fine (decision 94).
       if (!resolvedOnly) await resolveOutdatedPhotoErrors(db, tenantId).catch((err) => console.error("outdated photo errors", err));
-      // Additive left-joins for the チャネル同期 page's error table (product name/SKU, the
-      // job type that failed) -- every existing field stays on the row unchanged (see the
-      // {...r.error} spread below), so the original /sync-errors page keeps working exactly
-      // as before against this same route.
-      const rows = await db
-        .select({ error: syncErrors, productTitle: productMaster.title, productSku: productMaster.sku, jobType: syncJobs.type })
-        .from(syncErrors)
-        .leftJoin(productMaster, eq(productMaster.id, syncErrors.productId))
-        .leftJoin(syncJobs, eq(syncJobs.id, syncErrors.jobId))
-        .where(
-          productId
-            ? and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.resolved, resolvedOnly), eq(syncErrors.productId, productId))
-            : and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.resolved, resolvedOnly)),
-        )
-        .orderBy(desc(syncErrors.createdAt))
-        .limit(200);
-      const syncErrorsOut = rows.map((r) => ({
-        ...r.error,
-        productTitle: r.productTitle ?? null,
-        productSku: r.productSku ?? null,
-        jobType: r.jobType ?? null,
-      }));
-      return json(200, { syncErrors: syncErrorsOut });
+      return json(200, { syncErrors: await listSyncErrors(db, tenantId, { resolved: resolvedOnly, productId }) });
+    }
+
+    if (method === "GET" && /^\/admin\/sync-errors\/[^/]+$/.test(path)) {
+      const found = await getSyncError(db, tenantId, path.split("/")[3]!);
+      return found ? json(200, found) : json(404, { error: "not_found" });
     }
 
     if (method === "POST" && /^\/admin\/sync-errors\/[^/]+\/retry$/.test(path)) {
@@ -2657,7 +2643,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         { ...job.payload, type: job.type, tenantId, productId: job.productId },
         `${tenantId}:retry:${id}:${Date.now()}`,
       );
-      await db.update(syncErrors).set({ resolved: true }).where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.id, id)));
+      await closeSyncError(db, tenantId, id);
 
       await recordAuditLog(db, {
         tenantId,
@@ -2674,12 +2660,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // happens): it leaves the to-do list and the badge. Nothing is retried or changed.
     if (method === "POST" && /^\/admin\/sync-errors\/[^/]+\/resolve$/.test(path)) {
       const id = path.split("/")[3]!;
-      const updated = await db
-        .update(syncErrors)
-        .set({ resolved: true })
-        .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.id, id), eq(syncErrors.resolved, false)))
-        .returning({ id: syncErrors.id });
-      if (updated.length === 0) return json(404, { error: "not_found" });
+      if ((await closeSyncError(db, tenantId, id)) === 0) return json(404, { error: "not_found" });
       await recordAuditLog(db, {
         tenantId,
         actor: actorFromEvent(event),
@@ -5129,21 +5110,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const authError = requireOperator(event);
       if (authError) return authError;
       const opsTenantId = path.split("/")[4]!;
-      const rows = await db
-        .select({ error: syncErrors, productTitle: productMaster.title, productSku: productMaster.sku, jobType: syncJobs.type })
-        .from(syncErrors)
-        .leftJoin(productMaster, eq(productMaster.id, syncErrors.productId))
-        .leftJoin(syncJobs, eq(syncJobs.id, syncErrors.jobId))
-        .where(and(eq(syncErrors.tenantId, opsTenantId), eq(syncErrors.resolved, false)))
-        .orderBy(desc(syncErrors.createdAt))
-        .limit(200);
-      const syncErrorsOut = rows.map((r) => ({
-        ...r.error,
-        productTitle: r.productTitle ?? null,
-        productSku: r.productSku ?? null,
-        jobType: r.jobType ?? null,
-      }));
-      return json(200, { syncErrors: syncErrorsOut });
+      return json(200, { syncErrors: await listSyncErrors(db, opsTenantId, { resolved: false }) });
     }
 
     // Mirrors POST /admin/sync-errors/{id}/retry exactly, just scoped to an operator-chosen
@@ -5175,7 +5142,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         { ...job.payload, type: job.type, tenantId: opsTenantId, productId: job.productId },
         `${opsTenantId}:ops-retry:${id}:${Date.now()}`,
       );
-      await db.update(syncErrors).set({ resolved: true }).where(and(eq(syncErrors.tenantId, opsTenantId!), eq(syncErrors.id, id!)));
+      await closeSyncError(db, opsTenantId!, id!);
 
       await recordAuditLog(db, {
         tenantId: opsTenantId!,

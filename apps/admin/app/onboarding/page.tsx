@@ -168,7 +168,7 @@ export default function OnboardingPage() {
       <div className="page">
         <div className="page-header">
           <div>
-            <h1>導入設定</h1>
+            <h1>BASE・eBayの接続</h1>
             <p className="page-lead">
               BASE と eBay は、どちらか一方だけでも使えます。使うほうを接続してください。eBay を使う場合は、先に eBay の出品者アカウントと、eBay での送料・支払い・返品の設定が必要です(次の手順で、その中から選びます)。
             </p>

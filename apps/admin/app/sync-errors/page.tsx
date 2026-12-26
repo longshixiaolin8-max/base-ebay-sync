@@ -1,20 +1,19 @@
 "use client";
 
-import type { SyncError } from "@ai-ec/core";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { relativeTime } from "@/lib/format";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
-import { DOUBLE_SALE, ERROR_CODE_LABEL, laterOrderText } from "@/lib/sync-error-copy";
+import { DOUBLE_SALE, ERROR_CODE_LABEL, errorLine, laterOrderText, siteName, type ListedSyncError } from "@/lib/sync-error-copy";
 
 export default function SyncErrorsPage() {
   const { ready } = useRequireAuth();
   const { notify } = useToast();
-  const [errors, setErrors] = useState<SyncError[]>([]);
+  const [errors, setErrors] = useState<ListedSyncError[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -23,12 +22,12 @@ export default function SyncErrorsPage() {
     setLoading(true);
     setLoadError(false);
     try {
-      const res = await apiGet<{ syncErrors: SyncError[] }>("/admin/sync-errors?resolved=false");
+      const res = await apiGet<{ syncErrors: ListedSyncError[] }>("/admin/sync-errors?resolved=false");
       // A double sale has a buyer waiting on stock that isn't there: always first.
       setErrors([...res.syncErrors].sort((a, b) => Number(b.errorCode === DOUBLE_SALE) - Number(a.errorCode === DOUBLE_SALE)));
     } catch (err) {
       setLoadError(true);
-      notify(`同期エラー一覧の取得に失敗しました: ${(err as Error).message}`);
+      notify(`読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setLoading(false);
     }
@@ -42,10 +41,10 @@ export default function SyncErrorsPage() {
     setBusyId(id);
     try {
       await apiPost(`/admin/sync-errors/${id}/retry`);
-      notify("再試行をキューに登録しました。", "success");
+      notify("もう一度試しています。だめだったときは、またここに出ます。", "success");
       await load();
     } catch (err) {
-      notify(`再試行の登録に失敗しました: ${(err as Error).message}`);
+      notify(`もう一度試せませんでした: ${apiErrorText(err)}`);
     } finally {
       setBusyId(null);
     }
@@ -58,7 +57,7 @@ export default function SyncErrorsPage() {
       notify("解決済みにしました。", "success");
       await load();
     } catch (err) {
-      notify(`解決済みにできませんでした: ${(err as Error).message}`);
+      notify(`解決済みにできませんでした: ${apiErrorText(err)}`);
     } finally {
       setBusyId(null);
     }
@@ -72,8 +71,8 @@ export default function SyncErrorsPage() {
           <div>
             <h1>同期エラー</h1>
             <p className="page-lead">
-              BASE・eBayとのやりとりで失敗した処理です。カードを開くと原因と対応方法が分かります。
-              もう起きていない古いものは「解決済みにする」で一覧から消せます。
+              BASE・eBay とのやりとりで、うまくいかなかったことです。押すと、理由とやることが分かります。
+              もう直っているものは「解決済みにする」で消せます。
             </p>
           </div>
         </div>
@@ -82,15 +81,15 @@ export default function SyncErrorsPage() {
         ) : loadError ? (
           <div className="table-wrapper">
             <EmptyState>
-              読み込みに失敗しました。
+              読み込めませんでした。
               <button type="button" className="secondary" style={{ marginLeft: "0.6rem" }} onClick={() => load()}>
-                再試行
+                もう一度読み込む
               </button>
             </EmptyState>
           </div>
         ) : errors.length === 0 ? (
           <div className="table-wrapper">
-            <EmptyState>未解決のエラーはありません。</EmptyState>
+            <EmptyState>いま、うまくいっていないことはありません。</EmptyState>
           </div>
         ) : (
           <div className="sync-error-card-list">
@@ -100,17 +99,20 @@ export default function SyncErrorsPage() {
                 <div key={e.id} className="sync-error-card">
                   <Link href={`/sync-errors/detail?id=${e.id}`} className="sync-error-card-main">
                     <div className="sync-error-card-head">
-                      <span className="badge error">{copy?.title ?? e.errorCode}</span>
-                      {e.channel && <span className="badge">{e.channel.toUpperCase()}</span>}
+                      <span className="badge error">{copy?.title ?? "うまくいきませんでした"}</span>
+                      {e.channel && <span className="badge">{siteName(e.channel)}</span>}
+                      {e.times > 1 && <span className="badge">{e.times}回</span>}
                     </div>
-                    <div className="sync-error-card-message">{copy?.summary ?? e.errorMessage}</div>
+                    {e.productTitle && <div className="sync-error-card-product">{e.productTitle}</div>}
+                    <div className="sync-error-card-message">{errorLine(e)}</div>
                     {laterOrderText(e) && <div className="sync-error-card-message">{laterOrderText(e)}</div>}
                     <div className="sync-error-card-time">
+                      {e.times > 1 && "最後は "}
                       {relativeTime(e.createdAt)} ・ {new Date(e.createdAt).toLocaleString("ja-JP")}
                     </div>
                   </Link>
-                  <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap" }}>
-                    {e.jobId && (
+                  <div className="sync-error-card-actions">
+                    {e.jobId && (copy?.retryable ?? true) && (
                       <button type="button" className="secondary" onClick={() => retry(e.id)} disabled={busyId === e.id}>
                         {busyId === e.id ? "処理中..." : "もう一度試す"}
                       </button>

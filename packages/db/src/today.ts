@@ -2,6 +2,7 @@ import { PRICE_HOLD_MESSAGE_PREFIX, UNSHIPPED_ORDER_STATUSES } from "@ai-ec/core
 import { and, asc, count, eq, gte, inArray, isNotNull, isNull, like, min, not, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { liveOnEbay } from "./rule-listing.js";
+import { openErrorCount } from "./sync-error-list.js";
 import { channelListings, listingHolds, orders, productMaster, syncErrors, tenants } from "./schema.js";
 
 /**
@@ -109,9 +110,9 @@ export async function getTodaySummary(db: Database, tenantId: string, now: Date 
       .select({ n: count() })
       .from(channelListings)
       .where(and(eq(channelListings.tenantId, tenantId), isNotNull(channelListings.pausedReason), eq(channelListings.status, "published"))),
-    db.select({ n: count() }).from(syncErrors).where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.resolved, false))),
+    db.select({ n: openErrorCount() }).from(syncErrors).where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.resolved, false))),
     db
-      .select({ n: count() })
+      .select({ n: openErrorCount() })
       .from(syncErrors)
       .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.resolved, false), eq(syncErrors.errorCode, "possible_double_sale"))),
     db.select({ p: tenants.profitPolicy }).from(tenants).where(eq(tenants.id, tenantId)).limit(1),
@@ -120,7 +121,7 @@ export async function getTodaySummary(db: Database, tenantId: string, now: Date 
   const restockSince = new Date(now.getTime() - CANCELLED_RESTOCK_DAYS * 86_400_000);
   const [cancelRequests, cancelledNotRestocked] = await Promise.all([
     db
-      .select({ n: count() })
+      .select({ n: openErrorCount() })
       .from(syncErrors)
       .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.resolved, false), eq(syncErrors.errorCode, EBAY_CANCEL_REQUEST_ERROR_CODE))),
     db
