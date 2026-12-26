@@ -5,6 +5,7 @@ import type { AuditLogEntry } from "@ai-ec/core";
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
+import { PriceReview } from "@/components/products/PriceReview";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { AUDIT_ACTION_LABEL } from "@/lib/audit-action-copy";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -51,13 +52,6 @@ interface CommerceRow {
   snsStatus: SnsStatus | null;
 }
 
-interface DynamicPrice {
-  recommendedPriceUsd: number;
-  netMarginRatio: number;
-  costMarkupRatio: number;
-  fxSource: string;
-}
-
 const STALE_BADGE: Record<CommerceRow["staleLevel"], string> = {
   fresh: "badge ok",
   stale_30: "badge warn",
@@ -91,8 +85,6 @@ export default function CommercePage() {
   const [query, setQuery] = useState("");
   const [tab, setTab] = useState<"all" | "stale" | "lowmargin" | "lowstock">("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [priceByProduct, setPriceByProduct] = useState<Record<string, DynamicPrice | "loading" | "unavailable">>({});
-  const [reasonShownFor, setReasonShownFor] = useState<string | null>(null);
   const [baseState, setBaseState] = useState<ChannelSyncState | null>(null);
   const [ebayState, setEbayState] = useState<ChannelSyncState | null>(null);
   const [errorCount, setErrorCount] = useState(0);
@@ -144,32 +136,6 @@ export default function CommercePage() {
       .then((res) => setRecentAudit(res.auditLog.slice(0, 5)))
       .catch(() => {});
   }, [ready]);
-
-  async function toggleExpand(row: CommerceRow) {
-    const next = expandedId === row.productId ? null : row.productId;
-    setExpandedId(next);
-    if (next && !priceByProduct[row.productId]) {
-      setPriceByProduct((prev) => ({ ...prev, [row.productId]: "loading" }));
-      try {
-        const price = await apiGet<DynamicPrice>(`/admin/products/${row.productId}/dynamic-price`);
-        setPriceByProduct((prev) => ({ ...prev, [row.productId]: price }));
-      } catch {
-        setPriceByProduct((prev) => ({ ...prev, [row.productId]: "unavailable" }));
-      }
-    }
-  }
-
-  async function applyDynamicPrice(productId: string) {
-    setBusyId(productId);
-    try {
-      const res = await apiPost<{ status: string; priceUsd: number }>(`/admin/products/${productId}/apply-dynamic-price`);
-      notify(`eBay価格を$${res.priceUsd.toFixed(2)}に更新するジョブをキューに追加しました。反映まで数分かかります。`, "success");
-    } catch (err) {
-      notify(`価格の適用に失敗しました: ${(err as Error).message}`);
-    } finally {
-      setBusyId(null);
-    }
-  }
 
   async function generateSuggestion(productId: string) {
     setBusyId(productId);
@@ -378,17 +344,17 @@ export default function CommercePage() {
                   <div className="product-card-list">
                     {filtered.map((row) => {
                       const expanded = expandedId === row.productId;
-                      const price = priceByProduct[row.productId];
                       return (
                         <div key={row.productId} className="product-card" style={{ flexDirection: "column", alignItems: "stretch" }}>
                           <button
                             type="button"
-                            onClick={() => void toggleExpand(row)}
+                            onClick={() => setExpandedId(expanded ? null : row.productId)}
                             style={{
                               display: "flex",
                               gap: "0.75rem",
                               alignItems: "flex-start",
                               background: "none",
+                              color: "var(--fg)", // a button's own colour is white
                               border: "none",
                               padding: 0,
                               textAlign: "left",
@@ -417,60 +383,12 @@ export default function CommercePage() {
                           {expanded && (
                             <div style={{ marginTop: "0.9rem", borderTop: "1px solid var(--border)", paddingTop: "0.9rem" }}>
                               <div className="section-eyebrow" style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
-                                ✨ AI 価格見直しの提案
+                                価格の見直し
                               </div>
-                              {price === "loading" || !price ? (
-                                <p style={{ fontSize: "0.82rem", color: "var(--fg-subtle)" }}>計算中...</p>
-                              ) : price === "unavailable" ? (
-                                <p style={{ fontSize: "0.82rem", color: "var(--fg-subtle)" }}>価格提案を計算できませんでした。</p>
+                              {row.channelStatus.ebay === "published" ? (
+                                <PriceReview productId={row.productId} listedUsdCents={row.currentEbayPriceUsdCents} />
                               ) : (
-                                <>
-                                  <div className="detail-metric-grid">
-                                    <div className="detail-metric">
-                                      <div className="detail-metric-label">現在のeBay価格</div>
-                                      <div className="detail-metric-value">
-                                        {typeof row.currentEbayPriceUsdCents === "number" ? usd(row.currentEbayPriceUsdCents) : "未出品"}
-                                      </div>
-                                    </div>
-                                    <div className="detail-metric">
-                                      <div className="detail-metric-label">提案価格</div>
-                                      <div className="detail-metric-value" style={{ color: "var(--accent)" }}>
-                                        ${price.recommendedPriceUsd.toFixed(2)}
-                                      </div>
-                                    </div>
-                                  </div>
-                                  <p style={{ fontSize: "0.82rem", margin: "0.6rem 0" }}>
-                                    提案価格での見込み利益(1点あたり): {usd(Math.round(price.recommendedPriceUsd * price.netMarginRatio * 100))} (利益率{" "}
-                                    {(price.netMarginRatio * 100).toFixed(1)}%)
-                                  </p>
-                                  {typeof row.currentEbayPriceUsdCents === "number" ? (
-                                    <button
-                                      type="button"
-                                      style={{ width: "100%", marginTop: "0.4rem" }}
-                                      onClick={() => void applyDynamicPrice(row.productId)}
-                                      disabled={busyId === row.productId}
-                                    >
-                                      {busyId === row.productId ? "適用中..." : `この価格($${price.recommendedPriceUsd.toFixed(2)})をeBayに適用`}
-                                    </button>
-                                  ) : (
-                                    <div className="auth-callout" style={{ marginTop: 0 }}>
-                                      <span>eBayに未出品のため価格を適用できません。先に出品してください。</span>
-                                    </div>
-                                  )}
-                                  <button
-                                    type="button"
-                                    className="secondary"
-                                    style={{ marginTop: "0.6rem" }}
-                                    onClick={() => setReasonShownFor(reasonShownFor === row.productId ? null : row.productId)}
-                                  >
-                                    提案の根拠をみる
-                                  </button>
-                                  {reasonShownFor === row.productId && (
-                                    <p style={{ fontSize: "0.76rem", color: "var(--fg-subtle)", marginTop: "0.5rem" }}>
-                                      仕入価格・送料・目標利益率と、為替レート(取得元: {price.fxSource})から算出しています。相場データは使用していません。
-                                    </p>
-                                  )}
-                                </>
+                                <p className="inventory-detail-hint">まだ eBay に出ていません。出品すると、ここで価格を見直せます。</p>
                               )}
 
                               {row.staleLevel !== "fresh" && (

@@ -2359,6 +2359,65 @@ describe("admin-api handler", () => {
       expect(enqueueMock).not.toHaveBeenCalled();
     });
 
+    describe("with the shop's price settings", () => {
+      // What is left of a 9,800 yen BASE sale is the basis: no purchase price is needed.
+      const policy = {
+        ebayFees: [{ label: "落札手数料", rateBps: 1325, fixedUsdCents: 40 }],
+        payoutFxSpreadBps: 200,
+        costBasis: "base_price",
+        baseFeeRateBps: 0,
+        baseFeeFixedJpy: 0,
+        minimumProfitJpy: 500,
+        targetMarkupBps: 1000,
+        confirmedAt: "2026-12-14T00:00:00.000Z",
+      };
+      const fx = () => ({ usdPerJpy: 1 / 150, rateDate: new Date().toISOString().slice(0, 10), fetchedAt: new Date() });
+      const product = { id: "product-1", priceJpy: 9800, costJpy: null, shippingCostUsdCents: null, targetMarginBasisPoints: null, createdAt: new Date() };
+      const db = () => createFakeDb([[product], [{ status: "published", externalId: "ext-1" }], [{ id: "draft-1", suggestedPriceUsd: null }]]);
+      const apply = (body?: unknown) => callHandler(makeEvent("POST", "/admin/products/product-1/apply-dynamic-price", {}, body));
+
+      afterEach(() => {
+        getProfitPolicyMock.mockReset().mockResolvedValue(null);
+        getFxQuoteMock.mockReset().mockResolvedValue(null);
+      });
+
+      it("sends the price those settings give, the same one the screen shows", async () => {
+        getProfitPolicyMock.mockResolvedValue(policy);
+        getFxQuoteMock.mockResolvedValue(fx());
+        fakeDb = createFakeDb([[product], [{ lastSyncedPriceUsdCents: 7000, repricedUsdCents: null, pausedReason: null }]]);
+        const shown = JSON.parse((await callHandler(makeEvent("GET", "/admin/products/product-1/profit-preview"))).body!);
+        expect(shown.ok).toBe(true);
+
+        fakeDb = db();
+        const res = await apply({ shownUsdCents: shown.targetUsdCents });
+        expect(res.statusCode).toBe(202);
+        expect(JSON.parse(res.body!)).toEqual({ status: "update_queued", priceUsd: shown.targetUsdCents / 100 });
+        expect(shown.targetUsdCents).toBeGreaterThan(shown.floorUsdCents);
+        expect(enqueueMock).toHaveBeenCalledTimes(1);
+      });
+
+      it("sends nothing when the price is no longer the one that was shown", async () => {
+        getProfitPolicyMock.mockResolvedValue(policy);
+        getFxQuoteMock.mockResolvedValue(fx());
+        fakeDb = db();
+        const res = await apply({ shownUsdCents: 1 });
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body!)).toMatchObject({ error: "price_moved", message: expect.stringMatching(/\$\d+\.\d{2}/) });
+        expect(enqueueMock).not.toHaveBeenCalled();
+        expect((fakeDb as { update: ReturnType<typeof vi.fn> }).update).not.toHaveBeenCalled();
+      });
+
+      it("says why when the settings cannot give a price, instead of falling back to a guess", async () => {
+        getProfitPolicyMock.mockResolvedValue(policy);
+        getFxQuoteMock.mockResolvedValue(null);
+        fakeDb = createFakeDb([[{ ...product, costJpy: 5000 }], [{ status: "published", externalId: "ext-1" }], [{ id: "draft-1", suggestedPriceUsd: null }]]);
+        const res = await apply();
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body!)).toMatchObject({ error: "price_undecided", message: expect.stringContaining("為替") });
+        expect(enqueueMock).not.toHaveBeenCalled();
+      });
+    });
+
     it("returns 404 when the product has no AI draft yet", async () => {
       fakeDb = createFakeDb([[{ id: "product-1", priceJpy: 10000 }], [{ status: "published", externalId: "ext-1" }], []]);
       const res = await callHandler(makeEvent("POST", "/admin/products/product-1/apply-dynamic-price"));
@@ -3528,10 +3587,10 @@ describe("admin-api handler", () => {
       expect(parsed.products[0].costUsdCents).toBeNull();
     });
 
-    it("GET /admin/commerce-dashboard surfaces the eBay channel's real last-synced price, converted to USD", async () => {
+    it("GET /admin/commerce-dashboard gives the dollars last sent to eBay, not the yen price turned into dollars", async () => {
       fakeDb = createFakeDb([
         [{ id: "p1", sku: "sku-1", title: "T1", status: "active", createdAt: new Date(), images: [] }],
-        [{ channel: "ebay", status: "published", lastSyncedPriceJpy: 13000 }],
+        [{ channel: "ebay", status: "published", lastSyncedPriceJpy: 13000, lastSyncedPriceUsdCents: 12950, repricedUsdCents: null }],
       ]);
       getInventoryBreakdownMock.mockResolvedValueOnce({ onHand: 1, reserved: 0, available: 1, safetyBuffer: 0, sellableByChannel: {} });
       listOrdersForProductMock.mockResolvedValueOnce([]);
@@ -3540,7 +3599,7 @@ describe("admin-api handler", () => {
 
       const res = await callHandler(makeEvent("GET", "/admin/commerce-dashboard"));
       const parsed = JSON.parse(res.body!);
-      expect(parsed.products[0].currentEbayPriceUsdCents).toBe(Math.round(13000 * 0.0067 * 100));
+      expect(parsed.products[0].currentEbayPriceUsdCents).toBe(12950);
     });
 
     it("GET /admin/commerce-dashboard reports a null current eBay price before any sync has ever succeeded", async () => {
