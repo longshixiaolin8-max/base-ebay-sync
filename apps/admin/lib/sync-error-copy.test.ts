@@ -1,38 +1,34 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ERROR_CODE_LABEL, laterOrderText } from "./sync-error-copy";
 
 /**
- * Every errorCode this platform's workers actually pass to recordSyncError (grepped from
- * services/lambdas/*\/src/*.ts, excluding tests) -- kept as a literal list rather than
- * importing it, since the whole point is to catch a newly-introduced errorCode that forgot
- * to add matching copy here, which an import from the same source wouldn't be able to catch.
+ * Every errorCode the workers write, read from their source: a hand-kept list let five codes
+ * reach the seller's screen without an explanation.
  */
+const LAMBDAS = join(__dirname, "../../../services/lambdas");
 const EMITTED_ERROR_CODES = [
-  "ai_generate_failed",
-  "ai_quota_exceeded",
-  "channel_inventory_push_failed",
-  "ebay_account_deletion_failed",
+  ...new Set(
+    readdirSync(LAMBDAS, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .flatMap((d) => {
+        const src = join(LAMBDAS, d.name, "src");
+        return readdirSync(src)
+          .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"))
+          .flatMap((f) => [...readFileSync(join(src, f), "utf8").matchAll(/errorCode: "([a-z_]+)"/g)].map((m) => m[1]!));
+      }),
+  ),
+  // Built from the job type, so not found by the search above.
   "ebay_publish_failed",
   "ebay_update_failed",
   "ebay_seller_setup_required",
-  "ebay_sync_quota_exceeded",
-  "ebay_tracking_sync_failed",
-  "inventory_diff_check_failed",
-  "inventory_drift",
-  "inventory_sync_failed",
-  "offboarding_delist_failed",
-  "order_record_failed",
-  "possible_double_sale",
-  "product_fetch_dispatch_failed",
-  "product_fetch_failed",
-  "product_quota_exceeded",
-  "sales_poll_failed",
-  "shipping_notice_email_failed",
 ];
 
 describe("ERROR_CODE_LABEL", () => {
   it("has an entry for every errorCode the backend actually emits", () => {
     const missing = EMITTED_ERROR_CODES.filter((code) => !ERROR_CODE_LABEL[code]);
+    expect(EMITTED_ERROR_CODES.length).toBeGreaterThan(20);
     expect(missing).toEqual([]);
   });
 

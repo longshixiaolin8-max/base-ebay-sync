@@ -148,7 +148,7 @@ describe.skipIf(!DATABASE_URL)("途中から一括で連携 (real Postgres, fake
   it("BASE → eBay: asks for the draft only when there is none; says when it is ready, held or already listed", async () => {
     const requested: string[] = [];
     let connected = true;
-    const ebayDeps = () => ({ db, tenantId, ebayConnected: async () => connected, requestDraft: async (p: string) => void requested.push(p) });
+    const ebayDeps = () => ({ db, tenantId, ebayConnected: async () => connected, baseItem: async (sku: string) => (sku === "base-15" ? ("variations" as const) : sku === "base-10" ? null : ("ok" as const)), requestDraft: async (p: string) => void requested.push(p) });
 
     const fresh = await product("base-10");
     expect(await addProductToEbay(ebayDeps(), fresh)).toEqual({ status: "drafting" });
@@ -170,6 +170,7 @@ describe.skipIf(!DATABASE_URL)("途中から一括で連携 (real Postgres, fake
     expect(await addProductToEbay(ebayDeps(), listed)).toEqual({ status: "published" });
 
     await expect(addProductToEbay(ebayDeps(), await product("app-NL00000000000000DD"))).rejects.toMatchObject({ code: "not_applicable" });
+    await expect(addProductToEbay(ebayDeps(), await product("base-15"))).rejects.toMatchObject({ code: "has_variations", message: expect.stringContaining("サイズや色") });
     connected = false;
     await expect(addProductToEbay(ebayDeps(), await product("base-14"))).rejects.toMatchObject({ code: "ebay_not_connected" });
     expect(requested).toEqual([fresh]);

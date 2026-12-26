@@ -416,6 +416,8 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
     await importOriginal<typeof import("@ai-ec/lambda-shared")>(),
   ),
   baseQuotaScope: (shopId: string) => `base:${shopId}`,
+  checkBaseItemForEbay: async () => "ok",
+  BASE_ITEM_HOLD_MESSAGES: { variations: "種類がある商品" },
   hasSubrequestBudget: () => true,
   resolveOutdatedPhotoErrors: vi.fn(async () => 0),
   runWithApiQuota: async (_db: unknown, _scope: string, fn: () => Promise<unknown>) => ({ ran: true, value: await fn() }),

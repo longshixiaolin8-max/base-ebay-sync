@@ -52,6 +52,9 @@ import {
   listListingTemplates,
 } from "@ai-ec/db";
 import {
+  BASE_ITEM_HOLD_MESSAGES,
+  type BaseItemHold,
+  checkBaseItemForEbay,
   claimJobs,
   completeJob,
   createEbayAdapter,
@@ -129,6 +132,37 @@ export class NoUsableImagesError extends Error {
   }
 }
 
+/** BASE's API limit is spent, so the item cannot be checked now: tried again after the hour. */
+export class BaseCheckDeferredError extends Error {
+  constructor() {
+    super("deferred: BASE API quota spent before the item could be checked");
+    this.name = "BaseCheckDeferredError";
+  }
+}
+const BASE_CHECK_RETRY_MS = 60 * 60_000;
+
+/** The BASE item cannot be listed on eBay as it is (see checkBaseItemForEbay): not retried. */
+export class BaseItemHoldError extends Error {
+  constructor(readonly reason: BaseItemHold) {
+    super(BASE_ITEM_HOLD_MESSAGES[reason]);
+    this.name = "BaseItemHoldError";
+  }
+}
+
+async function enforceBaseItemListable(db: ReturnType<typeof getDb>, tenantId: string, sku: string): Promise<void> {
+  let result: Awaited<ReturnType<typeof checkBaseItemForEbay>>;
+  try {
+    result = await checkBaseItemForEbay(db, tenantId, sku);
+  } catch (err) {
+    // Without BASE's own error text: it is recorded as this product's eBay failure, and a BASE
+    // status code in it would count as eBay being unreliable (computeSyncConfidence).
+    console.error("base item check failed", { tenantId, sku, error: err instanceof Error ? err.message.slice(0, 300) : String(err) });
+    throw new Error("BASE の商品を確認できなかったため、eBay への出品を止めました。自動でもう一度試します。");
+  }
+  if (result === "quota") throw new BaseCheckDeferredError();
+  if (result !== "ok") throw new BaseItemHoldError(result);
+}
+
 export function noUsableImagesMessage(plan: EbayImagePlan): string {
   return (
     `eBayに載せられる写真がありません。写真${plan.tooSmall.length}枚がすべて小さすぎます` +
@@ -174,7 +208,7 @@ export const RESOLVED_BY_UPDATE = [
   "ebay_publish_failed",
   "ebay_update_failed",
 ] as const;
-export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold"] as const;
+export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold", "base_item_hold"] as const;
 
 interface EbaySyncMessage {
   type: "ebay_publish" | "ebay_update" | "ebay_tracking_upload";
@@ -731,6 +765,28 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         await deferJob(db, job.id, new Date(Date.now() + IMAGE_MEASURE_RETRY_MS), error.message);
         continue;
       }
+      if (error instanceof BaseCheckDeferredError) {
+        await deferJob(db, job.id, new Date(Date.now() + BASE_CHECK_RETRY_MS), error.message);
+        continue;
+      }
+      if (error instanceof BaseItemHoldError) {
+        // Waits for the seller, with the reason shown, as too-small photos do.
+        await recordSyncError(db, {
+          tenantId: message.tenantId,
+          channel: "ebay",
+          productId: message.productId,
+          errorCode: "base_item_hold",
+          errorMessage: error.message,
+          payload: { jobId: job.id, reason: error.reason },
+        });
+        await db
+          .update(channelListings)
+          .set({ status: "pending_approval", lastError: error.message, updatedAt: new Date() })
+          .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
+        await completeJob(db, job.id);
+        processed++;
+        continue;
+      }
       if (error instanceof NoUsableImagesError) {
         // Retrying cannot help until the merchant replaces the photos in BASE: the listing
         // waits for approval again, with the reason shown, as a price hold does.
@@ -887,6 +943,8 @@ export async function publish(
   if (!draft) throw new Error(`no AI listing draft found for product ${productId}`);
 
   const freshness = await enforceContentConsistency(db, tenantId, product, draft);
+
+  await enforceBaseItemListable(db, tenantId, product.sku);
 
   // Before any eBay call: a listing whose every photo eBay may refuse is not attempted.
   const imagePlan = await resolveEbayImages(db, product);
