@@ -1,12 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { ebayUpdateRefused, productOriginLabel } from "@/lib/channel-status";
+import { productOriginLabel } from "@/lib/channel-status";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { EBAY_INSERTION_FEE_NOTICE } from "@ai-ec/core/ebay-fee-preset";
 import { relativeTime } from "@/lib/format";
+import { chosenProducts, ebayBadge, EBAY_FILTER_LABEL, PRODUCT_STATUS_LABEL } from "@/lib/product-list";
+import { useIsPhone } from "@/lib/use-is-phone";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -21,6 +23,8 @@ import { Pagination } from "@/components/ui/Pagination";
 import { DropdownMenu } from "@/components/ui/DropdownMenu";
 import { BoxIcon, TagIcon, FileIcon, CartIcon, AlertIcon } from "@/components/icons";
 import { lookFirstJa, splitForApproval } from "@/lib/bulk-approval";
+import { Fold } from "@/components/drafts/Fold";
+import { PhoneProductList } from "@/components/products/PhoneProductList";
 import { ProductPreviewDrawer } from "@/components/products/ProductPreviewDrawer";
 
 interface InventoryBreakdown {
@@ -53,35 +57,6 @@ interface ProductListResponse {
   kpi: { total: number; published: number; draft: number; soldOut: number; needsAttention: number };
 }
 
-const STATUS_LABEL: Record<string, string> = {
-  draft: "取込済み",
-  ai_generated: "下書き",
-  active: "公開中",
-  sold_out: "売り切れ",
-  archived: "アーカイブ",
-};
-
-const EBAY_STATUS_LABEL: Record<string, string> = {
-  pending: "下書き",
-  pending_approval: "承認待ち",
-  published: "公開中",
-  update_pending: "更新中",
-  error: "エラー(要修正)",
-  delisted: "終了",
-};
-
-const EBAY_STATUS_TONE: Record<string, "neutral" | "ok" | "warn" | "error"> = {
-  pending: "warn",
-  pending_approval: "warn",
-  published: "ok",
-  update_pending: "warn",
-  error: "error",
-  delisted: "neutral",
-};
-
-const updateRefused = (r: { ebayListingStatus: string | null; ebayListingError: string | null }) =>
-  ebayUpdateRefused({ status: r.ebayListingStatus, lastError: r.ebayListingError });
-
 function formatJpy(value: number): string {
   return `¥${value.toLocaleString()}`;
 }
@@ -101,7 +76,10 @@ function ProductsPageInner() {
   const [status, setStatus] = useState(() => searchParams.get("status") ?? "");
   const [channel, setChannel] = useState(() => searchParams.get("channel") ?? "");
   const [syncStatus, setSyncStatus] = useState(() => searchParams.get("syncStatus") ?? "");
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selected, setSelected] = useState<Map<string, ProductListRow>>(new Map());
+  // On a phone the boxes show only while choosing several.
+  const [choosing, setChoosing] = useState(false);
+  const isPhone = useIsPhone();
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [bulkRunning, setBulkRunning] = useState(false);
   const [bulkProgress, setBulkProgress] = useState<string | null>(null);
@@ -149,9 +127,9 @@ function ProductsPageInner() {
 
   function toggleAll(checked: boolean) {
     setSelected((prev) => {
-      const next = new Set(prev);
+      const next = new Map(prev);
       for (const r of rows) {
-        if (checked) next.add(r.id);
+        if (checked) next.set(r.id, r);
         else next.delete(r.id);
       }
       return next;
@@ -159,12 +137,18 @@ function ProductsPageInner() {
   }
 
   function toggleOne(id: string, checked: boolean) {
+    const row = rows.find((r) => r.id === id);
     setSelected((prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(id);
+      const next = new Map(prev);
+      if (checked && row) next.set(id, row);
       else next.delete(id);
       return next;
     });
+  }
+
+  function clearSelection() {
+    setSelected(new Map());
+    setChoosing(false);
   }
 
   // Real action, looped client-side over the existing single-product endpoint -- there is no
@@ -173,7 +157,7 @@ function ProductsPageInner() {
   // would just 404/409 them. An ended listing is not waiting for approval either: it goes back
   // on eBay one by one, from the product's own page.
   async function bulkApprove() {
-    const { ready: targets, look } = splitForApproval(rows.filter((r) => selected.has(r.id)));
+    const { ready: targets, look } = splitForApproval(chosenProducts(selected, rows));
     const left = lookFirstJa(look.length);
     if (targets.length === 0) {
       notify(left || "選んだ商品の中に、承認を待っているものがありません。");
@@ -196,7 +180,7 @@ function ProductsPageInner() {
       }
     }
     setBulkRunning(false);
-    setSelected(new Set());
+    clearSelection();
     notify(failed > 0 ? `${succeeded}件承認しました(${failed}件失敗: ${firstReason})。` : `${succeeded}件承認しました。`);
     void load();
   }
@@ -204,7 +188,7 @@ function ProductsPageInner() {
   // 途中から一括で連携: put the selected products on the site they are not on yet. Each product
   // is sent one at a time (the server does BASE's photos in steps and says when to carry on).
   async function bulkCrossList(channel: "base" | "ebay") {
-    const chosen = rows.filter((r) => selected.has(r.id));
+    const chosen = chosenProducts(selected, rows);
     const targets =
       channel === "ebay"
         ? chosen.filter((r) => r.sourceChannel === "base" && r.ebayListingStatus !== "published")
@@ -239,11 +223,11 @@ function ProductsPageInner() {
     }
     setBulkRunning(false);
     setBulkProgress(null);
-    setSelected(new Set());
+    clearSelection();
     const parts = [
       counts.published ? `${label} に出品済み ${counts.published}件` : null,
-      counts.drafting ? `eBay の出品文を作成中 ${counts.drafting}件(数分後に「承認待ち」になったら承認してください)` : null,
-      counts.ready ? `承認待ち ${counts.ready}件(「選んだ商品を承認して eBay に出す」で出品できます)` : null,
+      counts.drafting ? `eBay の出品文を作成中 ${counts.drafting}件(数分後に「確認待ち」に出たら承認してください)` : null,
+      counts.ready ? `確認待ち ${counts.ready}件(「選んだ商品を承認して eBay に出す」で出品できます)` : null,
       counts.held ? `確認が必要 ${counts.held}件(商品ページで足りない情報を入れてください)` : null,
       counts.continuing ? `途中 ${counts.continuing}件(もう一度実行すると続きから出品します)` : null,
       failures.length ? `出品できなかった ${failures.length}件 — ${failures.slice(0, 3).join(" / ")}` : null,
@@ -253,14 +237,93 @@ function ProductsPageInner() {
   }
 
   const selectedCount = selected.size;
+  const none = selectedCount === 0 || bulkRunning;
+  const searchBox = (
+    <label className="products-search">
+      <input type="text" placeholder="商品名・商品番号で検索" aria-label="商品名・商品番号で検索" value={query} onChange={(e) => setQuery(e.target.value)} />
+    </label>
+  );
+  const filters = (
+    <>
+      <Select label="eBay の状態" value={syncStatus} onChange={setSyncStatus}>
+        <option value="">すべて</option>
+        {Object.entries(EBAY_FILTER_LABEL).map(([v, l]) => (
+          <option key={v} value={v}>
+            {l}
+          </option>
+        ))}
+      </Select>
+      <Select label="準備の進みぐあい" value={status} onChange={setStatus}>
+        <option value="">すべて</option>
+        {Object.entries(PRODUCT_STATUS_LABEL).map(([v, l]) => (
+          <option key={v} value={v}>
+            {l}
+          </option>
+        ))}
+      </Select>
+      <Select label="最初に登録したサイト" value={channel} onChange={setChannel}>
+        <option value="">すべて</option>
+        <option value="base">BASE</option>
+        <option value="ebay">eBay</option>
+      </Select>
+    </>
+  );
+  const bulkBar = (
+    <div className="products-bulk-bar">
+      <span>{bulkProgress ?? `${selectedCount}件を選択中`}</span>
+      {(selectedCount > 0 || choosing) && !bulkRunning && (
+        <button type="button" className="secondary" onClick={clearSelection}>
+          選ぶのをやめる
+        </button>
+      )}
+      <DropdownMenu
+        label="一括操作"
+        trigger={
+          <span className="secondary products-bulk-trigger" data-disabled={selectedCount === 0}>
+            一括操作
+          </span>
+        }
+      >
+        <button type="button" className="dropdown-menu-item" disabled={none} onClick={bulkApprove}>
+          {bulkRunning ? "承認中..." : "選んだ商品を承認して eBay に出す"}
+        </button>
+        <button type="button" className="dropdown-menu-item" disabled={none} onClick={() => void bulkCrossList("ebay")}>
+          選んだ BASE の商品を eBay にも出品
+        </button>
+        <button type="button" className="dropdown-menu-item" disabled={none} onClick={() => void bulkCrossList("base")}>
+          選んだ eBay の商品を BASE にも出品
+        </button>
+      </DropdownMenu>
+    </div>
+  );
+
+  const numbers = data && (
+    <div className="kpi-grid">
+      <KpiCard icon={BoxIcon} color="blue" value={data.kpi.total.toLocaleString()} label="すべての商品" />
+      <KpiCard icon={TagIcon} color="green" value={data.kpi.published.toLocaleString()} label="出品済み" />
+      <KpiCard icon={FileIcon} color="purple" value={data.kpi.draft.toLocaleString()} label="下書き" />
+      <KpiCard icon={CartIcon} color="orange" value={data.kpi.soldOut.toLocaleString()} label="売り切れ" />
+      <KpiCard
+        icon={AlertIcon}
+        color={data.kpi.needsAttention > 0 ? "red" : "green"}
+        value={data.kpi.needsAttention.toLocaleString()}
+        label="直す必要あり"
+        href="/sync-errors"
+      />
+    </div>
+  );
 
   return (
     <>
-      <Topbar searchPlaceholder="商品名・SKU・説明文で検索..." />
+      <Topbar />
       <div className="page page-wide">
         <PageHeader
           title="商品"
-          lead="BASE と eBay の商品です。片方にしか出ていない商品は、選んで「一括操作」からもう片方にも出品できます。"
+          lead={
+            isPhone
+              ? "商品をタップすると、くわしい内容が見られます。"
+              : "BASE と eBay の商品です。片方にしか出ていない商品は、選んで「一括操作」からもう片方にも出品できます。"
+          }
           actions={
             <>
               <Link href="/products/new" className="button">
@@ -290,72 +353,36 @@ function ProductsPageInner() {
         ) : (
           data && (
             <>
-              <div className="kpi-grid">
-                <KpiCard icon={BoxIcon} color="blue" value={data.kpi.total.toLocaleString()} label="総商品数" />
-                <KpiCard icon={TagIcon} color="green" value={data.kpi.published.toLocaleString()} label="出品済み" />
-                <KpiCard icon={FileIcon} color="purple" value={data.kpi.draft.toLocaleString()} label="下書き" />
-                <KpiCard icon={CartIcon} color="orange" value={data.kpi.soldOut.toLocaleString()} label="売り切れ" />
-                <KpiCard
-                  icon={AlertIcon}
-                  color={data.kpi.needsAttention > 0 ? "red" : "green"}
-                  value={data.kpi.needsAttention.toLocaleString()}
-                  label="要修正"
-                  href="/sync-errors"
-                />
-              </div>
+              {!isPhone && numbers}
 
-              <div className="products-filter-bar">
-                <label className="products-search">
-                  <input type="text" placeholder="商品名・SKUで検索..." value={query} onChange={(e) => setQuery(e.target.value)} />
-                </label>
-                <Select label="販売チャネル" value={channel} onChange={setChannel}>
-                  <option value="">すべて</option>
-                  <option value="base">BASE</option>
-                  <option value="ebay">eBay</option>
-                </Select>
-                <Select label="ステータス" value={status} onChange={setStatus}>
-                  <option value="">すべて</option>
-                  {Object.entries(STATUS_LABEL).map(([v, l]) => (
-                    <option key={v} value={v}>
-                      {l}
-                    </option>
-                  ))}
-                </Select>
-                <Select label="同期ステータス" value={syncStatus} onChange={setSyncStatus}>
-                  <option value="">すべて</option>
-                  {Object.entries(EBAY_STATUS_LABEL).map(([v, l]) => (
-                    <option key={v} value={v}>
-                      {l}
-                    </option>
-                  ))}
-                </Select>
-                <div className="products-bulk-bar">
-                  <span>{bulkProgress ?? `選択した${selectedCount}件`}</span>
-                  <DropdownMenu
-                    label="一括操作"
-                    trigger={
-                      <span className="secondary products-bulk-trigger" data-disabled={selectedCount === 0}>
-                        一括操作
-                      </span>
-                    }
-                  >
-                    <button type="button" className="dropdown-menu-item" disabled={selectedCount === 0 || bulkRunning} onClick={bulkApprove}>
-                      {bulkRunning ? "承認中..." : "選んだ商品を承認して eBay に出す"}
+              {isPhone ? (
+                <div className="products-phone-bar">
+                  {searchBox}
+                  <Fold title="しぼり込み" open={Boolean(status || channel || syncStatus)}>
+                    <div className="products-phone-filters">{filters}</div>
+                  </Fold>
+                  {choosing || selectedCount > 0 ? (
+                    bulkBar
+                  ) : (
+                    <button type="button" className="secondary" onClick={() => setChoosing(true)} disabled={rows.length === 0}>
+                      まとめて選ぶ
                     </button>
-                    <button type="button" className="dropdown-menu-item" disabled={selectedCount === 0 || bulkRunning} onClick={() => void bulkCrossList("ebay")}>
-                      選択した BASE の商品を eBay にも出品
-                    </button>
-                    <button type="button" className="dropdown-menu-item" disabled={selectedCount === 0 || bulkRunning} onClick={() => void bulkCrossList("base")}>
-                      選択した eBay の商品を BASE にも出品
-                    </button>
-                  </DropdownMenu>
+                  )}
                 </div>
-              </div>
+              ) : (
+                <div className="products-filter-bar">
+                  {searchBox}
+                  {filters}
+                  {bulkBar}
+                </div>
+              )}
 
               {rows.length === 0 ? (
                 <div className="table-wrapper">
                   <EmptyState>該当する商品がありません。</EmptyState>
                 </div>
+              ) : isPhone ? (
+                <PhoneProductList products={rows} chosen={choosing || selectedCount > 0 ? selected : null} onOpen={setPreviewId} onChoose={toggleOne} />
               ) : (
                 <div className="table-wrapper">
                   <table>
@@ -365,13 +392,12 @@ function ProductsPageInner() {
                           <Checkbox checked={allOnPageSelected} onChange={toggleAll} label="このページの商品をすべて選択" labelHidden />
                         </th>
                         <th>商品</th>
-                        <th>SKU</th>
-                        <th>元チャネル</th>
+                        <th>登録したサイト</th>
                         <th>価格</th>
                         <th>原価</th>
                         <th>在庫</th>
-                        <th>eBay公開状況</th>
-                        <th>出品文</th>
+                        <th>eBay の状態</th>
+                        <th>英語の出品文</th>
                         <th>最終更新</th>
                         <th aria-label="アクション" />
                       </tr>
@@ -389,10 +415,12 @@ function ProductsPageInner() {
                               ) : (
                                 <div className="products-table-thumb products-table-thumb-empty" aria-hidden="true" />
                               )}
-                              <span>{r.title}</span>
+                              <div>
+                                {r.title}
+                                <div className="inventory-detail-meta">{r.sku}</div>
+                              </div>
                             </div>
                           </td>
-                          <td>{r.sku}</td>
                           <td>
                             <Badge tone="neutral">{r.sku.startsWith("app-") ? "このサービス" : productOriginLabel(r)}</Badge>
                           </td>
@@ -400,18 +428,11 @@ function ProductsPageInner() {
                           <td>{r.costJpy != null ? formatJpy(r.costJpy) : "—"}</td>
                           <td>{r.inventory ? r.inventory.available.toLocaleString() : "—"}</td>
                           <td>
-                            {r.ebayListingStatus ? (
-                              <Badge
-                                tone={updateRefused(r) ? "error" : (EBAY_STATUS_TONE[r.ebayListingStatus] ?? "neutral")}
-                                title={r.ebayListingStatus === "error" || updateRefused(r) ? (r.ebayListingError ?? undefined) : undefined}
-                              >
-                                {updateRefused(r) ? "公開中(変更が未反映)" : (EBAY_STATUS_LABEL[r.ebayListingStatus] ?? r.ebayListingStatus)}
-                              </Badge>
-                            ) : (
-                              <Badge tone="neutral">未出品</Badge>
-                            )}
+                            <Badge tone={ebayBadge(r).tone} title={ebayBadge(r).why}>
+                              {ebayBadge(r).label}
+                            </Badge>
                           </td>
-                          <td>{r.aiDraftCount > 0 ? `下書きあり(${r.aiDraftCount}件)` : "—"}</td>
+                          <td>{r.aiDraftCount > 0 ? "あり" : "まだ"}</td>
                           <td style={{ whiteSpace: "nowrap", color: "var(--fg-subtle)", fontSize: "0.8rem" }}>{relativeTime(r.updatedAt)}</td>
                           <td onClick={(e) => e.stopPropagation()}>
                             <DropdownMenu label={`${r.title}のアクション`} trigger={<MoreIcon />}>
@@ -431,6 +452,7 @@ function ProductsPageInner() {
               )}
 
               <Pagination page={page} totalPages={totalPages} onPageChange={setPage} pageSize={pageSize} onPageSizeChange={setPageSize} totalCount={data.total} />
+              {isPhone && <div className="products-phone-numbers">{numbers}</div>}
             </>
           )
         )}

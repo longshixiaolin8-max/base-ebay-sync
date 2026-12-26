@@ -1466,7 +1466,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const statusParsed = ProductStatus.safeParse(event.queryStringParameters?.status);
       const channelParsed = ChannelType.safeParse(event.queryStringParameters?.channel);
       const syncStatusRaw = event.queryStringParameters?.syncStatus;
-      const syncStatus = (["pending", "pending_approval", "published", "update_pending", "error", "delisted"] as const).find(
+      const syncStatus = (["none", "pending", "pending_approval", "published", "update_pending", "error", "delisted"] as const).find(
         (s) => s === syncStatusRaw,
       );
       const q = event.queryStringParameters?.q?.trim();

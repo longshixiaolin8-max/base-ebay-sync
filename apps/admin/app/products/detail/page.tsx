@@ -416,7 +416,7 @@ function ProductDetailInner() {
               <h2 style={{ margin: "0.3rem 0" }}>{product.title}</h2>
               <dl className="kv-list">
                 <div>
-                  <dt>SKU</dt>
+                  <dt>商品番号</dt>
                   <dd>{product.sku}</dd>
                 </div>
                 <div>
@@ -634,9 +634,9 @@ function ProductDetailInner() {
                   <div className="section-eyebrow">在庫と出品先</div>
                   {inventory && (
                     <p style={{ fontSize: "0.88rem" }}>
-                      手持在庫 {inventory.onHand}点 ・ 引当 {inventory.reserved}点 ・{" "}
+                      在庫 {inventory.onHand}点 ・ 注文が入って発送待ち {inventory.reserved}点 ・{" "}
                       {Object.entries(inventory.sellableByChannel)
-                        .map(([ch, qty]) => `${ch.toUpperCase()}販売可 ${qty}点`)
+                        .map(([ch, qty]) => `${ch === "ebay" ? "eBay" : ch.toUpperCase()} に出す数 ${qty}点`)
                         .join(" / ")}
                     </p>
                   )}
@@ -668,7 +668,7 @@ function ProductDetailInner() {
                       if (next) void loadDiagnostics();
                     }}
                   >
-                    <span className="section-eyebrow">診断ツール(在庫・同期の詳細)</span>
+                    <span className="section-eyebrow">在庫と記録をくわしく調べる(ふだんは開かなくて大丈夫です)</span>
                     <ChevronIcon style={{ transform: diagnosticsOpen ? "rotate(180deg)" : undefined }} />
                   </button>
 
@@ -681,14 +681,14 @@ function ProductDetailInner() {
                           <div className="detail-metric-grid">
                             <div className="detail-metric">
                               <div className="detail-metric-value">{safetyStock?.recommendedBuffer ?? "—"}</div>
-                              <div className="detail-metric-label">推奨安全在庫バッファ(eBay)</div>
+                              <div className="detail-metric-label">eBay に出さず取り置く数のおすすめ</div>
                             </div>
                           </div>
 
                           <div className="section-eyebrow" style={{ marginTop: "1rem" }}>在庫を記録と照らし合わせる</div>
                           <StockRebuildBox productId={id} onNotify={notify} onApplied={load} />
 
-                          <div className="section-eyebrow" style={{ marginTop: "1rem" }}>同期履歴(直近{syncTrace?.length ?? 0}件)</div>
+                          <div className="section-eyebrow" style={{ marginTop: "1rem" }}>これまでの記録(新しい{syncTrace?.length ?? 0}件)</div>
                           {!syncTrace || syncTrace.length === 0 ? (
                             <p style={{ fontSize: "0.85rem", color: "var(--fg-subtle)" }}>記録がありません。</p>
                           ) : (

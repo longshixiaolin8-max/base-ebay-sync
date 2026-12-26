@@ -125,6 +125,8 @@ describe.skipIf(!DATABASE_URL)("listCatalogProducts (real Postgres)", () => {
     expect(second.total).toBe(4);
 
     expect((await listCatalogProducts(db, tenantId, { limit: 10, offset: 0, ebaySyncStatus: "error" })).products.map((p) => p.sku)).toEqual(["pc-error"]);
+    // On BASE only, or nowhere: what can still be put on eBay.
+    expect((await listCatalogProducts(db, tenantId, { limit: 10, offset: 0, ebaySyncStatus: "none" })).products.map((p) => p.sku)).toEqual(["pc-noinv", "pc-soldout"]);
     expect((await listCatalogProducts(db, tenantId, { limit: 10, offset: 0, status: "sold_out" })).products.map((p) => p.sku)).toEqual(["pc-soldout"]);
     expect((await listCatalogProducts(db, tenantId, { limit: 10, offset: 0, q: "NOINV" })).products.map((p) => p.sku)).toEqual(["pc-noinv"]);
 

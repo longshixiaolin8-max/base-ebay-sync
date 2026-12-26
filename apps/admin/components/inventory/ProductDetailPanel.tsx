@@ -50,7 +50,7 @@ export function ProductDetailPanel({
         {row.images[0] ? <img src={row.images[0]} alt="" className="inventory-detail-thumb" /> : <div className="inventory-detail-thumb inventory-detail-thumb-empty" aria-hidden="true" />}
         <div>
           <h3>{row.title}</h3>
-          <div className="inventory-detail-meta">SKU: {row.sku}</div>
+          <div className="inventory-detail-meta">商品番号: {row.sku}</div>
           {categoryLabel && <div className="inventory-detail-meta">{categoryLabel}</div>}
         </div>
         <Link href={`/products/detail?id=${row.id}`} className="icon-button" aria-label="商品詳細ページを開く" title="商品詳細ページを開く">

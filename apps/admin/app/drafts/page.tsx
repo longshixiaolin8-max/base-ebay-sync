@@ -352,8 +352,8 @@ export default function DraftsPage() {
   const filters = (
     <div className="drafts-list-filters">
       <input type="text" placeholder="検索..." value={query} onChange={(e) => setQuery(e.target.value)} />
-      <Select label="ステータス" value={statusFilter} onChange={setStatusFilter}>
-        <option value="">すべてのステータス</option>
+      <Select label="状態" value={statusFilter} onChange={setStatusFilter}>
+        <option value="">すべて</option>
         <option value="needs_review">要確認のみ</option>
       </Select>
       <Select label="並び替え" value={sort} onChange={(v) => setSort(v as "created_desc" | "created_asc")}>
@@ -374,7 +374,7 @@ export default function DraftsPage() {
     const loadingOpen = open?.kind === "hold" ? !holds.loaded : detailLoading || listLoading;
     return (
       <>
-        <Topbar searchPlaceholder="商品・注文・SKUなどを検索..." />
+        <Topbar />
         <div className="page page-wide">
           {open ? (
             <>
@@ -428,7 +428,7 @@ export default function DraftsPage() {
 
   return (
     <>
-      <Topbar searchPlaceholder="商品・注文・SKUなどを検索..." />
+      <Topbar />
       <div className="page page-wide">
         <PageHeader
           title="確認待ち"

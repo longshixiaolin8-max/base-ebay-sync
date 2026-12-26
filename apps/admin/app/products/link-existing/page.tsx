@@ -188,10 +188,10 @@ function LinkExistingListingsInner() {
           succeeded++;
         } catch (err) {
           failed++;
-          notify(`「${listing.title}」の紐付けに失敗しました: ${apiErrorText(err)}`);
+          notify(`「${listing.title}」をつなげませんでした: ${apiErrorText(err)}`);
         }
       }
-      if (succeeded > 0) notify(`${succeeded}件を紐付けました。`, "success");
+      if (succeeded > 0) notify(`${succeeded}件をつなぎました。`, "success");
 
       const refreshed = await apiGet<{ unmanagedListings: UnmanagedListing[] }>("/admin/ebay/unmanaged-listings");
       setListings(refreshed.unmanagedListings);
@@ -276,7 +276,7 @@ function LinkExistingListingsInner() {
           </div>
         ) : phase === "done" ? (
           <div className="card card-pad" style={{ textAlign: "center", padding: "2.5rem 1.5rem" }}>
-            <p style={{ fontSize: "1.05rem", fontWeight: 700, margin: 0 }}>紐付けが完了しました</p>
+            <p style={{ fontSize: "1.05rem", fontWeight: 700, margin: 0 }}>つなぎ終わりました</p>
             <p style={{ color: "var(--fg-subtle)", marginTop: "0.5rem" }}>
               見つかった商品は、すべて確認しました。{fromOnboarding ? "続けてBASE・eBayの接続を進めてください。" : "「商品」から確認できます。"}
             </p>
@@ -319,7 +319,7 @@ function LinkExistingListingsInner() {
             </div>
 
             <div className="auth-callout warn" style={{ marginTop: 0 }}>
-              <span>確認してから確定します。「確定する」を押すと、紐付けを選んだ項目についてまとめて反映されます。</span>
+              <span>「確定する」を押すと、つなぐと決めた商品をまとめてつなぎます。</span>
             </div>
 
             <div className="page-actions" style={{ position: "static", background: "none", border: "none", padding: 0 }}>
@@ -353,7 +353,7 @@ function LinkExistingListingsInner() {
                   {suggestedProduct && <p className="match-card-desc">{stripHtml(suggestedProduct.descriptionJa).slice(0, 80)}</p>}
                   {suggestedProduct && (
                     <div className="match-card-meta">
-                      <span>SKU {suggestedProduct.sku}</span>
+                      <span>商品番号 {suggestedProduct.sku}</span>
                       <span className="match-card-price">¥{suggestedProduct.priceJpy.toLocaleString()}</span>
                     </div>
                   )}
@@ -369,7 +369,7 @@ function LinkExistingListingsInner() {
                 // No matchScore alongside a suggestion means the backend found this via the
                 // deterministic SKU-based path (see GET /admin/ebay/unmanaged-listings), not
                 // a similarity guess -- safe to state as a fact rather than a percentage.
-                <span className="badge ok">SKU一致</span>
+                <span className="badge ok">商品番号が同じです</span>
               ) : current.suggestedProductId ? (
                 <span className="badge ok">候補あり(一致度 {Math.round((current.matchScore ?? 0) * 100)}%)</span>
               ) : (
@@ -406,7 +406,7 @@ function LinkExistingListingsInner() {
                       checked={currentDecision?.action === "link" && currentDecision.productId === current.suggestedProductId}
                       onChange={chooseSuggested}
                     />
-                    この商品で紐付ける
+                    この商品とつなぐ
                   </label>
                 )}
                 <label className="match-decision-option">
@@ -435,7 +435,7 @@ function LinkExistingListingsInner() {
                     checked={currentDecision?.action === "skip"}
                     onChange={chooseSkip}
                   />
-                  紐付けずにスキップ
+                  つながない
                 </label>
               </div>
             </div>
