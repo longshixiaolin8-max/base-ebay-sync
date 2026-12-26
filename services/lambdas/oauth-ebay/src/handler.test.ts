@@ -27,7 +27,11 @@ vi.mock("@ai-ec/lambda-shared", () => ({
 }));
 
 const switchEbayAccountMock = vi.fn().mockResolvedValue({ switched: false, listingsToRelist: 0, jobsDropped: 0 });
-vi.mock("@ai-ec/db", () => ({ switchEbayAccount: (...args: unknown[]) => switchEbayAccountMock(...args) }));
+const resumeJobsMock = vi.fn().mockResolvedValue(0);
+vi.mock("@ai-ec/db", () => ({
+  switchEbayAccount: (...args: unknown[]) => switchEbayAccountMock(...args),
+  resumeJobsAfterReconnect: (...args: unknown[]) => resumeJobsMock(...args),
+}));
 
 const handlerModule = await import("./handler.js");
 const { callback } = handlerModule;
@@ -50,6 +54,22 @@ describe("oauth-ebay callback", () => {
     saveOAuthTokenMock.mockClear();
     recordAuditLogMock.mockClear();
     verifyStateMock.mockReset().mockReturnValue("tenant-a");
+  });
+
+  it("puts back what gave up while the login was broken, but not after a change of account", async () => {
+    getAuthenticatedUserIdMock.mockResolvedValue("seller-1");
+    const connect = async () => (await callback(makeEvent({ code: "abc", state: "s" }))) as { statusCode: number };
+    resumeJobsMock.mockClear();
+    switchEbayAccountMock.mockResolvedValueOnce({ switched: true });
+    await connect();
+    expect(resumeJobsMock).not.toHaveBeenCalled();
+    await connect();
+    expect(resumeJobsMock.mock.calls).toEqual([[expect.anything(), "tenant-a", "ebay"]]);
+    // The connection is saved by then: a failure here must not tell the seller it failed.
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    resumeJobsMock.mockRejectedValueOnce(new Error("db"));
+    expect((await connect()).statusCode).toBe(200);
+    logged.mockRestore();
   });
 
   it("never echoes state errors, tokens or external API error messages", async () => {

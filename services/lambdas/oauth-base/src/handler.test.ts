@@ -34,6 +34,9 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   verifyState: (...args: unknown[]) => verifyStateMock(...args),
 }));
 
+const resumeJobsMock = vi.fn().mockResolvedValue(0);
+vi.mock("@ai-ec/db", () => ({ resumeJobsAfterReconnect: (...args: unknown[]) => resumeJobsMock(...args) }));
+
 const handlerModule = await import("./handler.js");
 const { callback } = handlerModule;
 
@@ -55,6 +58,16 @@ describe("oauth-base callback", () => {
     saveOAuthTokenMock.mockClear();
     recordAuditLogMock.mockClear();
     verifyStateMock.mockReset().mockReturnValue("tenant-a");
+  });
+
+  it("puts back what gave up while the login was broken, and stays connected if that fails", async () => {
+    getAuthenticatedShopIdMock.mockResolvedValue("shop-1");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    resumeJobsMock.mockClear().mockRejectedValueOnce(new Error("db"));
+    const res = (await callback(makeEvent({ code: "abc", state: "s" }))) as { statusCode: number };
+    expect(res.statusCode).toBe(200);
+    expect(resumeJobsMock.mock.calls).toEqual([[expect.anything(), "tenant-a", "base"]]);
+    logged.mockRestore();
   });
 
   it("never echoes state errors, tokens or external API error messages", async () => {
