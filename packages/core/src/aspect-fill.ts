@@ -105,7 +105,8 @@ export interface AspectEstimateTexts {
  *
  * A value sharing only a word with the text is never used: "a black accent" is not "Black
  * Opal", and "a cross charm" is not the brand "Adorable Charms". It does mean the text says
- * something about the matter, so the aspect stays empty for the merchant to answer. Only
+ * something about the matter: eBay's own "Unknown" is used where its list has one, and
+ * otherwise the aspect stays empty for the merchant to answer. Only
  * when not even a word is shared is the list's "none" value ("No Stone") used, and free-text
  * aspects get "Does Not Apply". A brand is never estimated. Rules only, no AI.
  */
@@ -140,9 +141,14 @@ export function estimateAspectsFromText(
       estimated[spec.name] = best.value;
       continue;
     }
-    if (hinted) continue;
+    const unknown = spec.values.find((v) => /^unknown$/i.test(v.trim()));
+    if (hinted) {
+      if (unknown) estimated[spec.name] = unknown;
+      continue;
+    }
     const absent = spec.values.find((v) => ABSENT_VALUE.test(v.trim()));
     if (absent) estimated[spec.name] = absent;
+    else if (unknown) estimated[spec.name] = unknown;
     else if (!spec.selectionOnly) estimated[spec.name] = "Does Not Apply";
   }
   return estimated;

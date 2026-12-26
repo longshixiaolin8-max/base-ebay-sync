@@ -241,3 +241,28 @@ describe("analyzeProductPhotos", () => {
     expect(r.draft.facts.brand.value).toBeNull();
   });
 });
+
+describe("a hallmark the seller stated and the photos do not show", () => {
+  const raw = answer({
+    kind: "jewelry",
+    observationsJa: ["銀色のチェーン", "刻印は写真では確認できません"],
+    baseDescriptionJa: "ブレスレットです。刻印は見当たりません。",
+    ebayDescriptionEn: "A bracelet in silver tone. No hallmark visible.",
+    questionsJa: [{ field: "hallmark", question: "刻印はありますか？" }],
+  });
+
+  it("is taken from the seller, never as missing, and not asked again", () => {
+    const d = checkPhotoAnalysis(raw, { sellerNotes: "今の説明:\n刻印 : 925" });
+    expect(d.baseDescriptionJa).toBe("ブレスレットです。\n・刻印: 925");
+    expect(d.ebayDescriptionEn).toBe("A bracelet in silver tone.\nHallmark: 925");
+    expect(d.observationsJa).toEqual(["銀色のチェーン"]);
+    expect(d.questions.some((q) => q.question.includes("刻印"))).toBe(false);
+    expect(d.corrections.some((c) => c.startsWith("hallmark:"))).toBe(true);
+  });
+
+  it("is still asked about when the seller wrote nothing", () => {
+    const d = checkPhotoAnalysis(raw, { sellerNotes: null });
+    expect(d.questions.some((q) => q.question.includes("刻印"))).toBe(true);
+    expect(d.observationsJa).toHaveLength(2);
+  });
+});

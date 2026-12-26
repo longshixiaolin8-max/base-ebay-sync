@@ -30,7 +30,9 @@ Hard rules — violating any of these makes your output unusable:
    condition signal at all, pick your best-supported USED_* value and set confidenceFlags.condition
    to "uncertain" rather than guessing "NEW".
 5. Respond with a single JSON object only, matching the required schema exactly. No prose,
-   no markdown fences.`;
+   no markdown fences.
+6. A hallmark or engraving (刻印) in the source text is a fact the seller read on the item:
+   copy its letters and numbers exactly, and never write that it is missing or unconfirmed.`;
 
 export function buildGenerationPrompt(product: SourceProductFacts): { system: string; user: string } {
   const user = `Source product (from BASE, in Japanese):

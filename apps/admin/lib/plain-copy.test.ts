@@ -16,6 +16,13 @@ describe("notes about a draft, in the seller's words", () => {
   });
 });
 
+describe("the hallmark note", () => {
+  it("says it follows BASE", () => {
+    expect(reviewNotesJa(["Hallmark written as stated on BASE: 925, STERLING."])).toEqual(["刻印「925, STERLING」は、BASE の説明のとおりに書きました。"]);
+    expect(reviewNotesJa(["Hallmark written as stated on BASE: Not confirmed."])).toEqual(["刻印は、BASE の説明のとおり「未確認」と英語で書きました。"]);
+  });
+});
+
 describe("why an approved product is not on eBay", () => {
   const ebay = { channel: "ebay", status: "error", externalId: null, lastError: "A user error has occurred. No <Item.Country> exists" };
   it("says it until the product is on eBay", () => {
