@@ -1030,6 +1030,8 @@ export class EbayAdapter implements ChannelAdapter {
       }),
     });
 
+    // Never mixed: a location or policy of another account means nothing to this seller's eBay.
+    const seller = input.ebay ?? this.config;
     const offerBody = {
       sku: input.sku,
       marketplaceId: this.config.marketplaceId ?? "EBAY_US",
@@ -1037,11 +1039,11 @@ export class EbayAdapter implements ChannelAdapter {
       categoryId: input.categoryId,
       listingDescription: input.descriptionHtmlEn,
       pricingSummary: { price: { value: input.priceUsd.toFixed(2), currency: "USD" } },
-      merchantLocationKey: this.config.merchantLocationKey,
+      merchantLocationKey: seller.merchantLocationKey,
       listingPolicies: {
-        fulfillmentPolicyId: this.config.fulfillmentPolicyId,
-        paymentPolicyId: this.config.paymentPolicyId,
-        returnPolicyId: this.config.returnPolicyId,
+        fulfillmentPolicyId: seller.fulfillmentPolicyId,
+        paymentPolicyId: seller.paymentPolicyId,
+        returnPolicyId: seller.returnPolicyId,
       },
     };
 

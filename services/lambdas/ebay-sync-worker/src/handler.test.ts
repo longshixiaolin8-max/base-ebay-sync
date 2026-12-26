@@ -82,7 +82,11 @@ vi.mock("@ai-ec/db", () => ({
   loadGuardProduct: (...args: unknown[]) => loadGuardProductMock(...args),
   settleChangeTarget: (...args: unknown[]) => settleChangeTargetMock(...args),
   listListingTemplates: (...args: unknown[]) => listListingTemplatesMock(...args),
+  getEbayListingSetup: (...args: unknown[]) => getEbayListingSetupMock(...args),
 }));
+
+const SELLER_SETUP = { merchantLocationKey: "shop-1", fulfillmentPolicyId: "f1", paymentPolicyId: "p1", returnPolicyId: "r1" };
+const getEbayListingSetupMock = vi.fn(async (..._args: unknown[]): Promise<typeof SELLER_SETUP | null> => SELLER_SETUP);
 
 const listListingTemplatesMock = vi.fn().mockResolvedValue([]);
 
@@ -150,6 +154,7 @@ const {
   resolveEbayImages,
   ImageMeasureDeferredError,
   ConditionNotAllowedError,
+  ListingSetupMissingError,
   NoUsableImagesError,
   BaseCheckDeferredError,
   BaseItemHoldError,
@@ -304,6 +309,16 @@ describe("publish", () => {
       ...overrides,
     } as unknown as EbayAdapter;
   }
+
+  it("sends the shop's own ship-from place and policies, and never lists without them", async () => {
+    const adapter = ebayAdapter();
+    const attempt = () => publish(createFakeDb([[product], [draft], [listing], [{ quantity: 5 }]]), TENANT_ID, adapter, "token", "p1");
+    getEbayListingSetupMock.mockResolvedValueOnce(null);
+    await expect(attempt()).rejects.toBeInstanceOf(ListingSetupMissingError);
+    expect(adapter.createListing).not.toHaveBeenCalled();
+    await attempt();
+    expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ ebay: SELLER_SETUP }));
+  });
 
   it("does not list a BASE item with variations, and never lists one BASE could not be asked about", async () => {
     const adapter = ebayAdapter();
@@ -1592,6 +1607,17 @@ describe("handler", () => {
     expect(handlerFakeDb.setMock).toHaveBeenCalledWith(expect.objectContaining({ status: "pending_approval", lastError: error.message }));
     expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-c");
     expect(failJobMock).not.toHaveBeenCalled();
+  });
+
+  it("holds an ebay_publish of a shop that has not finished its eBay settings, without a retry", async () => {
+    listConnectedAccountIdsMock.mockRejectedValueOnce(new ListingSetupMissingError());
+    claimJobsMock.mockResolvedValueOnce([
+      { id: "job-l", type: "ebay_sync", payload: { type: "ebay_publish", tenantId: TENANT_ID, productId: "p1" }, attempts: 0, maxAttempts: 5 },
+    ]);
+    expect(await handler()).toEqual({ processed: 1, failed: 0 });
+    expect(recordSyncErrorMock).toHaveBeenCalledWith(handlerFakeDb, expect.objectContaining({ errorCode: "ebay_listing_setup_missing" }));
+    expect(handlerFakeDb.setMock).toHaveBeenCalledWith(expect.objectContaining({ status: "pending_approval" }));
+    expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-l");
   });
 
   it("holds an ebay_publish whose photos are all too small for approval again, without a retry", async () => {

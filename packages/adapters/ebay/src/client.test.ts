@@ -131,6 +131,24 @@ describe("EbayAdapter", () => {
     );
   });
 
+  it("puts the seller's own ship-from place and policies on the offer, not the app's", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(jsonResponse({}))
+      .mockResolvedValueOnce(jsonResponse({ offers: [] }))
+      .mockResolvedValueOnce(jsonResponse({ offerId: "o1" }))
+      .mockResolvedValueOnce(jsonResponse({}));
+    vi.stubGlobal("fetch", fetchMock);
+    await new EbayAdapter(config).createListing("token", {
+      productId: "p1", sku: "SKU-1", titleEn: "T", descriptionHtmlEn: "<p>d</p>", priceUsd: 10, quantity: 1, images: [], categoryId: "1", itemSpecifics: {}, condition: "NEW",
+      ebay: { merchantLocationKey: "shop-1", fulfillmentPolicyId: "f1", paymentPolicyId: "p1", returnPolicyId: "r1" },
+    });
+    expect(JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string)).toMatchObject({
+      merchantLocationKey: "shop-1",
+      listingPolicies: { fulfillmentPolicyId: "f1", paymentPolicyId: "p1", returnPolicyId: "r1" },
+    });
+  });
+
   it("reuses an existing offer instead of creating a duplicate", async () => {
     const fetchMock = vi
       .fn()

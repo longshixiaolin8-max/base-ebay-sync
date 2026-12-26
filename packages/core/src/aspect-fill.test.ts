@@ -67,12 +67,18 @@ describe("estimated aspects (merchant opted in)", () => {
     expect(estimateAspectsFromText(SPECS, {}, texts("Ball Bead Bracelet"))["Main Stone"]).toBe("No Stone");
   });
 
-  it("prefers what the title names over the description, and full names over partial ones", () => {
+  it("prefers what the title names over the description", () => {
     const e = estimateAspectsFromText(SPECS, {}, texts("Ball Bead Bracelet", "Silver beads with a black accent and a cross charm. Onyx"));
     expect(e["Main Stone"]).toBe("Onyx");
-    expect(e.Style).toBe("Ball Chain"); // "ball" from the title, partly
     expect(e.Theme).toBe("Cross"); // named in the description only
     expect(estimateAspectsFromText(SPECS, {}, texts("Charm Bracelet", "bangle")).Type).toBe("Charm");
+  });
+
+  it("leaves an aspect to the seller when the text shares only a word with eBay's values", () => {
+    const specs = [spec("Main Stone", ["Black Opal", "Onyx", "No Stone"]), spec("Style", ["Ball Chain", "Boho"]), spec("Brand", ["Adorable Charms", "Onyx"])];
+    const e = estimateAspectsFromText(specs, {}, texts("Ball Bead Bracelet", "Silver beads with a black accent and a cross charm"));
+    expect(e).toEqual({});
+    expect(estimateAspectsFromText(specs, {}, texts("Onyx Bracelet"))).toEqual({ "Main Stone": "Onyx", Style: "Does Not Apply" });
   });
 
   it("fills free-text aspects with Does Not Apply, but leaves selection-only ones with no match and Brand alone", () => {

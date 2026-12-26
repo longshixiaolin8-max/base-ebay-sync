@@ -95,7 +95,9 @@ const fakeEbay = {
   getItemAspectSpecs: async () => [{ name: "Brand", required: true, selectionOnly: false, multi: false, values: [] }],
   suggestCategories: async (_token: string, query: string) =>
     query === "plate" ? [{ ebayCategoryId: "262998", label: "Plates", path: "Pottery & Glass > Pottery & China > Plates" }] : [],
-  createListing: async (_token: string, input: { sku: string }) => {
+  createListing: async (_token: string, input: { sku: string; ebay?: { merchantLocationKey?: string; returnPolicyId?: string } }) => {
+    // As eBay does: no ship-from place or policies, no listing.
+    if (input.ebay?.merchantLocationKey !== "shop-1" || input.ebay.returnPolicyId !== "r1") throw new Error("No <Item.Country> exists");
     created.push(input.sku);
     return { externalId: input.sku };
   },
@@ -249,7 +251,8 @@ describe.skipIf(!DATABASE_URL)(`BASE -> rules/AI -> eBay pipeline, ${N} products
       allowSellerStatedBrands: false,
     });
     await setProfitPolicy(db, tenantId, PROFIT_POLICY);
-    await db.execute(sql`UPDATE tenants SET default_shipping_cost_jpy_intl = ${INTL_SHIPPING_JPY} WHERE id = ${tenantId}`);
+    await db.execute(sql`UPDATE tenants SET default_shipping_cost_jpy_intl = ${INTL_SHIPPING_JPY},
+      ebay_location_key = 'shop-1', ebay_fulfillment_policy_id = 'f1', ebay_payment_policy_id = 'p1', ebay_return_policy_id = 'r1' WHERE id = ${tenantId}`);
     // The shared FX quote, as the worker's cache holds it (no external call from the test).
     await writeFxQuote(db, fxNow(), "test");
   }, 60_000);
