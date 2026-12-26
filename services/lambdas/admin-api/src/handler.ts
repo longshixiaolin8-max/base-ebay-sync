@@ -403,6 +403,10 @@ function productEditDeps(db: Database, tenantId: string, actor: string): Product
       const retry = new Date().toISOString();
       await enqueue(getQueueUrls().aiGenerate, { type: "ai_generate", tenantId, productId, retry }, `${tenantId}:ai-generate:${productId}:retry:${retry}`);
     },
+    redraft: async (productId) => {
+      const retry = `edit:${new Date().toISOString()}`;
+      await enqueue(getQueueUrls().aiGenerate, { type: "ai_generate", tenantId, productId, retry, reviewFirst: true }, `${tenantId}:ai-generate:${productId}:${retry}`);
+    },
   };
 }
 
@@ -1677,6 +1681,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
               tenantId,
               ebayConnected: async () => (await listConnectedAccountIds(db, tenantId, "ebay")).length > 0,
               baseItem: (sku) => checkBaseItemForEbay(db, tenantId, sku).catch(() => null),
+              redraftStale: body.reviewFirst === true,
               requestDraft: async (productId) => {
                 // One request an hour per product: pressing again while the draft is being made adds nothing.
                 // reviewFirst (商品ページの「英語の出品文を作る」): the draft waits for approval, auto-publish or not.
