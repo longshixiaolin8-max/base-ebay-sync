@@ -3396,6 +3396,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // onto the AI draft, then an "ebay_update" sync job) rather than calling the eBay
       // adapter directly here, so the update still goes through ebay-sync-worker's existing
       // safety net (finalSafetyCheckForUpdate, price-anomaly detection, auto-rollback).
+      // With price settings, the price is the target they give: the worker would lift anything
+      // under their floor, so another figure here would not be what eBay gets.
       const id = path.split("/")[3]!;
       const [product] = await db
         .select()
@@ -3403,8 +3405,6 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
         .limit(1);
       if (!product) return json(404, { error: "product_not_found" });
-      if (product.costJpy === null) return json(409, { error: "cost_not_set" });
-
       const [ebayListing] = await db
         .select()
         .from(channelListings)
@@ -3424,22 +3424,43 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!draft) return json(404, { error: "no_draft_for_product" });
 
-      const fx = await fetchFxRate();
-      const tenantDefaults = await resolveTenantPricingDefaults(db, tenantId, fx.fxRateUsdPerJpy);
-      const shippingUsd = product.shippingCostUsdCents !== null ? product.shippingCostUsdCents / 100 : tenantDefaults.shippingUsd;
-      const targetMarginRatio =
-        product.targetMarginBasisPoints !== null
-          ? product.targetMarginBasisPoints / 10000
-          : tenantDefaults.hasExplicitTenantDefault
-            ? tenantDefaults.targetMarginRatio
-            : (await resolveLearnedMarginRatio(db, tenantId, product, fx.fxRateUsdPerJpy)).targetMarginRatio;
-      const price = computeDynamicPrice({
-        costJpy: product.costJpy,
-        fxRateUsdPerJpy: fx.fxRateUsdPerJpy,
-        shippingUsd,
-        targetMarginRatio,
-      });
-      const suggestedPriceUsdCents = Math.round(price.recommendedPriceUsd * 100);
+      let suggestedPriceUsdCents: number;
+      const policy = await getProfitPolicy(db, tenantId);
+      if (policy) {
+        const [fxQuote, guardProduct] = await Promise.all([getFxQuote(db), loadGuardProduct(db, tenantId, product)]);
+        const r = computePriceBands(policy, guardProduct, fxQuote, new Date());
+        if (!r.ok) {
+          return json(409, { error: "price_undecided", message: `価格を計算できません（${r.reasons.map((x) => PRICE_HOLD_LABELS[x]).join("、")}）。` });
+        }
+        suggestedPriceUsdCents = r.bands.targetUsdCents;
+      } else {
+        if (product.costJpy === null) return json(409, { error: "cost_not_set", message: "仕入れ値が入っていないため、価格を計算できません。" });
+        const fx = await fetchFxRate();
+        const tenantDefaults = await resolveTenantPricingDefaults(db, tenantId, fx.fxRateUsdPerJpy);
+        const shippingUsd = product.shippingCostUsdCents !== null ? product.shippingCostUsdCents / 100 : tenantDefaults.shippingUsd;
+        const targetMarginRatio =
+          product.targetMarginBasisPoints !== null
+            ? product.targetMarginBasisPoints / 10000
+            : tenantDefaults.hasExplicitTenantDefault
+              ? tenantDefaults.targetMarginRatio
+              : (await resolveLearnedMarginRatio(db, tenantId, product, fx.fxRateUsdPerJpy)).targetMarginRatio;
+        const price = computeDynamicPrice({
+          costJpy: product.costJpy,
+          fxRateUsdPerJpy: fx.fxRateUsdPerJpy,
+          shippingUsd,
+          targetMarginRatio,
+        });
+        suggestedPriceUsdCents = Math.round(price.recommendedPriceUsd * 100);
+      }
+
+      // The seller agreed to the price on the screen; the exchange rate may have moved since.
+      const shown = (JSON.parse(event.body || "{}") as { shownUsdCents?: unknown } | null)?.shownUsdCents;
+      if (shown !== undefined && shown !== suggestedPriceUsdCents) {
+        return json(409, {
+          error: "price_moved",
+          message: `為替などが変わり、今の計算では $${(suggestedPriceUsdCents / 100).toFixed(2)} です。まだ変えていません。画面を読み込み直して確かめてください。`,
+        });
+      }
 
       await db
         .update(aiListingDraft)
@@ -3464,7 +3485,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         after: { suggestedPriceUsd: suggestedPriceUsdCents },
       });
 
-      return json(202, { status: "update_queued", priceUsd: price.recommendedPriceUsd });
+      return json(202, { status: "update_queued", priceUsd: suggestedPriceUsdCents / 100 });
     }
 
     if (method === "POST" && /^\/admin\/products\/[^/]+\/pricing-config$/.test(path)) {
@@ -5226,11 +5247,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             images: product.images,
             channelStatus: Object.fromEntries(listings.map((l) => [l.channel, l.status])),
             lastSyncedAt: Object.fromEntries(listings.map((l) => [l.channel, l.lastSyncedAt?.toISOString() ?? null])),
-            // The price this platform actually last pushed to eBay -- the real "current
-            // price" to compare a fresh AI suggestion against, not the recommendation's own
-            // theoretical baseline. Null until a first successful sync has ever happened.
-            currentEbayPriceUsdCents:
-              ebayListing?.lastSyncedPriceJpy != null ? Math.round(ebayListing.lastSyncedPriceJpy * usdPerJpy * 100) : null,
+            // The dollars last sent to eBay, as profit-preview reads them. Never the yen price
+            // turned into dollars: fees, shipping and profit are in the real one.
+            currentEbayPriceUsdCents: ebayListing?.repricedUsdCents ?? ebayListing?.lastSyncedPriceUsdCents ?? null,
             inventory: breakdown,
             // Nullable, not defaulted to 0 -- a product whose cost was never entered has no
             // cost data at all, distinct from one that genuinely cost nothing (see
