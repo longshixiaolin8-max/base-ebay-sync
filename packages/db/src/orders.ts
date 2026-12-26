@@ -1,13 +1,14 @@
 import {
   assessDdpRequirement,
   computeOrderProfit,
+  countsAsSale,
   isValidOrderTransition,
   jpyToUsdCents,
   type OrderProfitInputs,
   type OrderProfitResult,
   type OrderStatus,
 } from "@ai-ec/core";
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { orders, syncErrors } from "./schema.js";
 
@@ -226,7 +227,9 @@ export async function transitionOrderStatus(
   // re-finalizes") -- this is the invalidation that comment assumed already existed.
   const extraTouchesProfitFields =
     !!options.extra && PROFIT_AFFECTING_EXTRA_KEYS.some((key) => key in (options.extra as Record<string, unknown>));
-  const invalidatesFinalizedProfit = Boolean(current.profitFinalizedAt) && extraTouchesProfitFields;
+  // Cancelled or refunded: the settled profit is no longer the order's.
+  const invalidatesFinalizedProfit =
+    Boolean(current.profitFinalizedAt) && (extraTouchesProfitFields || toStatus === "CANCELLED" || toStatus === "REFUNDED");
 
   const now = new Date();
   const [updated] = await db
@@ -327,9 +330,18 @@ function buildProfitInputs(order: OrderRow, usdPerJpy: number): OrderProfitInput
   };
 }
 
-/** Live (not-yet-finalized) profit, computed on demand -- never stored unless finalized. */
+/**
+ * Live (not-yet-finalized) profit, computed on demand -- never stored unless finalized.
+ * A cancelled order keeps the price it had, for showing, and earns nothing; leave it out of
+ * any total (countsAsSale). A refunded one with no amount entered gave everything back.
+ */
 export function getLiveOrderProfit(order: OrderRow, usdPerJpy: number): OrderProfitResult {
-  return computeOrderProfit(buildProfitInputs(order, usdPerJpy));
+  const profit = computeOrderProfit(buildProfitInputs(order, usdPerJpy));
+  if (!countsAsSale(order)) return { revenueUsdCents: profit.revenueUsdCents, costUsdCents: 0, netProfitUsdCents: 0, profitMarginBasisPoints: null };
+  if (order.status === "REFUNDED" && order.returnAmountUsdCents === null) {
+    return computeOrderProfit({ ...buildProfitInputs(order, usdPerJpy), returnAmountUsdCents: profit.revenueUsdCents });
+  }
+  return profit;
 }
 
 /**
@@ -401,6 +413,7 @@ export async function getTenantMarginHistory(
         eq(orders.channel, "ebay"),
         isNotNull(orders.profitFinalizedAt),
         isNotNull(orders.costJpy),
+        ne(orders.status, "CANCELLED"),
       ),
     )
     .orderBy(desc(orders.profitFinalizedAt))

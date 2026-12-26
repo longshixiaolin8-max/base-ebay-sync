@@ -48,6 +48,14 @@ export function isTerminalOrderStatus(status: OrderStatus): boolean {
   return ALLOWED_TRANSITIONS[status].length === 0;
 }
 
+/**
+ * Whether an order belongs in sales, profit and order counts (decision 147). A cancelled one
+ * was never sold; a returned one was, and its refund comes off the profit.
+ */
+export function countsAsSale(order: { status: string }): boolean {
+  return order.status !== "CANCELLED";
+}
+
 /** Wire shape of an orders row, for admin-api responses and the admin frontend. */
 export const Order = z.object({
   id: z.string().uuid(),

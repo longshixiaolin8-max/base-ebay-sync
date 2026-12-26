@@ -2821,6 +2821,7 @@ describe("admin-api handler", () => {
           profitFinalizedAt: null,
           finalizedNetProfitUsdCents: null,
           returnRequestedAt: null,
+          quantity: 1,
           costJpy: 1200,
           shippingCostJpy: 750,
           ebayFeeUsdCents: 230,
@@ -2904,7 +2905,7 @@ describe("admin-api handler", () => {
         const parsed = JSON.parse(res.body!);
         // usdPerJpy is the fixed test-suite default (0.0067) -- usdCentsToJpy(cents) = round(cents/100/0.0067).
         expect(parsed.categoryRevenue).toEqual([{ category: "ホビー", revenueJpy: 5373 }]);
-        expect(parsed.profitWaterfall).toEqual({ revenueJpy: 5373, costJpy: 1000, feesJpy: 373, shippingJpy: 500, profitJpy: 2015 });
+        expect(parsed.profitWaterfall).toEqual({ revenueJpy: 5373, costJpy: 2000, feesJpy: 373, shippingJpy: 500, profitJpy: 2015 });
         expect(parsed.kpi.turnoverRate.value).toBe(0.2); // 2 units sold / 10 in stock
         expect(parsed.kpi.ebayListingConversionRate.value).toBeCloseTo(20, 0); // 1 ebay order / 5 published listings
         expect(parsed.turnoverHeatmap.categories).toEqual(["ホビー"]);
@@ -2930,6 +2931,59 @@ describe("admin-api handler", () => {
         const res = await callHandler(makeEvent("GET", "/admin/analytics/products"));
         expect(res.statusCode).toBe(200);
         expect(JSON.parse(res.body!).products).toEqual([]);
+      });
+    });
+
+    describe("a cancelled order is not a sale", () => {
+      // The day of the month never matters here: both are placed now.
+      const sold = { id: "sold", productId: "p1", channel: "base", status: "PAID", placedAt: new Date(), quantity: 2, costJpy: 1000, profitFinalizedAt: null, finalizedNetProfitUsdCents: null, returnRequestedAt: null };
+      const cancelled = { ...sold, id: "cancelled", status: "CANCELLED", quantity: 5 };
+      beforeEach(() => {
+        getLiveOrderProfitMock.mockReset().mockReturnValue({ revenueUsdCents: 6700, costUsdCents: 1340, netProfitUsdCents: 5360, profitMarginBasisPoints: 8000 });
+      });
+      const get = async (path: string, query?: Record<string, string>) => JSON.parse((await callHandler(makeEvent("GET", path, query))).body!);
+
+      it("on the home screen, though it stays in the recent orders", async () => {
+        fakeDb = createFakeDb([[sold, cancelled], [{ id: "p1", title: "T1", sku: "s" }], []]);
+        const home = await get("/admin/dashboard/summary");
+        expect(home.currentMonth).toMatchObject({ revenueUsdCents: 6700, netProfitUsdCents: 5360, orderCount: 1, ordersByChannel: { base: 1 } });
+        expect(home.last24h).toEqual({ revenueUsdCents: 6700, orderCount: 1 });
+        expect(home.trend.reduce((s: number, d: { revenueUsdCents: number }) => s + d.revenueUsdCents, 0)).toBe(6700);
+        expect(home.recentOrders.map((o: { id: string }) => o.id)).toEqual(["sold", "cancelled"]);
+      });
+
+      it("in the orders page's figures, whose cost counts every unit sold", async () => {
+        fakeDb = createFakeDb([[sold, cancelled]]);
+        const res = await get("/admin/orders/summary");
+        expect(res.kpi.orderCount.value).toBe(1);
+        expect(res.kpi.revenueJpy.value).toBe(10000);
+        expect(res.channelBreakdown.base).toMatchObject({ revenueJpy: 10000, costJpy: 2000, profitJpy: 8000 });
+      });
+
+      it("in the analytics", async () => {
+        fakeDb = createFakeDb([[sold, cancelled], [], [], [{ total: 10 }], [], []]);
+        const res = await get("/admin/analytics/summary");
+        expect(res.kpi.monthlyRevenueJpy.value).toBe(10000);
+        expect(res.kpi.turnoverRate.value).toBe(0.2);
+        expect(res.profitWaterfall).toMatchObject({ revenueJpy: 10000, costJpy: 2000, profitJpy: 8000 });
+        fakeDb = createFakeDb([[sold, cancelled], [], []]);
+        expect((await get("/admin/analytics/products")).products).toEqual([expect.objectContaining({ orderCount: 1 })]);
+      });
+
+      it("in the average margin, nor has it one of its own", async () => {
+        fakeDb = createFakeDb([[cancelled], [], [{ order: { ...cancelled, profitFinalizedAt: new Date(), finalizedNetProfitUsdCents: 900 }, product: null }], [{ count: 1 }]]);
+        const res = await get("/admin/orders");
+        expect(res.avgProfitMarginBasisPoints).toBeNull();
+        expect(res.orders[0].profit).toMatchObject({ revenueUsdCents: 6700, netProfitUsdCents: 0, costUsdCents: 0, profitMarginBasisPoints: null });
+      });
+
+      it("per product, where a settled order also counts its sale, not its profit alone", async () => {
+        fakeDb = createFakeDb([[{ id: "p1", sku: "s", title: "T", status: "active", createdAt: new Date(), images: [] }], []]);
+        getInventoryBreakdownMock.mockResolvedValueOnce(null);
+        listOrdersForProductMock.mockResolvedValueOnce([sold, { ...sold, id: "settled", profitFinalizedAt: new Date(), finalizedNetProfitUsdCents: 1340 }, cancelled]);
+        getSnsContentMock.mockResolvedValueOnce(null);
+        const [row] = (await get("/admin/commerce-dashboard")).products;
+        expect(row).toMatchObject({ revenueUsdCents: 13400, netProfitUsdCents: 6700, profitMarginBasisPoints: 5000 });
       });
     });
 

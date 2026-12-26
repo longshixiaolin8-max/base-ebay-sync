@@ -183,11 +183,11 @@ export function OrdersTable({
                   <td>{o.channel === "ebay" ? "ebay" : "BASE"}</td>
                   <td>{o.quantity}</td>
                   <td>{usdPerJpy ? jpy(Math.round(o.profit.revenueUsdCents / 100 / usdPerJpy)) : "—"}</td>
-                  <td>{o.costJpy != null ? jpy(o.costJpy) : "—"}</td>
+                  <td>{o.costJpy != null ? jpy(o.costJpy * o.quantity) : "—"}</td>
                   <td>{usdPerJpy ? jpy(feesJpy(o, usdPerJpy)) : "—"}</td>
                   <td>{o.shippingCostJpy != null ? jpy(o.shippingCostJpy) : "—"}</td>
                   <td>
-                    {usdPerJpy ? jpy(Math.round(o.profit.netProfitUsdCents / 100 / usdPerJpy)) : "—"}
+                    {usdPerJpy && o.status !== "CANCELLED" ? jpy(Math.round(o.profit.netProfitUsdCents / 100 / usdPerJpy)) : "—"}
                     {o.belowAverageMargin && (
                       <div>
                         <Badge tone="warn">利益率低下</Badge>

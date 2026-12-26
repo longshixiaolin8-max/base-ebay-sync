@@ -200,6 +200,14 @@ describe("transitionOrderStatus", () => {
     expect(getSet()?.finalizedNetProfitUsdCents).toBeUndefined();
   });
 
+  it("drops a settled profit when the order is cancelled or refunded", async () => {
+    for (const [from, to] of [["PAID", "CANCELLED"], ["RETURNED", "REFUNDED"]] as const) {
+      const { db, getSet } = fakeOrderDb(baseOrder({ status: from, profitFinalizedAt: new Date("2026-01-05T00:00:00Z"), finalizedNetProfitUsdCents: 1234 }));
+      await transitionOrderStatus(db, "tenant-a", "order-1", to);
+      expect(getSet()).toMatchObject({ profitFinalizedAt: null, finalizedNetProfitUsdCents: null });
+    }
+  });
+
   describe("DDP compliance gate on SHIPPED", () => {
     function ddpRequiredOrder(overrides: Partial<OrderRow> = {}): OrderRow {
       return baseOrder({
@@ -263,6 +271,16 @@ describe("getLiveOrderProfit / finalizeOrderProfit", () => {
     const result = getLiveOrderProfit(order, 0.0067);
     expect(result.revenueUsdCents).toBe(5000);
     expect(result.netProfitUsdCents).toBe(5000 - 750);
+  });
+
+  it("earns nothing on a cancelled order, and gives the whole price back on a refunded one unless an amount was entered", () => {
+    const paid = { salePriceUsdCents: 5000, ebayFeeUsdCents: 750 };
+    expect(getLiveOrderProfit(baseOrder({ ...paid, status: "CANCELLED" }), 0.0067)).toEqual({ revenueUsdCents: 5000, costUsdCents: 0, netProfitUsdCents: 0, profitMarginBasisPoints: null });
+    expect(getLiveOrderProfit(baseOrder({ ...paid, status: "REFUNDED" }), 0.0067).netProfitUsdCents).toBe(-750);
+    expect(getLiveOrderProfit(baseOrder({ ...paid, status: "REFUNDED", returnAmountUsdCents: 2000 }), 0.0067).netProfitUsdCents).toBe(2250);
+    expect(getLiveOrderProfit(baseOrder({ ...paid, status: "REFUNDED", returnAmountUsdCents: 0 }), 0.0067).netProfitUsdCents).toBe(4250);
+    // asked for, or on its way back: not refunded yet
+    expect(getLiveOrderProfit(baseOrder({ ...paid, status: "RETURNED" }), 0.0067).netProfitUsdCents).toBe(4250);
   });
 
   it("snapshots the finalized profit and is safe to call twice with the same result", async () => {
