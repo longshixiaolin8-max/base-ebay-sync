@@ -4,6 +4,7 @@ import {
   applySaleWithOutbox,
   calculateChannelAvailableQuantity,
   channelListings,
+  closeOrderRecordErrors,
   inventoryMaster,
   isChannelIsolated,
   markApiQuotaSpent,
@@ -66,6 +67,22 @@ class PhaseBDispatchError extends Error {
   }
 }
 
+/** The sale's stock went out, but its order is not on record yet: the job comes back for it. */
+class OrderRecordError extends Error {
+  constructor(cause: Error) {
+    super(cause.message);
+    this.name = "OrderRecordError";
+  }
+}
+
+/**
+ * Wait before trying to record the order again: 1, 4, 16, then 64 minutes, so that a database
+ * outage of an hour does not lose it. The stock is not waiting for this.
+ */
+export function orderRetrySeconds(attempts: number): number {
+  return 60 * 4 ** Math.min(attempts, 3);
+}
+
 /** How long a sale waits before looking again whether the other site answers. */
 export const PAUSED_RECHECK_MS = 5 * 60_000;
 
@@ -121,7 +138,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         );
       }
 
-      // Phase A: the inventory decrement, its ledger entry, order bookkeeping, and (atomically
+      // Phase A: the inventory decrement, its ledger entry, and (atomically
       // with the decrement, inside applySaleWithOutbox's own transaction) an outbox row
       // recording that the other channel still needs its quantity pushed. withIdempotency
       // wraps ONLY this -- it runs at most once per real sale event, full stop, regardless of
@@ -133,6 +150,10 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       const key = buildIdempotencyKey(tenantId, ["sale", sale.channel, sale.externalOrderId, sale.externalProductId]);
       const phaseA = await withIdempotency(idempotencyStore, key, () => runPhaseA(db, tenantId, listing.productId, sale));
 
+      // Outside withIdempotency too (decision 151): inside it, an order that could not be
+      // recorded was never tried again, because the finished Phase A was replayed instead.
+      const orderError = await recordOrder(db, tenantId, listing.productId, sale);
+
       // Phase B: dispatch the outbox row, if any. Deliberately outside withIdempotency --
       // this must be free to run again on every redelivery (its own failure here never
       // re-triggers Phase A above, cached or not) until it succeeds. Naturally idempotent:
@@ -140,6 +161,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       // back whenever Phase A actually ran, so pushing the same already-correct number to
       // BASE/eBay twice is harmless.
       await dispatchPhaseB(db, tenantId, adapters, listing.productId, sale, phaseA);
+      if (orderError) throw new OrderRecordError(orderError);
       await completeJob(db, job.id);
       processed++;
     } catch (err) {
@@ -147,6 +169,11 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       if (error instanceof ChannelPausedError) {
         await deferJob(db, job.id, new Date(Date.now() + PAUSED_RECHECK_MS), error.message);
         waiting++;
+        continue;
+      }
+      if (error instanceof OrderRecordError) {
+        await failJob(db, job.id, error.message, orderRetrySeconds(job.attempts));
+        failed++;
         continue;
       }
       if (error.name !== "IdempotencyInProgressError" && error.name !== "PhaseBDispatchError") {
@@ -180,13 +207,7 @@ export function reviveSale(sale: SaleEvent): SaleEvent {
 
 /**
  * Phase A -- see handler()'s own comment on why withIdempotency wraps exactly this and
- * nothing more. Order bookkeeping (upsertOrderReceived) is included here, not because it
- * needs the same hard atomicity as the inventory decrement (it's already idempotent via its
- * own onConflictDoNothing on (channel, externalOrderId, productId)), but so it's attempted
- * exactly once per real sale event rather than redundantly on every Phase B retry. Its own
- * failure is deliberately swallowed here (never re-thrown) -- a bookkeeping miss must never
- * block or fail the sale itself, matching this platform's existing stance verified by this
- * file's own test suite.
+ * nothing more: the stock is taken once per real sale.
  */
 export async function runPhaseA(
   db: ReturnType<typeof getDb>,
@@ -194,20 +215,22 @@ export async function runPhaseA(
   productId: string,
   sale: SaleEvent,
 ): Promise<ApplySaleWithOutboxResult> {
-  const outbox = await applySaleWithOutbox(db, tenantId, productId, sale.quantitySold, {
+  return applySaleWithOutbox(db, tenantId, productId, sale.quantitySold, {
     channel: sale.channel,
     sequenceAt: sale.occurredAt,
     externalEventId: sale.externalOrderId,
     otherChannels: otherChannels(sale.channel),
   });
+}
 
-  // Item #1 of the commercial-features round ("正式なOrderモデルを追加"). A bookkeeping
-  // record alongside applySaleWithOutbox above, never a replacement for it. Neither channel's
-  // adapter currently parses a real sale price out of its orders API response (see
-  // listRecentSales in @ai-ec/adapter-base / @ai-ec/adapter-ebay) -- salePriceJpy/
-  // salePriceUsdCents are left null here rather than guessed, until that's built and verified
-  // against a real order. Recorded even when alreadyZero: the buyer really paid on this
-  // channel, so it belongs in this app's order history regardless of what inventory showed.
+/**
+ * Puts the sale in the seller's order list. Safe to run on every delivery of the same sale
+ * (one row per site, order and product). A failure never holds back the stock: it is recorded
+ * and returned, and the caller has the job run again once the other sites have been told.
+ */
+async function recordOrder(db: ReturnType<typeof getDb>, tenantId: string, productId: string, sale: SaleEvent): Promise<Error | null> {
+  // A price the site did not give stays null rather than guessed. Recorded even when the stock
+  // was already 0: the buyer really paid, so it belongs in the list whatever the stock showed.
   try {
     const [productForOrder] = await db.select().from(productMaster).where(eq(productMaster.id, productId)).limit(1);
     await upsertOrderReceived(db, {
@@ -234,9 +257,13 @@ export async function runPhaseA(
       errorMessage: (err as Error).message,
       payload: { externalOrderId: sale.externalOrderId },
     });
+    return err as Error;
   }
-
-  return outbox;
+  // The order is in the list; a leftover notice is not worth running the sale again.
+  await closeOrderRecordErrors(db, { tenantId, channel: sale.channel, externalOrderId: sale.externalOrderId, productId }).catch((err) =>
+    console.error("order record errors", (err as Error).message),
+  );
+  return null;
 }
 
 /**

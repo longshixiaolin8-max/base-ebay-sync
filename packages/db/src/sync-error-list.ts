@@ -118,3 +118,25 @@ export async function closeSyncError(db: Database, tenantId: string, id: string)
   const closed = await db.update(syncErrors).set({ resolved: true }).where(sameMatter(tenantId, id)).returning({ id: syncErrors.id });
   return closed.length;
 }
+
+/** An order that could not be recorded now is: its error is over. Returns how many were open. */
+export async function closeOrderRecordErrors(
+  db: Database,
+  order: { tenantId: string; channel: string; externalOrderId: string; productId: string },
+): Promise<number> {
+  const closed = await db
+    .update(syncErrors)
+    .set({ resolved: true })
+    .where(
+      and(
+        eq(syncErrors.tenantId, order.tenantId),
+        eq(syncErrors.channel, order.channel),
+        eq(syncErrors.productId, order.productId),
+        eq(syncErrors.errorCode, "order_record_failed"),
+        eq(syncErrors.resolved, false),
+        sql`${syncErrors.payload}->>'externalOrderId' = ${order.externalOrderId}`,
+      ),
+    )
+    .returning({ id: syncErrors.id });
+  return closed.length;
+}
