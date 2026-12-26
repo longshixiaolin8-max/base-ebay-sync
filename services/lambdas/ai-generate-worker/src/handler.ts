@@ -21,6 +21,7 @@ import {
   RULE_ENGINE_VERSION,
   type RuleGap,
   withIdempotency,
+  withoutKeywordLines,
 } from "@ai-ec/core";
 import {
   type AiAdmissionRefusal,
@@ -484,7 +485,7 @@ async function generateOne(
   let listing: AIGeneratedListing;
   let firstDraft: boolean;
   try {
-    listing = await generateEbayListing(metered.client, source);
+    listing = await generateEbayListing(metered.client, { ...source, descriptionJa: withoutKeywordLines(source.descriptionJa) });
     // What the merchant entered for this product beats anything the model wrote.
     listing = { ...listing, itemSpecifics: mergeMerchantAspects(listing.itemSpecifics, product.merchantAspects) };
     ({ firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, listing, "ai"));

@@ -1070,7 +1070,10 @@ describe("admin-api handler", () => {
     // The draft was written at ¥3,000; BASE now says ¥3,500 and nothing else changed.
     const facts = { title: "指輪", descriptionHtml: "<p>中古</p>", images: ["https://img/1.jpg"] };
     const product = { id: "p1", ...facts, descriptionJa: facts.descriptionHtml, priceJpy: 3500, contentHash: contentHash({ ...facts, priceJpy: 3500 }) };
+    // Search words are shown left out, as they are on the way to eBay.
+    const section = (t: string) => `<h3>Original description (Japanese)</h3><p>${t}</p>`;
     const draft = {
+      descriptionHtmlEn: section("純銀です。<br><br>Mexico / Taxco / ITALY / 古着 / ホピ / ズニ / ナバホ / 天然石 / etc"),
       id: "draft-1",
       titleEn: "Vintage Ring",
       itemSpecifics: { Brand: "Unbranded" },
@@ -1080,7 +1083,7 @@ describe("admin-api handler", () => {
     fakeDb = createFakeDb([[product], [{ channel: "ebay" }], [{ quantity: 3 }], [draft], []]);
     const res = await callHandler(makeEvent("GET", "/admin/products/p1"));
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!).draft).toEqual({ ...draft, freshness: "price_changed" });
+    expect(JSON.parse(res.body!).draft).toEqual({ ...draft, descriptionHtmlEn: section("純銀です。"), freshness: "price_changed" });
   });
 
   it("lists the V14.4 review queue with each gap explained in Japanese", async () => {

@@ -78,6 +78,7 @@ import {
   ebayImagePlanNote,
   findMissingRequiredAspects,
   withConditionLine,
+  withoutKeywordLinesHtml,
   getPlanLimits,
   autoPublishLimit,
   EBAY_FREE_LISTINGS_PER_MONTH,
@@ -1633,7 +1634,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         product,
         listings,
         inventory,
-        draft: draft ? { ...draft, freshness: draftFreshness(draft, product) } : null,
+        // The text as it goes to eBay (ebay-sync-worker leaves the search words out too).
+        draft: draft ? { ...draft, descriptionHtmlEn: withoutKeywordLinesHtml(draft.descriptionHtmlEn), freshness: draftFreshness(draft, product) } : null,
         hold: hold
           ? {
               reasons: hold.gaps.map((g) => RULE_GAP_LABELS[g as RuleGap] ?? g),

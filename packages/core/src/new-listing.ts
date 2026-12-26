@@ -8,6 +8,7 @@
  * the seller's own choice rather than guessed from photos.
  */
 
+import { withoutKeywordLines } from "./keyword-lines.js";
 import { detectCondition } from "./rule-listing.js";
 import { statesConditionLine } from "./writing-style.js";
 
@@ -96,7 +97,7 @@ export function conditionConflict(descriptionJa: string, conditionKey: string | 
     .split("\n")
     .filter((line) => !line.startsWith(CONDITION_HEADING))
     .join("\n");
-  const said = detectCondition("", body);
+  const said = detectCondition("", withoutKeywordLines(body));
   if (said.condition === null) return null;
   const saysNew = said.condition === "NEW" || said.condition === "NEW_OTHER";
   if (saysNew === NEW_CONDITION_KEYS.has(conditionKey)) return null;

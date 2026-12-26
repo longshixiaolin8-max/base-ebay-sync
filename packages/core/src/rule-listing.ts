@@ -1,3 +1,4 @@
+import { KEYWORD_LINES_NOTE, withoutKeywordLines } from "./keyword-lines.js";
 import type { AIGeneratedListing, ItemCondition } from "./ai.js";
 import { applyStandardAspectFallbacks, findMissingRequiredAspects } from "./ai.js";
 import { estimateAspectsFromText, fillAspectsFromText, type ItemAspectSpec, mergeMerchantAspects } from "./aspect-fill.js";
@@ -468,9 +469,11 @@ function isAscii(s: string): boolean {
 }
 
 /** Everything the rules can say about a product before the eBay category lookup. */
-export function analyzeProduct(p: RuleSourceProduct, glossary: Readonly<Record<string, string>> = BUILTIN_GLOSSARY): RuleAnalysis {
+export function analyzeProduct(source: RuleSourceProduct, glossary: Readonly<Record<string, string>> = BUILTIN_GLOSSARY): RuleAnalysis {
   const gaps: RuleGap[] = [];
   const notes: string[] = [];
+  const p = { ...source, descriptionJa: withoutKeywordLines(source.descriptionJa) };
+  if (p.descriptionJa !== source.descriptionJa) notes.push(KEYWORD_LINES_NOTE);
 
   const title = translateJa(p.titleJa, glossary);
   let brandEn: string | null = null;
@@ -579,7 +582,7 @@ export function buildDescriptionHtml(titleEn: string, condition: ItemCondition, 
     ["Weight", a.specs.weight],
   ];
   const items = facts.filter(([, v]) => v).map(([k, v]) => `<li>${k}: ${escapeHtml(v!)}</li>`).join("");
-  const original = escapeHtml(descriptionJa.trim()).replace(/\r?\n/g, "<br>");
+  const original = escapeHtml(withoutKeywordLines(descriptionJa).trim()).replace(/\r?\n/g, "<br>");
   return (
     `<h2>${escapeHtml(titleEn)}</h2>` +
     `<ul>${items}</ul>` +
