@@ -238,7 +238,7 @@ export const RESOLVED_BY_UPDATE = [
   "ebay_publish_failed",
   "ebay_update_failed",
 ] as const;
-export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold", "base_item_hold", "ebay_condition_not_allowed", "ebay_listing_setup_missing", "ebay_listing_fee_hold", "ebay_listing_ended"] as const;
+export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "auto_publish_failed", "price_guard_hold", "base_item_hold", "ebay_condition_not_allowed", "ebay_listing_setup_missing", "ebay_listing_fee_hold", "ebay_listing_ended"] as const;
 
 interface EbaySyncMessage {
   type: "ebay_publish" | "ebay_update" | "ebay_tracking_upload";

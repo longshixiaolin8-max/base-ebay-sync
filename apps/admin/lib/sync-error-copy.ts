@@ -16,8 +16,8 @@ export interface ErrorCodeCopy {
   steps: string[];
   /** Which channel's OAuth reconnect link is relevant, if any. */
   reconnectChannel?: "base" | "ebay";
-  /** Whether a plain retry of the same job is actually useful for this error. */
-  retryable: boolean;
+  /** The list says what it means (stock, orders) before why it happened. */
+  effectFirst?: true;
   /** Route to send the user to instead of retrying (e.g. a plan/quota limit). */
   actionHref?: string;
   actionLabel?: string;
@@ -33,14 +33,13 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
       "eBay のお知らせのときは、この画面に eBay の今の数が出ます。多く出ているときは、ボタンで正しい数に減らせます。",
       "BASE の画面で在庫を変えたときは、そのままで大丈夫です。しばらくすると、このサービスと eBay に反映されます。",
     ],
-    retryable: false,
   },
   inventory_sync_failed: {
     title: "売れた分の在庫を減らせませんでした",
     summary: "BASE か eBay で売れましたが、このサービスの在庫にはまだ入っていません。二重に売れるおそれがあります。",
     cause: "このサービスの内部で、一時的な問題が起きました。",
     steps: ["自動で何度かやり直します。急ぐときは、もう一方のサイトの画面で在庫を減らしてください。", "何度も続くときは、サポートにご連絡ください。"],
-    retryable: true,
+    effectFirst: true,
   },
   ebay_sale_not_linked: {
     title: "このサービスに入っていない商品が、eBay で売れました",
@@ -52,7 +51,6 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
       "まだ eBay に出ている商品は、「商品」の「すでにeBayにある商品とつなぐ」で BASE の同じ商品とつなぐと、次から自動で在庫をそろえます。",
       "確かめ終わったら、「解決済みにする」を押してください。",
     ],
-    retryable: false,
     actionHref: "/products/link-existing",
     actionLabel: "eBay の商品とつなぐ",
   },
@@ -62,42 +60,41 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     cause: "BASE とのつながりが切れているか、BASE が一時的に答えなかった可能性があります。",
     steps: ["「BASE・eBayの接続」で、つながっているか確かめてください。", "「切れています」と出ているときは、つなぎ直してください。", "つながっているときは、待っていれば自動でもう一度読み込みます。読み込めると、このお知らせは消えます。"],
     reconnectChannel: "base",
-    retryable: true,
+    effectFirst: true,
   },
   sales_poll_failed: {
     title: "注文を読み込めませんでした",
     summary: "新しい注文が入っていても、まだこのサービスに出ていないかもしれません。",
     cause: "BASE か eBay とのつながりが切れているか、一時的に答えなかった可能性があります。",
     steps: ["「BASE・eBayの接続」で、つながっているか確かめてください。", "「切れています」と出ているときは、つなぎ直してください。", "急ぐときは、BASE か eBay の画面で注文を見てください。", "つながっているときは、待っていれば自動でもう一度読み込みます。読み込めると、このお知らせは消えます。"],
-    retryable: true,
+    effectFirst: true,
   },
   ai_generate_failed: {
     title: "英語の出品文を作れませんでした",
     summary: "この商品は、まだ eBay に出せません。",
     cause: "AI が一時的に使えなかったか、BASE の商品名と説明だけでは文を作れなかった可能性があります。",
     steps: ["少し時間をおいて「もう一度試す」を押してください。", "それでもだめなときは、BASE の商品名と説明に、何の商品か(リング、バッグなど)を書き足してください。"],
-    retryable: true,
+    effectFirst: true,
   },
   order_record_failed: {
     title: "注文を記録できませんでした",
     summary: "BASE か eBay に入った注文が、このサービスの注文の一覧に出ていません。",
     cause: "このサービスの内部で、一時的な問題が起きました。",
     steps: ["自動で何度かやり直します。記録できると、このお知らせは消えます。", "急ぐときは、BASE か eBay の画面で注文を確かめて発送してください。", "何度も続くときは、サポートにご連絡ください。"],
-    retryable: true,
+    effectFirst: true,
   },
   inventory_diff_check_failed: {
     title: "在庫の確かめができませんでした",
     summary: "BASE と eBay の在庫が合っているかを、確かめられませんでした。在庫の数は変えていません。",
     cause: "BASE か eBay が一時的に答えなかった可能性があります。",
     steps: ["待っていれば、次の確認で自動でもう一度確かめます。", "何度も続くときは、サポートにご連絡ください。"],
-    retryable: true,
+    effectFirst: true,
   },
   ai_quota_exceeded: {
     title: "今月の AI の回数を使い切りました",
     summary: "英語の出品文を、新しく作れません。",
     cause: "プランで使える、1か月の AI の回数を使い切りました。",
     steps: ["来月になると、また使えます。すぐに使いたいときは、プランを変えられます。", "すでに出ている商品の在庫や注文は、これまでどおり動きます。"],
-    retryable: false,
     actionHref: "/billing",
     actionLabel: "プランを見る",
   },
@@ -107,7 +104,6 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     cause:
       "片方で売れてから、もう一方のサイトの在庫を0にするまでの短い間に、両方で買われました。在庫が二重に引かれることはありませんが、入った注文はこのサービスからは取り消せません。",
     steps: [...DOUBLE_SALE_STEPS],
-    retryable: false,
   },
   ebay_cancel_requested: {
     title: "eBay でキャンセルの申し出があります",
@@ -119,14 +115,12 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
       "次の確認(15分ごと)で、このサービスでも注文が「キャンセル」になります。商品が手元にあれば、注文を開いて「在庫を戻す」を押してください。",
       "断る場合は、eBay の画面で理由を選んで断り、いつもどおり発送します。このお知らせは自動で消えます。",
     ],
-    retryable: false,
   },
   product_quota_exceeded: {
     title: "商品の数がプランの上限になりました",
     summary: "上限を超えた BASE の商品は、このサービスに入っていません。",
     cause: "プランで扱える商品の数に達しました。",
     steps: ["プランを変えるか、使っていない商品を減らしてください。", "すでに入っている商品は、これまでどおり動きます。"],
-    retryable: false,
     actionHref: "/billing",
     actionLabel: "プランを見る",
   },
@@ -141,7 +135,6 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
       "eBay からのメールに、アカウントの制限のお知らせがないかも確かめてください。",
       "終わったら、商品のページでもう一度承認してください。すでに出ている商品は、値段か在庫が変わったときに送り直します。",
     ],
-    retryable: false,
   },
   base_item_hold: {
     title: "この商品は、今のままでは eBay に出せません",
@@ -151,21 +144,18 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
       "種類がある商品は、eBay に出したい種類だけを BASE で別の商品として登録すると出せます。",
       "BASE とのつながりが切れているときは、つなぎ直してから、もう一度承認してください。",
     ],
-    retryable: false,
   },
   ebay_condition_not_allowed: {
     title: "選んだ「商品の状態」が、eBay のこのカテゴリでは使えません",
     summary: "eBay に断られる前に、出品を止めました。",
     cause: "eBay で選べる商品の状態は、カテゴリごとに決まっています。今の状態は、この商品のカテゴリにはありません。",
     steps: ["商品のページで承認（または「eBay にもう一度出す」）を押すと、使える状態が並びます。実物にいちばん近いものを選んでください。", "選び直したら、もう一度承認してください。"],
-    retryable: false,
   },
   ebay_listing_setup_missing: {
     title: "eBay に出すための設定が終わっていません",
     summary: "eBay に断られる前に、出品を止めました。",
     cause: "eBay は、発送元の住所と、送料・返品・支払いの設定がない出品を受け付けません。eBay のアカウントをつなぎ替えたときも、もう一度選ぶ必要があります。",
     steps: ["「BASE・eBayの接続」を開いて、「送料・返品・支払いの設定」と「発送元の住所」を決めてください。", "終わったら、商品をもう一度承認してください。"],
-    retryable: false,
     actionHref: "/onboarding",
     actionLabel: "設定を開く",
   },
@@ -174,7 +164,6 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     summary: "まだ eBay には出ていません。手数料もかかっていません。",
     cause: "この商品を出すと、いつもの出品手数料（1件 $0.35 まで）より高い手数料がかかると eBay が答えました。カテゴリによって手数料が違います。",
     steps: ["商品のページに出ている金額を確かめてください。eBay からお店の eBay アカウントに請求され、売れなくても返金されません。", "その金額でよければ、もう一度承認してください。出さないときは、そのままで大丈夫です。"],
-    retryable: false,
   },
   ebay_listing_on_hold: {
     title: "eBay が出品を一時的に止めています",
@@ -185,7 +174,6 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
       "英語のタイトル・説明や写真は、このサービスの商品のページから直せます。",
       "eBay が出品を元に戻すと、このお知らせは1日以内に自動で消えます。",
     ],
-    retryable: false,
   },
   ebay_listing_ended: {
     title: "eBay の出品が終了しています",
@@ -196,7 +184,6 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
       "eBay が終了させたときは、先に eBay からのお知らせで理由を確かめ、直してから出し直してください。",
       "売るのをやめたときは、「解決済みにする」を押してください。",
     ],
-    retryable: false,
   },
   base_variations_live: {
     title: "eBay に出ている商品に、BASE でサイズや色が付きました",
@@ -207,21 +194,18 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
       "eBay で売るのをやめるときは、eBay のセラーハブで出品を終了し、このお知らせを「解決済みにする」で消してください。終了したことは、1日以内にこのサービスにも反映されます。",
       "BASE の種類がなくなると、このお知らせは次の取り込みで自動で消えます。",
     ],
-    retryable: false,
   },
   ebay_images_too_small: {
     title: "写真が小さすぎて eBay に載せられません",
     summary: "使える大きさの写真が1枚も無いため、出品を止めました。",
     cause: "eBay は、長い辺が500ピクセル以上の写真を求めています。",
     steps: ["BASE で大きい写真(推奨1280×1280)に差し替えてください。", "差し替えたあと、もう一度承認してください。"],
-    retryable: false,
   },
   price_guard_hold: {
     title: "赤字を防ぐため、価格を決められません",
     summary: "利益が出ると確かめられないため、eBay の価格を送っていません。",
     cause: "利益の設定、仕入れの値段、海外への送料のどれかが足りないか、最新の為替を読めませんでした。",
     steps: ["価格設定で、足りない項目を入れてください。", "まだ eBay に出ていない商品は、入れたあとにもう一度承認してください。"],
-    retryable: false,
     actionHref: "/billing/?tab=pricing",
     actionLabel: "価格設定を開く",
   },
@@ -230,7 +214,6 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     summary: "eBay の価格が、利益が出る一番低い価格を下回っています。",
     cause: "自動の値上げには1回の上げ幅の上限があり、その範囲では足りないため、値上げしていません。",
     steps: ["商品のページで、eBay の価格を見直してください。", "仕入れの値段や送料が正しいかも確かめてください。"],
-    retryable: false,
     actionHref: "/billing/?tab=pricing",
     actionLabel: "価格設定を開く",
   },
@@ -239,35 +222,30 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     summary: "英語の出品文はできましたが、自動で出品してよいかを確かめられませんでした。",
     cause: "このサービスの内部で問題が起きました。eBay には出品していません。",
     steps: ["商品のページで英語の文を確かめて、「承認」を押すと出品できます。", "何度も続くときは、サポートにご連絡ください。"],
-    retryable: false,
   },
   ai_free_pool_spent: {
     title: "今日の AI の無料枠を使い切りました",
     summary: "英語の出品文づくりを、いったん止めています。",
     cause: "このサービス全体で使える、1日の AI の無料枠を使い切りました。",
     steps: ["何もしなくて大丈夫です。枠が戻ると、自動で続きを作ります。"],
-    retryable: false,
   },
   ebay_publish_failed: {
     title: "eBay に出せませんでした",
     summary: "この商品は、まだ eBay に出ていません。",
     cause: "eBay が内容を受け付けなかったか、一時的に答えませんでした。",
     steps: ["上の理由に書いてあるところを直してください。", "商品のページで、もう一度承認してください。", "何度も続くときは、サポートにご連絡ください。"],
-    retryable: false,
   },
   ebay_update_failed: {
     title: "eBay の出品を直せませんでした",
     summary: "eBay には、前の内容のまま出ています。",
     cause: "eBay が変更を受け付けなかったか、一時的に答えませんでした。",
-    steps: ["上の理由に書いてあるところを直してください。", "値段と在庫が eBay でいくつになっているかも確かめてください。", "何度も続くときは、サポートにご連絡ください。"],
-    retryable: false,
+    steps: ["上の理由に直すところが書いてあるときは、先に直してください。", "直したあとや、一時的に答えなかっただけのときは、「もう一度試す」を押してください。", "値段と在庫が eBay でいくつになっているかも確かめてください。", "何度も続くときは、サポートにご連絡ください。"],
   },
   ebay_sync_quota_exceeded: {
     title: "今月の eBay への送信回数を使い切りました",
     summary: "新しい出品と、値段や説明の変更を eBay に送れません。",
     cause: "プランで使える、1か月の送信回数を使い切りました。",
     steps: ["来月になると、また使えます。すぐに使いたいときは、プランを変えられます。", "すでに eBay に出ている商品は、そのまま売られています。"],
-    retryable: false,
     actionHref: "/billing",
     actionLabel: "プランを見る",
   },
@@ -276,42 +254,39 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     summary: "eBay では、まだ発送していないことになっています。",
     cause: "追跡番号か運送会社を eBay が受け付けなかったか、eBay が一時的に応答しませんでした。注文自体は発送済みとして記録されています。",
     steps: ["「注文」でこの注文を開き、追跡番号と運送会社を確かめて「eBay に送る」を押してください。", "番号が正しいときは、下の「もう一度試す」でも送り直せます。同じ荷物が二重に登録されることはありません。"],
-    retryable: true,
+    effectFirst: true,
   },
   shipping_notice_email_failed: {
     title: "発送のお知らせメールを送れませんでした",
     summary: "BASE の購入者に、発送したことがまだ伝わっていません。",
     cause: "メールの送り先が受け付けなかったか、一時的に送れませんでした。自動では送り直しません。",
     steps: ["BASE の管理画面から、購入者に発送したことを伝えてください。", "何度も続くときは、サポートにご連絡ください。"],
-    retryable: false,
   },
   product_fetch_dispatch_failed: {
     title: "BASE の変更を eBay に回せませんでした",
     summary: "BASE の商品は読み込めましたが、英語の文づくりか eBay への反映が始まっていません。",
     cause: "このサービスの内部で、一時的な問題が起きました。",
     steps: ["「もう一度試す」を押してください。", "何度も続くときは、サポートにご連絡ください。"],
-    retryable: true,
+    effectFirst: true,
   },
   channel_inventory_push_failed: {
     title: "もう一方のサイトの在庫を減らせませんでした",
     summary: "片方で売れましたが、もう一方のサイトにはまだ在庫が残っています。二重に売れるおそれがあります。",
     cause: "BASE か eBay とのつながりが切れているか、一時的に受け付けられなかった可能性があります。",
     steps: ["「もう一度試す」を押してください。", "急ぐときは、もう一方のサイトの画面で在庫を0にしてください。", "「BASE・eBayの接続」で、つながっているか確かめてください。"],
-    retryable: true,
+    effectFirst: true,
   },
   offboarding_delist_failed: {
     title: "解約の途中で、出品を取り下げられませんでした",
     summary: "この商品は、まだサイトに出ているかもしれません。",
     cause: "つながりが切れているか、サイトが一時的に受け付けられなかった可能性があります。",
     steps: ["サイトの画面で、出品が残っていないか確かめてください。残っているときは、そこで取り下げてください。", "何度も続くときは、サポートにご連絡ください。"],
-    retryable: false,
   },
   ebay_account_deletion_failed: {
     title: "eBay のつながりの情報を消せませんでした",
     summary: "eBay からアカウント削除の知らせが届きましたが、消す処理が途中で止まりました。",
     cause: "このサービスの内部で、一時的な問題が起きました。",
     steps: ["待っていれば自動でもう一度行います。", "何度も続くときは、サポートにご連絡ください。"],
-    retryable: false,
   },
 };
 
@@ -319,7 +294,7 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
 export function errorLine(e: Pick<SyncError, "errorCode" | "channel" | "errorMessage">): string {
   const copy = ERROR_CODE_LABEL[e.errorCode];
   if (!copy) return "理由の説明がまだありません。押すと詳しく見られます。";
-  return (copy.retryable ? null : errorReason(e)) ?? copy.summary;
+  return (copy.effectFirst ? null : errorReason(e)) ?? copy.summary;
 }
 
 export const DOUBLE_SALE = "possible_double_sale";

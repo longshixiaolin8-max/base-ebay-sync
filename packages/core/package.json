@@ -30,6 +30,10 @@
       "types": "./dist/ebay-fee-preset.d.ts",
       "default": "./dist/ebay-fee-preset.js"
     },
+    "./sync-error-retry": {
+      "types": "./dist/sync-error-retry.d.ts",
+      "default": "./dist/sync-error-retry.js"
+    },
     "./ebay-tracking": {
       "types": "./dist/ebay-tracking.d.ts",
       "default": "./dist/ebay-tracking.js"

@@ -2,6 +2,7 @@
 
 import type { SyncError } from "@ai-ec/core";
 import { Fragment, useEffect, useState } from "react";
+import { canRetrySyncError } from "@ai-ec/core/sync-error-retry";
 import { apiErrorText, ApiError, apiGet, apiPost } from "@/lib/api-client";
 import { planLabel, relativeTime } from "@/lib/format";
 import { ERROR_CODE_LABEL } from "@/lib/sync-error-copy";
@@ -215,7 +216,7 @@ export default function OpsPage() {
                                       <div className="sync-error-card-message">{copy?.summary ?? e.errorMessage}</div>
                                       <div className="sync-error-card-time">{relativeTime(e.createdAt)}</div>
                                     </div>
-                                    {e.jobId && (
+                                    {canRetrySyncError(e) && (
                                       <button
                                         type="button"
                                         className="secondary"

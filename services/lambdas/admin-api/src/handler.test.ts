@@ -4907,7 +4907,7 @@ describe("admin-api handler", () => {
       expect(enqueueMock).toHaveBeenCalledWith(
         "ebay-sync-url",
         expect.objectContaining({ type: "ebay_update", tenantId: "tenant-b", productId: "product-1", foo: "bar" }),
-        expect.stringContaining("tenant-b:ops-retry:err-1:"),
+        expect.stringContaining("tenant-b:retry:err-1:"),
       );
       expect(closeSyncErrorMock).toHaveBeenLastCalledWith(fakeDb, "tenant-b", "err-1");
       expect(recordAuditLogMock).toHaveBeenCalledWith(

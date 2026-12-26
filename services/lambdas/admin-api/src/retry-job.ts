@@ -1,4 +1,5 @@
-import { syncJobs, type Database } from "@ai-ec/db";
+import { RETRY_BY_PRODUCT } from "@ai-ec/core";
+import { closeSyncError, syncErrors, syncJobs, type Database } from "@ai-ec/db";
 import { enqueue, getQueueUrls } from "@ai-ec/lambda-shared";
 import { and, eq } from "drizzle-orm";
 
@@ -37,4 +38,42 @@ export async function retryFailedSyncJob(db: Database, tenantId: string, job: Sy
     .update(syncJobs)
     .set({ status: "pending", updatedAt: new Date() })
     .where(and(eq(syncJobs.tenantId, tenantId), eq(syncJobs.id, job.id), eq(syncJobs.status, "failed")));
+}
+
+export type RetryErrorResult = "queued" | "not_found" | "error_already_resolved" | "original_job_not_found" | "error_has_no_retryable_job";
+export const RETRY_ERROR_STATUS: Record<RetryErrorResult, number> = {
+  queued: 202,
+  not_found: 404,
+  error_already_resolved: 409,
+  original_job_not_found: 404,
+  error_has_no_retryable_job: 400,
+};
+
+/** 「もう一度試す」 on an error: sends its work again and closes it. A new failure is a new entry. */
+export async function retrySyncError(db: Database, tenantId: string, id: string): Promise<RetryErrorResult> {
+  const [error] = await db
+    .select()
+    .from(syncErrors)
+    .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.id, id)))
+    .limit(1);
+  if (!error) return "not_found";
+  if (error.resolved) return "error_already_resolved";
+  const token = new Date().toISOString();
+  if (error.jobId) {
+    const [job] = await db
+      .select()
+      .from(syncJobs)
+      .where(and(eq(syncJobs.tenantId, tenantId), eq(syncJobs.id, error.jobId)))
+      .limit(1);
+    if (!job) return "original_job_not_found";
+    if (!(await sendSyncJobAgain(tenantId, job, `${tenantId}:retry:${id}:${token}`))) return "error_has_no_retryable_job";
+  } else {
+    const type = RETRY_BY_PRODUCT[error.errorCode];
+    if (!type || !error.productId) return "error_has_no_retryable_job";
+    // The token makes a draft a new evaluation, not the replay of the one that failed.
+    const job = { id, type, productId: error.productId, payload: type === "ai_generate" ? { retry: token } : {} };
+    await sendSyncJobAgain(tenantId, job, `${tenantId}:retry:${id}:${token}`);
+  }
+  await closeSyncError(db, tenantId, id);
+  return "queued";
 }
