@@ -8,7 +8,7 @@ import { FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { LastRefusal, OtherProduct } from "@/components/products/DraftChecks";
 import { Fold } from "./Fold";
-import { guessedAspects } from "./guessed-aspects";
+import { guessedAspects, guessWords } from "./guessed-aspects";
 import { PhotoStrip } from "./PhotoStrip";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
@@ -228,11 +228,11 @@ export function DraftEditorPanel({
 
       {guesses.length > 0 && (
         <div className="auth-error" role="alert">
-          BASE の説明からの推測で入れた内容があります。実物と違うまま出すと、返品や返金につながります。違うものは「商品の詳細項目」で直してください。
+          BASE に書いていない内容を、推測や写真から入れています。実物と違うまま出すと、返品や返金につながります。違うものは「商品の詳細項目」で直してください。
           <ul>
             {guesses.map((g) => (
               <li key={g.name}>
-                {aspectWord(g.name)}: {g.value}
+                {aspectWord(g.name)}: {guessWords(g)}
               </li>
             ))}
           </ul>
@@ -303,7 +303,7 @@ export function DraftEditorPanel({
       {phone && confirming ? (
         <div className="draft-action-bar review-action-bar">
           <p className="review-confirm">{priceInput.trim() ? `約$${priceInput} で ` : ""}eBay に出します。よろしいですか？
-            {guesses.length > 0 && ` 推測のままの内容: ${guesses.map((g) => `${aspectWord(g.name)} ${g.value}`).join("、")}`}
+            {guesses.length > 0 && ` 推測のままの内容: ${guesses.map((g) => `${aspectWord(g.name)} ${guessWords(g)}`).join("、")}`}
           </p>
           <button type="button" className="secondary" onClick={() => setConfirming(false)} disabled={approving}>
             やめる

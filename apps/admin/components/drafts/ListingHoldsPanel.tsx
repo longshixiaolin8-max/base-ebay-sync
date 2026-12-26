@@ -153,7 +153,7 @@ export function HoldsEstimateCallout({ state }: { state: ListingHolds }) {
       <div>
         <strong>eBayの必須項目を、BASEの商品情報から自動で選べます</strong>
         <p>
-          商品名と説明文に一番近いeBayの選択肢を選びます。書かれていない項目は「なし」を選びます（例: 石の記載がなければ「No Stone」）。AIは使いません。あとから設定でオフにできます。
+          BASEに書いてあることを優先して、eBayの選択肢から選びます。書かれていない項目は、無料プラン以外ではAIが商品写真を見て選びます（AIの回数を、商品ごとに1回使います）。写真でも分からない項目は「Unknown（不明）」か「なし」になります。あとから設定でオフにできます。
         </p>
       </div>
       <button type="button" disabled={state.enabling} onClick={() => void state.enableEstimates(aspectHolds)}>

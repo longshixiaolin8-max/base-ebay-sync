@@ -2,7 +2,7 @@ import { hallmarkEn, metalFromHallmark, statedHallmark, type StatedHallmark } fr
 import { KEYWORD_LINES_NOTE, withoutKeywordLines } from "./keyword-lines.js";
 import type { AIGeneratedListing, ItemCondition } from "./ai.js";
 import { applyStandardAspectFallbacks, findMissingRequiredAspects } from "./ai.js";
-import { estimateAspectsFromText, fillAspectsFromText, type ItemAspectSpec, mergeMerchantAspects } from "./aspect-fill.js";
+import { estimateAspects, fillAspectsFromText, type ItemAspectSpec, mergeMerchantAspects } from "./aspect-fill.js";
 import { BUILTIN_GLOSSARY, TITLE_SEPARATORS } from "./listing-glossary.js";
 
 /**
@@ -35,6 +35,13 @@ export interface RuleSourceProduct {
   /** The merchant opted in to estimating still-empty required aspects from the BASE text
    *  (auto-publish policy `estimateRequiredAspects`); off = only values the text names. */
   estimateAspects?: boolean;
+  /** What an AI read off the photos for those aspects (null: looked, cannot tell). */
+  photoAspects?: Readonly<Record<string, string | null>> | null;
+}
+
+/** The review note naming the item specifics that came from the photos. */
+export function photoAspectsNote(aspects: Readonly<Record<string, string>>): string {
+  return `Item specifics read from the photos by AI: ${Object.entries(aspects).map(([k, v]) => `${k}=${v}`).join(", ")}.`;
 }
 
 /** A description line listing search keywords ("Mexico / Taxco / vintage / ..."), not facts. */
@@ -603,8 +610,13 @@ export function buildDescriptionHtml(titleEn: string, condition: ItemCondition, 
 }
 
 export type RuleListingResult =
-  | { ok: true; listing: AIGeneratedListing; analysis: RuleAnalysis }
-  | { ok: false; gaps: RuleGap[]; missingAspects: string[]; analysis: RuleAnalysis; categoryId: string | null };
+  {
+      /** With estimates on: required aspects the BASE text does not name (the photos might). */
+      openAspects?: ItemAspectSpec[];
+    } & (
+      | { ok: true; listing: AIGeneratedListing; analysis: RuleAnalysis }
+      | { ok: false; gaps: RuleGap[]; missingAspects: string[]; analysis: RuleAnalysis; categoryId: string | null }
+    );
 
 /** eBay's aspect details for the category and the merchant's own entries for this product. */
 export interface RuleAspectInputs {
@@ -632,6 +644,7 @@ export function assembleRuleListing(
   let missingAspects: string[] = [];
   let itemSpecifics = mergeMerchantAspects(analysis.itemSpecifics, aspectInputs.merchant);
   const aspectNotes: string[] = [];
+  let openAspects: ItemAspectSpec[] = [];
   const merchantNamed = Object.entries(aspectInputs.merchant ?? {}).filter(([, v]) => v.trim()).map(([k]) => k);
   if (merchantNamed.length > 0) aspectNotes.push(`Item specifics entered by the seller: ${merchantNamed.join(", ")}.`);
   if (category && requiredAspects) {
@@ -654,10 +667,17 @@ export function assembleRuleListing(
         aspectNotes.push(`Item specifics from eBay's value list named in the title: ${Object.entries(fromText).map(([k, v]) => `${k}=${v}`).join(", ")}.`);
       }
       if (p.estimateAspects) {
-        const estimated = estimateAspectsFromText(aspectInputs.specs, itemSpecifics, {
-          primary: texts,
-          secondary: descriptionWordsForEstimate(p.descriptionJa),
-        });
+        const { estimated, fromPhotos, open } = estimateAspects(
+          aspectInputs.specs,
+          itemSpecifics,
+          { primary: texts, secondary: descriptionWordsForEstimate(p.descriptionJa) },
+          p.photoAspects ?? null,
+        );
+        openAspects = open;
+        if (Object.keys(fromPhotos).length > 0) {
+          itemSpecifics = { ...itemSpecifics, ...fromPhotos };
+          aspectNotes.push(photoAspectsNote(fromPhotos));
+        }
         if (Object.keys(estimated).length > 0) {
           itemSpecifics = { ...itemSpecifics, ...estimated };
           aspectNotes.push(`Item specifics estimated from the BASE text (seller opted in): ${Object.entries(estimated).map(([k, v]) => `${k}=${v}`).join(", ")}.`);
@@ -670,7 +690,7 @@ export function assembleRuleListing(
   }
   const condition = analysis.condition.condition;
   if (gaps.length > 0 || !category || !analysis.titleEn || !condition) {
-    return { ok: false, gaps: [...new Set(gaps)], missingAspects, analysis, categoryId: category?.ebayCategoryId ?? null };
+    return { ok: false, openAspects, gaps: [...new Set(gaps)], missingAspects, analysis, categoryId: category?.ebayCategoryId ?? null };
   }
   const listing: AIGeneratedListing = {
     titleEn: analysis.titleEn,
@@ -697,5 +717,5 @@ export function assembleRuleListing(
       ...aspectNotes,
     ],
   };
-  return { ok: true, listing, analysis };
+  return { ok: true, openAspects, listing, analysis };
 }

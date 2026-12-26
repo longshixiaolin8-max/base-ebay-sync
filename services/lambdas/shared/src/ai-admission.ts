@@ -70,9 +70,11 @@ export function aiPoolStore(db: Database): ModelQuotaStore {
 
 /**
  * The AI client for one tenant's work: the Gemini free-tier pool (photos or text), or
- * OpenAI when AI_PROVIDER=openai. Throws when no key is configured.
+ * OpenAI when AI_PROVIDER=openai. Throws when no key is configured. `freeOnly`: for help that
+ * is not worth a billed call -- never holds the paid key, and refuses a billed provider.
  */
-export function createPlatformAiClient(db: Database, env: AiEnv & { OPENAI_API_KEY?: string }, plan: string, kind: AiTaskKind): AIModelClient {
+export function createPlatformAiClient(db: Database, env: AiEnv & { OPENAI_API_KEY?: string }, plan: string, kind: AiTaskKind, opts: { freeOnly?: boolean } = {}): AIModelClient {
+  if (opts.freeOnly && aiBillingMode(env) !== "free") throw new Error("no free AI is configured");
   if (!usesPool(env)) return createAIModelClient(env);
   if (!env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is required for AI");
   return createPoolClient({
@@ -81,7 +83,7 @@ export function createPlatformAiClient(db: Database, env: AiEnv & { OPENAI_API_K
     freeKey: env.GEMINI_API_KEY,
     freeKeyBilling: aiBillingMode(env),
     // The Free plan's client never even holds the paid key.
-    paidKey: plan === "free" ? undefined : env.GEMINI_PAID_API_KEY,
+    paidKey: plan === "free" || opts.freeOnly ? undefined : env.GEMINI_PAID_API_KEY,
     store: aiPoolStore(db),
   });
 }

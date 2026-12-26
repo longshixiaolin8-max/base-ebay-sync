@@ -12,7 +12,8 @@ class FakeAiCapacityError extends Error {
     super(reason);
   }
 }
-vi.mock("@ai-ec/ai", () => ({
+vi.mock("@ai-ec/ai", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@ai-ec/ai")>()),
   AiCapacityError: FakeAiCapacityError,
   generateEbayListing: (...args: unknown[]) => generateEbayListingMock(...args),
   meterModelClient: (client: unknown) => ({ client, calls: [{ model: "gemini-2.5-flash", usage: { inputTokens: 2500, outputTokens: 1200 } }] }),
@@ -302,6 +303,51 @@ describe("ai-generate-worker handler", () => {
       expect(translationCache.size).toBe(0);
       expect(result.outcomes.translation).toBe(0);
       expect(admitAiProcessingMock).toHaveBeenCalledTimes(1); // full AI listing, as before V16
+    });
+  });
+
+  describe("reading the photos for what BASE does not say", () => {
+    const STYLE = { name: "Style", required: true, selectionOnly: false, multi: false, values: ["Beaded", "Unknown"] };
+    const WITH_PHOTO = { ...PRODUCT, descriptionJa: "ビーズのブレスレット", images: ["https://base-ec2.akamaized.net/images/item/origin/a.jpg"] };
+    const answer = { sameItem: true, aspects: [{ name: "Style", value: "Beaded", basis: "visible", readText: null }] };
+    const photoModel = { generateJson: vi.fn() };
+    beforeEach(() => {
+      translationCache.clear();
+      fakeDb = createFakeDb(WITH_PHOTO);
+      photoModel.generateJson.mockReset().mockResolvedValue(answer);
+      createAIModelClientMock.mockImplementation(() => photoModel);
+      createPlatformAiClientMock.mockClear();
+      buildRuleDraftMock.mockReset().mockResolvedValue({ ok: true, listing: RULE_LISTING, openAspects: [STYLE] });
+    });
+
+    it("asks once on the free pool only, then drafts again with the answer, and remembers it", async () => {
+      expect((await handler()).outcomes.rules).toBe(1);
+      expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, "standard", "photo", { freeOnly: true });
+      expect(photoModel.generateJson).toHaveBeenCalledTimes(1);
+      expect(photoModel.generateJson.mock.calls[0]![0].user).toContain("ビーズのブレスレット");
+      expect(settleAiCallsMock).toHaveBeenCalledTimes(1);
+      expect(buildRuleDraftMock.mock.calls.at(-1)![2]).toMatchObject({ photoAspects: { Style: "Beaded" } });
+
+      await handler();
+      expect(photoModel.generateJson).toHaveBeenCalledTimes(1);
+      expect(admitAiProcessingMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ["the AI is busy", () => photoModel.generateJson.mockRejectedValue(new FakeAiCapacityError("busy", new Date())), 1],
+      ["the answer is unreadable", () => photoModel.generateJson.mockResolvedValue({ nope: true }), 1],
+      ["the allowance is used up", () => admitAiProcessingMock.mockResolvedValue({ ok: false, reason: "daily_limit" }), 0],
+      ["AI is paused", () => getServiceStateMock.mockResolvedValueOnce({ serviceMode: "protect", signupsOpen: true, reason: null }), 0],
+      ["the shop is on the Free plan", () => getTenantBillingStatusMock.mockResolvedValue({ plan: "free", status: "active", stripeCustomerId: null }), 0],
+      ["the photos are not public", () => (fakeDb = createFakeDb(PRODUCT)), 0],
+    ])("still drafts by rules when %s", async (_why, arrange, released) => {
+      arrange();
+      const result = await handler();
+      expect(result).toMatchObject({ failed: 0, outcomes: { rules: 1, ai: 0, held: 0 } });
+      expect(deferJobMock).not.toHaveBeenCalled();
+      expect(releaseAiProcessingMock).toHaveBeenCalledTimes(released);
+      expect(translationCache.size).toBe(0);
+      expect(buildRuleDraftMock).toHaveBeenCalledTimes(1);
     });
   });
 

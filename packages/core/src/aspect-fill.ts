@@ -115,6 +115,31 @@ export function estimateAspectsFromText(
   itemSpecifics: Readonly<Record<string, string | null>>,
   texts: AspectEstimateTexts,
 ): Record<string, string> {
+  return estimateAspects(specs, itemSpecifics, texts).estimated;
+}
+
+export interface AspectEstimate {
+  /** From the BASE text, or "none" / "Unknown" when it does not say. */
+  estimated: Record<string, string>;
+  /** From the photos. */
+  fromPhotos: Record<string, string>;
+  /** Required aspects the BASE text does not name: what looking at the photos could answer. */
+  open: ItemAspectSpec[];
+}
+
+/**
+ * The estimate, with what an AI read off the photos where there is such a reading: a value,
+ * or null for "looked, cannot tell". What the BASE text names always wins over a photo, and
+ * "cannot tell" is eBay's "Unknown" rather than "none".
+ */
+export function estimateAspects(
+  specs: readonly ItemAspectSpec[],
+  itemSpecifics: Readonly<Record<string, string | null>>,
+  texts: AspectEstimateTexts,
+  photo: Readonly<Record<string, string | null>> | null = null,
+): AspectEstimate {
+  const fromPhotos: Record<string, string> = {};
+  const open: ItemAspectSpec[] = [];
   const primary = tokens(texts.primary.join(" "));
   const secondary = tokens(texts.secondary.join(" "));
   const primarySet = new Set(primary);
@@ -141,8 +166,14 @@ export function estimateAspectsFromText(
       estimated[spec.name] = best.value;
       continue;
     }
+    open.push(spec);
+    const seen = photo?.[spec.name];
+    if (seen) {
+      fromPhotos[spec.name] = seen;
+      continue;
+    }
     const unknown = spec.values.find((v) => /^unknown$/i.test(v.trim()));
-    if (hinted) {
+    if (hinted || (seen === null && unknown)) {
       if (unknown) estimated[spec.name] = unknown;
       continue;
     }
@@ -151,7 +182,7 @@ export function estimateAspectsFromText(
     else if (unknown) estimated[spec.name] = unknown;
     else if (!spec.selectionOnly) estimated[spec.name] = "Does Not Apply";
   }
-  return estimated;
+  return { estimated, fromPhotos, open };
 }
 
 /** Merchant-entered values win over anything derived; empty values are ignored. */

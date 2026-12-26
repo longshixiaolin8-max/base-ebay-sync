@@ -108,7 +108,7 @@ export default function AutoPublishTab() {
         </div>
         <div style={{ marginTop: "0.6rem" }}>
           <Checkbox
-            label="eBayの必須項目が商品情報に書かれていないときは、BASEの情報から一番近い選択肢を自動で選ぶ(書かれていない項目は「なし」。例: 石の記載がなければ「No Stone」。AIは使いません)"
+            label="eBayの必須項目が商品情報に書かれていないときは、BASEの情報から自動で選ぶ(BASEに書いてあることが優先です。書かれていない項目は、無料プラン以外ではAIが商品写真を見て選びます。AIの回数を、商品ごとに1回使います。写真でも分からない項目は「Unknown(不明)」か「なし」になります)"
             checked={policy.estimateRequiredAspects === true}
             onChange={(next) => save({ estimateRequiredAspects: next })}
           />
