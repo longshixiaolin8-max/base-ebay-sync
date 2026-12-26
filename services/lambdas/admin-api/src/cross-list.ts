@@ -12,6 +12,7 @@ import {
   type Database,
 } from "@ai-ec/db";
 import { and, eq, gte, like, sql } from "drizzle-orm";
+import { BASE_ITEM_HOLD_MESSAGES, type BaseItemHold } from "@ai-ec/lambda-shared";
 import { baseFailureMessage, type BaseShop, NewListingError } from "./new-listing.js";
 
 /**
@@ -28,7 +29,7 @@ import { baseFailureMessage, type BaseShop, NewListingError } from "./new-listin
 
 export class CrossListError extends Error {
   constructor(
-    readonly code: "not_found" | "not_applicable" | "base_not_connected" | "ebay_not_connected" | "base_quota" | "daily_limit" | "base_failed",
+    readonly code: "not_found" | "not_applicable" | "has_variations" | "base_not_connected" | "ebay_not_connected" | "base_quota" | "daily_limit" | "base_failed",
     message: string,
   ) {
     super(message);
@@ -152,6 +153,8 @@ export interface AddToEbayDeps {
   db: Database;
   tenantId: string;
   ebayConnected(): Promise<boolean>;
+  /** What BASE says about the item before its draft is made; null when BASE could not be asked. */
+  baseItem(sku: string): Promise<"ok" | "quota" | BaseItemHold | null>;
   /** Asks for the product's eBay draft (the usual ai-generate job, rules first). */
   requestDraft(productId: string): Promise<void>;
 }
@@ -163,7 +166,7 @@ export interface AddToEbayDeps {
 export async function addProductToEbay(deps: AddToEbayDeps, productId: string): Promise<AddToEbayResult> {
   const { db, tenantId } = deps;
   const [product] = await db
-    .select({ sourceChannel: productMaster.sourceChannel })
+    .select({ sourceChannel: productMaster.sourceChannel, sku: productMaster.sku })
     .from(productMaster)
     .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)))
     .limit(1);
@@ -189,6 +192,8 @@ export async function addProductToEbay(deps: AddToEbayDeps, productId: string): 
     .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, productId)))
     .limit(1);
   if (draft) return { status: "ready" };
+  // Told now rather than after the English is made. Only a hint: the publish itself asks again.
+  if ((await deps.baseItem(product.sku)) === "variations") throw new CrossListError("has_variations", BASE_ITEM_HOLD_MESSAGES.variations);
   await deps.requestDraft(productId);
   return { status: "drafting" };
 }

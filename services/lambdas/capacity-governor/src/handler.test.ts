@@ -141,25 +141,31 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
   });
 
   it("tells the operator once a week while Free tenants are at or above the threshold", async () => {
-    await db.execute(sql`DELETE FROM audit_log WHERE action = 'free_tenants_over_threshold'`);
-    const before = await alertOnFreeTenants(db, notify, NOW, 1_000_000);
-    expect(notify).not.toHaveBeenCalled();
-    const ids = await db.execute<{ id: string }>(
-      sql`INSERT INTO tenants (name, plan, status) VALUES ('free-1', 'free', 'active'), ('free-2', 'free', 'trialing'), ('free-gone', 'free', 'canceled') RETURNING id`,
+    // One snapshot for the whole test: the count covers every tenant in the database, and other
+    // test files add and remove Free tenants meanwhile. Rolled back at the end.
+    const rollback = new Error("rollback");
+    const run = db.transaction(
+      async (tx) => {
+        const alert = (now: Date, threshold: number) => alertOnFreeTenants(tx as unknown as typeof db, notify, now, threshold);
+        await tx.execute(sql`DELETE FROM audit_log WHERE action = 'free_tenants_over_threshold'`);
+        const before = await alert(NOW, 1_000_000);
+        expect(notify).not.toHaveBeenCalled();
+        await tx.execute(
+          sql`INSERT INTO tenants (name, plan, status) VALUES ('free-1', 'free', 'active'), ('free-2', 'free', 'trialing'), ('free-gone', 'free', 'canceled')`,
+        );
+        const threshold = before + 2;
+        const t0 = new Date(); // audit rows carry the database's now()
+        expect(await alert(t0, threshold)).toBe(before + 2); // the canceled one does not count
+        expect(notify).toHaveBeenCalledTimes(1);
+        expect(notify.mock.calls[0]![0]).toContain("フリープラン利用者");
+        await alert(new Date(t0.getTime() + 6 * 86_400_000), threshold);
+        expect(notify).toHaveBeenCalledTimes(1); // within the week: no repeat
+        await alert(new Date(t0.getTime() + 8 * 86_400_000), threshold);
+        expect(notify).toHaveBeenCalledTimes(2); // a week later: reminded again
+        throw rollback;
+      },
+      { isolationLevel: "repeatable read" },
     );
-    try {
-      const threshold = before + 2;
-      const t0 = new Date(); // audit rows carry the database's now()
-      expect(await alertOnFreeTenants(db, notify, t0, threshold)).toBe(before + 2); // the canceled one does not count
-      expect(notify).toHaveBeenCalledTimes(1);
-      expect(notify.mock.calls[0]![0]).toContain("フリープラン利用者");
-      await alertOnFreeTenants(db, notify, new Date(t0.getTime() + 6 * 86_400_000), threshold);
-      expect(notify).toHaveBeenCalledTimes(1); // within the week: no repeat
-      await alertOnFreeTenants(db, notify, new Date(t0.getTime() + 8 * 86_400_000), threshold);
-      expect(notify).toHaveBeenCalledTimes(2); // a week later: reminded again
-    } finally {
-      await db.execute(sql`DELETE FROM audit_log WHERE action = 'free_tenants_over_threshold'`);
-      for (const { id } of ids) await db.execute(sql`DELETE FROM tenants WHERE id = ${id}`);
-    }
+    await expect(run).rejects.toBe(rollback);
   });
 });

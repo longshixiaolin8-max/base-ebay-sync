@@ -110,6 +110,7 @@ const createEbayAdapterMock = vi.fn(
   (..._args: unknown[]) => ({ createShippingFulfillment: trackingFulfillmentMock }) as unknown as EbayAdapter,
 );
 const deferJobMock = vi.fn();
+const checkBaseItemMock = vi.fn().mockResolvedValue("ok");
 const hasSubrequestBudgetMock = vi.fn((_needed: number) => true);
 const measureImageSizeMock = vi.fn(async (_url: string): Promise<{ width: number; height: number } | null> => ({ width: 1280, height: 1280 }));
 vi.mock("@ai-ec/lambda-shared", () => ({
@@ -130,6 +131,8 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   failJob: (...args: unknown[]) => failJobMock(...args),
   getFxQuote: (...args: unknown[]) => getFxQuoteMock(...args),
   deferJob: (...args: unknown[]) => deferJobMock(...args),
+  checkBaseItemForEbay: (...args: unknown[]) => checkBaseItemMock(...args),
+  BASE_ITEM_HOLD_MESSAGES: { variations: "種類がある商品", not_found: "見つからない", not_connected: "つながりが切れている" },
   hasSubrequestBudget: (needed: number) => hasSubrequestBudgetMock(needed),
   measureImageSize: (url: string) => measureImageSizeMock(url),
 }));
@@ -145,6 +148,8 @@ const {
   resolveEbayImages,
   ImageMeasureDeferredError,
   NoUsableImagesError,
+  BaseCheckDeferredError,
+  BaseItemHoldError,
   isMissingTable,
   RESOLVED_BY_PUBLISH,
   RESOLVED_BY_UPDATE,
@@ -296,6 +301,25 @@ describe("publish", () => {
       ...overrides,
     } as unknown as EbayAdapter;
   }
+
+  it("does not list a BASE item with variations, and never lists one BASE could not be asked about", async () => {
+    const adapter = ebayAdapter();
+    const attempt = () => publish(createFakeDb([[product], [draft], [listing], [{ quantity: 5 }]]), TENANT_ID, adapter, "token", "p1");
+    checkBaseItemMock.mockResolvedValueOnce("variations");
+    await expect(attempt()).rejects.toBeInstanceOf(BaseItemHoldError);
+    checkBaseItemMock.mockResolvedValueOnce("quota");
+    await expect(attempt()).rejects.toBeInstanceOf(BaseCheckDeferredError);
+
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    checkBaseItemMock.mockRejectedValueOnce(new Error("BASE API error 500"));
+    const failure = await attempt().catch((e: Error) => e.message);
+    expect(failure).toContain("BASE の商品を確認できなかった");
+    expect(failure).not.toContain("500"); // would count as eBay being unreliable
+    logged.mockRestore();
+
+    expect(checkBaseItemMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, "base-1");
+    expect(adapter.createListing).not.toHaveBeenCalled();
+  });
 
   it("refuses to publish once the tenant's plan eBay-sync quota is exhausted, without ever calling createListing", async () => {
     tryReserveMonthlyEbaySyncMock.mockResolvedValue(false);
@@ -1505,6 +1529,25 @@ describe("handler", () => {
     expect(completeJobMock).not.toHaveBeenCalled();
     expect(result).toEqual({ processed: 0, failed: 1 });
   });
+  it("holds an item with variations for the seller with the reason, and waits without a failure when BASE's limit is spent", async () => {
+    const publishJob = (id: string) => [{ id, type: "ebay_sync", payload: { type: "ebay_publish", tenantId: TENANT_ID, productId: "p1" }, attempts: 0, maxAttempts: 5 }];
+    listConnectedAccountIdsMock.mockRejectedValueOnce(new BaseItemHoldError("variations"));
+    claimJobsMock.mockResolvedValueOnce(publishJob("job-v"));
+    expect(await handler()).toEqual({ processed: 1, failed: 0 });
+    expect(recordSyncErrorMock).toHaveBeenCalledWith(handlerFakeDb, expect.objectContaining({ errorCode: "base_item_hold", errorMessage: "種類がある商品" }));
+    expect(handlerFakeDb.setMock).toHaveBeenCalledWith(expect.objectContaining({ status: "pending_approval", lastError: "種類がある商品" }));
+    expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-v");
+
+    recordSyncErrorMock.mockClear();
+    deferJobMock.mockClear();
+    listConnectedAccountIdsMock.mockRejectedValueOnce(new BaseCheckDeferredError());
+    claimJobsMock.mockResolvedValueOnce(publishJob("job-q"));
+    expect(await handler()).toEqual({ processed: 0, failed: 0 });
+    expect(deferJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-q", expect.any(Date), expect.any(String));
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
+    expect(failJobMock).not.toHaveBeenCalled();
+  });
+
   it("holds an ebay_publish whose photos are all too small for approval again, without a retry", async () => {
     const plan = { use: [], tooSmall: ["u1", "u2"], overLimit: [], unmeasured: [] };
     listConnectedAccountIdsMock.mockRejectedValue(new NoUsableImagesError(plan));

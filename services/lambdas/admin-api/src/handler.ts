@@ -190,6 +190,7 @@ import {
 } from "@ai-ec/db";
 import {
   baseQuotaScope,
+  checkBaseItemForEbay,
   hasSubrequestBudget,
   resolveOutdatedPhotoErrors,
   runWithApiQuota,
@@ -1659,6 +1660,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
               db,
               tenantId,
               ebayConnected: async () => (await listConnectedAccountIds(db, tenantId, "ebay")).length > 0,
+              baseItem: (sku) => checkBaseItemForEbay(db, tenantId, sku).catch(() => null),
               requestDraft: async (productId) => {
                 // One request an hour per product: pressing again while the draft is being made adds nothing.
                 // reviewFirst (商品ページの「英語の出品文を作る」): the draft waits for approval, auto-publish or not.
