@@ -38,6 +38,7 @@ interface DraftDetail {
   product: ProductDetailRow;
   listings: ChannelListingRow[];
   draft: AiListingDraftRow;
+  otherProductNames?: string[];
 }
 
 function initialPrice(draft: AiListingDraftRow, profit: ProfitPreviewData | null): string {
@@ -160,7 +161,7 @@ export default function DraftsPage() {
       setDetailLoading(true);
       try {
         const [d, inv, price, pre, profit] = await Promise.all([
-          apiGet<{ product: ProductDetailRow; listings: ChannelListingRow[]; draft: AiListingDraftRow | null }>(
+          apiGet<{ product: ProductDetailRow; listings: ChannelListingRow[]; draft: AiListingDraftRow | null; otherProductNames?: string[] }>(
             `/admin/products/${productId}`,
           ),
           apiGet<InventoryBreakdown | null>(`/admin/products/${productId}/inventory-breakdown`).catch(() => null),
@@ -172,7 +173,7 @@ export default function DraftsPage() {
           setDetail(null);
           return;
         }
-        setDetail({ product: d.product, listings: d.listings, draft: d.draft });
+        setDetail({ product: d.product, listings: d.listings, draft: d.draft, otherProductNames: d.otherProductNames });
         setItemSpecifics(d.draft.itemSpecifics);
         setCondition(d.draft.condition);
         // The price eBay gets unless the seller saved one: the price settings' target (fees,
@@ -297,6 +298,7 @@ export default function DraftsPage() {
         draft={detail.draft}
         preflight={preflight}
         refusal={lastEbayRefusal(detail.listings)}
+        otherProductNames={detail.otherProductNames}
         itemSpecifics={itemSpecifics}
         onItemSpecificChange={(key, value) => setItemSpecifics((s) => ({ ...s, [key]: value }))}
         condition={condition}

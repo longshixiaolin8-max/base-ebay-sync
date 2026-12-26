@@ -1038,21 +1038,22 @@ describe("admin-api handler", () => {
   });
 
   it("GET /admin/products/{id} returns product + listings + inventory + null draft when none exists", async () => {
-    fakeDb = createFakeDb([[{ id: "p1" }], [{ channel: "ebay" }], [{ quantity: 3 }], [], []]);
+    fakeDb = createFakeDb([[{ id: "p1", title: "指輪", descriptionJa: "" }], [{ channel: "ebay" }], [{ quantity: 3 }], [], []]);
     const res = await callHandler(makeEvent("GET", "/admin/products/p1"));
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body!)).toEqual({
-      product: { id: "p1" },
+      product: { id: "p1", title: "指輪", descriptionJa: "" },
       listings: [{ channel: "ebay" }],
       inventory: { quantity: 3 },
       draft: null,
       hold: null,
+      otherProductNames: [],
     });
   });
 
   it("GET /admin/products/{id} says why the English draft is held, in Japanese (the first real listing)", async () => {
     fakeDb = createFakeDb([
-      [{ id: "p1" }],
+      [{ id: "p1", title: "ストリートファイター", descriptionJa: "SEKIRO ps4" }],
       [{ channel: "base" }],
       [{ quantity: 1 }],
       [],
@@ -1064,6 +1065,8 @@ describe("admin-api handler", () => {
       reasons: ["商品名に辞書にない語句があり、英訳できません", "商品の状態の記載が矛盾しています（新品と中古の両方など）"],
       missingAspects: [],
     });
+    // The description names another product: the approval screens ask the seller to look.
+    expect(JSON.parse(res.body!).otherProductNames).toEqual(["SEKIRO"]);
   });
 
   it("GET /admin/products/{id} includes the latest AI draft when one exists", async () => {
