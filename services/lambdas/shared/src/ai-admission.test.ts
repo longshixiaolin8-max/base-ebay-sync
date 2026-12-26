@@ -82,6 +82,9 @@ describe("AI admission", () => {
     vi.stubGlobal("fetch", fetchImpl);
     const client = createPlatformAiClient({} as never, { GEMINI_API_KEY: "k", GEMINI_PAID_API_KEY: "p" }, "free", "photo");
     expect(client.generateJson).toBeTypeOf("function");
+    // Help that must cost nothing refuses a provider that bills.
+    expect(() => createPlatformAiClient({} as never, { GEMINI_API_KEY: "k" }, "standard", "photo", { freeOnly: true })).toThrow(/no free AI/);
+    expect(() => createPlatformAiClient({} as never, { GEMINI_API_KEY: "k", AI_PROVIDER_BILLING: "free" }, "standard", "photo", { freeOnly: true })).not.toThrow();
     vi.unstubAllGlobals();
   });
 });

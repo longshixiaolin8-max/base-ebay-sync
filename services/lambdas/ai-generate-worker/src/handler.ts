@@ -1,9 +1,12 @@
-import { AiCapacityError, type AIModelClient, generateEbayListing, meterModelClient } from "@ai-ec/ai";
+import { AiCapacityError, type AIModelClient, generateEbayListing, meterModelClient, PHOTO_ANALYSIS_MAX_IMAGES, publicPhotoImage, readAspectsFromPhotos } from "@ai-ec/ai";
 import {
   type AIGeneratedListing,
   AI_RESOLVABLE_GAPS,
   BUILTIN_GLOSSARY,
   buildIdempotencyKey,
+  contentHash,
+  type ItemAspectSpec,
+  photoAspectsNote,
   isTranslationOnly,
   mergeMerchantAspects,
   rulesCompleteOnceTranslated,
@@ -410,6 +413,59 @@ async function translateMissingWords(
   return { glossary: { ...BUILTIN_GLOSSARY, ...known, ...check.translations }, aiCalled: true, phrases };
 }
 
+/** A photo reading is a help, not a step the listing waits for. */
+const PHOTO_READ_TIMEOUT_MS = 45_000;
+
+/**
+ * The required item specifics the BASE text does not answer, read once from the product's
+ * photos (kept for this text and these photos). Null whenever it cannot be done -- no photo the
+ * AI may read, the allowance or today's free quota used up, an unreadable answer -- and the
+ * draft then goes on as it would without photos. Free pool only: this never reaches a billed
+ * key. The Free plan's few daily AI uses are left for the translations a listing cannot do
+ * without; its sellers have the 写真から下書き button.
+ */
+async function readPhotoAspects(
+  db: Db,
+  tenantId: string,
+  product: ProductRow,
+  open: readonly ItemAspectSpec[],
+  ctx: { aiAllowed: boolean; photoModel: (plan: string) => AIModelClient | null },
+): Promise<Record<string, string | null> | null> {
+  const photoUrls = product.images.filter((url) => publicPhotoImage(url)).slice(0, PHOTO_ANALYSIS_MAX_IMAGES);
+  if (open.length === 0 || photoUrls.length === 0 || !ctx.aiAllowed) return null;
+  const facts = contentHash({ title: product.title, descriptionHtml: product.descriptionJa, priceJpy: 0, images: product.images });
+  const key = `photoaspects:v1:${tenantId}:${product.id}:${facts}:${open.map((a) => a.name).join("|")}`;
+  const known = await readTaxonomyCache<Record<string, string | null>>(db, key, new Date(), TRANSLATION_CACHE_MAX_AGE_MS);
+  if (known) return known;
+
+  const plan = (await getTenantBillingStatus(db, tenantId))?.plan ?? "standard";
+  const model = plan === "free" ? null : ctx.photoModel(plan);
+  if (!model) return null;
+  const admission = await admitAiProcessing(db, tenantId, plan, process.env);
+  if (!admission.ok) return null;
+  const metered = meterModelClient(model);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const sellerNotes = `${product.title}\n${withoutKeywordLines(product.descriptionJa).slice(0, 1500)}`;
+    const read = await Promise.race([
+      readAspectsFromPhotos(metered.client, { photoUrls, sellerNotes }, open),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("photo reading timed out")), PHOTO_READ_TIMEOUT_MS);
+      }),
+    ]);
+    await settleAiCalls(db, admission.reservation, metered.calls, process.env);
+    await writeTaxonomyCache(db, key, read);
+    return read;
+  } catch (err) {
+    await releaseAiProcessing(db, admission.reservation);
+    // The model's words are never logged, only what kind of failure it was.
+    console.log(JSON.stringify({ event: "photo_aspects_skipped", reason: (err as Error).name }));
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * V14.4: one product, rules first.
  *  1. The rule engine builds the draft from the merchant's own data (no AI call).
@@ -426,12 +482,13 @@ async function generateOne(
   ctx: {
     aiAllowed: boolean;
     model: (plan: string) => AIModelClient | null;
+    photoModel: (plan: string) => AIModelClient | null;
     taxonomy: () => Promise<TaxonomyClient | null>;
     learned: ReturnType<typeof memoizedLearned>;
     stats: RuleRunStats;
   },
 ): Promise<GenerationOutcome> {
-  const source = {
+  const source: RuleSourceProduct = {
     titleJa: product.title,
     descriptionJa: product.descriptionJa,
     brand: product.brand,
@@ -444,7 +501,14 @@ async function generateOne(
     estimateAspects: (await getAutoPublishPolicy(db, message.tenantId).catch(() => null))?.estimateRequiredAspects === true,
   };
   const deps = { taxonomy: await ctx.taxonomy(), learned: ctx.learned, stats: ctx.stats };
-  let rules = await buildRuleDraft(db, message.tenantId, source, deps);
+  /** The rule draft, with the photos asked about what the BASE text leaves open. */
+  const draftByRules = async (glossary?: Readonly<Record<string, string>>) => {
+    const draft = await buildRuleDraft(db, message.tenantId, source, deps, glossary);
+    if (source.photoAspects) return draft;
+    source.photoAspects = await readPhotoAspects(db, message.tenantId, product, draft.openAspects ?? [], ctx);
+    return source.photoAspects ? buildRuleDraft(db, message.tenantId, source, deps, glossary) : draft;
+  };
+  let rules = await draftByRules();
   if (rules.ok) {
     const { firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, rules.listing, "rules");
     await afterDraft(db, message, product, rules.listing, firstDraft);
@@ -458,7 +522,7 @@ async function generateOne(
       (await buildRuleDraft(db, message.tenantId, source, deps, glossary)).ok,
     );
     if (t) {
-      const again = await buildRuleDraft(db, message.tenantId, source, deps, t.glossary);
+      const again = await draftByRules(t.glossary);
       if (again.ok) {
         const listing = {
           ...again.listing,
@@ -499,6 +563,11 @@ async function generateOne(
     listing = await generateEbayListing(metered.client, { ...source, descriptionJa: withoutKeywordLines(source.descriptionJa) });
     // What the merchant entered for this product beats anything the model wrote.
     listing = { ...listing, itemSpecifics: mergeMerchantAspects(listing.itemSpecifics, product.merchantAspects) };
+    // Photo readings only fill what is still empty.
+    const seen = Object.fromEntries(Object.entries(source.photoAspects ?? {}).filter((e): e is [string, string] => !!e[1] && !listing.itemSpecifics[e[0]]));
+    if (Object.keys(seen).length > 0) {
+      listing = { ...listing, itemSpecifics: { ...listing.itemSpecifics, ...seen }, reviewNotes: [...listing.reviewNotes, photoAspectsNote(seen)] };
+    }
     ({ firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, listing, "ai"));
     await settleAiCalls(db, admission.reservation, metered.calls, process.env);
   } catch (err) {
@@ -531,6 +600,13 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
       return null;
     }
   };
+  const photoModel = (plan: string): AIModelClient | null => {
+    try {
+      return createPlatformAiClient(db, process.env, plan, "photo", { freeOnly: true });
+    } catch {
+      return null;
+    }
+  };
   let taxonomyClient: Promise<TaxonomyClient | null> | undefined;
   const taxonomy = () => (taxonomyClient ??= createTaxonomyClient());
   const learned = memoizedLearned(db);
@@ -555,7 +631,7 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
       // A genuine redelivery of an already-evaluated product returns the cached outcome
       // without re-running anything (no second AI charge, no second draft).
       const key = buildIdempotencyKey(message.tenantId, ["ai_generate", product.id, product.contentHash, ...(message.retry ? [message.retry] : [])]);
-      const outcome = await withIdempotency(idempotencyStore, key, () => generateOne(db, message, product, { aiAllowed, model, taxonomy, learned, stats }));
+      const outcome = await withIdempotency(idempotencyStore, key, () => generateOne(db, message, product, { aiAllowed, model, photoModel, taxonomy, learned, stats }));
       if (outcome === "rules" || outcome === "translation" || outcome === "ai" || outcome === "held") outcomes[outcome]++;
       await completeJob(db, job.id);
       processed++;

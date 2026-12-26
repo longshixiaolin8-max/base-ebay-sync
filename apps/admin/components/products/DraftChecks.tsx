@@ -1,4 +1,4 @@
-import { guessedAspects } from "@/components/drafts/guessed-aspects";
+import { guessedAspects, guessWords } from "@/components/drafts/guessed-aspects";
 import { FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
 import { aspectWord } from "@/lib/aspect-label";
 import { splitEbayLinks } from "@/lib/ebay-refusal-copy";
@@ -24,7 +24,7 @@ export function DraftChecks({ draft, specifics }: { draft: CheckedDraft; specifi
           <ul style={{ margin: "0.5rem 0 0", paddingLeft: "1.2rem" }}>
             {guesses.map((g) => (
               <li key={g.name}>
-                {aspectWord(g.name)}: {g.value}
+                {aspectWord(g.name)}: {guessWords(g)}
               </li>
             ))}
           </ul>

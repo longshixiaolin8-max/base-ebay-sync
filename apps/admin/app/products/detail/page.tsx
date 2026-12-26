@@ -18,7 +18,7 @@ import { DraftChecks, LastRefusal, OtherProduct, RefusalText } from "@/component
 import { priceToSendCents } from "@/components/drafts/price-to-send";
 import { TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import { EbayConditionChoice } from "@/components/products/EbayConditionChoice";
-import { guessedAspects } from "@/components/drafts/guessed-aspects";
+import { guessedAspects, guessWords } from "@/components/drafts/guessed-aspects";
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import { channelStatusList, lastEbayRefusal } from "@/lib/channel-status";
@@ -803,7 +803,7 @@ function ProductDetailInner() {
                       <p className="auth-error" role="alert">
                         推測で入れた内容です。実物と違うときは「修正に戻る」で直してください:{" "}
                         {guessedAspects(draft.reviewNotes, mergedSpecifics)
-                          .map((g) => `${aspectWord(g.name)} ${g.value}`)
+                          .map((g) => `${aspectWord(g.name)} ${guessWords(g)}`)
                           .join("、")}
                       </p>
                     )}

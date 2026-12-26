@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { estimateAspectsFromText, fillAspectsFromText, type ItemAspectSpec, mergeMerchantAspects, validateMerchantAspects } from "./aspect-fill.js";
+import { estimateAspects, estimateAspectsFromText, fillAspectsFromText, type ItemAspectSpec, mergeMerchantAspects, validateMerchantAspects } from "./aspect-fill.js";
 
 const spec = (name: string, values: string[], o: Partial<ItemAspectSpec> = {}): ItemAspectSpec => ({
   name,
@@ -85,6 +85,14 @@ describe("estimated aspects (merchant opted in)", () => {
     const specs = [spec("Main Stone", ["Black Opal", "No Stone", "Unknown"]), spec("Metal", ["Silver", "Unknown"])];
     expect(estimateAspectsFromText(specs, {}, texts("Ball Bead Bracelet", "a black accent"))).toEqual({ "Main Stone": "Unknown", Metal: "Unknown" });
     expect(estimateAspectsFromText(specs, {}, texts("Silver Bracelet"))).toEqual({ "Main Stone": "No Stone", Metal: "Silver" });
+  });
+
+  it("uses a photo reading only where BASE does not say, and Unknown where the photo cannot tell", () => {
+    const specs = [spec("Main Stone", ["Onyx", "No Stone", "Unknown"]), spec("Style", ["Beaded", "Chain"]), spec("Metal", ["Silver", "Gold"])];
+    const r = estimateAspects(specs, {}, texts("Silver Bracelet"), { "Main Stone": null, Style: "Beaded", Metal: "Gold" });
+    expect(r.estimated).toEqual({ "Main Stone": "Unknown", Metal: "Silver" });
+    expect(r.fromPhotos).toEqual({ Style: "Beaded" });
+    expect(r.open.map((s) => s.name)).toEqual(["Main Stone", "Style"]);
   });
 
   it("fills free-text aspects with Does Not Apply, but leaves selection-only ones with no match and Brand alone", () => {
