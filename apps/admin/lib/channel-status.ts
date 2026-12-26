@@ -33,7 +33,7 @@ const STATUS: Record<string, { label: string; tone: ChannelTone }> = {
   waiting: { label: "接続待ち", tone: "wait" },
   error: { label: "失敗(確認が必要です)", tone: "bad" },
   failed: { label: "失敗(続きから出品できます)", tone: "bad" },
-  delisted: { label: "出品を取り下げました", tone: "wait" },
+  delisted: { label: "出品は終了しています", tone: "wait" },
 };
 
 export function channelStatusView(l: ChannelListingLike): ChannelStatusView {

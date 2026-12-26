@@ -66,7 +66,7 @@ const EBAY_STATUS_LABEL: Record<string, string> = {
   published: "公開中",
   update_pending: "更新中",
   error: "エラー(要修正)",
-  delisted: "削除済み",
+  delisted: "終了",
 };
 
 const EBAY_STATUS_TONE: Record<string, "neutral" | "ok" | "warn" | "error"> = {
@@ -166,9 +166,10 @@ function ProductsPageInner() {
   // Real action, looped client-side over the existing single-product endpoint -- there is no
   // dedicated bulk-approve API. Only attempted for rows that actually have a non-published
   // eBay listing to approve; others are silently skipped rather than sent to an endpoint that
-  // would just 404/409 them.
+  // would just 404/409 them. An ended listing is not waiting for approval either: it goes back
+  // on eBay one by one, from the product's own page.
   async function bulkApprove() {
-    const targets = rows.filter((r) => selected.has(r.id) && r.ebayListingStatus && r.ebayListingStatus !== "published");
+    const targets = rows.filter((r) => selected.has(r.id) && r.ebayListingStatus && r.ebayListingStatus !== "published" && r.ebayListingStatus !== "delisted");
     if (targets.length === 0) {
       notify("選択した商品の中に承認待ちのeBay出品がありません。");
       return;

@@ -208,7 +208,7 @@ export const RESOLVED_BY_UPDATE = [
   "ebay_publish_failed",
   "ebay_update_failed",
 ] as const;
-export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold", "base_item_hold"] as const;
+export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold", "base_item_hold", "ebay_listing_ended"] as const;
 
 interface EbaySyncMessage {
   type: "ebay_publish" | "ebay_update" | "ebay_tracking_upload";
@@ -708,12 +708,21 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       // Already on eBay (externalId is set only by a successful publish and never cleared; a
       // failed update leaves it "error" but still live): a publish request -- a manual
       // re-approval, or one queued before the listing went live -- must not create it a second
-      // time. Send the current content as an update instead. Offboarding's "delisted" is the
-      // one state where a publish really does mean listing it again.
+      // time. Send the current content as an update instead. "delisted" (offboarding, or ended
+      // on eBay itself) is the one state where a publish really does mean listing it again.
       const alreadyLive = Boolean(listing.externalId) && listing.status !== "delisted";
       if (message.type === "ebay_publish" && !alreadyLive) {
-        const key = buildIdempotencyKey(message.tenantId, ["ebay_publish", product.id, product.contentHash]);
+        // Listing it again after it ended is not the first listing repeated, though the content
+        // may be the same: the earlier listing's time tells them apart.
+        const again = listing.publishedAt ? [String(listing.publishedAt.getTime())] : [];
+        const key = buildIdempotencyKey(message.tenantId, ["ebay_publish", product.id, product.contentHash, ...again]);
         await withIdempotency(idempotencyStore, key, () => publish(db, message.tenantId, adapter, accessToken, product.id));
+      } else if (!listing.externalId) {
+        // An update queued before the listing was found to have ended: nothing is there to update.
+        if (message.changeId) await settleChangeTarget(db, message.tenantId, message.changeId, "ebay", "failed", "eBay に出ていないため、送っていません。");
+        await completeJob(db, job.id);
+        processed++;
+        continue;
       } else {
         const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, product.id)).limit(1);
         const key = buildEbayUpdateIdempotencyKey(

@@ -410,6 +410,7 @@ const requireEnvMock = vi.fn().mockReturnValue("https://api.example/oauth/base/c
 const deleteOAuthConnectionsForTenantMock = vi.fn().mockResolvedValue([]);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const sendEmailMock = vi.fn().mockResolvedValue(undefined);
+const resolveProductSyncErrorsMock = vi.fn().mockResolvedValue(1);
 vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
   // Photo path rules are the real ones: they are what keeps one shop off another's photos.
   ...(({ ownsPhotoPath, newPhotoPath, photoPathPrefix }) => ({ ownsPhotoPath, newPhotoPath, photoPathPrefix }))(
@@ -432,6 +433,7 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
   getQueueUrls: () => getQueueUrlsMock(),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
+  resolveProductSyncErrors: (...args: unknown[]) => resolveProductSyncErrorsMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
   sendEmail: (...args: unknown[]) => sendEmailMock(...args),
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
@@ -2031,6 +2033,21 @@ describe("admin-api handler", () => {
       fakeDb,
       expect.objectContaining({ action: "ebay_listing_linked", entityId: "product-1" }),
     );
+  });
+
+  it("POST /admin/products/{id}/link-ebay-listing puts a new listing in the place of one that ended on eBay", async () => {
+    fakeDb = createFakeDb([[{ id: "product-1" }], [{ id: "listing-1", status: "delisted", externalId: null }], []]);
+    const res = await callHandler(makeEvent("POST", "/admin/products/product-1/link-ebay-listing", {}, { externalId: "relisted-sku" }));
+    expect(res.statusCode).toBe(201);
+    const db = fakeDb as ReturnType<typeof createFakeDb>;
+    expect(db.insert).not.toHaveBeenCalled();
+    expect(db.update).toHaveBeenCalledTimes(1);
+    expect(resolveProductSyncErrorsMock).toHaveBeenCalledWith(fakeDb, {
+      tenantId: TENANT_A,
+      productId: "product-1",
+      channel: "ebay",
+      errorCodes: ["ebay_listing_ended"],
+    });
   });
 
   it("POST /admin/products/{id}/link-ebay-listing returns 404 for an unknown product", async () => {

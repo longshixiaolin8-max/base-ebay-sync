@@ -196,15 +196,17 @@ async function profitGuardHold(db: Db, tenantId: string, productId: string): Pro
   return guarded.ok ? null : guarded.reasons;
 }
 
-async function isLiveOnEbay(db: Db, productId: string): Promise<boolean> {
+async function onEbay(db: Db, productId: string): Promise<"live" | "ended" | "no"> {
   const [row] = await db
     .select({ status: channelListings.status, externalId: channelListings.externalId })
     .from(channelListings)
     .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
     .limit(1);
   // externalId is only ever set by a successful publish and never cleared; a failed update
-  // marks the row "error" but the listing is still on eBay. Only offboarding ends it.
-  return Boolean(row?.externalId) && row?.status !== "delisted";
+  // marks the row "error" but the listing is still on eBay. "delisted" is set by offboarding
+  // and when a listing is found to have ended on eBay itself (inventory-diff-check).
+  if (row?.status === "delisted") return "ended";
+  return row?.externalId ? "live" : "no";
 }
 
 type ProductRow = typeof productMaster.$inferSelect;
@@ -278,7 +280,8 @@ async function saveDraftAndAdvance(db: Db, tenantId: string, product: ProductRow
 async function afterDraft(db: Db, message: AiGenerateMessage, product: ProductRow, listing: AIGeneratedListing, firstDraft: boolean): Promise<void> {
   const { tenantId } = message;
   if (!draftChannels(product.sourceChannel as ChannelType).includes("ebay")) return;
-  if (await isLiveOnEbay(db, product.id)) {
+  const ebay = await onEbay(db, product.id);
+  if (ebay === "live") {
     if (firstDraft) {
       // Live on eBay before this platform ever drafted it: a listing the merchant linked by
       // hand, whose eBay text the merchant wrote. The first draft never overwrites it
@@ -301,7 +304,8 @@ async function afterDraft(db: Db, message: AiGenerateMessage, product: ProductRo
       { type: "ebay_update", tenantId, productId: product.id },
       `${tenantId}:ebay-update:${product.id}:${product.contentHash}`,
     );
-  } else if (!message.reviewFirst) {
+    // One that ended goes back on eBay only when the seller says so, never by auto-publish.
+  } else if (ebay === "no" && !message.reviewFirst) {
     await autoPublishIfApproved(db, tenantId, product, listing);
   }
 }

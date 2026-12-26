@@ -69,13 +69,13 @@ function uiRequestsPerDay(plan: string): number {
  * - catalog import: 96 cycles x (list pages + token refresh share);
  * - daily verification: one detail per product (upper bound: assumes every product has 5+
  *   images; one with fewer is never re-read);
- * - stock reconciliation: 4 rounds a day x BASE list pages, plus one call per eBay/Shopify
- *   listing a day (each listing is checked in one of the 4 rounds).
+ * - stock reconciliation: 4 rounds a day x BASE list pages, plus two calls per eBay/Shopify
+ *   listing a day (still on sale? how many? -- each listing is checked in one of the 4 rounds).
  */
 export function tenantWorkerRequestsPerDay(t: TenantLoad): number {
   const pages = Math.ceil(t.products / 100);
   const pollsPerDay = 1440 / (t.plan === "free" ? 5 : 1);
-  const fetches = pollsPerDay * 2.03 + 96 * (pages + 0.02) + t.products + 4 * (pages + 1) + t.perItemListings;
+  const fetches = pollsPerDay * 2.03 + 96 * (pages + 0.02) + t.products + 4 * (pages + 1) + 2 * t.perItemListings;
   return uiRequestsPerDay(t.plan) + fetches / FETCHES_PER_INVOCATION;
 }
 

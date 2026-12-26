@@ -62,7 +62,7 @@ const CHANNEL_LISTING_LABEL: Record<string, string> = {
   pending_approval: "承認待ち",
   update_pending: "更新中",
   error: "要確認",
-  delisted: "削除済み",
+  delisted: "終了",
 };
 
 function formatJpy(value: number | null): string {

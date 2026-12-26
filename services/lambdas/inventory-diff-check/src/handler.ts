@@ -12,6 +12,7 @@ import {
   runWithApiQuota,
 } from "@ai-ec/lambda-shared";
 import { and, asc, eq, gt, inArray, isNotNull, type SQL } from "drizzle-orm";
+import { markListingEnded } from "./ended-listing.js";
 
 type Db = ReturnType<typeof getDb>;
 type Adapters = Partial<Record<ChannelType, ChannelAdapter>>;
@@ -185,8 +186,17 @@ async function checkByListing(
         afterId = row.listingId;
         continue;
       }
-      if (!hasSubrequestBudget(1)) return afterId;
+      // A listing the channel can end by itself is asked about first; not a sold-out one,
+      // whose listing ending is no news. One that has ended has no live stock to compare.
+      const asks = adapter.getListingState !== undefined && row.quantity > 0;
+      if (!hasSubrequestBudget(asks ? 2 : 1)) return afterId;
       try {
+        const state = asks ? await adapter.getListingState!(accessToken, row.externalId!) : "live";
+        if (state === "ended_by_seller" || state === "ended_by_ebay") {
+          await markListingEnded(db, tenantId, { listingId: row.listingId, productId: row.productId, externalId: row.externalId! }, state);
+          afterId = row.listingId;
+          continue;
+        }
         await compare(db, tenantId, row, await adapter.getInventory(accessToken, row.externalId!));
       } catch (err) {
         await recordSyncError(db, {

@@ -1,0 +1,109 @@
+import type { ChannelAdapter, ChannelListingState } from "@ai-ec/core";
+import { channelListings, createDbClient, inventoryMaster, productMaster, syncErrors, type Database } from "@ai-ec/db";
+import { eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+const DATABASE_URL = process.env.DATABASE_URL;
+const NAME = "ended-listing-test";
+
+vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@ai-ec/lambda-shared")>()),
+  getValidAccessToken: async () => "token",
+  listConnectedAccountIds: async () => ["acct"],
+}));
+const { checkTenant } = await import("./handler.js");
+
+/** Decision 111: a listing that ended on eBay itself. */
+describe.skipIf(!DATABASE_URL)("listings ended on eBay (real Postgres)", () => {
+  let db: Database;
+  let tenantId: string;
+  let productId: string;
+  let state: ChannelListingState;
+  const getInventory = vi.fn(async () => 2);
+  const getListingState = vi.fn(async () => state);
+  const ebay = { getInventory, getListingState } as unknown as ChannelAdapter;
+
+  const check = () => checkTenant(db, tenantId, { ebay });
+  const listing = async () => (await db.select().from(channelListings).where(eq(channelListings.productId, productId)))[0]!;
+  const errors = () => db.select().from(syncErrors).where(eq(syncErrors.tenantId, tenantId));
+
+  async function clear() {
+    for (const table of ["sync_errors", "audit_log", "channel_listings", "inventory_master", "product_master"]) {
+      await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
+    }
+  }
+  beforeAll(async () => {
+    db = createDbClient({ connectionString: DATABASE_URL! });
+    tenantId = (await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES (${NAME}) RETURNING id`))[0]!.id;
+  });
+  beforeEach(async () => {
+    await clear();
+    vi.clearAllMocks();
+    state = "live";
+    const [p] = await db
+      .insert(productMaster)
+      .values({ tenantId, sku: "base-1", sourceChannel: "base", title: "リング", descriptionJa: "", priceJpy: 5000, images: [], contentHash: "h", status: "active" })
+      .returning({ id: productMaster.id });
+    productId = p!.id;
+    await db.insert(inventoryMaster).values({ tenantId, productId, quantity: 2 });
+    await db.insert(channelListings).values({
+      tenantId,
+      productId,
+      channel: "ebay",
+      status: "published",
+      externalId: "base-1",
+      publishedAt: new Date("2026-12-20T00:00:00Z"),
+      lastSyncedPriceUsdCents: 5000,
+    });
+  });
+  afterAll(async () => {
+    if (!db) return;
+    await clear();
+    await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
+    await db.$client.end();
+  });
+
+  it("marks it ended, says so once, and stops reading it", async () => {
+    state = "ended_by_seller";
+    await check();
+    await check();
+    expect(await listing()).toMatchObject({
+      status: "delisted",
+      externalId: null,
+      lastSyncedPriceUsdCents: null,
+      publishedAt: new Date("2026-12-20T00:00:00Z"),
+      lastError: expect.stringContaining("終了しています"),
+    });
+    expect(await errors()).toEqual([
+      expect.objectContaining({ productId, channel: "ebay", errorCode: "ebay_listing_ended", resolved: false, payload: { externalId: "base-1", end: "ended_by_seller" } }),
+    ]);
+    expect(getListingState).toHaveBeenCalledTimes(1);
+    expect(getInventory).not.toHaveBeenCalled();
+  });
+
+  it("tells the seller to look at eBay's reason when eBay ended it", async () => {
+    state = "ended_by_ebay";
+    await check();
+    expect((await errors())[0]!.errorMessage).toContain("eBay が");
+  });
+
+  it("changes nothing while it is live, or while eBay's answer is not clear", async () => {
+    for (const s of ["live", "unknown"] as const) {
+      state = s;
+      await check();
+      expect(await listing()).toMatchObject({ status: "published", externalId: "base-1" });
+    }
+    expect(await errors()).toEqual([]);
+    expect(getInventory).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not ask about a sold-out product: its listing ending is not news", async () => {
+    await db.execute(sql`UPDATE inventory_master SET quantity = 0 WHERE product_id = ${productId}`);
+    getInventory.mockResolvedValueOnce(0);
+    state = "ended_by_seller";
+    await check();
+    expect(getListingState).not.toHaveBeenCalled();
+    expect(await listing()).toMatchObject({ status: "published" });
+    expect(await errors()).toEqual([]);
+  });
+});

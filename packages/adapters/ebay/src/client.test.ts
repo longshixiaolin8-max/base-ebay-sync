@@ -780,6 +780,24 @@ describe("EbayAdapter", () => {
     });
   });
 
+  it("reads whether a listing is still on eBay, concluding nothing from an unclear answer", async () => {
+    const state = async (offers: unknown[] | 404) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(offers === 404 ? jsonResponse({ errors: [] }, 404) : jsonResponse({ offers })));
+      return new EbayAdapter(config).getListingState("token", "SKU-1");
+    };
+    const offer = (listingStatus?: string) => ({ offerId: "o", sku: "SKU-1", status: "PUBLISHED", listing: { listingId: "1", listingStatus } });
+    expect(await state([offer("ACTIVE")])).toBe("live");
+    expect(await state([offer("OUT_OF_STOCK")])).toBe("live");
+    expect(await state([offer("ENDED")])).toBe("ended_by_seller");
+    expect(await state([{ offerId: "o", sku: "SKU-1", status: "UNPUBLISHED" }])).toBe("ended_by_seller");
+    expect(await state([offer("EBAY_ENDED")])).toBe("ended_by_ebay");
+    expect(await state([offer("INACTIVE")])).toBe("unknown");
+    expect(await state([offer()])).toBe("unknown");
+    expect(await state([offer("ENDED"), offer("ACTIVE")])).toBe("live");
+    expect(await state([])).toBe("unknown");
+    expect(await state(404)).toBe("unknown");
+  });
+
   it("keeps the item fields this service does not manage: weight, condition note, brand, part number", async () => {
     const current = {
       sku: "SKU-1",

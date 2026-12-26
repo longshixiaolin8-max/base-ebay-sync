@@ -123,7 +123,7 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => {
   };
 });
 
-const { getDb, getQueueUrls } = await import("@ai-ec/lambda-shared");
+const { enqueue, getDb, getQueueUrls } = await import("@ai-ec/lambda-shared");
 const { setAutoPublishPolicy, setProfitPolicy, writeFxQuote } = await import("@ai-ec/db");
 
 // V15: auto-publish needs a proven-profitable price. Example settings only (not eBay's real fees).
@@ -445,6 +445,37 @@ describe.skipIf(!DATABASE_URL)(`BASE -> rules/AI -> eBay pipeline, ${N} products
     const [product] = await db.execute<{ status: string }>(sql`
       SELECT status FROM product_master WHERE tenant_id = ${tenantId} AND sku = ${`base-e2e-${i}`}`);
     expect(product!.status).toBe("active");
+  }, 5 * 60_000);
+
+  it("a listing ended on eBay goes back only when the seller asks, though nothing about it changed (decision 111)", async () => {
+    const sku = "base-e2e-900000";
+    const [p] = await db.execute<{ id: string }>(sql`SELECT id FROM product_master WHERE tenant_id = ${tenantId} AND sku = ${sku}`);
+    const listing = async () =>
+      (await db.execute<{ status: string; external_id: string | null }>(sql`
+        SELECT status, external_id FROM channel_listings WHERE product_id = ${p!.id} AND channel = 'ebay'`))[0];
+    // As the daily check records it (inventory-diff-check's markListingEnded, tested there).
+    await db.execute(sql`
+      UPDATE channel_listings SET status = 'delisted', external_id = NULL, last_synced_price_jpy = NULL, last_synced_price_usd_cents = NULL
+      WHERE product_id = ${p!.id} AND channel = 'ebay'`);
+    const createdBefore = created.length;
+    const updatedBefore = updated.length;
+
+    // An update queued before the ending was found: nothing to update, no failure.
+    await enqueue(getQueueUrls().ebaySync, { type: "ebay_update", tenantId, productId: p!.id });
+    expect(await drain(ebayWorker.handler)).toEqual({ processed: 1, failed: 0 });
+    // The shop is polled again, with auto-publish on.
+    await upsertProduct(db, tenantId, { ...baseItem(900_000, "有田焼 小皿"), descriptionHtml: "<p>未使用品です。</p>" }, true);
+    await dispatchPendingOutboxJobs(db, getQueueUrls(), tenantId);
+    await drain(aiWorker.handler);
+    await drain(ebayWorker.handler);
+    expect({ created: created.length, updated: updated.length }).toEqual({ created: createdBefore, updated: updatedBefore });
+    expect(await listing()).toEqual({ status: "delisted", external_id: null });
+
+    // The seller presses 「eBay にもう一度出す」: the same content, listed a second time on purpose.
+    await enqueue(getQueueUrls().ebaySync, { type: "ebay_publish", tenantId, productId: p!.id });
+    expect(await drain(ebayWorker.handler)).toEqual({ processed: 1, failed: 0 });
+    expect(created.slice(createdBefore)).toEqual([sku]);
+    expect(await listing()).toEqual({ status: "published", external_id: sku });
   }, 5 * 60_000);
 
   it("a price-only edit on BASE reaches eBay at once, repriced, with no AI regeneration", async () => {

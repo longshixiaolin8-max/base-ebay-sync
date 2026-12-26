@@ -193,6 +193,7 @@ import {
   checkBaseItemForEbay,
   hasSubrequestBudget,
   resolveOutdatedPhotoErrors,
+  resolveProductSyncErrors,
   runWithApiQuota,
   supabasePhotoStorage,
   supabasePhotoCopies,
@@ -3122,7 +3123,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .from(channelListings)
         .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, id), eq(channelListings.channel, "ebay")))
         .limit(1);
-      if (existing) return json(409, { error: "product_already_has_an_ebay_listing" });
+      // An ended listing makes way for the one the seller made on eBay in its place.
+      const replaces = existing?.status === "delisted" && !existing.externalId ? existing.id : null;
+      if (existing && !replaces) return json(409, { error: "product_already_has_an_ebay_listing" });
 
       const [conflictingExternalId] = await db
         .select()
@@ -3137,14 +3140,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (conflictingExternalId) return json(409, { error: "ebay_listing_already_linked_to_another_product" });
 
-      await db.insert(channelListings).values({
-        tenantId,
-        productId: id,
-        channel: "ebay",
-        externalId: body.externalId,
-        status: "published",
-        lastSyncedAt: new Date(),
-      });
+      const linked = { externalId: body.externalId, status: "published", lastSyncedAt: new Date() };
+      if (replaces) {
+        await db.update(channelListings).set({ ...linked, lastError: null, updatedAt: new Date() }).where(eq(channelListings.id, replaces));
+        await resolveProductSyncErrors(db, { tenantId, productId: id, channel: "ebay", errorCodes: ["ebay_listing_ended"] });
+      } else {
+        await db.insert(channelListings).values({ tenantId, productId: id, channel: "ebay", ...linked });
+      }
 
       await recordAuditLog(db, {
         tenantId,
