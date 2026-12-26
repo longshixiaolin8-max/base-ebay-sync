@@ -22,7 +22,7 @@ import { pushTrackingToEbay } from "./order-tracking.js";
 import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
 import { ebaySiteListings } from "./ebay-site-listings.js";
 import { sendWatcherOffer, WATCHER_OFFER_STATUS, WatcherOfferError, type WatcherOfferPort, watcherOfferState } from "./watcher-offer.js";
-import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
+import { editProduct, isEbayPublished, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
   discardListing,
   NewListingError,
@@ -3541,6 +3541,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           before: { quantity: result.currentQuantity },
           after: { quantity: result.reconstructedQuantity, eventsReplayed: result.eventsReplayed },
         });
+        // A live eBay listing still shows the old number: without this it stayed that way.
+        if (await isEbayPublished(db, tenantId, id)) {
+          await productEditDeps(db, tenantId, actorFromEvent(event)).enqueueEbayUpdate(id, null);
+        }
         // The corrected quantity directly addresses whatever this product's open
         // inventory_drift row(s) were reporting -- resolve them rather than leaving a
         // stale error sitting in the list after the operator just fixed its root cause.

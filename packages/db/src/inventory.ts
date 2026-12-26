@@ -116,6 +116,7 @@ export async function applySale(
         quantityDelta: quantitySold,
         externalEventId: externalEventId ?? null,
         applied: true,
+        createdAt: new Date(), // when it was applied, not when the transaction began
       });
       return { quantity: newQuantity, soldOut: newQuantity === 0, alreadyZero: false };
     }
@@ -337,6 +338,7 @@ export async function applyBaseStockReport(
         reconciledQuantity,
         ebaySoldConsumed: current.ebaySoldSinceBaseSync,
         applied: true,
+        createdAt: new Date(),
       });
       return { applied: true, quantity: reconciledQuantity };
     }
@@ -393,6 +395,7 @@ export async function applySellerStockEdit(
         ebaySoldConsumed: 0,
         externalEventId: "seller-stock-edit",
         applied: true,
+        createdAt: new Date(),
       });
       return { quantity };
     }
@@ -461,16 +464,24 @@ export async function writeSoldElsewhereToBase(
 
 /**
  * Recomputes what inventory_master.quantity *should* be by replaying every applied
- * inventory_events row in sequence order, starting from the most recent base_stock_report
- * (or 0 if none exists) and applying every sale after it. This is the recovery path for
- * item #3 ("状態再構築"): if the mutable counter is ever suspected of having drifted from
- * reality (a bug, a manual DB edit, a botched migration), this recomputes the correct value
- * from the durable event history instead of trusting the counter itself. It does not write
- * anything — callers decide whether/how to reconcile the discrepancy it reports.
+ * inventory_events row in the order it was applied, starting from the most recent stock
+ * report (BASE's, or the seller's own edit) and taking off every sale after it. This is the
+ * recovery path for item #3 ("状態再構築"): if the counter is ever suspected of having moved
+ * away from reality (a bug, a manual DB edit), this works it out from the durable history
+ * instead of trusting the counter itself. It does not write anything.
+ *
+ * The order is createdAt, not sequenceAt: an eBay sale placed before a BASE report but handled
+ * after it did come off the counter, and ordered by when it was placed it would be left out,
+ * putting a sold unit back on sale.
  */
 export interface ReconstructInventoryResult {
+  /** False when no stock report was ever recorded (a product just imported, or listed from
+   *  this service): its starting number is not in the history, so nothing can be worked out. */
+  known: boolean;
+  /** The current quantity when !known. */
   reconstructedQuantity: number;
   currentQuantity: number;
+  /** Never true when !known. */
   drifted: boolean;
   eventsReplayed: number;
 }
@@ -490,7 +501,7 @@ export async function reconstructInventory(db: Database, tenantId: string, produ
     .from(inventoryEvents)
     .where(and(eq(inventoryEvents.tenantId, tenantId), eq(inventoryEvents.productId, productId), eq(inventoryEvents.applied, true)));
 
-  const sorted = [...events].sort((a, b) => a.sequenceAt.getTime() - b.sequenceAt.getTime());
+  const sorted = [...events].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.sequenceAt.getTime() - b.sequenceAt.getTime());
 
   const lastBaseReportIndex = (() => {
     for (let i = sorted.length - 1; i >= 0; i -= 1) {
@@ -499,19 +510,20 @@ export async function reconstructInventory(db: Database, tenantId: string, produ
     return -1;
   })();
 
+  // Counting from 0 here once meant that rebuilding a freshly imported product sold it out.
+  if (lastBaseReportIndex < 0) {
+    return { known: false, reconstructedQuantity: current.quantity, currentQuantity: current.quantity, drifted: false, eventsReplayed: 0 };
+  }
+
   // Prefer reconciledQuantity (the real post-reconciliation value this report actually drove
   // inventory_master to) over absoluteQuantity (BASE's raw reported number, which omits any
   // eBay sale BASE doesn't know about) -- falling back to absoluteQuantity only for a legacy
   // row written before reconciledQuantity existed, so an old event history still replays
   // (imperfectly, the same way it always did) rather than throwing.
-  let quantity =
-    lastBaseReportIndex >= 0
-      ? (sorted[lastBaseReportIndex]!.reconciledQuantity ?? sorted[lastBaseReportIndex]!.absoluteQuantity ?? 0)
-      : 0;
-  const replayFrom = lastBaseReportIndex >= 0 ? lastBaseReportIndex + 1 : 0;
-  let eventsReplayed = lastBaseReportIndex >= 0 ? 1 : 0;
+  let quantity = sorted[lastBaseReportIndex]!.reconciledQuantity ?? sorted[lastBaseReportIndex]!.absoluteQuantity ?? 0;
+  let eventsReplayed = 1;
 
-  for (let i = replayFrom; i < sorted.length; i += 1) {
+  for (let i = lastBaseReportIndex + 1; i < sorted.length; i += 1) {
     const event = sorted[i]!;
     if (event.eventType === "sale") {
       quantity = Math.max(0, quantity - (event.quantityDelta ?? 0));
@@ -520,6 +532,7 @@ export async function reconstructInventory(db: Database, tenantId: string, produ
   }
 
   return {
+    known: true,
     reconstructedQuantity: quantity,
     currentQuantity: current.quantity,
     drifted: quantity !== current.quantity,

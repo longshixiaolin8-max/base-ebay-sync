@@ -114,10 +114,11 @@ function fakeDb(row: FakeInventoryRow): FakeDb {
         where: () => ({
           limit: async () => [row.select()],
           // reconstructInventory's inventory_events query has no .limit() and only wants
-          // applied events, matching its real `where(eq(applied, true))` filter.
+          // applied events, matching its real `where(eq(applied, true))` filter. A real row
+          // always has createdAt: here, the order the events were added in.
           then: (resolve: (v: unknown) => void) => {
             void table;
-            resolve(events.filter((e) => e.applied) as unknown);
+            resolve(events.map((e, i) => ({ ...e, createdAt: new Date(i) })).filter((e) => e.applied) as unknown);
           },
         }),
       }),
@@ -589,21 +590,16 @@ describe("reconstructInventory", () => {
     expect(result.drifted).toBe(true);
   });
 
-  it("starts from 0 when there has never been a BASE stock report", async () => {
-    const row = new FakeInventoryRow(0);
-    const db = fakeDb(row);
-    db.events.push({
-      productId: "p1",
-      channel: "ebay",
-      eventType: "sale",
-      sequenceAt: new Date("2026-09-01T00:00:00Z"),
-      quantityDelta: 1,
-      applied: true,
+  it("says it cannot tell when there has never been a stock report", async () => {
+    const db = fakeDb(new FakeInventoryRow(2));
+    db.events.push({ productId: "p1", channel: "ebay", eventType: "sale", sequenceAt: new Date("2026-09-01T00:00:00Z"), quantityDelta: 1, applied: true });
+    expect(await reconstructInventory(asDatabase(db), "tenant-a", "p1")).toEqual({
+      known: false,
+      reconstructedQuantity: 2,
+      currentQuantity: 2,
+      drifted: false,
+      eventsReplayed: 0,
     });
-
-    const result = await reconstructInventory(asDatabase(db), "tenant-a", "p1");
-
-    expect(result.reconstructedQuantity).toBe(0); // floored, never negative
   });
 
   it("falls back to absoluteQuantity for a legacy base_stock_report event with no reconciledQuantity", async () => {
