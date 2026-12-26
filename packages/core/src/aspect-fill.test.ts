@@ -81,6 +81,12 @@ describe("estimated aspects (merchant opted in)", () => {
     expect(estimateAspectsFromText(specs, {}, texts("Onyx Bracelet"))).toEqual({ "Main Stone": "Onyx", Style: "Does Not Apply" });
   });
 
+  it("says Unknown, where eBay offers it, rather than picking something close", () => {
+    const specs = [spec("Main Stone", ["Black Opal", "No Stone", "Unknown"]), spec("Metal", ["Silver", "Unknown"])];
+    expect(estimateAspectsFromText(specs, {}, texts("Ball Bead Bracelet", "a black accent"))).toEqual({ "Main Stone": "Unknown", Metal: "Unknown" });
+    expect(estimateAspectsFromText(specs, {}, texts("Silver Bracelet"))).toEqual({ "Main Stone": "No Stone", Metal: "Silver" });
+  });
+
   it("fills free-text aspects with Does Not Apply, but leaves selection-only ones with no match and Brand alone", () => {
     const e = estimateAspectsFromText(SPECS, {}, texts("Bracelet"));
     expect(e["Setting Style"]).toBe("Does Not Apply");

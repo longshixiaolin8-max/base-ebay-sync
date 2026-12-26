@@ -1,3 +1,4 @@
+import { hallmarkEn, metalFromHallmark, statedHallmark, type StatedHallmark } from "./hallmark.js";
 import { KEYWORD_LINES_NOTE, withoutKeywordLines } from "./keyword-lines.js";
 import type { AIGeneratedListing, ItemCondition } from "./ai.js";
 import { applyStandardAspectFallbacks, findMissingRequiredAspects } from "./ai.js";
@@ -457,6 +458,7 @@ export interface RuleAnalysis {
   condition: ConditionResult;
   category: CategoryMatch | null;
   specs: SpecFacts;
+  hallmark: StatedHallmark | null;
   /** Item specifics stated by the merchant (BASE fields or labelled description lines). */
   itemSpecifics: Record<string, string | null>;
   confidence: { brand: boolean; material: boolean; size: boolean };
@@ -517,6 +519,9 @@ export function analyzeProduct(source: RuleSourceProduct, glossary: Readonly<Rec
   const material = fieldValue(p.material) ?? specs.material;
   const size = fieldValue(p.sizeLabel) ?? specs.size;
 
+  const hallmark = statedHallmark(p.titleJa, p.descriptionJa);
+  if (hallmark) notes.push(`Hallmark written as stated on BASE: ${hallmarkEn(hallmark, false)}.`);
+
   const itemSpecifics: Record<string, string | null> = { Brand: brandEn };
   if (material) itemSpecifics.Material = material;
   if (size) itemSpecifics.Size = size;
@@ -528,6 +533,10 @@ export function analyzeProduct(source: RuleSourceProduct, glossary: Readonly<Rec
     if (/(silver|シルバー|銀|sv)\s*925|925\s*(silver|シルバー)|92\.5\s*%/iu.test(all)) {
       itemSpecifics.Metal = "Sterling Silver";
       itemSpecifics["Metal Purity"] = "925";
+    } else {
+      const { metal, purity } = metalFromHallmark(hallmark, all);
+      if (metal) itemSpecifics.Metal = metal;
+      if (purity) itemSpecifics["Metal Purity"] = purity;
     }
   }
 
@@ -546,6 +555,7 @@ export function analyzeProduct(source: RuleSourceProduct, glossary: Readonly<Rec
     condition,
     category: matched,
     specs,
+    hallmark,
     itemSpecifics,
     confidence: { brand: brandEn !== null, material: material !== null, size: size !== null },
     gaps,
@@ -576,6 +586,7 @@ export function buildDescriptionHtml(titleEn: string, condition: ItemCondition, 
     ["Brand", a.itemSpecifics.Brand],
     ["Material", a.itemSpecifics.Material],
     ["Metal", a.itemSpecifics.Metal],
+    ["Hallmark", a.hallmark && hallmarkEn(a.hallmark, true)],
     ["Color", a.itemSpecifics.Color],
     ["Size", a.itemSpecifics.Size],
     ["Length", a.specs.length],

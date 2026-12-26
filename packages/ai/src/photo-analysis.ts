@@ -1,4 +1,4 @@
-import { stripImageMetadata } from "@ai-ec/core";
+import { deniesHallmarkJa, statedHallmark, stripImageMetadata, withStatedHallmarkEn, withStatedHallmarkJa } from "@ai-ec/core";
 import { z } from "zod";
 import type { AIModelClient, PromptImage, PromptImageType } from "./model-client.js";
 
@@ -202,7 +202,10 @@ Rules. Breaking any of them makes the draft unusable:
 9. kind: the one that fits best. media = games, CDs, DVDs, Blu-ray, books; electronics = devices,
    cameras, consoles; tableware = dishes, cups, pottery, lacquer, glass; toy = figures, toys,
    trading cards; otherwise clothing, shoes, bag, jewelry, watch, or other.
-10. Reply with one JSON object only, exactly the schema given. No markdown.`;
+10. A hallmark or engraving (刻印) in the seller's notes is a fact they read on the item. If you
+   cannot find it in the photos, the photos do not show it: use the seller's words, never write
+   that it is missing, and do not ask about it.
+11. Reply with one JSON object only, exactly the schema given. No markdown.`;
 
 /** Image hosts whose photos are public product photos the sales channel shows to everyone. */
 export const PUBLIC_PHOTO_HOSTS: readonly string[] = ["base-ec2.akamaized.net"];
@@ -348,6 +351,20 @@ export function checkPhotoAnalysis(raw: unknown, input: { sellerNotes?: string |
   const hasNotes = Boolean(input.sellerNotes?.trim());
 
   let { baseTitleJa, baseDescriptionJa, ebayTitleEn, ebayDescriptionEn } = a;
+  // What the seller wrote about hallmarks stands; not finding one in a photo proves nothing.
+  const hallmark = statedHallmark("", input.sellerNotes ?? "");
+  const hallmarkStated = hallmark?.state === "stated";
+  const aboutHallmark = (text: string) => hallmarkStated && /刻印|ホールマーク/u.test(text);
+  let observationsJa = a.observationsJa;
+  if (hallmarkStated) {
+    const before = [baseDescriptionJa, ebayDescriptionEn].join("\n");
+    baseDescriptionJa = withStatedHallmarkJa(baseDescriptionJa, hallmark);
+    ebayDescriptionEn = withStatedHallmarkEn(ebayDescriptionEn, hallmark, "plain");
+    observationsJa = observationsJa.filter((o) => !deniesHallmarkJa(o));
+    if (before !== [baseDescriptionJa, ebayDescriptionEn].join("\n") || observationsJa.length !== a.observationsJa.length) {
+      corrections.push("hallmark: written as the seller stated it; the photos not showing it was not taken as its absence.");
+    }
+  }
   const rules = KIND_RULES[a.kind];
   // Fields that never apply to this kind: the model's own questions about them are dropped too.
   const notForKind = new Set<string>((["brand", "model", "size", "material"] as const).filter((f) => !rules.ask.includes(f)));
@@ -358,12 +375,14 @@ export function checkPhotoAnalysis(raw: unknown, input: { sellerNotes?: string |
       corrections.push(`question about ${q.field} dropped: it does not apply to ${a.kind}.`);
       continue;
     }
+    if (aboutHallmark(q.question)) continue;
     if (!questions.has(q.field)) questions.set(q.field, q.question);
   }
   const ask = (field: AskField | "authenticity" | "condition") => {
     // This kind's own question wins over the model's wording: it lists everything a buyer of
     // this kind checks (for a game, the case and manual as well as the disc).
     const kindQuestion = field === "authenticity" ? undefined : rules.questions[field];
+    if (kindQuestion && aboutHallmark(kindQuestion)) return;
     if (kindQuestion) questions.set(field, kindQuestion);
     else if (!questions.has(field)) questions.set(field, DEFAULT_QUESTIONS[field] ?? `${field}を教えてください。`);
   };
@@ -412,7 +431,7 @@ export function checkPhotoAnalysis(raw: unknown, input: { sellerNotes?: string |
     kind: a.kind,
     facts,
     condition: { grade, known: conditionKnown, visibleFlaws: a.facts.condition.visibleFlaws },
-    observationsJa: a.observationsJa,
+    observationsJa,
     baseTitleJa,
     baseDescriptionJa,
     ebayTitleEn,
