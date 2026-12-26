@@ -1103,7 +1103,7 @@ describe("admin-api handler", () => {
     fakeDb = createFakeDb([]);
     listListingHoldsMock.mockResolvedValueOnce([
       {
-        productId: "p1", sku: "base-1", title: "Bracelet", gaps: ["missing_required_aspects"], missingAspects: ["Main Stone", "Style"],
+        productId: "p1", sku: "base-1", title: "Bracelet", images: ["https://x/1.jpg", "https://x/2.jpg"], gaps: ["missing_required_aspects"], missingAspects: ["Main Stone", "Style"],
         ebayCategoryId: "900", merchantAspects: { Style: "Beaded" }, reason: "needs_merchant", updatedAt: new Date("2026-12-15T00:00:00Z"),
       },
       {
@@ -1124,6 +1124,7 @@ describe("admin-api handler", () => {
     readTaxonomyCacheMock.mockResolvedValue(undefined);
     const [h1, h2] = JSON.parse(res.body!).holds;
     expect(h1).toMatchObject({
+      image: "https://x/1.jpg",
       ebayCategoryId: "900",
       merchantAspects: { Style: "Beaded" },
       aspectOptions: [

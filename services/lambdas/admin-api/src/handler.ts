@@ -2263,6 +2263,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             productId: h.productId,
             sku: h.sku,
             title: h.title,
+            image: h.images?.[0] ?? null,
             gaps: h.gaps,
             gapLabels: h.gaps.map((g) => RULE_GAP_LABELS[g as RuleGap] ?? g),
             missingAspects: h.missingAspects,

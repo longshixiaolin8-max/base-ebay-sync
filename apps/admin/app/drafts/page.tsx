@@ -1,8 +1,9 @@
 "use client";
 
 import type { AuditLogEntry } from "@ai-ec/core";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
+import { PHONE_QUERY, useIsPhone } from "@/lib/use-is-phone";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -15,7 +16,10 @@ import { DraftEditorPanel } from "@/components/drafts/DraftEditorPanel";
 import { DraftComparisonPanel } from "@/components/drafts/DraftComparisonPanel";
 import { DraftHistoryPanel } from "@/components/drafts/DraftHistoryPanel";
 import { SeoKeywordsEditor } from "@/components/drafts/SeoKeywordsEditor";
-import { ListingHoldsPanel } from "@/components/drafts/ListingHoldsPanel";
+import { Fold } from "@/components/drafts/Fold";
+import { HoldDetail, HoldsEstimateCallout, ListingHoldsPanel, useListingHolds } from "@/components/drafts/ListingHoldsPanel";
+import { PhoneReviewList } from "@/components/drafts/PhoneReviewList";
+import { openReviewFromSearch, openReviewSearch, reviewRows, type OpenReview } from "@/components/drafts/review-list";
 import type { ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import type {
   AiListingDraftRow,
@@ -43,6 +47,11 @@ function initialPrice(draft: AiListingDraftRow, profit: ProfitPreviewData | null
 export default function DraftsPage() {
   const { ready } = useRequireAuth();
   const { notify } = useToast();
+  const isPhone = useIsPhone();
+  const holds = useListingHolds(ready, notify);
+  /** Phone only: the product on the screen; null shows the list. */
+  const [open, setOpen] = useState<OpenReview | null>(null);
+  const listScroll = useRef(0);
 
   const [drafts, setDrafts] = useState<DraftListItem[]>([]);
   const [kpi, setKpi] = useState<DraftsKpi | null>(null);
@@ -85,7 +94,8 @@ export default function DraftsPage() {
       setKpi(res.kpi);
       setSelectedProductId((current) => {
         if (current && res.drafts.some((d) => d.productId === current)) return current;
-        return res.drafts[0]?.productId ?? null;
+        // A phone shows the list first; nothing is opened (or loaded) before a tap.
+        return window.matchMedia(PHONE_QUERY).matches ? null : (res.drafts[0]?.productId ?? null);
       });
     } catch (err) {
       notify(`下書き一覧の取得に失敗しました: ${(err as Error).message}`);
@@ -97,6 +107,36 @@ export default function DraftsPage() {
   useEffect(() => {
     if (ready) void loadDrafts();
   }, [ready, loadDrafts]);
+
+  // The open product follows the address: the phone's back button returns to the list.
+  useEffect(() => {
+    const follow = () => {
+      const next = openReviewFromSearch(window.location.search);
+      setOpen(next);
+      if (next?.kind === "draft") setSelectedProductId(next.productId);
+    };
+    follow();
+    window.addEventListener("popstate", follow);
+    return () => window.removeEventListener("popstate", follow);
+  }, []);
+
+  // A product opens at its top; the list comes back where it was left.
+  const openKey = open ? `${open.kind}:${open.productId}` : null;
+  useEffect(() => {
+    if (isPhone) window.scrollTo(0, openKey ? 0 : listScroll.current);
+  }, [isPhone, openKey]);
+
+  function openReview(next: OpenReview) {
+    listScroll.current = window.scrollY;
+    window.history.pushState(null, "", openReviewSearch(next));
+    setOpen(next);
+    if (next.kind === "draft") setSelectedProductId(next.productId);
+  }
+
+  function backToList() {
+    window.history.replaceState(null, "", window.location.pathname);
+    setOpen(null);
+  }
 
   useEffect(() => {
     if (ready) {
@@ -165,8 +205,8 @@ export default function DraftsPage() {
     return specDirty || conditionDirty || priceDirty || seoDirty || notesDirty;
   }, [detail, itemSpecifics, condition, priceInput, initialPriceInput, seoKeywords, internalNotes]);
 
-  async function handleSave() {
-    if (!detail || !selectedProductId) return;
+  async function saveEdits(): Promise<boolean> {
+    if (!detail || !selectedProductId) return false;
     setSaving(true);
     try {
       const calls: Promise<unknown>[] = [];
@@ -186,23 +226,46 @@ export default function DraftsPage() {
         calls.push(apiPost(`/admin/products/${selectedProductId}/draft-notes`, { internalNotes: internalNotes || null }));
       }
       await Promise.all(calls);
-      notify("保存しました。");
-      void loadDetail(selectedProductId);
-      void loadDrafts();
+      return true;
     } catch (err) {
       notify(`保存に失敗しました: ${(err as Error).message}`);
+      return false;
     } finally {
       setSaving(false);
     }
+  }
+
+  async function handleSave() {
+    if (!selectedProductId || !(await saveEdits())) return;
+    notify("保存しました。");
+    void loadDetail(selectedProductId);
+    void loadDrafts();
   }
 
   async function handleApprove() {
     if (!selectedProductId) return;
     setApproving(true);
     try {
+      // What is on the screen is what goes to eBay: unsaved edits are saved first.
+      const edited = dirty;
+      if (edited && !(await saveEdits())) return;
+      // eBay's own requirements, for what was just saved. Unanswered blocks nothing: publishing
+      // checks them again.
+      const check = await apiGet<PreflightCheck>(`/admin/products/${selectedProductId}/preflight-check`).catch(() => null);
+      if (check && (check.missingAspects.length > 0 || (check.condition && check.condition.status !== "ok"))) {
+        setPreflight(check);
+        if (edited) void loadDetail(selectedProductId);
+        notify(
+          check.missingAspects.length > 0
+            ? `まだ出品できません。eBayの必須項目を入力してください: ${check.missingAspects.join("、")}`
+            : "まだ出品できません。商品の状態を選び直してください。",
+        );
+        return;
+      }
       await apiPost(`/admin/products/${selectedProductId}/approve-ebay-listing`, {});
       notify("eBayへの出品を承認しました。");
       setSelectedProductId(null);
+      if (open) backToList();
       void loadDrafts();
     } catch (err) {
       notify(`承認に失敗しました: ${apiErrorText(err)}`);
@@ -214,6 +277,109 @@ export default function DraftsPage() {
   const ebayListing = detail?.listings.find((l) => l.channel === "ebay");
   // フィルタ中は0件でも一覧を出す（フィルタを戻せるように）。
   const showDraftTools = drafts.length > 0 || Boolean(statusFilter || query || from || to);
+
+  const editor = (phoneParts?: ReactNode) =>
+    detail && (
+      <DraftEditorPanel
+        product={detail.product}
+        draft={detail.draft}
+        preflight={preflight}
+        itemSpecifics={itemSpecifics}
+        onItemSpecificChange={(key, value) => setItemSpecifics((s) => ({ ...s, [key]: value }))}
+        condition={condition}
+        onConditionChange={setCondition}
+        priceInput={priceInput}
+        onPriceChange={setPriceInput}
+        dynamicPrice={dynamicPrice}
+        profitPreview={profitPreview}
+        onSave={handleSave}
+        onApprove={handleApprove}
+        saving={saving}
+        approving={approving}
+        dirty={dirty}
+        key={detail.product.id}
+        phone={phoneParts !== undefined}
+      >
+        {phoneParts}
+      </DraftEditorPanel>
+    );
+
+  const comparison = detail && (
+    <DraftComparisonPanel
+      product={detail.product}
+      draft={detail.draft}
+      ebayListing={ebayListing}
+      ebayPriceUsdCents={priceInput.trim() && (profitPreview?.ok || detail.draft.priceSetBy === "merchant") ? Math.round(Number(priceInput) * 100) : null}
+    />
+  );
+  const history = detail && <DraftHistoryPanel entries={auditLog} productId={detail.product.id} draftId={detail.draft.id} />;
+  const keywords = <SeoKeywordsEditor keywords={seoKeywords} onChange={setSeoKeywords} />;
+  const notes = (
+    <textarea
+      className="draft-notes-textarea"
+      value={internalNotes}
+      onChange={(e) => setInternalNotes(e.target.value)}
+      placeholder="社内向けのメモを入力..."
+      rows={4}
+    />
+  );
+  const filters = (
+    <div className="drafts-list-filters">
+      <input type="text" placeholder="検索..." value={query} onChange={(e) => setQuery(e.target.value)} />
+      <Select label="ステータス" value={statusFilter} onChange={setStatusFilter}>
+        <option value="">すべてのステータス</option>
+        <option value="needs_review">要確認のみ</option>
+      </Select>
+      <Select label="並び替え" value={sort} onChange={(v) => setSort(v as "created_desc" | "created_asc")}>
+        <option value="created_desc">作成日(新しい順)</option>
+        <option value="created_asc">作成日(古い順)</option>
+      </Select>
+    </div>
+  );
+
+  if (isPhone && ready && kpi) {
+    const rows = reviewRows(drafts, holds.holds);
+    const openHold = open?.kind === "hold" ? holds.holds.find((h) => h.productId === open.productId) : undefined;
+    const openDraft = open?.kind === "draft" && detail?.product.id === open.productId && !detailLoading;
+    const loadingOpen = open?.kind === "hold" ? !holds.loaded : detailLoading || listLoading;
+    return (
+      <>
+        <Topbar searchPlaceholder="商品・注文・SKUなどを検索..." />
+        <div className="page page-wide">
+          {open ? (
+            <>
+              <button type="button" className="review-back" onClick={backToList}>
+                ← 一覧に戻る
+              </button>
+              {openHold ? (
+                <HoldDetail hold={openHold} state={holds} />
+              ) : openDraft ? (
+                editor(
+                  <>
+                    <Fold title="BASE の商品情報と見くらべる">{comparison}</Fold>
+                    <Fold title="検索キーワード・メモ・履歴">
+                      {keywords}
+                      {notes}
+                      {history}
+                    </Fold>
+                  </>,
+                )
+              ) : (
+                <Card>{loadingOpen ? <SkeletonRows count={3} /> : <EmptyState>この商品は、もう確認待ちではありません。</EmptyState>}</Card>
+              )}
+            </>
+          ) : (
+            <>
+              <PageHeader title={`確認待ち（${rows.length}件）`} lead="商品をタップすると、内容を見て承認や入力ができます。" />
+              <HoldsEstimateCallout state={holds} />
+              {rows.length > 0 ? <PhoneReviewList rows={rows} onOpen={openReview} /> : <Card>{listLoading || !holds.loaded ? <SkeletonRows count={3} /> : <EmptyState>いま確認が必要な商品はありません。</EmptyState>}</Card>}
+              {showDraftTools && <Fold title="検索・並び替え">{filters}</Fold>}
+            </>
+          )}
+        </div>
+      </>
+    );
+  }
 
   return (
     <>
@@ -229,7 +395,7 @@ export default function DraftsPage() {
         ) : (
           kpi && (
             <>
-              <ListingHoldsPanel onNotify={notify} />
+              <ListingHoldsPanel state={holds} />
 
               <div className="drafts-section-head">
                 <div>
@@ -255,17 +421,7 @@ export default function DraftsPage() {
               ) : (
               <div className="drafts-layout">
                 <Card className="drafts-list-card">
-                  <div className="drafts-list-filters">
-                    <input type="text" placeholder="検索..." value={query} onChange={(e) => setQuery(e.target.value)} />
-                    <Select label="ステータス" value={statusFilter} onChange={setStatusFilter}>
-                      <option value="">すべてのステータス</option>
-                      <option value="needs_review">要確認のみ</option>
-                    </Select>
-                    <Select label="並び替え" value={sort} onChange={(v) => setSort(v as "created_desc" | "created_asc")}>
-                      <option value="created_desc">作成日(新しい順)</option>
-                      <option value="created_asc">作成日(古い順)</option>
-                    </Select>
-                  </div>
+                  {filters}
                   <div className="drafts-list-count">下書き一覧({drafts.length}件)</div>
                   <DraftListPanel drafts={drafts} selectedProductId={selectedProductId} onSelect={setSelectedProductId} />
                 </Card>
@@ -276,24 +432,7 @@ export default function DraftsPage() {
                       {detailLoading ? <SkeletonRows count={3} /> : <EmptyState>下書きを選択してください。</EmptyState>}
                     </Card>
                   ) : (
-                    <DraftEditorPanel
-                      product={detail.product}
-                      draft={detail.draft}
-                      preflight={preflight}
-                      itemSpecifics={itemSpecifics}
-                      onItemSpecificChange={(key, value) => setItemSpecifics((s) => ({ ...s, [key]: value }))}
-                      condition={condition}
-                      onConditionChange={setCondition}
-                      priceInput={priceInput}
-                      onPriceChange={setPriceInput}
-                      dynamicPrice={dynamicPrice}
-                      profitPreview={profitPreview}
-                      onSave={handleSave}
-                      onApprove={handleApprove}
-                      saving={saving}
-                      approving={approving}
-                      dirty={dirty}
-                    />
+                    editor()
                   )}
                 </div>
 
@@ -302,30 +441,19 @@ export default function DraftsPage() {
                     <>
                       <Card>
                         <div className="section-eyebrow">比較</div>
-                        <DraftComparisonPanel
-                          product={detail.product}
-                          draft={detail.draft}
-                          ebayListing={ebayListing}
-                          ebayPriceUsdCents={priceInput.trim() && (profitPreview?.ok || detail.draft.priceSetBy === "merchant") ? Math.round(Number(priceInput) * 100) : null}
-                        />
+                        {comparison}
                       </Card>
                       <Card>
                         <div className="section-eyebrow">履歴</div>
-                        <DraftHistoryPanel entries={auditLog} productId={detail.product.id} draftId={detail.draft.id} />
+                        {history}
                       </Card>
                       <Card>
                         <div className="section-eyebrow">SEOキーワード(推奨)</div>
-                        <SeoKeywordsEditor keywords={seoKeywords} onChange={setSeoKeywords} />
+                        {keywords}
                       </Card>
                       <Card>
                         <div className="section-eyebrow">作業メモ(社内向け)</div>
-                        <textarea
-                          className="draft-notes-textarea"
-                          value={internalNotes}
-                          onChange={(e) => setInternalNotes(e.target.value)}
-                          placeholder="社内向けのメモを入力..."
-                          rows={4}
-                        />
+                        {notes}
                       </Card>
                     </>
                   )}
