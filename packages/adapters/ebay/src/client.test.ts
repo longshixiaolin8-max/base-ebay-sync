@@ -1157,6 +1157,55 @@ describe("EbayAdapter.getOrderCancelStates", () => {
   });
 });
 
+describe("EbayAdapter.getOrderShipTo", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+  const read = async (order: unknown) => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(order));
+    vi.stubGlobal("fetch", fetchMock);
+    const shipTo = await new EbayAdapter(config).getOrderShipTo("tok", "12-345/6");
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example-ebay.test/sell/fulfillment/v1/order/12-345%2F6");
+    return shipTo;
+  };
+  const contactAddress = { addressLine1: "1 Main St", city: "Austin", stateOrProvince: "TX", postalCode: "78701", countryCode: "US" };
+
+  it("reads the buyer's address", async () => {
+    const shipTo = await read({
+      orderPaymentStatus: "PAID",
+      cancelStatus: { cancelState: "NONE_REQUESTED", cancelRequests: [] },
+      fulfillmentStartInstructions: [{ shippingStep: { shipTo: { fullName: "Pat Doe", primaryPhone: { phoneNumber: "5125550100" }, contactAddress } } }],
+    });
+    expect(shipTo).toEqual({
+      address: { name: "Pat Doe", company: null, line1: "1 Main St", line2: null, city: "Austin", stateOrProvince: "TX", postalCode: "78701", countryCode: "US", phone: "5125550100" },
+      viaEbayPartner: false,
+      referenceId: null,
+      cancelled: false,
+      cancelRequested: false,
+      unpaid: false,
+    });
+  });
+
+  it("gives the partner's address and reference, never the final destination, for eBay's shipping programs", async () => {
+    const shipTo = await read({
+      fulfillmentStartInstructions: [
+        {
+          ebaySupportedFulfillment: true,
+          finalDestinationAddress: { addressLine1: "BUYER HOME", countryCode: "FR" },
+          shippingStep: { shipToReferenceId: "Reference #123", shipTo: { fullName: "Pat Doe", companyName: "Partner", contactAddress } },
+        },
+      ],
+    });
+    expect(shipTo).toMatchObject({ viaEbayPartner: true, referenceId: "Reference #123", address: { company: "Partner", line1: "1 Main St" } });
+    expect(JSON.stringify(shipTo)).not.toContain("BUYER HOME");
+  });
+
+  it("says there is no address when the street is gone, and reports cancelled and unpaid orders", async () => {
+    expect(
+      await read({ orderPaymentStatus: "PENDING", cancelStatus: { cancelState: "IN_PROGRESS" }, fulfillmentStartInstructions: [{ shippingStep: { shipTo: { contactAddress: { countryCode: "US" } } } }] }),
+    ).toMatchObject({ address: null, cancelled: false, cancelRequested: true, unpaid: true });
+    expect(await read({ cancelStatus: { cancelState: "CANCELED", cancelledDate: "2026-12-26T00:00:00.000Z" } })).toMatchObject({ address: null, cancelled: true, cancelRequested: false });
+  });
+});
+
 describe("EbayAdapter.listBusinessPolicies", () => {
   beforeEach(() => vi.unstubAllGlobals());
 

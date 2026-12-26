@@ -1779,6 +1779,29 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(200, { changes: await listProductChanges(db, tenantId, id) });
     }
 
+    // Where to send an eBay order, read live each time the seller opens it. The address is the
+    // buyer's personal data: never stored, never logged, never cached (decision 107).
+    if (method === "GET" && /^\/admin\/orders\/[^/]+\/ship-to$/.test(path)) {
+      const orderId = path.split("/")[3]!;
+      const [order] = await db
+        .select({ channel: orders.channel, externalOrderId: orders.externalOrderId })
+        .from(orders)
+        .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)));
+      if (!order) return json(404, { error: "order_not_found", message: "この注文が見つかりません。" });
+      if (order.channel !== "ebay") return json(409, { error: "not_an_ebay_order", message: "BASE の注文の発送先は、BASE の管理画面で確認してください。" });
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+      if (!accountId) return json(409, { error: "no_ebay_account_connected", message: "先に eBay をつないでください。" });
+      const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+      try {
+        const shipTo = await adapter.getOrderShipTo(await getValidAccessToken(db, tenantId, adapter, accountId), order.externalOrderId);
+        const res = json(200, shipTo) as { headers: Record<string, string> };
+        return { ...res, headers: { ...res.headers, "Cache-Control": "no-store" } };
+      } catch (err) {
+        console.error("ebay ship-to failed", { tenantId, orderId, error: err instanceof Error ? err.name : "unknown" });
+        return json(502, { error: "ebay_unavailable", message: "eBay から発送先を読めませんでした。時間をおいてもう一度お試しください。急ぐときは eBay の注文画面で確認できます。" });
+      }
+    }
+
     // After a sale: put a cancelled/returned order's units back on sale. See order-restock.ts.
     if (method === "GET" && /^\/admin\/orders\/[^/]+\/restock$/.test(path)) {
       const orderId = path.split("/")[3]!;

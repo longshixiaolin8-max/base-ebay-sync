@@ -4,6 +4,7 @@ import { Tabs } from "@/components/ui/Tabs";
 import { LinkIcon } from "@/components/icons";
 import { isOrderStatusTerminal, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, validNextOrderStatuses } from "@/lib/order-copy";
 import { OrderRestockBox } from "./OrderRestockBox";
+import { OrderShipTo } from "./OrderShipTo";
 import { OrderTimeline } from "./OrderTimeline";
 import { showsRestockBox } from "@/lib/order-restock";
 import type { OrderRow } from "./types";
@@ -165,7 +166,11 @@ export function OrderDetailPanel({
               </div>
             )}
           </dl>
-          <p className="inventory-detail-hint">支払い方法・配送先住所は現在記録されていません。</p>
+          {order.channel === "ebay" ? (
+            <OrderShipTo key={order.id} orderId={order.id} />
+          ) : (
+            <p className="inventory-detail-hint">支払い方法と発送先は、BASE の管理画面で確認してください。</p>
+          )}
 
           {showsRestockBox(order.status) && <OrderRestockBox orderId={order.id} status={order.status} />}
 
@@ -266,11 +271,11 @@ export function OrderDetailPanel({
               </div>
             </dl>
           ) : order.channel === "ebay" ? (
-            <EmptyState>eBayはプライバシー保護のため、購入者のメールアドレスをAPI経由で提供していません。配送先住所はeBay側の注文画面でご確認ください。</EmptyState>
+            <EmptyState>eBay の購入者の情報は、このサービスに保存していません。発送先は「注文情報」の「発送先を見る」で確認できます。</EmptyState>
           ) : (
             <EmptyState>購入者情報がまだ記録されていません(この注文がこの機能の追加前に同期された可能性があります)。</EmptyState>
           )}
-          <p className="inventory-detail-hint">配送先住所は現在記録されていません。</p>
+          {order.channel === "base" && <p className="inventory-detail-hint">発送先は、BASE の管理画面で確認してください。</p>}
         </div>
       )}
 

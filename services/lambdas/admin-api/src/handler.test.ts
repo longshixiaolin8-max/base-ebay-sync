@@ -365,6 +365,7 @@ const getAuthorizationUrlMock = vi.fn().mockReturnValue("https://ebay.example/oa
 const createShippingFulfillmentMock = vi.fn().mockResolvedValue(undefined);
 const getListingSnapshotMock = vi.fn();
 const listActiveSiteListingsMock = vi.fn();
+const getOrderShipToMock = vi.fn();
 const createEbayAdapterMock = vi.fn((..._args: unknown[]) => ({
   createInventoryLocation: createInventoryLocationMock,
   listInventoryLocations: listInventoryLocationsMock,
@@ -385,6 +386,7 @@ const createEbayAdapterMock = vi.fn((..._args: unknown[]) => ({
   createShippingFulfillment: createShippingFulfillmentMock,
   getListingSnapshot: getListingSnapshotMock,
   listActiveSiteListings: listActiveSiteListingsMock,
+  getOrderShipTo: getOrderShipToMock,
 }));
 
 const getAuthorizationUrlShopifyMock = vi.fn().mockReturnValue("https://my-store.myshopify.com/oauth?state=signed-state");
@@ -1901,6 +1903,31 @@ describe("admin-api handler", () => {
       expect(enqueueMock).toHaveBeenCalledTimes(1);
       expect(enqueueMock.mock.calls[0]![1]).toEqual({ type: "ai_generate", tenantId: TENANT_A, productId: "p1", ...message });
     }
+  });
+
+  it("GET /admin/orders/{id}/ship-to reads the address live, is never cached, and never logs it", async () => {
+    const shipTo = { address: { line1: "1 Main St" }, cancelled: false };
+    getOrderShipToMock.mockResolvedValueOnce(shipTo);
+    fakeDb = createFakeDb([[{ channel: "ebay", externalOrderId: "12-345" }]]);
+    const ok = (await callHandler(makeEvent("GET", "/admin/orders/o1/ship-to"))) as { statusCode: number; body: string; headers: Record<string, string> };
+    expect(ok.statusCode).toBe(200);
+    expect(JSON.parse(ok.body)).toEqual(shipTo);
+    expect(ok.headers["Cache-Control"]).toBe("no-store");
+    expect(getOrderShipToMock).toHaveBeenCalledWith(expect.anything(), "12-345");
+
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    getOrderShipToMock.mockRejectedValueOnce(new Error("1 Main St"));
+    fakeDb = createFakeDb([[{ channel: "ebay", externalOrderId: "12-345" }]]);
+    expect((await callHandler(makeEvent("GET", "/admin/orders/o1/ship-to"))).statusCode).toBe(502);
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("Main St");
+    logged.mockRestore();
+
+    getOrderShipToMock.mockClear();
+    fakeDb = createFakeDb([[{ channel: "base", externalOrderId: "b1" }]]);
+    expect((await callHandler(makeEvent("GET", "/admin/orders/o1/ship-to"))).statusCode).toBe(409);
+    fakeDb = createFakeDb([[]]);
+    expect((await callHandler(makeEvent("GET", "/admin/orders/other/ship-to"))).statusCode).toBe(404);
+    expect(getOrderShipToMock).not.toHaveBeenCalled();
   });
 
   it("GET /admin/ebay/site-listings reads the asked page, and says so when eBay cannot be read", async () => {
