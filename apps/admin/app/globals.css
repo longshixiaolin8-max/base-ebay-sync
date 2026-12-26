@@ -1449,6 +1449,15 @@ tbody tr:hover {
   max-width: min(360px, calc(100vw - 2.5rem));
 }
 
+@media (max-width: 900px) {
+  /* Above the bottom navigation and a screen's own buttons, which it would hide. */
+  .toast-viewport {
+    left: 1.25rem;
+    bottom: calc(150px + env(safe-area-inset-bottom));
+    max-width: none;
+  }
+}
+
 .toast {
   display: flex;
   align-items: flex-start;
@@ -3385,6 +3394,129 @@ input.otp-digit {
   gap: 0.6rem;
   flex-wrap: wrap;
   padding-top: 0.5rem;
+}
+
+/* 確認待ち on a phone: a list of products, then one product on its own screen */
+.review-list {
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.review-list li + li {
+  border-top: 1px solid var(--border);
+}
+.review-list-item,
+.review-list-item:hover:not(:disabled) {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 72px;
+  padding: 0.6rem 0.75rem;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  font-family: inherit;
+}
+.review-list-item:active {
+  background: var(--surface-hover);
+}
+.review-list-thumb {
+  width: 52px;
+  height: 52px;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  object-fit: cover;
+  background: var(--neutral-soft);
+}
+.review-list-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.3rem;
+}
+.review-list-title {
+  max-width: 100%;
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.review-list-chevron {
+  flex-shrink: 0;
+  transform: rotate(-90deg);
+  color: var(--fg-subtle);
+}
+.review-back,
+.review-back:hover:not(:disabled) {
+  min-height: 44px;
+  margin: 0 0 0.25rem;
+  padding: 0 0.25rem;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 0.9rem;
+}
+.fold > summary {
+  min-height: 48px;
+  padding: 0.75rem 1rem;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.fold-body {
+  display: grid;
+  gap: 1rem;
+  padding: 0 1rem 1rem;
+}
+.fold-body > * {
+  min-width: 0;
+}
+/* Always in reach: just above the bottom navigation. */
+.review-action-bar {
+  position: sticky;
+  bottom: calc(64px + env(safe-area-inset-bottom));
+  z-index: 20;
+  margin: 0 -0.25rem;
+  padding: 0.6rem 0.25rem;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+}
+.review-action-bar > button,
+.review-action-bar > a {
+  flex: 1;
+  min-height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.review-action-bar > a {
+  text-decoration: none;
+}
+@media (max-width: 900px) {
+  /* 16px keeps iPhones from zooming into the field. */
+  .draft-editor-panel select,
+  .draft-editor-panel input {
+    width: 100%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+}
+.review-confirm {
+  flex-basis: 100%;
+  margin: 0;
+  font-weight: 700;
 }
 
 /* Draft comparison panel */

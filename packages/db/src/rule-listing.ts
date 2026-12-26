@@ -106,6 +106,7 @@ export async function listListingHolds(db: Db, tenantId: string, limit = 200) {
       productId: listingHolds.productId,
       sku: productMaster.sku,
       title: productMaster.title,
+      images: productMaster.images,
       gaps: listingHolds.gaps,
       missingAspects: listingHolds.missingAspects,
       ebayCategoryId: listingHolds.ebayCategoryId,

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { Card } from "@/components/ui/Card";
@@ -9,6 +10,7 @@ export interface ListingHold {
   productId: string;
   sku: string;
   title: string;
+  image?: string | null;
   gaps: string[];
   gapLabels: string[];
   missingAspects: string[];
@@ -38,14 +40,10 @@ export function aspectOnlyHolds(holds: readonly ListingHold[]): ListingHold[] {
   return holds.filter((h) => h.gaps.length > 0 && h.gaps.every((g) => g === "missing_required_aspects"));
 }
 
-/**
- * 確認待ち: products not listed because a required fact is missing. Nothing is filled by
- * guesswork unless the merchant turned on "BASEの情報から推定して埋める" (auto-publish policy
- * `estimateRequiredAspects`, rules only) -- otherwise the merchant fixes BASE (the next
- * import re-evaluates it), enters the item specifics here, or asks for a re-evaluation.
- */
-export function ListingHoldsPanel({ onNotify }: { onNotify: (message: string) => void }) {
+/** The products waiting for a fact, and the ways to answer. */
+export function useListingHolds(enabled: boolean, onNotify: (message: string) => void) {
   const [holds, setHolds] = useState<ListingHold[]>([]);
+  const [loaded, setLoaded] = useState(false);
   const [retrying, setRetrying] = useState<string | null>(null);
   const [estimateOn, setEstimateOn] = useState<boolean | null>(null);
   const [enabling, setEnabling] = useState(false);
@@ -55,15 +53,18 @@ export function ListingHoldsPanel({ onNotify }: { onNotify: (message: string) =>
       setHolds((await apiGet<{ holds: ListingHold[] }>("/admin/listing-holds")).holds);
     } catch (err) {
       onNotify(`確認待ち一覧の取得に失敗しました: ${(err as Error).message}`);
+    } finally {
+      setLoaded(true);
     }
   }, [onNotify]);
 
   useEffect(() => {
+    if (!enabled) return;
     void load();
     apiGet<{ policy: { estimateRequiredAspects?: boolean } }>("/admin/tenant/auto-publish")
       .then((r) => setEstimateOn(r.policy.estimateRequiredAspects === true))
       .catch(() => setEstimateOn(null));
-  }, [load]);
+  }, [enabled, load]);
 
   /** One click: allow estimates, then re-evaluate every product waiting only on item specifics. */
   async function enableEstimates(targets: ListingHold[]) {
@@ -104,28 +105,27 @@ export function ListingHoldsPanel({ onNotify }: { onNotify: (message: string) =>
       setRetrying(null);
     }
   }
+  return { holds, loaded, retrying, estimateOn, enabling, enableEstimates, retry, saveAspects };
+}
 
+export type ListingHolds = ReturnType<typeof useListingHolds>;
+
+/**
+ * 確認待ち: products not listed because a required fact is missing. Nothing is filled by
+ * guesswork unless the merchant turned on "BASEの情報から推定して埋める" (auto-publish policy
+ * `estimateRequiredAspects`, rules only) -- otherwise the merchant fixes BASE (the next
+ * import re-evaluates it), enters the item specifics here, or asks for a re-evaluation.
+ */
+export function ListingHoldsPanel({ state }: { state: ListingHolds }) {
+  const { holds, retrying, retry } = state;
   if (holds.length === 0) return null;
-  const aspectHolds = aspectOnlyHolds(holds);
   return (
     <Card>
       <div className="section-eyebrow">確認待ち({holds.length}件)</div>
       <p style={{ fontSize: "0.85rem", marginBottom: "0.75rem" }}>
         必要な情報が揃っていないため出品していない商品です。BASEの商品情報を修正すると自動で再判定されます。
       </p>
-      {estimateOn === false && aspectHolds.length > 0 ? (
-        <div className="holds-estimate-callout">
-          <div>
-            <strong>eBayの必須項目を、BASEの商品情報から自動で選べます</strong>
-            <p>
-              商品名と説明文に一番近いeBayの選択肢を選びます。書かれていない項目は「なし」を選びます（例: 石の記載がなければ「No Stone」）。AIは使いません。あとから設定でオフにできます。
-            </p>
-          </div>
-          <button type="button" disabled={enabling} onClick={() => void enableEstimates(aspectHolds)}>
-            {enabling ? "設定中..." : `自動で選んで再判定（${aspectHolds.length}件）`}
-          </button>
-        </div>
-      ) : null}
+      <HoldsEstimateCallout state={state} />
       <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: "0.75rem" }}>
         {holds.map((h) => (
           <li key={h.productId} style={{ borderTop: "1px solid var(--border, #e5e7eb)", paddingTop: "0.75rem" }}>
@@ -135,24 +135,79 @@ export function ListingHoldsPanel({ onNotify }: { onNotify: (message: string) =>
                 {retrying === h.productId ? "受付中..." : "再判定"}
               </button>
             </div>
-            <div style={{ fontSize: "0.8rem", opacity: 0.75 }}>
-              {h.sku} ・ {REASON_LABELS[h.reason] ?? h.reason}
-            </div>
-            <ul style={{ fontSize: "0.85rem", margin: "0.25rem 0 0 1.25rem" }}>
-              {h.gapLabels.map((label, i) => (
-                <li key={h.gaps[i] ?? label}>
-                  {label}
-                  {h.gaps[i] === "missing_required_aspects" && h.missingAspects.length > 0 ? `: ${h.missingAspects.join(", ")}` : ""}
-                </li>
-              ))}
-            </ul>
-            {h.missingAspects.length > 0 ? (
-              <AspectForm hold={h} busy={retrying === h.productId} onSave={(aspects) => void saveAspects(h.productId, aspects)} />
-            ) : null}
+            <HoldBody hold={h} state={state} />
           </li>
         ))}
       </ul>
     </Card>
+  );
+}
+
+/** The offer to fill eBay's required item specifics from the BASE text, for every product at once. */
+export function HoldsEstimateCallout({ state }: { state: ListingHolds }) {
+  const aspectHolds = aspectOnlyHolds(state.holds);
+  if (state.estimateOn !== false || aspectHolds.length === 0) return null;
+  return (
+    <div className="holds-estimate-callout">
+      <div>
+        <strong>eBayの必須項目を、BASEの商品情報から自動で選べます</strong>
+        <p>
+          商品名と説明文に一番近いeBayの選択肢を選びます。書かれていない項目は「なし」を選びます（例: 石の記載がなければ「No Stone」）。AIは使いません。あとから設定でオフにできます。
+        </p>
+      </div>
+      <button type="button" disabled={state.enabling} onClick={() => void state.enableEstimates(aspectHolds)}>
+        {state.enabling ? "設定中..." : `自動で選んで再判定（${aspectHolds.length}件）`}
+      </button>
+    </div>
+  );
+}
+
+/** Why one product waits, and the item specifics to fill in. */
+function HoldBody({ hold: h, state }: { hold: ListingHold; state: ListingHolds }) {
+  return (
+    <>
+      <div style={{ fontSize: "0.8rem", opacity: 0.75 }}>
+        {h.sku} ・ {REASON_LABELS[h.reason] ?? h.reason}
+      </div>
+      <ul style={{ fontSize: "0.85rem", margin: "0.25rem 0 0 1.25rem" }}>
+        {h.gapLabels.map((label, i) => (
+          <li key={h.gaps[i] ?? label}>
+            {label}
+            {h.gaps[i] === "missing_required_aspects" && h.missingAspects.length > 0 ? `: ${h.missingAspects.join(", ")}` : ""}
+          </li>
+        ))}
+      </ul>
+      {h.missingAspects.length > 0 ? (
+        <AspectForm key={h.productId} hold={h} busy={state.retrying === h.productId} onSave={(aspects) => void state.saveAspects(h.productId, aspects)} />
+      ) : null}
+    </>
+  );
+}
+
+/** The phone's screen for one waiting product. */
+export function HoldDetail({ hold, state }: { hold: ListingHold; state: ListingHolds }) {
+  const busy = state.retrying === hold.productId;
+  return (
+    <div className="draft-editor-panel">
+      <div className="draft-editor-header">
+        {hold.image ? <img src={hold.image} alt="" className="draft-editor-thumb" /> : <div className="draft-editor-thumb draft-editor-thumb-empty" aria-hidden="true" />}
+        <div className="draft-editor-header-body">
+          <h2>{hold.title}</h2>
+        </div>
+      </div>
+      <Card>
+        <div className="section-eyebrow">eBay に出す前に必要なこと</div>
+        <HoldBody hold={hold} state={state} />
+      </Card>
+      <div className="draft-action-bar review-action-bar">
+        <Link href={`/products/detail/?id=${hold.productId}`} className="button secondary">
+          商品情報を直す
+        </Link>
+        <button type="button" className={hold.missingAspects.length > 0 ? "secondary" : undefined} disabled={busy} onClick={() => void state.retry(hold.productId)}>
+          {busy ? "受付中..." : "もう一度判定する"}
+        </button>
+      </div>
+    </div>
   );
 }
 

@@ -4,6 +4,8 @@ import type { AiListingDraftRow, DynamicPrice, PreflightCheck, ProductDetailRow 
 import { Badge } from "@/components/ui/Badge";
 import { ProfitPreview, type ProfitPreviewData } from "./ProfitPreview";
 import { MarketPrices } from "@/components/products/MarketPrices";
+import { Fold } from "./Fold";
+import { useState, type ReactNode } from "react";
 
 interface DraftEditorPanelProps {
   product: ProductDetailRow;
@@ -22,6 +24,10 @@ interface DraftEditorPanelProps {
   saving: boolean;
   approving: boolean;
   dirty: boolean;
+  /** One product on a phone screen: price and condition first, the long parts folded. */
+  phone?: boolean;
+  /** Phone only: more folded parts, above the buttons. */
+  children?: ReactNode;
 }
 
 export function DraftEditorPanel({
@@ -41,7 +47,10 @@ export function DraftEditorPanel({
   saving,
   approving,
   dirty,
+  phone = false,
+  children,
 }: DraftEditorPanelProps) {
+  const [confirming, setConfirming] = useState(false);
   const priceNum = Number(priceInput);
   const referenceJpy = Number.isFinite(priceNum) && dynamicPrice ? Math.round(priceNum / dynamicPrice.fxRateUsdPerJpy) : null;
   const missingAspectsCount = preflight?.missingAspects.length ?? 0;
@@ -50,6 +59,102 @@ export function DraftEditorPanel({
   const conditionBlocked = conditionCheck != null && conditionCheck.status !== "ok";
   const allowed = preflight?.condition?.status === "not_allowed" ? preflight.condition.allowed : null;
   const conditionOptions = [...new Set([condition, ...(allowed ?? EBAY_ITEM_CONDITIONS)])];
+
+  // A required one the draft never named has no entry yet: it still needs a place to be typed.
+  const specificKeys = [...new Set([...(preflight?.missingAspects ?? []), ...Object.keys(itemSpecifics)])];
+  const specificsFirst = missingAspectsCount > 0;
+  const title = (
+    <>
+      <p className="draft-editor-readonly-note">
+        タイトル・説明文は現時点では編集できません。内容に誤りがある場合はBASE側の商品情報を修正し、再生成をお待ちください。
+      </p>
+      <h3>{draft.titleEn}</h3>
+    </>
+  );
+  const description = (
+    <>
+      <div className="ai-description-preview" dangerouslySetInnerHTML={{ __html: sanitizeDraftHtml(draft.descriptionHtmlEn) }} />
+    </>
+  );
+  const category = (
+    <>
+      {draft.categoryCandidates.length === 0 ? (
+        <p className="draft-editor-readonly-note">カテゴリ候補がありません。</p>
+      ) : (
+        <ul className="draft-category-list">
+          {draft.categoryCandidates.map((c, i) => (
+            <li key={c.ebayCategoryId}>
+              {c.label}
+              <span className="inventory-detail-hint"> (番号 {c.ebayCategoryId})</span>
+              {i === 0 && <Badge tone="info">使用中</Badge>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <p className="draft-editor-readonly-note">
+        カテゴリの切り替えには現在対応していません。最初の候補が常に使用されます。
+      </p>
+    </>
+  );
+  const specifics = (
+    <>
+      <div className="specifics-grid">
+        {specificKeys.map((key) => (
+          <label key={key} className="specifics-field">
+            <span>{key}</span>
+            <input
+              type="text"
+              value={itemSpecifics[key] ?? ""}
+              placeholder="未入力"
+              onChange={(e) => onItemSpecificChange(key, e.target.value)}
+            />
+          </label>
+        ))}
+      </div>
+    </>
+  );
+  const price = (
+    <>
+      <div className="draft-price-row">
+        <label className="draft-price-field">
+          <span>eBay販売価格(USD)</span>
+          <input type="number" step="0.01" min="0" value={priceInput} onChange={(e) => onPriceChange(e.target.value)} />
+        </label>
+        <div className="draft-price-reference">
+          <span>参考価格(JPY)</span>
+          <strong>{referenceJpy != null ? `¥${referenceJpy.toLocaleString()}` : "—"}</strong>
+        </div>
+        {dynamicPrice && (
+          <button type="button" className="secondary" onClick={() => onPriceChange(dynamicPrice.recommendedPriceUsd.toFixed(2))}>
+            AI提案価格(${dynamicPrice.recommendedPriceUsd.toFixed(2)})を使用
+          </button>
+        )}
+      </div>
+      <ProfitPreview preview={profitPreview} priceInput={priceInput} />
+      <MarketPrices productId={product.id} />
+    </>
+  );
+  const conditionChoice = (
+    <>
+      {conditionCheck?.status === "not_allowed" && (
+        <p className="auth-error" role="alert">
+          今の状態は、eBay のこのカテゴリでは使えません。実物にいちばん近いものを下から選んで、「保存」を押してください。
+        </p>
+      )}
+      {conditionCheck?.status === "needs_details" && (
+        <p className="auth-error" role="alert">
+          このカテゴリ（トレーディングカードなど）では、eBay がカードの状態の細かい項目を必ず求めます。このアプリからはまだ送れないため、出品できません。
+        </p>
+      )}
+      <select aria-label="商品の状態" value={condition} onChange={(e) => onConditionChange(e.target.value)}>
+        {conditionOptions.map((c) => (
+          <option key={c} value={c}>
+            {ebayConditionLabel(c)}
+          </option>
+        ))}
+      </select>
+    </>
+  );
 
   return (
     <div className="draft-editor-panel">
@@ -62,14 +167,14 @@ export function DraftEditorPanel({
         <div className="draft-editor-header-body">
           <h2>{product.title}</h2>
           <div className="draft-editor-meta">
-            SKU: {product.sku} ・ 作成: {new Date(draft.createdAt).toLocaleString("ja-JP")}
+            {phone ? `BASE の価格 ¥${product.priceJpy.toLocaleString()}` : `SKU: ${product.sku} ・ 作成: ${new Date(draft.createdAt).toLocaleString("ja-JP")}`}
           </div>
         </div>
       </div>
 
       {(missingAspectsCount > 0 || conditionBlocked || draft.freshness !== "current" || draft.needsHumanReview) && (
         <div className="draft-editor-warnings">
-          {missingAspectsCount > 0 && <Badge tone="error">必須項目不足({missingAspectsCount}件)</Badge>}
+          {missingAspectsCount > 0 && <Badge tone="error">必須項目不足({phone ? preflight!.missingAspects.join("、") : `${missingAspectsCount}件`})</Badge>}
           {conditionBlocked && <Badge tone="error">商品の状態を選び直してください</Badge>}
           {draft.freshness === "stale" && <Badge tone="error">ソース内容不一致</Badge>}
           {draft.freshness === "price_changed" && <Badge tone="warn">BASEの価格変更あり(eBay価格は自動で再計算)</Badge>}
@@ -77,109 +182,88 @@ export function DraftEditorPanel({
         </div>
       )}
 
-      <section className="card card-pad">
-        <div className="section-eyebrow">eBay タイトル(英語)</div>
-        <p className="draft-editor-readonly-note">
-          タイトル・説明文は現時点では編集できません。内容に誤りがある場合はBASE側の商品情報を修正し、再生成をお待ちください。
-        </p>
-        <h3>{draft.titleEn}</h3>
-      </section>
-
-      <section className="card card-pad">
-        <div className="section-eyebrow">eBay 商品説明(HTML)</div>
-        <div className="ai-description-preview" dangerouslySetInnerHTML={{ __html: sanitizeDraftHtml(draft.descriptionHtmlEn) }} />
-      </section>
-
-      <section className="card card-pad">
-        <div className="section-eyebrow">カテゴリ候補</div>
-        {draft.categoryCandidates.length === 0 ? (
-          <p className="draft-editor-readonly-note">カテゴリ候補がありません。</p>
-        ) : (
-          <ul className="draft-category-list">
-            {draft.categoryCandidates.map((c, i) => (
-              <li key={c.ebayCategoryId}>
-                {c.label}
-                <span className="inventory-detail-hint"> (番号 {c.ebayCategoryId})</span>
-                {i === 0 && <Badge tone="info">使用中</Badge>}
-              </li>
-            ))}
-          </ul>
-        )}
-        <p className="draft-editor-readonly-note">
-          カテゴリの切り替えには現在対応していません。最初の候補が常に使用されます。
-        </p>
-      </section>
-
-      <section className="card card-pad">
-        <div className="section-eyebrow">商品詳細(Item Specifics)</div>
-        <div className="specifics-grid">
-          {Object.keys(itemSpecifics).map((key) => (
-            <label key={key} className="specifics-field">
-              <span>{key}</span>
-              <input
-                type="text"
-                value={itemSpecifics[key] ?? ""}
-                placeholder="未入力"
-                onChange={(e) => onItemSpecificChange(key, e.target.value)}
-              />
-            </label>
-          ))}
-        </div>
-      </section>
-
-      <section className="card card-pad">
-        <div className="section-eyebrow">価格設定</div>
-        <div className="draft-price-row">
-          <label className="draft-price-field">
-            <span>eBay販売価格(USD)</span>
-            <input type="number" step="0.01" min="0" value={priceInput} onChange={(e) => onPriceChange(e.target.value)} />
-          </label>
-          <div className="draft-price-reference">
-            <span>参考価格(JPY)</span>
-            <strong>{referenceJpy != null ? `¥${referenceJpy.toLocaleString()}` : "—"}</strong>
-          </div>
-          {dynamicPrice && (
-            <button type="button" className="secondary" onClick={() => onPriceChange(dynamicPrice.recommendedPriceUsd.toFixed(2))}>
-              AI提案価格(${dynamicPrice.recommendedPriceUsd.toFixed(2)})を使用
-            </button>
+      {phone ? (
+        <>
+          {specificsFirst && (
+            <Fold title="商品の詳細項目（入力してください）" open>
+              {specifics}
+            </Fold>
           )}
+          <section className="card card-pad">
+            <div className="section-eyebrow">価格設定</div>
+            {price}
+          </section>
+          <section className="card card-pad">
+            <div className="section-eyebrow">商品の状態</div>
+            {conditionChoice}
+          </section>
+          <section className="card card-pad">
+            <div className="section-eyebrow">英語のタイトル</div>
+            <h3>{draft.titleEn}</h3>
+          </section>
+          <Fold title="英語の説明">{description}</Fold>
+          {!specificsFirst && <Fold title="商品の詳細項目">{specifics}</Fold>}
+          <Fold title="カテゴリ">{category}</Fold>
+          {children}
+        </>
+      ) : (
+        <>
+          <section className="card card-pad">
+            <div className="section-eyebrow">eBay タイトル(英語)</div>
+            {title}
+          </section>
+          <section className="card card-pad">
+            <div className="section-eyebrow">eBay 商品説明(HTML)</div>
+            {description}
+          </section>
+          <section className="card card-pad">
+            <div className="section-eyebrow">カテゴリ候補</div>
+            {category}
+          </section>
+          <section className="card card-pad">
+            <div className="section-eyebrow">商品詳細(Item Specifics)</div>
+            {specifics}
+          </section>
+          <section className="card card-pad">
+            <div className="section-eyebrow">価格設定</div>
+            {price}
+          </section>
+          <section className="card card-pad">
+            <div className="section-eyebrow">商品の状態</div>
+            {conditionChoice}
+          </section>
+          <p className="draft-editor-readonly-note">
+            差し戻し・AI再生成は現在未提供です。内容を修正する場合はBASE側の商品情報を編集し、保存してください。
+          </p>
+        </>
+      )}
+      {phone && confirming ? (
+        <div className="draft-action-bar review-action-bar">
+          <p className="review-confirm">{priceInput.trim() ? `約$${priceInput} で ` : ""}eBay に出します。よろしいですか？</p>
+          <button type="button" className="secondary" onClick={() => setConfirming(false)} disabled={approving}>
+            やめる
+          </button>
+          <button
+            type="button"
+            className="button"
+            onClick={() => {
+              setConfirming(false);
+              onApprove();
+            }}
+          >
+            出品する
+          </button>
         </div>
-        <ProfitPreview preview={profitPreview} priceInput={priceInput} />
-        <MarketPrices productId={product.id} />
-      </section>
-
-      <section className="card card-pad">
-        <div className="section-eyebrow">商品の状態</div>
-        {conditionCheck?.status === "not_allowed" && (
-          <p className="auth-error" role="alert">
-            今の状態は、eBay のこのカテゴリでは使えません。実物にいちばん近いものを下から選んで、「保存」を押してください。
-          </p>
-        )}
-        {conditionCheck?.status === "needs_details" && (
-          <p className="auth-error" role="alert">
-            このカテゴリ（トレーディングカードなど）では、eBay がカードの状態の細かい項目を必ず求めます。このアプリからはまだ送れないため、出品できません。
-          </p>
-        )}
-        <select aria-label="商品の状態" value={condition} onChange={(e) => onConditionChange(e.target.value)}>
-          {conditionOptions.map((c) => (
-            <option key={c} value={c}>
-              {ebayConditionLabel(c)}
-            </option>
-          ))}
-        </select>
-      </section>
-
-      <p className="draft-editor-readonly-note">
-        差し戻し・AI再生成は現在未提供です。内容を修正する場合はBASE側の商品情報を編集し、保存してください。
-      </p>
-      <div className="draft-action-bar">
-        <button type="button" className="secondary" onClick={onSave} disabled={!dirty || saving}>
-          {saving ? "保存中..." : "保存"}
-        </button>
-        <button type="button" className="button" onClick={onApprove} disabled={approving || conditionBlocked}>
-          {approving ? "公開中..." : "承認して出品"}
-        </button>
-      </div>
+      ) : (
+        <div className={`draft-action-bar${phone ? " review-action-bar" : ""}`}>
+          <button type="button" className="secondary" onClick={onSave} disabled={!dirty || saving}>
+            {saving ? "保存中..." : "保存"}
+          </button>
+          <button type="button" className="button" onClick={phone ? () => setConfirming(true) : onApprove} disabled={approving || saving || conditionBlocked}>
+            {approving ? "公開中..." : "承認して出品"}
+          </button>
+        </div>
+      )}
     </div>
   );
 }
