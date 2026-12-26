@@ -794,15 +794,7 @@ export class EbayAdapter implements ChannelAdapter {
    */
   async getListingState(accessToken: string, sku: string): Promise<ChannelListingState> {
     const offers = await this.findOffers(accessToken, sku);
-    const states = offers.map((o): ChannelListingState => {
-      if (o.status === "UNPUBLISHED") return "ended_by_seller";
-      const status = o.listing?.listingStatus;
-      if (status === "ENDED") return "ended_by_seller";
-      if (status === "EBAY_ENDED") return "ended_by_ebay";
-      if (o.listing?.listingOnHold === true) return "on_hold";
-      if (status === "ACTIVE" || status === "OUT_OF_STOCK") return "live";
-      return "unknown";
-    });
+    const states = offers.map(offerState);
     // An auction and a fixed-price offer can share a SKU: ended only when every one has.
     const order: ChannelListingState[] = ["on_hold", "live", "unknown", "ended_by_ebay", "ended_by_seller"];
     return order.find((s) => states.includes(s)) ?? "unknown";
@@ -1063,8 +1055,9 @@ export class EbayAdapter implements ChannelAdapter {
     // A prior attempt (e.g. one that failed at the publish step) may have already created
     // the offer for this SKU — eBay rejects a second POST with "Offer entity already
     // exists", so reuse it via PUT instead of blindly creating a new one every retry.
-    let offerId = await this.findOfferId(accessToken, input.sku);
-    if (offerId) {
+    const existing = await this.findOffer(accessToken, input.sku);
+    let offerId = existing?.offerId;
+    if (existing) {
       await this.authedFetch(accessToken, `/sell/inventory/v1/offer/${offerId}`, {
         method: "PUT",
         body: JSON.stringify(offerBody),
@@ -1077,9 +1070,21 @@ export class EbayAdapter implements ChannelAdapter {
       ({ offerId } = (await offerRes.json()) as { offerId: string });
     }
 
-    await this.authedFetch(accessToken, `/sell/inventory/v1/offer/${offerId}/publish`, {
-      method: "POST",
-    });
+    // An earlier attempt was published and its answer never got here (the request timed out, or
+    // the result could not be saved). The offer PUT above has already revised that listing.
+    if (existing && isOnEbay(existing)) return { externalId: input.sku };
+
+    try {
+      await this.authedFetch(accessToken, `/sell/inventory/v1/offer/${offerId}/publish`, {
+        method: "POST",
+      });
+    } catch (err) {
+      // eBay refused it: it is not listed. No answer, or a fault on eBay's side, leaves that
+      // open, and a listing nobody here knows of would keep selling stock that is gone.
+      if (err instanceof EbayApiError && err.status < 500) throw err;
+      const listed = await this.findOffers(accessToken, input.sku).then((offers) => offers.some((o) => o.offerId === offerId && isOnEbay(o)), () => false);
+      if (!listed) throw err;
+    }
 
     return { externalId: input.sku };
   }
@@ -1635,6 +1640,22 @@ export class EbayAdapter implements ChannelAdapter {
       throw err;
     }
   }
+}
+
+/** See getListingState for eBay's definitions. */
+function offerState(o: EbayOffer): ChannelListingState {
+  if (o.status === "UNPUBLISHED") return "ended_by_seller";
+  const status = o.listing?.listingStatus;
+  if (status === "ENDED") return "ended_by_seller";
+  if (status === "EBAY_ENDED") return "ended_by_ebay";
+  if (o.listing?.listingOnHold === true) return "on_hold";
+  if (status === "ACTIVE" || status === "OUT_OF_STOCK") return "live";
+  return "unknown";
+}
+
+function isOnEbay(o: EbayOffer): boolean {
+  const state = offerState(o);
+  return state === "live" || state === "on_hold";
 }
 
 function mapEbayInventoryItem(item: EbayInventoryItem): ExternalProduct {
