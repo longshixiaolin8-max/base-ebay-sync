@@ -165,6 +165,23 @@ describe.skipIf(!DATABASE_URL)("price-guard (real Postgres)", () => {
     expect(await updateJobs()).toBe(0);
   });
 
+  it("takes the alert off the list once the price clears the floor, and not before", async () => {
+    await setProfitPolicy(db, tenantId, policyWith({ onLoss: "hold" }));
+    const [fixed, still] = [
+      await listing("pg-fixed", { lastUsdCents: Math.floor(bands.floorUsdCents / 2), publishedDaysAgo: 3 }),
+      await listing("pg-still", { lastUsdCents: Math.floor(bands.floorUsdCents / 2), publishedDaysAgo: 3 }),
+    ];
+    await handler({ now: NOW });
+    const open = async () =>
+      [...(await db.execute<{ product_id: string }>(sql`SELECT DISTINCT product_id FROM sync_errors WHERE tenant_id = ${tenantId} AND NOT resolved`))].map((r) => r.product_id).sort();
+    expect(await open()).toEqual([fixed, still].sort());
+    // The seller raised one price by hand; the other's cost is no longer known, so nothing is proven about it.
+    await db.execute(sql`UPDATE channel_listings SET last_synced_price_usd_cents = ${bands.targetUsdCents} WHERE product_id = ${fixed}`);
+    await db.execute(sql`UPDATE product_master SET cost_jpy = NULL WHERE id = ${still}`);
+    await handler({ now: new Date(NOW.getTime() + DAY) });
+    expect(await open()).toEqual([still]);
+  });
+
   it("stops at the daily change cap and leaves the rest for tomorrow", async () => {
     await setProfitPolicy(db, tenantId, policyWith({ maxChangesPerDay: 2 }));
     for (const sku of ["pg-a", "pg-b", "pg-c"]) await listing(sku, { lastUsdCents: bands.floorUsdCents - 100, publishedDaysAgo: 3 });

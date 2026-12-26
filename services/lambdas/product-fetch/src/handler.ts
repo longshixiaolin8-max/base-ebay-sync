@@ -4,6 +4,7 @@ import {
   type ApplyBaseStockReportResult,
   applyBaseStockReport,
   channelListings,
+  closeJobErrors,
   countManagedProducts,
   getTenantBillingStatus,
   inventoryMaster,
@@ -206,6 +207,10 @@ export async function dispatchPendingOutboxJobs(
     try {
       await enqueue(queueUrl, job.payload, job.idempotencyKey);
       await db.update(syncJobs).set({ status: "completed", updatedAt: new Date() }).where(eq(syncJobs.id, job.id));
+      if (job.attempts > 0) {
+        // A leftover notice is no reason to queue the work again.
+        await closeJobErrors(db, tenantId, job.id, "product_fetch_dispatch_failed").catch((err: unknown) => console.error("recovered errors", (err as Error).message));
+      }
     } catch (err) {
       await db
         .update(syncJobs)

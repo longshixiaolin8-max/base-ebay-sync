@@ -92,6 +92,36 @@ describe.skipIf(!DATABASE_URL)("a site showing the wrong stock (real Postgres)",
     expect(await reports()).toEqual([]);
   });
 
+  it("forgets that a site could not be read once it can be", async () => {
+    const [other] = await db
+      .insert(productMaster)
+      .values({ tenantId, sku: "base-2", sourceChannel: "base", title: "時計", descriptionJa: "", priceJpy: 5000, images: [], contentHash: "h", status: "active" })
+      .returning({ id: productMaster.id });
+    await db.insert(inventoryMaster).values({ tenantId, productId: other!.id, quantity: 1 });
+    await db.insert(channelListings).values({ tenantId, productId: other!.id, channel: "ebay", status: "published", externalId: "base-2" });
+    let down: string[] = ["base-1", "base-2"];
+    const flaky = {
+      getInventory: async (_token: string, id: string) => {
+        if (down.includes(id)) throw new Error("HTTP request timed out after 10000ms");
+        return 1;
+      },
+    } as unknown as ChannelAdapter;
+    // A whole-site failure of BASE, which the eBay check says nothing about.
+    await db.insert(syncErrors).values([
+      { tenantId, channel: "base", errorCode: "inventory_diff_check_failed", errorMessage: "x" },
+      { tenantId, channel: "ebay", errorCode: "inventory_diff_check_failed", errorMessage: "x" },
+    ]);
+    const open = async () => (await reports()).filter((r) => !r.resolved).map((r) => [r.channel, r.productId]);
+    await checkTenant(db, tenantId, { ebay: flaky });
+    expect((await open()).sort()).toEqual([["base", null], ["ebay", productId], ["ebay", other!.id]].sort());
+    down = ["base-2"];
+    await checkTenant(db, tenantId, { ebay: flaky });
+    expect(new Set((await open()).map((r) => r[1]))).toEqual(new Set([null, other!.id]));
+    down = [];
+    await checkTenant(db, tenantId, { ebay: flaky, base: { listProducts: async () => ({ items: [] }) } as unknown as ChannelAdapter });
+    expect(await open()).toEqual([]);
+  });
+
   it("closes nothing when eBay's number could not be read", async () => {
     live = 2;
     await check();

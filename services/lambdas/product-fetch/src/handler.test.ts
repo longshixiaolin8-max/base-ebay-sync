@@ -26,8 +26,10 @@ vi.mock("@ai-ec/db", async (importOriginal) => ({
   getImportSelection: (...args: unknown[]) => getImportSelectionMock(...args),
   recordProductCandidates: (...args: unknown[]) => recordProductCandidatesMock(...args),
   removeProductCandidates: async () => undefined,
+  closeJobErrors: (...args: unknown[]) => closeJobErrorsMock(...args),
 }));
 const getImportSelectionMock = vi.fn(async (..._args: unknown[]) => ({ selective: false, pinned: new Set<string>() }));
+const closeJobErrorsMock = vi.fn(async (..._args: unknown[]) => 0);
 const recordProductCandidatesMock = vi.fn(async (..._args: unknown[]) => undefined);
 
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
@@ -664,6 +666,7 @@ describe("dispatchPendingOutboxJobs", () => {
 
     expect(job.status).toBe("failed");
     expect(job.attempts).toBe(1);
+    expect(closeJobErrorsMock).not.toHaveBeenCalled();
     expect(recordSyncErrorMock).toHaveBeenCalledWith(
       db,
       expect.objectContaining({ tenantId: TENANT_ID, productId: "p1", errorCode: "product_fetch_dispatch_failed" }),
@@ -675,6 +678,7 @@ describe("dispatchPendingOutboxJobs", () => {
     await dispatchPendingOutboxJobs(db, queues, TENANT_ID);
 
     expect(job.status).toBe("completed");
+    expect(closeJobErrorsMock).toHaveBeenCalledWith(db, TENANT_ID, "job-1", "product_fetch_dispatch_failed");
     expect(enqueueMock).toHaveBeenLastCalledWith(queues.aiGenerate, job.payload, job.idempotencyKey);
   });
 

@@ -1,5 +1,5 @@
 import { canRetrySyncError } from "@ai-ec/core";
-import { and, count, desc, eq, inArray, min, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, inArray, min, or, sql, type SQL } from "drizzle-orm";
 import { alias, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { Database } from "./client.js";
 import { productMaster, syncErrors, syncJobs } from "./schema.js";
@@ -120,6 +120,26 @@ function sameMatter(tenantId: string, id: string): SQL {
 export async function closeSyncError(db: Database, tenantId: string, id: string): Promise<number> {
   if (!UUID.test(id)) return 0;
   const closed = await db.update(syncErrors).set({ resolved: true }).where(sameMatter(tenantId, id)).returning({ id: syncErrors.id });
+  return closed.length;
+}
+
+/**
+ * Work that had failed went through: what it reported is over. `jobId` is the sync_jobs row an
+ * error points to, or the queued job named in its payload. Returns how many were open.
+ */
+export async function closeJobErrors(db: Database, tenantId: string, jobId: string, errorCode: string): Promise<number> {
+  const closed = await db
+    .update(syncErrors)
+    .set({ resolved: true })
+    .where(
+      and(
+        eq(syncErrors.tenantId, tenantId),
+        eq(syncErrors.errorCode, errorCode),
+        eq(syncErrors.resolved, false),
+        or(eq(syncErrors.jobId, jobId), sql`${syncErrors.payload}->>'jobId' = ${jobId}`),
+      ),
+    )
+    .returning({ id: syncErrors.id });
   return closed.length;
 }
 

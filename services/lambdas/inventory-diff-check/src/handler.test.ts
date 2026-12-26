@@ -24,6 +24,8 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   hasSubrequestBudget: (n: number) => budget >= n,
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   loadImplementedChannelAdapters: async () => currentAdapters,
+  resolveProductSyncErrors: async () => 0,
+  resolveRecoveredSyncErrors: async () => 0,
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
   runResumableJob: (_db: unknown, _job: string, after: string | undefined, run: (a?: string) => unknown) => run(after),
   runWithApiQuota: async (_db: unknown, scope: string, fn: (g: unknown) => Promise<unknown>, opts: { minCalls?: number } = {}) => {

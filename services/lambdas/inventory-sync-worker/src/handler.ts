@@ -4,6 +4,7 @@ import {
   applySaleWithOutbox,
   calculateChannelAvailableQuantity,
   channelListings,
+  closeJobErrors,
   closeOrderRecordErrors,
   inventoryMaster,
   isChannelIsolated,
@@ -190,6 +191,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       await dispatchPhaseB(db, tenantId, adapters, listing.productId, sale, phaseA);
       if (orderError) throw new OrderRecordError(orderError);
       await completeJob(db, job.id);
+      if (job.attempts > 0) await closeRecovered(db, tenantId, job.id, "inventory_sync_failed");
       processed++;
     } catch (err) {
       const error = err as Error;
@@ -479,6 +481,7 @@ async function dispatchToChannel(
   if (otherListing?.status !== "published" || !otherListing.externalId) {
     // Not for sale there any more: nothing to lower, so the notice must not stay "waiting".
     await db.update(syncJobs).set({ status: "completed", updatedAt: new Date() }).where(eq(syncJobs.id, job.id));
+    if (job.attempts > 0) await closeRecovered(db, tenantId, job.id, "channel_inventory_push_failed");
     return;
   }
 
@@ -604,6 +607,12 @@ async function dispatchToChannel(
     // other channel in the same sale has also had its own chance to dispatch.
     throw error;
   }
+  if (job.attempts > 0) await closeRecovered(db, tenantId, job.id, "channel_inventory_push_failed");
+}
+
+/** It went through this time: the warning goes. A leftover warning is no reason to do the work again. */
+async function closeRecovered(db: ReturnType<typeof getDb>, tenantId: string, jobId: string, errorCode: string): Promise<void> {
+  await closeJobErrors(db, tenantId, jobId, errorCode).catch((err: unknown) => console.error("recovered errors", (err as Error).message));
 }
 
 /**
