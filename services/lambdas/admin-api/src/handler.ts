@@ -18,6 +18,7 @@ import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { orderRestockState, restockOrder } from "./order-restock.js";
 import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
+import { ebaySiteListings } from "./ebay-site-listings.js";
 import { sendWatcherOffer, WATCHER_OFFER_STATUS, WatcherOfferError, type WatcherOfferPort, watcherOfferState } from "./watcher-offer.js";
 import { editProduct, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
@@ -3011,6 +3012,22 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       } while (cursor);
 
       return json(200, { unmanagedListings: unmanaged });
+    }
+
+    // The shop's live eBay listings this service does not manage, made on eBay's own site
+    // included (one eBay read a page, nothing written). See ebay-site-listings.ts.
+    if (method === "GET" && path === "/admin/ebay/site-listings") {
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+      if (!accountId) return json(409, { error: "no_ebay_account_connected", message: "先に eBay をつないでください。" });
+      const page = Math.min(125, Math.max(1, Math.trunc(Number(event.queryStringParameters?.page)) || 1));
+      const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+      const port = { list: async (n: number) => adapter.listActiveSiteListings(await getValidAccessToken(db, tenantId, adapter, accountId), n) };
+      try {
+        return json(200, await ebaySiteListings(db, tenantId, port, page));
+      } catch (err) {
+        console.error("ebay site listings failed", { tenantId, error: err instanceof Error ? err.message.slice(0, 500) : String(err) });
+        return json(502, { error: "ebay_unavailable", message: "eBay の出品を読めませんでした。時間をおいてもう一度お試しください。" });
+      }
     }
 
     // The product's real eBay page and the photos eBay is showing, read live from eBay
