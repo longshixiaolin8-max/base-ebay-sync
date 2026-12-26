@@ -60,7 +60,12 @@ function shopItemType(shop: ShopCategories, glossary: Readonly<Record<string, st
     for (const part of name.normalize("NFKC").split(SEPARATOR)) {
       const r = readPart(part, glossary, phrases);
       if (r.kind === "unclear") return null;
-      if (r.kind === "type" && !found.has(r.rule.id)) found.set(r.rule.id, { rule: r.rule, phrase: r.phrase });
+      if (r.kind !== "type") continue;
+      const other = found.get(r.rule.id);
+      // 財布/カードケース share an eBay category but are not the same thing, and the word goes in
+      // the title. For jewelry the rule's first word covers the others (necklace: pendant).
+      if (other && other.phrase !== r.phrase && !r.rule.jewelry) return null;
+      found.set(r.rule.id, { rule: r.rule, phrase: other && other.phrase !== r.phrase ? r.rule.phrases[0]! : r.phrase });
     }
   }
   return found.size === 1 ? [...found.values()][0]! : null;

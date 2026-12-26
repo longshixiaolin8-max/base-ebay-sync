@@ -85,6 +85,8 @@ describe("the item type from the shop's category on BASE", () => {
     [["リングピアス"]],
     [["ピアス・リング"]],
     [["バッグ", "財布"]],
+    [["財布/カードケース"]],
+    [["着物", "浴衣"]],
     [["バッグ", "バッグチャーム"]],
     [["RING CASE"]],
     [["PS4"]],
@@ -94,6 +96,13 @@ describe("the item type from the shop's category on BASE", () => {
     [["リングではありません"]],
     [[]],
   ])("%s does not settle it", (own) => expect(kind(own)).toBeNull());
+
+  it("writes the word that covers both when a jewelry category names two", () => {
+    const m = matchCategory("Cross Silver 925");
+    if (m.ok) throw new Error();
+    expect(categoryFromShop("Cross Silver 925", m, { own: ["ペンダント・ネックレス"], above: [] })?.titleEn).toBe("Cross Silver 925 Necklace");
+    expect(categoryFromShop("Cross Silver 925", m, { own: ["ペンダント"], above: [] })?.titleEn).toBe("Cross Silver 925 Pendant");
+  });
 
   it("does not read the kind of item from a category above: バッグ > チャーム is no bag", () => {
     expect(kind(["チャーム"], ["バッグ"])).toBeNull();
