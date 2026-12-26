@@ -91,6 +91,7 @@ import {
   autoPublishLimit,
   EBAY_FREE_LISTINGS_PER_MONTH,
   EBAY_INSERTION_FEE_USD_CENTS,
+  listingFeeAskedAbout,
   ItemCondition,
   matchProductIdentity,
   OrderStatus,
@@ -2117,7 +2118,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
       const queues = getQueueUrls();
       const approvedContent = await approvedContentKey(db, tenantId, id);
-      await enqueue(queues.ebaySync, { type: "ebay_publish", tenantId, productId: id, ...(approvedContent ? { approvedContent } : {}) }, `${tenantId}:ebay-publish:${id}`);
+      // It was waiting with this fee shown: approving it accepts that amount, and no more.
+      const acceptedFee = listingFeeAskedAbout(ebayListing.lastError);
+      await enqueue(queues.ebaySync, { type: "ebay_publish", tenantId, productId: id, ...(approvedContent ? { approvedContent } : {}), ...(acceptedFee !== null ? { acceptedFeeUsdCents: acceptedFee } : {}) }, `${tenantId}:ebay-publish:${id}`);
 
       await recordAuditLog(db, {
         tenantId,

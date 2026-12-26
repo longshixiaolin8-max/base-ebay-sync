@@ -4,8 +4,23 @@ import {
   EBAY_INSERTION_FEE_NOTICE,
   EBAY_INSERTION_FEE_USD_CENTS,
   EBAY_STANDARD_FEES_JP,
+  listingFeeAskedAbout,
+  listingFeeHoldMessage,
 } from "./ebay-fee-preset.js";
 import { ProfitPolicy } from "./profit-guard.js";
+
+describe("a listing waiting for its fee to be accepted", () => {
+  it("shows the amount and reads the same amount back", () => {
+    for (const cents of [36, 200, 2000, 123405]) expect(listingFeeAskedAbout(listingFeeHoldMessage(cents))).toBe(cents);
+    expect(listingFeeHoldMessage(2000)).toContain("$20.00");
+  });
+
+  it("reads no fee out of anything else", () => {
+    for (const other of [null, undefined, "", EBAY_INSERTION_FEE_NOTICE, "The fee is $20.00", `前の記録: ${listingFeeHoldMessage(2000)}`]) {
+      expect(listingFeeAskedAbout(other)).toBeNull();
+    }
+  });
+});
 
 describe("eBay standard fee preset (Japan-registered sellers)", () => {
   it("is a valid profit policy fee schedule", () => {

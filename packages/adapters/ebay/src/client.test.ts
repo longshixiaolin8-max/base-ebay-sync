@@ -236,6 +236,62 @@ describe("EbayAdapter", () => {
     });
   });
 
+  describe("what eBay would charge for listing it", () => {
+    const input = {
+      productId: "p1", sku: "SKU-1", titleEn: "T", descriptionHtmlEn: "<p>d</p>", priceUsd: 10, quantity: 1, images: [], categoryId: "1", itemSpecifics: {}, condition: "NEW" as const,
+      maxListingFeeUsdCents: 35,
+    };
+    const fee = (feeType: string, value: string, currency = "USD") => ({ feeType, amount: { value, currency }, promotionalDiscount: { value: "0.0", currency } });
+    const answer = (...fees: object[]) => () => jsonResponse({ feeSummaries: [{ marketplaceId: "EBAY_US", fees }] });
+    function ebay(fees: () => unknown) {
+      const calls: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+        const call = `${init?.method ?? "GET"} ${url.split("/v1/")[1]}`;
+        calls.push(call);
+        if (call === "POST offer/get_listing_fees") {
+          expect(JSON.parse(init!.body as string)).toEqual({ offers: [{ offerId: "o1" }] });
+          return fees();
+        }
+        return jsonResponse(call.startsWith("GET offer") ? { offers: [{ offerId: "o1", sku: "SKU-1", status: "UNPUBLISHED" }] } : {});
+      }));
+      return calls;
+    }
+    const list = (over: object = {}) => new EbayAdapter(config).createListing("token", { ...input, ...over });
+
+    it("is asked before publishing, and a free or usual listing goes out", async () => {
+      const calls = ebay(answer(fee("InsertionFee", "0.0"), fee("ListingFee", "0.0")));
+      expect(await list()).toEqual({ externalId: "SKU-1", listingFeeUsdCents: 0 });
+      expect(calls.slice(-2)).toEqual(["POST offer/get_listing_fees", "POST offer/o1/publish"]);
+      // ListingFee is the total: the same $0.35 is not counted twice.
+      ebay(answer(fee("InsertionFee", "0.35"), fee("ListingFee", "0.35")));
+      expect(await list()).toEqual({ externalId: "SKU-1", listingFeeUsdCents: 35 });
+    });
+
+    it("stops a dearer one before it is listed, until that amount is accepted", async () => {
+      const calls = ebay(answer(fee("InsertionFee", "20.0"), fee("ListingFee", "20.0")));
+      await expect(list()).rejects.toMatchObject({ name: "ListingFeeTooHighError", usdCents: 2000 });
+      await expect(list({ maxListingFeeUsdCents: 1999 })).rejects.toMatchObject({ usdCents: 2000 });
+      expect(calls.filter((c) => c.endsWith("/publish"))).toEqual([]);
+      expect(await list({ maxListingFeeUsdCents: 2000 })).toEqual({ externalId: "SKU-1", listingFeeUsdCents: 2000 });
+    });
+
+    it("adds the fees up when eBay gives no total", async () => {
+      ebay(answer(fee("InsertionFee", "0.35"), fee("SubtitleFee", "1.5"), fee("BoldFee", "0.0")));
+      await expect(list()).rejects.toMatchObject({ usdCents: 185 });
+    });
+
+    it.each([
+      ["an error", () => jsonResponse({ errors: [{ errorId: 25709, message: "Invalid offer." }] }, 400)],
+      ["no fees", () => jsonResponse({ feeSummaries: [] })],
+      ["another currency", answer(fee("ListingFee", "20.0", "GBP"))],
+      ["an amount that is no number", answer(fee("ListingFee", "n/a"))],
+    ])("lists as before when eBay answers with %s", async (_, fees) => {
+      const calls = ebay(fees);
+      expect(await list()).toEqual({ externalId: "SKU-1" });
+      expect(calls.at(-1)).toBe("POST offer/o1/publish");
+    });
+  });
+
   it("never asserts a null item specific as a real aspect value", async () => {
     const fetchMock = vi
       .fn()

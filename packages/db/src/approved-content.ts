@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { listingFeeAskedAbout } from "@ai-ec/core";
 import { EBAY_ACCOUNT_SWITCH_NOTE } from "./ebay-account-switch.js";
 import { aiListingDraft, productMaster } from "./schema.js";
 
@@ -10,13 +11,13 @@ export const CHANGED_AFTER_APPROVAL =
 
 /**
  * This eBay listing is not out yet and the seller was asked to look at it first: eBay did not
- * take it, its content changed after the approval, or the eBay account changed. A draft made
+ * take it, its content changed after the approval, it costs a fee to list, or the eBay account changed. A draft made
  * again (the seller corrected the product, say) must then wait for them, auto-publish or not.
  * A product that only lacked a fact is not asked about: filling it in lets auto-publish go on.
  */
 export function sellerMustConfirm(listing: { status: string; lastError: string | null } | undefined): boolean {
   if (!listing) return false;
-  return listing.status === "error" || listing.lastError === EBAY_ACCOUNT_SWITCH_NOTE || listing.lastError === CHANGED_AFTER_APPROVAL;
+  return listing.status === "error" || listing.lastError === EBAY_ACCOUNT_SWITCH_NOTE || listing.lastError === CHANGED_AFTER_APPROVAL || listingFeeAskedAbout(listing.lastError) !== null;
 }
 
 /**

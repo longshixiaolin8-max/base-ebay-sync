@@ -300,6 +300,14 @@ export function duplicatePolicyIdOf(err: unknown): string | null {
   return null;
 }
 
+/** eBay would charge more for listing this than allowed: it was not listed. */
+export class ListingFeeTooHighError extends Error {
+  constructor(readonly usdCents: number) {
+    super(`eBay's listing fee would be $${(usdCents / 100).toFixed(2)}`);
+    this.name = "ListingFeeTooHighError";
+  }
+}
+
 export class EbayApiError extends Error {
   /** eBay's own human-readable message for this error, when its body parses as eBay's error JSON shape. */
   readonly userMessage?: string;
@@ -1025,7 +1033,27 @@ export class EbayAdapter implements ChannelAdapter {
     return { imageUrl: body.imageUrl, expiresAt: typeof body.expirationDate === "string" ? body.expirationDate : null };
   }
 
-  async createListing(accessToken: string, input: CreateListingInput): Promise<{ externalId: string }> {
+  /**
+   * What eBay would charge for listing one offer that is not published yet (Inventory API
+   * getListingFees, scope sell.inventory, checked 2026-12-27). Fees on a sale are not in it.
+   * ListingFee is the total of the others, as in the AddFixedPriceItem sample of eBay's
+   * reference (50 + 4 + 5 + 5 = 64). Null when eBay does not say, or not in US dollars.
+   */
+  async getListingFeeUsdCents(accessToken: string, offerId: string): Promise<number | null> {
+    const res = await this.authedFetch(accessToken, `/sell/inventory/v1/offer/get_listing_fees`, {
+      method: "POST",
+      body: JSON.stringify({ offers: [{ offerId }] }),
+    });
+    const json = (await res.json()) as { feeSummaries?: Array<{ fees?: Array<{ feeType?: string; amount?: { value?: string; currency?: string } }> }> };
+    const fees = (json.feeSummaries ?? []).flatMap((s) => s.fees ?? []);
+    const total = fees.filter((f) => f.feeType === "ListingFee");
+    const counted = total.length > 0 ? total : fees;
+    const cents = counted.map((f) => (f.amount?.currency === "USD" && f.amount.value ? Math.round(Number(f.amount.value) * 100) : NaN));
+    if (cents.length === 0 || cents.some((c) => !Number.isFinite(c))) return null;
+    return cents.reduce((a, b) => a + b, 0);
+  }
+
+  async createListing(accessToken: string, input: CreateListingInput): Promise<{ externalId: string; listingFeeUsdCents?: number }> {
     await this.authedFetch(accessToken, `/sell/inventory/v1/inventory_item/${input.sku}`, {
       method: "PUT",
       body: JSON.stringify({
@@ -1079,6 +1107,13 @@ export class EbayAdapter implements ChannelAdapter {
     // the result could not be saved). The offer PUT above has already revised that listing.
     if (existing && isOnEbay(existing)) return { externalId: input.sku };
 
+    let fee: number | null = null;
+    if (input.maxListingFeeUsdCents !== undefined) {
+      // Asked, not guessed. When eBay does not answer, the listing goes on as it always has.
+      fee = await this.getListingFeeUsdCents(accessToken, offerId!).catch(() => null);
+      if (fee !== null && fee > input.maxListingFeeUsdCents) throw new ListingFeeTooHighError(fee);
+    }
+
     try {
       await this.authedFetch(accessToken, `/sell/inventory/v1/offer/${offerId}/publish`, {
         method: "POST",
@@ -1091,7 +1126,7 @@ export class EbayAdapter implements ChannelAdapter {
       if (!listed) throw err;
     }
 
-    return { externalId: input.sku };
+    return { externalId: input.sku, ...(fee !== null ? { listingFeeUsdCents: fee } : {}) };
   }
 
   /**

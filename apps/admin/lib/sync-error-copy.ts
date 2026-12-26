@@ -154,6 +154,13 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     actionHref: "/onboarding",
     actionLabel: "はじめにを開く",
   },
+  ebay_listing_fee_hold: {
+    title: "eBay の出品手数料がかかるため、出品を止めました",
+    summary: "まだ eBay には出ていません。手数料もかかっていません。",
+    cause: "この商品を出すと、いつもの出品手数料（1件 $0.35 まで）より高い手数料がかかると eBay が答えました。カテゴリによって手数料が違います。",
+    steps: ["商品のページに出ている金額を確かめてください。eBay からお店の eBay アカウントに請求され、売れなくても返金されません。", "その金額でよければ、もう一度承認してください。出さないときは、そのままで大丈夫です。"],
+    retryable: false,
+  },
   ebay_listing_on_hold: {
     title: "eBay が出品を一時的に止めています",
     summary: "買い手から見えず、買うこともできません。",
