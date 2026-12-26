@@ -20,7 +20,7 @@ describe("why an approved product is not on eBay", () => {
   const ebay = { channel: "ebay", status: "error", externalId: null, lastError: "A user error has occurred. No <Item.Country> exists" };
   it("says it until the product is on eBay", () => {
     expect(lastEbayRefusal([{ channel: "base", status: "published", externalId: "1" }, ebay])).toContain("発送元の国");
-    expect(lastEbayRefusal([{ ...ebay, lastError: "Listing blocked" }])).toBe("Listing blocked");
+    expect(lastEbayRefusal([{ ...ebay, lastError: "Listing blocked" }])).toContain("届いた英語の文: Listing blocked");
     expect(lastEbayRefusal([{ ...ebay, externalId: "sku" }])).toBeNull();
     expect(lastEbayRefusal([{ ...ebay, status: "pending_approval", lastError: null }])).toBeNull();
   });

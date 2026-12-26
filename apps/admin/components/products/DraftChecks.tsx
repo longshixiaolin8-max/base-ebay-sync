@@ -1,6 +1,7 @@
 import { guessedAspects } from "@/components/drafts/guessed-aspects";
 import { FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
 import { aspectWord } from "@/lib/aspect-label";
+import { splitEbayLinks } from "@/lib/ebay-refusal-copy";
 import { reviewNotesJa } from "@/lib/review-note-copy";
 
 interface CheckedDraft {
@@ -53,13 +54,33 @@ export function OtherProduct({ names }: { names?: string[] }) {
   );
 }
 
+/** A reason from ebayRefusalJa: its line breaks kept, eBay's own pages tappable. */
+export function RefusalText({ text }: { text: string }) {
+  return (
+    <span style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+      {splitEbayLinks(text).map((p, i) =>
+        p.href ? (
+          <a key={i} href={p.href} target="_blank" rel="noopener noreferrer">
+            {p.text}
+          </a>
+        ) : (
+          p.text
+        ),
+      )}
+    </span>
+  );
+}
+
 /** Why eBay (or this service) did not list it after the last approval. */
 export function LastRefusal({ reason }: { reason: string | null }) {
   if (!reason) return null;
   return (
     <div className="auth-error" role="alert">
       <strong>前回は eBay に出せませんでした。</strong>
-      <div>{reason}</div>
+      <div>
+        <RefusalText text={reason} />
+      </div>
+      <div>直したら、もう一度承認してください。</div>
     </div>
   );
 }

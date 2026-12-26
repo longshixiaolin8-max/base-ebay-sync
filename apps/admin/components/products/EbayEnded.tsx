@@ -3,6 +3,8 @@
 import { useState } from "react";
 import type { ConditionCheck } from "@/lib/ai-draft-copy";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
+import { ebayRefusalJa } from "@/lib/ebay-refusal-copy";
+import { RefusalText } from "./DraftChecks";
 import { EbayConditionChoice } from "./EbayConditionChoice";
 
 /**
@@ -62,7 +64,7 @@ export function EbayEnded({
   return (
     <section className="card card-pad">
       <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>{ended ? "eBay の出品は終了しています" : "この商品は、今 eBay に出ていません"}</h2>
-      {reason && <p style={{ margin: "0 0 0.5rem" }}>{reason}</p>}
+      {reason && <p style={{ margin: "0 0 0.5rem" }}><RefusalText text={ebayRefusalJa(reason)} /></p>}
       {state === "sent" ? (
         <p style={{ margin: 0, color: "var(--success)" }}>✓ 出し直しを受け付けました。順番が来ると eBay に出ます。</p>
       ) : soldOut ? (
