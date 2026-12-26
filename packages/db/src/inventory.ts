@@ -593,16 +593,17 @@ export async function applyReconstructedInventory(
 }
 
 /**
- * Availability advertised to a channel, after safety-stock withholding. Reduces — never
- * eliminates — the window where the same physical last unit could be sold on two channels
- * at once during sync lag: with `trueQuantity=3, safetyStockBuffer=1`, a secondary channel
- * only ever shows 2 as available, so it takes 3 near-simultaneous sales (2 there, 1 on the
- * source channel) to actually run out, not 2. It cannot help once trueQuantity is already
- * at or below the buffer (most visibly at trueQuantity=1) — that residual risk is what the
- * faster polling / webhook work (item #1) addresses instead.
+ * The number a site should show: the stock less the units held back. Holding some back
+ * narrows the window where the same unit sells on two sites during sync lag: with 3 left and
+ * a buffer of 1, eBay shows 2.
  *
- * Only ever applied to a *secondary* channel; the source channel (BASE, where sourceChannel
- * originates) always sees true stock, since BASE itself is never told to withhold anything.
+ * The last unit is never held back (decision 146). The buffer is at least 1 for a week after
+ * any sale, so an item down to its last unit, or put back after a cancelled order, went to 0
+ * on eBay -- and stayed there, as nothing sends the number again once the week is over.
+ * One-of-a-kind items were always for sale on both sites with 1 left; polling covers those.
+ *
+ * Nothing is held back on the source channel, nor on BASE: BASE is only ever told "less what
+ * sold elsewhere" (writeSoldElsewhereToBase), so a buffer that changes later never reaches it.
  */
 export function calculateChannelAvailableQuantity(
   trueQuantity: number,
@@ -610,6 +611,6 @@ export function calculateChannelAvailableQuantity(
   channel: string,
   sourceChannel: string,
 ): number {
-  if (channel === sourceChannel) return trueQuantity;
-  return Math.max(0, trueQuantity - safetyStockBuffer);
+  if (channel === sourceChannel || channel === "base") return trueQuantity;
+  return Math.max(Math.min(1, Math.max(0, trueQuantity)), trueQuantity - safetyStockBuffer);
 }

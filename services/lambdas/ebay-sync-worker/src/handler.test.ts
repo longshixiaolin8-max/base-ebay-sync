@@ -56,14 +56,14 @@ const getProfitPolicyMock = vi.fn().mockResolvedValue(null);
 const loadGuardProductMock = vi.fn().mockResolvedValue({ priceJpy: 10000, costJpy: 5000, intlShipping: { jpy: 2000 }, domesticShippingJpy: null });
 const getFxQuoteMock = vi.fn().mockResolvedValue(null);
 
-vi.mock("@ai-ec/db", () => ({
+vi.mock("@ai-ec/db", async () => ({
   statusAfterFailedSend: () => "status-after-failed-send",
   productMaster: {},
   aiListingDraft: {},
   channelListings: { productId: "productId", channel: "channel" },
   inventoryMaster: {},
-  calculateChannelAvailableQuantity: (trueQuantity: number, buffer: number, channel: string, sourceChannel: string) =>
-    channel === sourceChannel ? trueQuantity : Math.max(0, trueQuantity - buffer),
+  // the real rule: a copy here kept passing after the rule changed
+  calculateChannelAvailableQuantity: (await vi.importActual<typeof import("@ai-ec/db")>("@ai-ec/db")).calculateChannelAvailableQuantity,
   computeSyncConfidence: (...args: unknown[]) => computeSyncConfidenceMock(...args),
   computeDynamicSafetyStock: (...args: unknown[]) => computeDynamicSafetyStockMock(...args),
   detectInventoryAnomaly: (...args: unknown[]) => detectInventoryAnomalyMock(...args),
@@ -424,6 +424,17 @@ describe("publish", () => {
     expect(computeDynamicSafetyStockMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, "p1", "ebay");
   });
 
+  it("keeps the last unit for sale on eBay after a recent sale", async () => {
+    computeDynamicSafetyStockMock.mockResolvedValue({ productId: "p1", channel: "ebay", recommendedBuffer: 1, salesPerDay: 1 / 7, windowDays: 7, pollIntervalMinutes: 1, confidenceScore: 100, riskMultiplier: 1 });
+    const updateListing = vi.fn().mockResolvedValue(undefined);
+    const adapter = { updateListing, getApplicationAccessToken: vi.fn().mockResolvedValue("app-token"), getRequiredItemAspects: vi.fn().mockResolvedValue([]) } as unknown as EbayAdapter;
+    const send = (quantity: number) => update(createFakeDb([[product], [draft], [listing], [{ quantity, safetyStockBuffer: 0 }]]), TENANT_ID, adapter, "token", "p1", "base-1");
+    await send(1);
+    await send(2);
+    await send(0);
+    expect(updateListing.mock.calls.map((c) => c[2].quantity)).toEqual([1, 1, 0]);
+  });
+
   it("adds the shop's English template for the category to the description sent, never to the draft", async () => {
     listListingTemplatesMock.mockResolvedValueOnce([
       { ebayCategoryId: "", body: "General note." },
@@ -474,7 +485,7 @@ describe("publish", () => {
     expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ quantity: 5 }));
   });
 
-  it("pushes 0 rather than negative when the computed buffer exceeds true stock", async () => {
+  it("lists the last unit when the computed buffer exceeds true stock", async () => {
     computeDynamicSafetyStockMock.mockResolvedValue({
       productId: "p1",
       channel: "ebay",
@@ -490,7 +501,7 @@ describe("publish", () => {
 
     await publish(createFakeDb([[product], [draft], [listing], [inventory]]), TENANT_ID, adapter, "token", "p1");
 
-    expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ quantity: 0 }));
+    expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ quantity: 1 }));
   });
 
   it("blocks the publish before calling createListing when an unfillable required item specific is missing", async () => {

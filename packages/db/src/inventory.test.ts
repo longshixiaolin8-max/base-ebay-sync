@@ -20,8 +20,20 @@ describe("calculateChannelAvailableQuantity", () => {
     expect(calculateChannelAvailableQuantity(5, 2, "ebay", "base")).toBe(3);
   });
 
-  it("floors at 0 rather than going negative when the buffer exceeds true stock", () => {
-    expect(calculateChannelAvailableQuantity(1, 3, "ebay", "base")).toBe(0);
+  it("never holds back the last unit, however large the buffer", () => {
+    expect(calculateChannelAvailableQuantity(1, 1, "ebay", "base")).toBe(1);
+    expect(calculateChannelAvailableQuantity(2, 3, "ebay", "base")).toBe(1);
+  });
+
+  it("shows 0 when there is nothing left, also below zero", () => {
+    expect(calculateChannelAvailableQuantity(0, 0, "ebay", "base")).toBe(0);
+    expect(calculateChannelAvailableQuantity(0, 1, "ebay", "base")).toBe(0);
+    expect(calculateChannelAvailableQuantity(-1, 1, "ebay", "base")).toBe(0);
+  });
+
+  it("never holds anything back on BASE, also for a product that began on eBay", () => {
+    expect(calculateChannelAvailableQuantity(5, 2, "base", "ebay")).toBe(5);
+    expect(calculateChannelAvailableQuantity(5, 2, "ebay", "ebay")).toBe(5);
   });
 
   it("passes true stock straight through when no buffer is configured", () => {

@@ -240,6 +240,13 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
         ]);
       });
 
+      it("stock: units held back on another site after a sale do not make BASE's own number look wrong", async () => {
+        await db.update(inventoryMaster).set({ safetyStockBuffer: 1 }).where(eq(inventoryMaster.productId, appId));
+        const r = await editStock(withBase(), appId, { seen: 1, stock: 3 });
+        expect(setStock).toHaveBeenCalledWith(3);
+        expect(r).toMatchObject({ base: { status: "applied" }, quantity: 3 });
+      });
+
       it("stock: a BASE failure changes nothing here", async () => {
         setStock.mockRejectedValueOnce(new Error("BASE API error 503: busy"));
         const r = await editStock(withBase(), appId, { seen: 1, stock: 3 });

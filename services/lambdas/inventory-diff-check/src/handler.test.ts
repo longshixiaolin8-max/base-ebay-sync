@@ -178,7 +178,7 @@ describe("checkTenant (safety-stock-aware drift detection)", () => {
     );
   });
 
-  it("safety buffer larger than central quantity clamps expected quantity to 0, not negative", async () => {
+  it("safety buffer larger than central quantity still leaves the last unit for sale, never a negative number", async () => {
     getValidAccessTokenMock.mockResolvedValue("token-abc");
     listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
     recordSyncErrorMock.mockClear();
@@ -188,21 +188,20 @@ describe("checkTenant (safety-stock-aware drift detection)", () => {
     const product: ProductRow = { sourceChannel: "base" };
     const db = fakeDb([listing], master, product);
 
-    // Live quantity 0 matches the clamped (never negative) expected value -> no drift.
-    const adapterAtFloor = fakeAdapter(0);
+    // Live quantity 1 matches the expected value -> no drift.
+    const adapterAtFloor = fakeAdapter(1);
     await checkTenant(db, TENANT_ID, { ebay: adapterAtFloor } as Partial<Record<ChannelType, ChannelAdapter>>);
     expect(recordSyncErrorMock).not.toHaveBeenCalled();
 
-    // A live quantity that would only have matched a negative (unclamped) expected value
-    // is correctly flagged as drift against the clamped expected=0.
+    // Sold out on eBay while there is stock: flagged.
     recordSyncErrorMock.mockClear();
-    const adapterOffFloor = fakeAdapter(1);
+    const adapterOffFloor = fakeAdapter(0);
     const db2 = fakeDb([listing], master, product);
     await checkTenant(db2, TENANT_ID, { ebay: adapterOffFloor } as Partial<Record<ChannelType, ChannelAdapter>>);
     expect(recordSyncErrorMock).toHaveBeenCalledWith(
       db2,
       expect.objectContaining({
-        payload: expect.objectContaining({ liveQuantity: 1, expectedQuantity: 0, centralQuantity: 5, safetyStockBuffer: 10 }),
+        payload: expect.objectContaining({ liveQuantity: 0, expectedQuantity: 1, centralQuantity: 5, safetyStockBuffer: 10 }),
       }),
     );
   });

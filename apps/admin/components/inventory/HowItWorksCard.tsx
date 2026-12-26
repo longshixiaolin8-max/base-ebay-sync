@@ -15,7 +15,7 @@ export function HowItWorksCard() {
             <span className="badge error">売り越しの疑い</span>在庫がなくなったあとに、もう一方のサイトでも注文が入りました。早めに確かめてください。
           </li>
           <li>
-            <span className="badge">取り置き</span>両方のサイトで同時に売れるのを防ぐため、eBay に少なく出している数です。最近売れた商品だけ、自動で決まります。
+            <span className="badge">取り置き</span>両方のサイトで同時に売れるのを防ぐため、eBay に少なく出している数です。最近売れた商品だけ、自動で決まります。最後の1個は取り置きせず、eBay にも出します。
           </li>
         </ul>
       </div>

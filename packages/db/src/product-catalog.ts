@@ -32,6 +32,7 @@ export interface CatalogRow {
   ebayListingStatus: string | null;
   ebayListingError: string | null;
   inventory: InventoryBreakdown | null;
+  /** Units held back from eBay. */
   safetyStockBuffer: number;
   /** When the eBay listing last synced. */
   lastSyncedAt: string | null;
@@ -199,7 +200,7 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
         inventory: r.has_inventory
           ? { productId: r.id as string, onHand: quantity, reserved: Number(r.reserved), available: quantity, safetyBuffer: buffer, sellableByChannel }
           : null,
-        safetyStockBuffer: buffer,
+        safetyStockBuffer: quantity - calculateChannelAvailableQuantity(quantity, buffer, "ebay", r.source_channel),
         lastSyncedAt: r.ebay_last_synced_at === null ? null : toIso(r.ebay_last_synced_at),
         aiDraftCount: Number(r.draft_count),
         updatedAt: toIso(r.updated_at),

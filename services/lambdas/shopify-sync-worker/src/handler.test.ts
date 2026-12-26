@@ -2,14 +2,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const isChannelIsolatedMock = vi.fn().mockResolvedValue({ channel: "shopify", isolated: false, reasons: [], windowMinutes: 15 });
 
-vi.mock("@ai-ec/db", () => ({
+vi.mock("@ai-ec/db", async () => ({
   statusAfterFailedSend: () => "status-after-failed-send",
   productMaster: {},
   aiListingDraft: {},
   channelListings: { productId: "productId", channel: "channel" },
   inventoryMaster: {},
-  calculateChannelAvailableQuantity: (trueQuantity: number, buffer: number, channel: string, sourceChannel: string) =>
-    channel === sourceChannel ? trueQuantity : Math.max(0, trueQuantity - buffer),
+  // the real rule: a copy here kept passing after the rule changed
+  calculateChannelAvailableQuantity: (await vi.importActual<typeof import("@ai-ec/db")>("@ai-ec/db")).calculateChannelAvailableQuantity,
   isChannelIsolated: (...args: unknown[]) => isChannelIsolatedMock(...args),
 }));
 
