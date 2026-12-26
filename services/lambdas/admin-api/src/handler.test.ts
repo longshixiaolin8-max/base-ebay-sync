@@ -1889,6 +1889,20 @@ describe("admin-api handler", () => {
     expect(unmanagedListings[0]).not.toHaveProperty("price");
   });
 
+  it("POST /admin/products/{id}/cross-list asks for the English text, marked when the seller wants to read it first", async () => {
+    for (const [body, message] of [
+      [{ channel: "ebay", reviewFirst: true }, { retry: expect.stringMatching(/^review:/), reviewFirst: true }],
+      [{ channel: "ebay" }, { retry: expect.stringMatching(/^cross-list:/) }],
+    ] as const) {
+      enqueueMock.mockClear();
+      fakeDb = createFakeDb([[{ sourceChannel: "base" }], [], [], []]);
+      const res = await callHandler(makeEvent("POST", "/admin/products/p1/cross-list", {}, body));
+      expect(JSON.parse(res.body!)).toEqual({ status: "drafting" });
+      expect(enqueueMock).toHaveBeenCalledTimes(1);
+      expect(enqueueMock.mock.calls[0]![1]).toEqual({ type: "ai_generate", tenantId: TENANT_A, productId: "p1", ...message });
+    }
+  });
+
   it("GET /admin/ebay/site-listings reads the asked page, and says so when eBay cannot be read", async () => {
     const listing = { itemId: "1", title: "Old Coin", sku: null, price: null, quantityAvailable: 1, imageUrl: null, pageUrl: "https://www.ebay.com/itm/1" };
     listActiveSiteListingsMock.mockResolvedValueOnce({ listings: [listing], total: 201, pages: 2 });

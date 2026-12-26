@@ -599,6 +599,20 @@ describe("ai-generate-worker handler", () => {
       );
     });
 
+    it("waits for approval when the seller asked to read the text first, even with auto-publish on", async () => {
+      getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+      const asked = job("tenant-a", "product-1");
+      claimJobsMock.mockResolvedValue([{ ...asked, payload: { ...asked.payload, retry: "review:2026-12-26T01", reviewFirst: true } }]);
+      for (const byRules of [false, true]) {
+        generateEbayListingMock.mockResolvedValue(cleanDraft);
+        if (byRules) buildRuleDraftMock.mockResolvedValue({ ok: true, listing: cleanDraft });
+        expect(await handler()).toMatchObject({ processed: 1, failed: 0 });
+      }
+      expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "ai_listing_generated" }));
+      expect(tryReserveAutoPublishSlotMock).not.toHaveBeenCalled();
+      expect(enqueueMock).not.toHaveBeenCalled();
+    });
+
     it("holds and records the reasons when the AI inferred a fact", async () => {
       getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
       generateEbayListingMock.mockResolvedValue({ ...cleanDraft, itemSpecifics: { Brand: null, Size: "L" }, confidenceFlags: { ...cleanDraft.confidenceFlags, size: "uncertain" } });

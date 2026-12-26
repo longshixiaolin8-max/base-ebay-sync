@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ProductSlotActions } from "@/components/products/ProductSlotActions";
+import { MakeEnglishDraft } from "@/components/products/MakeEnglishDraft";
 import { EbayPageLink } from "@/components/products/EbayPageLink";
 import { WatcherOffer } from "@/components/products/WatcherOffer";
 import { ProductPhotos } from "@/components/products/ProductPhotos";
@@ -545,7 +546,9 @@ function ProductDetailInner() {
               }}
             />
 
-            {!draft ? (
+            {!draft && product.sourceChannel === "base" && product.status !== "archived" ? (
+              <MakeEnglishDraft productId={product.id} held={hold !== null} onReady={() => void load()} />
+            ) : !draft ? (
               <EmptyStateBlock>この商品の英語の出品文は、まだ作成されていません。</EmptyStateBlock>
             ) : (
               <>

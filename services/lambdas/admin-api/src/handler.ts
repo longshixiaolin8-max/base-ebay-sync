@@ -1644,7 +1644,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "POST" && /^\/admin\/products\/[^/]+\/cross-list$/.test(path)) {
       const id = path.split("/")[3]!;
       try {
-        const body = event.body ? (JSON.parse(event.body) as { channel?: unknown }) : {};
+        const body = event.body ? (JSON.parse(event.body) as { channel?: unknown; reviewFirst?: unknown }) : {};
         if (body.channel === "base") {
           const deps = newListingDeps(db, tenantId);
           const result = await addProductToBase({ db, tenantId, withBase: deps.withBase, canCall: deps.canCall }, id);
@@ -1661,8 +1661,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
               ebayConnected: async () => (await listConnectedAccountIds(db, tenantId, "ebay")).length > 0,
               requestDraft: async (productId) => {
                 // One request an hour per product: pressing again while the draft is being made adds nothing.
-                const hour = new Date().toISOString().slice(0, 13);
-                await enqueue(getQueueUrls().aiGenerate, { type: "ai_generate", tenantId, productId, retry: `cross-list:${hour}` }, `${tenantId}:ai-generate:${productId}:cross-list:${hour}`);
+                // reviewFirst (商品ページの「英語の出品文を作る」): the draft waits for approval, auto-publish or not.
+                const reviewFirst = body.reviewFirst === true;
+                const retry = `${reviewFirst ? "review" : "cross-list"}:${new Date().toISOString().slice(0, 13)}`;
+                await enqueue(getQueueUrls().aiGenerate, { type: "ai_generate", tenantId, productId, retry, ...(reviewFirst ? { reviewFirst } : {}) }, `${tenantId}:ai-generate:${productId}:${retry}`);
               },
             },
             id,
