@@ -1,4 +1,4 @@
-import { EbayApiError, EbayPartialUpdateRolledBackError, type EbayAdapter } from "@ai-ec/adapter-ebay";
+import { EbayApiError, EbayPartialUpdateRolledBackError, ListingFeeTooHighError, type EbayAdapter } from "@ai-ec/adapter-ebay";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const computeSyncConfidenceMock = vi.fn().mockResolvedValue({
@@ -380,6 +380,18 @@ describe("publish", () => {
 
     expect(tryReserveMonthlyEbaySyncMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, 30000); // Pro, from the Pricing Registry
     expect(releaseMonthlyEbaySyncReservationMock).not.toHaveBeenCalled();
+  });
+
+  it("allows eBay's usual listing fee, or the higher one the seller accepted", async () => {
+    const adapter = ebayAdapter({ createListing: vi.fn().mockResolvedValue({ externalId: "base-1", listingFeeUsdCents: 0 }) });
+    const attempt = (accepted?: number) => publish(createFakeDb([[product], [draft], [listing], [{ quantity: 5 }]]), TENANT_ID, adapter, "token", "p1", accepted);
+    await attempt();
+    expect(adapter.createListing).toHaveBeenLastCalledWith("token", expect.objectContaining({ maxListingFeeUsdCents: 35 }));
+    expect(recordAuditLogMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "ebay_listing_published", after: expect.objectContaining({ listingFeeUsdCents: 0 }) }));
+    await attempt(2000);
+    expect(adapter.createListing).toHaveBeenLastCalledWith("token", expect.objectContaining({ maxListingFeeUsdCents: 2000 }));
+    await attempt(10);
+    expect(adapter.createListing).toHaveBeenLastCalledWith("token", expect.objectContaining({ maxListingFeeUsdCents: 35 }));
   });
 
   it("refunds the reserved eBay-sync quota when the publish call to eBay itself fails", async () => {
@@ -1451,7 +1463,7 @@ describe("resolveEbayImages", () => {
       measure,
     ).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(ImageMeasureDeferredError);
-    expect(hasSubrequestBudgetMock).toHaveBeenCalledWith(2 + 12);
+    expect(hasSubrequestBudgetMock).toHaveBeenCalledWith(2 + 13);
     expect(measure).not.toHaveBeenCalled();
   });
 
@@ -1771,6 +1783,19 @@ describe("handler", () => {
     expect(recordSyncErrorMock).toHaveBeenCalledWith(handlerFakeDb, expect.objectContaining({ errorCode: "ebay_listing_setup_missing" }));
     expect(handlerFakeDb.setMock).toHaveBeenCalledWith(expect.objectContaining({ status: "pending_approval" }));
     expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-l");
+  });
+
+  it("holds an ebay_publish eBay would charge a higher fee for, showing the amount, without a retry", async () => {
+    listConnectedAccountIdsMock.mockRejectedValueOnce(new ListingFeeTooHighError(2000));
+    claimJobsMock.mockResolvedValueOnce([
+      { id: "job-f", type: "ebay_sync", payload: { type: "ebay_publish", tenantId: TENANT_ID, productId: "p1" }, attempts: 0, maxAttempts: 5 },
+    ]);
+    expect(await handler()).toEqual({ processed: 1, failed: 0 });
+    expect(recordSyncErrorMock).toHaveBeenCalledWith(handlerFakeDb, expect.objectContaining({ errorCode: "ebay_listing_fee_hold", errorMessage: expect.stringContaining("$20.00") }));
+    expect(handlerFakeDb.setMock).toHaveBeenCalledWith(expect.objectContaining({ status: "pending_approval", lastError: expect.stringContaining("$20.00") }));
+    expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-f");
+    expect(failJobMock).not.toHaveBeenCalled();
+    expect(RESOLVED_BY_PUBLISH).toContain("ebay_listing_fee_hold");
   });
 
   it("holds an ebay_publish whose photos are all too small for approval again, without a retry", async () => {

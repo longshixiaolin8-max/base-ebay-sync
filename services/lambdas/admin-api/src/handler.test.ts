@@ -1,5 +1,5 @@
 import { EbayApiError } from "@ai-ec/adapter-ebay";
-import { contentHash, DEFAULT_SCALING_POLICY } from "@ai-ec/core";
+import { contentHash, DEFAULT_SCALING_POLICY, listingFeeHoldMessage } from "@ai-ec/core";
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1239,6 +1239,12 @@ describe("admin-api handler", () => {
       fakeDb,
       expect.objectContaining({ actor: "admin@example.com", action: "ebay_listing_publish_approved" }),
     );
+  });
+
+  it("approve-ebay-listing accepts the listing fee that was shown, and only that", async () => {
+    fakeDb = createFakeDb([[{ status: "pending_approval", lastError: listingFeeHoldMessage(2000) }], [{ sku: "base-1", images: [] }]]);
+    expect((await callHandler(makeEvent("POST", "/admin/products/p1/approve-ebay-listing"))).statusCode).toBe(202);
+    expect(enqueueMock).toHaveBeenCalledWith("ebay-sync-url", expect.objectContaining({ type: "ebay_publish", acceptedFeeUsdCents: 2000 }), expect.any(String));
   });
 
   it("approve-ebay-listing does not send a product whose photos are only on eBay's Sandbox and have no BASE copy", async () => {

@@ -1,4 +1,4 @@
-import { EbayApiError, EbayPartialUpdateRolledBackError, type EbayAdapter } from "@ai-ec/adapter-ebay";
+import { EbayApiError, EbayPartialUpdateRolledBackError, ListingFeeTooHighError, type EbayAdapter } from "@ai-ec/adapter-ebay";
 import {
   applyStandardAspectFallbacks,
   mergeMerchantAspects,
@@ -17,7 +17,9 @@ import {
   finalSafetyCheckForNewListing,
   finalSafetyCheckForUpdate,
   getPlanLimits,
+  EBAY_INSERTION_FEE_USD_CENTS,
   guardPrice,
+  listingFeeHoldMessage,
   PRICE_HOLD_LABELS,
   PRICE_HOLD_MESSAGE_PREFIX,
   type PriceHoldReason,
@@ -119,8 +121,8 @@ export function isMissingTable(err: unknown): boolean {
 const BATCH_SIZE = 5;
 
 /** Fetches a publish or update still makes after measuring photos (eBay token, aspects,
- *  inventory item, offer, publish, FX), kept free so measuring never starves the sync. */
-const EBAY_CALLS_AFTER_MEASURING = 12;
+ *  inventory item, offer, listing fee, publish, FX), kept free so measuring never starves the sync. */
+const EBAY_CALLS_AFTER_MEASURING = 13;
 /** A sync waiting for budget to measure photos is retried this much later. */
 const IMAGE_MEASURE_RETRY_MS = 60_000;
 
@@ -236,7 +238,7 @@ export const RESOLVED_BY_UPDATE = [
   "ebay_publish_failed",
   "ebay_update_failed",
 ] as const;
-export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold", "base_item_hold", "ebay_condition_not_allowed", "ebay_listing_setup_missing", "ebay_listing_ended"] as const;
+export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "price_guard_hold", "base_item_hold", "ebay_condition_not_allowed", "ebay_listing_setup_missing", "ebay_listing_fee_hold", "ebay_listing_ended"] as const;
 
 interface EbaySyncMessage {
   type: "ebay_publish" | "ebay_update" | "ebay_tracking_upload";
@@ -251,6 +253,8 @@ interface EbaySyncMessage {
   changeId?: string;
   /** ebay_publish: what was approved (approvedContentKey). Absent on jobs queued before it existed. */
   approvedContent?: string;
+  /** ebay_publish: the listing fee the seller was shown and approved (listingFeeAskedAbout). */
+  acceptedFeeUsdCents?: number;
 }
 
 /**
@@ -795,7 +799,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         // may be the same: the earlier listing's time tells them apart.
         const again = listing.publishedAt ? [String(listing.publishedAt.getTime())] : [];
         const key = buildIdempotencyKey(message.tenantId, ["ebay_publish", product.id, product.contentHash, ...again]);
-        await withIdempotency(idempotencyStore, key, () => publish(db, message.tenantId, adapter, accessToken, product.id));
+        await withIdempotency(idempotencyStore, key, () => publish(db, message.tenantId, adapter, accessToken, product.id, message.acceptedFeeUsdCents));
       } else if (!listing.externalId) {
         // An update queued before the listing was found to have ended: nothing is there to update.
         if (message.changeId) await settleChangeTarget(db, message.tenantId, message.changeId, "ebay", "failed", "eBay に出ていないため、送っていません。");
@@ -916,6 +920,24 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         await db
           .update(channelListings)
           .set({ status: "pending_approval", lastError: error.message, updatedAt: new Date() })
+          .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
+        await completeJob(db, job.id);
+        processed++;
+        continue;
+      }
+      if (error instanceof ListingFeeTooHighError) {
+        const lastError = listingFeeHoldMessage(error.usdCents);
+        await recordSyncError(db, {
+          tenantId: message.tenantId,
+          channel: "ebay",
+          productId: message.productId,
+          errorCode: "ebay_listing_fee_hold",
+          errorMessage: lastError,
+          payload: { jobId: job.id, usdCents: error.usdCents },
+        });
+        await db
+          .update(channelListings)
+          .set({ status: "pending_approval", lastError, updatedAt: new Date() })
           .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
         await completeJob(db, job.id);
         processed++;
@@ -1098,6 +1120,7 @@ export async function publish(
   adapter: EbayAdapter,
   accessToken: string,
   productId: string,
+  acceptedFeeUsdCents = 0,
 ) {
   await enforceChannelNotIsolated(db, tenantId);
 
@@ -1198,13 +1221,17 @@ export async function publish(
 
   await reserveEbaySyncQuota(db, tenantId);
   let externalId: string;
+  let listingFeeUsdCents: number | undefined;
   try {
-    ({ externalId } = await adapter.createListing(accessToken, {
+    ({ externalId, listingFeeUsdCents } = await adapter.createListing(accessToken, {
       productId,
       sku: product.sku,
       ...listingPayload,
       itemSpecifics,
       ebay: ebaySetup,
+      // The usual fee past the free listings is what the settings page tells sellers about;
+      // anything above it is asked about first.
+      maxListingFeeUsdCents: Math.max(EBAY_INSERTION_FEE_USD_CENTS, acceptedFeeUsdCents),
     }));
   } catch (err) {
     // The reservation above already consumed one unit of quota; refund it so a failed
@@ -1236,7 +1263,7 @@ export async function publish(
     action: "ebay_listing_published",
     entityType: "product",
     entityId: productId,
-    after: { externalId, priceUsd },
+    after: { externalId, priceUsd, ...(listingFeeUsdCents !== undefined ? { listingFeeUsdCents } : {}) },
   });
 }
 

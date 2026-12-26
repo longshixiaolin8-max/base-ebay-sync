@@ -31,9 +31,11 @@ export interface CreateListingInput {
   condition: string;
   /** eBay only: the seller's own ship-from location and policies for a new offer. */
   ebay?: EbayListingSetup;
+  /** eBay only: not listed when eBay says listing it costs more than this (ListingFeeTooHighError). */
+  maxListingFeeUsdCents?: number;
 }
 
-export interface UpdateListingInput extends Partial<Omit<CreateListingInput, "productId" | "sku" | "ebay">> {}
+export interface UpdateListingInput extends Partial<Omit<CreateListingInput, "productId" | "sku" | "ebay" | "maxListingFeeUsdCents">> {}
 
 export interface ListProductsParams {
   since?: Date;

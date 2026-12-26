@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { priceToSendCents } from "../components/drafts/price-to-send";
 import type { ProfitPreviewData } from "../components/drafts/ProfitPreview";
 import { lastEbayRefusal } from "./channel-status";
+import { listingFeeHoldMessage } from "@ai-ec/core/ebay-fee-preset";
 import { reviewNotesJa } from "./review-note-copy";
 
 describe("notes about a draft, in the seller's words", () => {
@@ -33,6 +34,9 @@ describe("why an approved product is not on eBay", () => {
     expect(lastEbayRefusal([{ ...ebay, lastError: "Listing blocked" }])).toContain("届いた英語の文: Listing blocked");
     expect(lastEbayRefusal([{ ...ebay, externalId: "sku" }])).toBeNull();
     expect(lastEbayRefusal([{ ...ebay, status: "pending_approval", lastError: null }])).toBeNull();
+    // A fee to accept is shown as written: the seller approves that amount.
+    const fee = listingFeeHoldMessage(2000);
+    expect(lastEbayRefusal([{ ...ebay, status: "pending_approval", lastError: fee }])).toBe(fee);
   });
 });
 

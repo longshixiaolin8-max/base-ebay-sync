@@ -51,6 +51,20 @@ export const EBAY_INSERTION_FEE_CHECKED_ON = "2026-12-22";
 export const EBAY_FREE_LISTINGS_PER_MONTH = 250;
 export const EBAY_INSERTION_FEE_USD_CENTS = 35;
 
+/**
+ * On a listing eBay would charge more for than the seller has been told about: it waits. The
+ * amount is read back (listingFeeAskedAbout) when the seller approves it again.
+ */
+export function listingFeeHoldMessage(usdCents: number): string {
+  return `eBay に出すと、出品手数料が $${(usdCents / 100).toFixed(2)} かかる見込みのため、まだ出していません。eBay からお店の eBay アカウントに請求され、売れなくても返金されません。この金額でよければ、もう一度承認してください。`;
+}
+
+/** The fee, in US cents, a listing is waiting for the seller to accept. Null when it is not. */
+export function listingFeeAskedAbout(lastError: string | null | undefined): number | null {
+  const m = /^eBay に出すと、出品手数料が \$(\d+)\.(\d{2}) かかる見込み/.exec(lastError ?? "");
+  return m ? Number(m[1]) * 100 + Number(m[2]) : null;
+}
+
 /** The notice shown before listing to eBay, when the plan lets a shop go past the free listings. */
 export const EBAY_INSERTION_FEE_NOTICE =
   "eBay では、出品が月250件までは出品手数料が無料です。超えた分は1件 $0.35 (多くのカテゴリ)の出品手数料が、eBay からお店の eBay アカウントに請求されます(このサービスからの請求ではありません)。売れるまで出品している商品は毎月の更新ごとに1件と数えられ、売れなくても返金されません。";
