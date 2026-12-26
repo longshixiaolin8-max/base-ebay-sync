@@ -285,6 +285,43 @@ describe("BaseAdapter", () => {
     expect(sales.map((s) => s.externalOrderId)).toEqual(["new-1"]);
   });
 
+  it("listRecentSales reads every page of a long list, 100 at a time", async () => {
+    const since = new Date("2026-08-01T00:00:00Z");
+    const t = Math.floor(since.getTime() / 1000) + 60;
+    const page = (from: number, n: number) => ({ orders: Array.from({ length: n }, (_, i) => ({ unique_key: `o${from + i}`, ordered: t })) });
+    // A new order arrived between the pages: the last one of page 1 comes again on page 2.
+    const fetchMock = mockFetchSequence([page(0, 100), page(99, 3), { order: { unique_key: "o101", ordered: t, order_items: [{ item_id: 1, amount: 1, total: 100 }] } }]);
+    vi.stubGlobal("fetch", fetchMock);
+    const known = new Set(Array.from({ length: 101 }, (_, i) => `o${i}`));
+    const sales = await new BaseAdapter(config).listRecentSales("token", since, { knownOrderIds: async () => known });
+    expect(sales.map((s) => s.externalOrderId)).toEqual(["o101"]);
+    const urls = fetchMock.mock.calls.map((c) => new URL(String(c[0])));
+    expect(urls.slice(0, 2).map((u) => [u.searchParams.get("limit"), u.searchParams.get("offset")])).toEqual([["100", "0"], ["100", "100"]]);
+  });
+
+  it("listRecentSales does not read on past the period asked for", async () => {
+    const since = new Date("2026-08-01T00:00:00Z");
+    const fetchMock = mockFetchSequence([{ orders: Array.from({ length: 100 }, (_, i) => ({ unique_key: `o${i}`, ordered: Math.floor(since.getTime() / 1000) - i - 1 })) }]);
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await new BaseAdapter(config).listRecentSales("token", since)).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("listRecentSales leaves out what was already cancelled, whole orders and single items", async () => {
+    const since = new Date("2026-08-01T00:00:00Z");
+    const t = Math.floor(since.getTime() / 1000) + 60;
+    const item = (id: number, status: string) => ({ item_id: id, amount: 1, total: 100, status });
+    const fetchMock = mockFetchSequence([
+      { orders: [{ unique_key: "gone", ordered: t, dispatch_status: "cancelled" }, { unique_key: "part", ordered: t, dispatch_status: "ordered" }, { unique_key: "sent", ordered: t, dispatch_status: "dispatched" }, { unique_key: "late", ordered: t, dispatch_status: "ordered" }] },
+      { order: { unique_key: "part", ordered: t, dispatch_status: "ordered", order_items: [item(1, "cancelled"), item(2, "ordered")] } },
+      { order: { unique_key: "sent", ordered: t, dispatch_status: "dispatched", order_items: [item(3, "dispatched")] } },
+      { order: { unique_key: "late", ordered: t, dispatch_status: "cancelled", order_items: [item(4, "ordered")] } },
+    ]);
+    vi.stubGlobal("fetch", fetchMock);
+    const sales = await new BaseAdapter(config).listRecentSales("token", since);
+    expect(sales.map((s) => s.externalProductId)).toEqual(["2", "3"]);
+  });
+
   it("listRecentSales leaves buyerEmail/buyerName undefined when the order detail response omits them", async () => {
     const since = new Date("2026-08-01T00:00:00Z");
     const fetchMock = mockFetchSequence([

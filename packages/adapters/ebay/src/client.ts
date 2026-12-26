@@ -1444,6 +1444,8 @@ export class EbayAdapter implements ChannelAdapter {
     }
 
     return orders.flatMap((order) => {
+      // Cancelled before it was ever seen here: takes no stock and needs no shipping.
+      if (order.cancelStatus?.cancelledDate) return [];
       const shipToCountryCode = order.fulfillmentStartInstructions?.[0]?.shippingStep?.shipTo?.contactAddress?.countryCode;
       return order.lineItems.map((lineItem) => {
         // USD is this platform's only supported eBay marketplace currency today (see

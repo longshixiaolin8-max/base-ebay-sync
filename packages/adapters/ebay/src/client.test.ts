@@ -1178,6 +1178,25 @@ describe("EbayAdapter", () => {
     ]);
   });
 
+  it("listRecentSales leaves out cancelled orders, not those where a cancellation was only asked for or refused", async () => {
+    const order = (orderId: string, cancelStatus?: object) => ({ orderId, creationDate: "2026-08-01T00:00:00.000Z", cancelStatus, lineItems: [{ lineItemId: orderId, sku: "SKU-1", quantity: 1 }] });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        jsonResponse({
+          orders: [
+            order("cancelled", { cancelState: "CANCELED", cancelledDate: "2026-08-01T01:00:00.000Z" }),
+            order("asked", { cancelState: "IN_PROGRESS", cancelRequests: [] }),
+            order("normal", { cancelState: "NONE_REQUESTED" }),
+            order("silent"),
+          ],
+        }),
+      ),
+    );
+    const sales = await new EbayAdapter(config).listRecentSales("token", new Date("2026-08-01T00:00:00Z"));
+    expect(sales.map((s) => s.externalOrderId)).toEqual(["asked", "normal", "silent"]);
+  });
+
   it("listRecentSales leaves salePriceUsdCents undefined for a non-USD line item, rather than misreporting it", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       jsonResponse({

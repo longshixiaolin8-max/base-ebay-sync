@@ -8,7 +8,12 @@ const findHandledMock = vi.fn().mockResolvedValue(new Set());
 
 vi.mock("./queue.js", () => ({ enqueue: (...args: unknown[]) => enqueueMock(...args) }));
 const runWithApiQuotaMock = vi.fn();
-vi.mock("@ai-ec/db", () => ({ findHandledSaleOrderIds: (...args: unknown[]) => findHandledMock(...args) }));
+const cursors = new Map<string, string>();
+vi.mock("@ai-ec/db", () => ({
+  findHandledSaleOrderIds: (...args: unknown[]) => findHandledMock(...args),
+  readJobCursor: async (_db: unknown, job: string) => cursors.get(job),
+  saveJobCursor: async (_db: unknown, job: string, cursor: string) => void cursors.set(job, cursor),
+}));
 vi.mock("./api-quota.js", () => ({ runWithApiQuota: (...args: unknown[]) => runWithApiQuotaMock(...args) }));
 vi.mock("./secrets.js", () => ({
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
@@ -94,5 +99,79 @@ describe("pollChannelSales", () => {
 
     expect(adapter.listRecentSales).not.toHaveBeenCalled();
     expect(enqueueMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("pollChannelSales: catching up after a gap", () => {
+  const MIN = 60_000;
+  const DAY = 24 * 60 * MIN;
+  const start = Date.parse("2026-12-26T00:00:00Z");
+  const listed = vi.fn();
+  const adapter = { channel: "ebay" as const, listRecentSales: listed };
+  /** One poll at `at`, looking back 5 minutes by default. Returns how far back it asked. */
+  async function poll(at: number, options: Record<string, unknown> = {}, channelAdapter: unknown = adapter): Promise<number | undefined> {
+    listed.mockClear();
+    await pollChannelSales("tenant-a", channelAdapter as never, new Date(at - 5 * MIN), {} as never, "queue-url", {
+      catchUp: { marginMs: 4 * MIN, maxMs: 7 * DAY, now: new Date(at) },
+      ...options,
+    });
+    const since = listed.mock.calls[0]?.[1] as Date | undefined;
+    return since && (at - since.getTime()) / MIN;
+  }
+
+  beforeEach(() => {
+    cursors.clear();
+    listed.mockReset().mockResolvedValue([]);
+    listConnectedAccountIdsMock.mockReset().mockResolvedValue(["acct-1"]);
+    findHandledMock.mockReset().mockResolvedValue(new Set());
+    enqueueMock.mockClear();
+  });
+
+  it("looks back the usual 5 minutes on the first poll and while polls keep working", async () => {
+    expect(await poll(start)).toBe(5);
+    expect(await poll(start + MIN)).toBe(5);
+  });
+
+  it("looks back over the whole time nobody looked, then the usual 5 minutes again", async () => {
+    await poll(start);
+    expect(await poll(start + 40 * MIN)).toBe(44);
+    expect(await poll(start + 41 * MIN)).toBe(5);
+  });
+
+  it("does not count a failed poll as having looked", async () => {
+    await poll(start);
+    listed.mockRejectedValueOnce(new Error("503"));
+    await expect(poll(start + 10 * MIN)).rejects.toThrow("503");
+    expect(await poll(start + 20 * MIN)).toBe(24);
+  });
+
+  it("does not count a poll that ran out of requests or of the shop's quota", async () => {
+    const base = { channel: "base" as const, listRecentSales: listed };
+    await poll(start, {}, base);
+    const stops = async (_t: string, _s: Date, o: { canFetchMore: () => boolean }) => (o.canFetchMore(), []);
+
+    let allowed = 1;
+    listed.mockImplementationOnce(stops);
+    await poll(start + 10 * MIN, { canFetchMore: () => allowed-- > 0 }, base);
+    listed.mockImplementationOnce(stops);
+    runWithApiQuotaMock.mockImplementationOnce(async (_db, _scope, fn) => ({ ran: true, value: await fn({ remaining: () => 0 }) }));
+    await poll(start + 20 * MIN, { quotaScope: () => "base:shop" }, base);
+    runWithApiQuotaMock.mockResolvedValueOnce({ ran: false, reason: "quota" });
+    await poll(start + 30 * MIN, { quotaScope: () => "base:shop" }, base);
+
+    expect(await poll(start + 40 * MIN, {}, base)).toBe(44);
+  });
+
+  it("goes back a week at most, and starts afresh for another account", async () => {
+    await poll(start);
+    expect(await poll(start + 30 * DAY)).toBe(7 * 24 * 60);
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-2"]);
+    expect(await poll(start + 40 * DAY)).toBe(5);
+  });
+
+  it("keeps no account id in the cursor's name", async () => {
+    await poll(start);
+    expect([...cursors.keys()]).toHaveLength(1);
+    expect([...cursors.keys()][0]).not.toContain("acct-1");
   });
 });

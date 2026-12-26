@@ -70,6 +70,8 @@ interface BaseItemsResponse {
 interface BaseOrderSummary {
   unique_key: string;
   ordered: number;
+  /** unshippable / ordered / cancelled / dispatched / unpaid / shipping (BASE reference). */
+  dispatch_status?: string;
 }
 interface BaseOrdersResponse {
   orders: BaseOrderSummary[];
@@ -410,42 +412,63 @@ export class BaseAdapter implements ChannelAdapter {
     // order's own unambiguous Unix `ordered` timestamp is what actually guarantees
     // correctness regardless of whether that assumption holds -- the same defense-in-depth
     // pattern listProducts already uses for `modified` above.
-    const search = new URLSearchParams({ start_ordered: formatBaseDateTimeJst(since) });
-    const res = await this.authedFetch(accessToken, `/1/orders?${search.toString()}`);
-    const json = (await res.json()) as BaseOrdersResponse;
-    const recentOrders = json.orders.filter((order) => new Date(order.ordered * 1000) >= since);
-
-    // The list response has no order_items (see BaseOrderSummary above) -- same
-    // "list is thin, detail has the real data" shape already established for items
-    // (getProduct), so each order needs its own detail call.
-    // The poll looks back several minutes on every run, so most listed orders were already
-    // handled by an earlier run: skip their detail calls (one fetch each).
-    const known = options.knownOrderIds && recentOrders.length > 0
-      ? await options.knownOrderIds(recentOrders.map((o) => o.unique_key))
-      : new Set<string>();
     const sales: SaleEvent[] = [];
-    for (const orderSummary of recentOrders) {
-      if (known.has(orderSummary.unique_key)) continue;
-      if (options.canFetchMore && !options.canFetchMore()) break;
-      const detailRes = await this.authedFetch(accessToken, `/1/orders/detail/${orderSummary.unique_key}`);
-      const { order } = (await detailRes.json()) as BaseOrderDetailResponse;
-      const buyerName = [order.last_name, order.first_name].filter(Boolean).join(" ") || undefined;
-      for (const item of order.order_items) {
-        sales.push({
-          channel: "base",
-          externalProductId: String(item.item_id),
-          externalOrderId: order.unique_key,
-          quantitySold: item.amount,
-          occurredAt: new Date(order.ordered * 1000),
-          salePriceJpy: item.total,
-          buyerEmail: order.mail_address || undefined,
-          buyerName,
-        });
+    const seen = new Set<string>();
+    for (let page = 0; page < MAX_ORDER_PAGES; page++) {
+      if (page > 0 && options.canFetchMore && !options.canFetchMore()) break;
+      const search = new URLSearchParams({
+        start_ordered: formatBaseDateTimeJst(since),
+        limit: String(ORDERS_PER_PAGE),
+        offset: String(page * ORDERS_PER_PAGE),
+      });
+      const res = await this.authedFetch(accessToken, `/1/orders?${search.toString()}`);
+      const { orders } = (await res.json()) as BaseOrdersResponse;
+      const inPeriod = orders.filter((order) => new Date(order.ordered * 1000) >= since);
+      // An order cancelled before it was ever seen here takes no stock and needs no shipping.
+      // One that arrives between two pages moves the rest down: skip what page 1 already gave.
+      const recentOrders = inPeriod.filter((order) => order.dispatch_status !== "cancelled" && !seen.has(order.unique_key));
+      for (const order of recentOrders) seen.add(order.unique_key);
+
+      // The list response has no order_items (see BaseOrderSummary above) -- same
+      // "list is thin, detail has the real data" shape already established for items
+      // (getProduct), so each order needs its own detail call.
+      // The poll looks back several minutes on every run, so most listed orders were already
+      // handled by an earlier run: skip their detail calls (one fetch each).
+      const known = options.knownOrderIds && recentOrders.length > 0
+        ? await options.knownOrderIds(recentOrders.map((o) => o.unique_key))
+        : new Set<string>();
+      for (const orderSummary of recentOrders) {
+        if (known.has(orderSummary.unique_key)) continue;
+        if (options.canFetchMore && !options.canFetchMore()) return sales;
+        const detailRes = await this.authedFetch(accessToken, `/1/orders/detail/${orderSummary.unique_key}`);
+        const { order } = (await detailRes.json()) as BaseOrderDetailResponse;
+        if (order.dispatch_status === "cancelled") continue;
+        const buyerName = [order.last_name, order.first_name].filter(Boolean).join(" ") || undefined;
+        for (const item of order.order_items) {
+          if (item.status === "cancelled") continue;
+          sales.push({
+            channel: "base",
+            externalProductId: String(item.item_id),
+            externalOrderId: order.unique_key,
+            quantitySold: item.amount,
+            occurredAt: new Date(order.ordered * 1000),
+            salePriceJpy: item.total,
+            buyerEmail: order.mail_address || undefined,
+            buyerName,
+          });
+        }
       }
+      // A short page is the last one; one that reaches past the period has nothing after it.
+      if (orders.length < ORDERS_PER_PAGE || inPeriod.length < orders.length) break;
     }
     return sales;
   }
 }
+
+/** BASE's documented maximum for GET /1/orders (its default is only 20). */
+const ORDERS_PER_PAGE = 100;
+/** Safety stop: 5,000 orders in one poll. */
+const MAX_ORDER_PAGES = 50;
 
 function formatBaseDateTimeJst(date: Date): string {
   const jst = new Date(date.getTime() + 9 * 60 * 60 * 1000);

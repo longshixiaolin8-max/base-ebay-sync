@@ -46,6 +46,12 @@ export function pollIntervalMinutes(plan: string): number {
  *  lists a little late is still seen. 1 + 4 = the 5 minutes paid tenants always had. */
 export const LOOKBACK_MARGIN_MS = 4 * 60 * 1000;
 
+/**
+ * After a gap (the site was down, the login had expired), orders are looked up from the last
+ * full look on, a week at most: older ones the seller has long dealt with on the site itself.
+ */
+const CATCH_UP = { marginMs: LOOKBACK_MARGIN_MS, maxMs: 7 * 24 * 60 * 60 * 1000 };
+
 /** Stable 0..n-1 offset of a tenant within its interval (FNV-1a over the id). */
 export function staggerMinute(tenantId: string, interval: number): number {
   let h = 0x811c9dc5;
@@ -130,6 +136,7 @@ export async function handler(opts: { after?: string } = {}): Promise<{ next?: s
         const baseCreds = await getAppCredentials<{ clientId: string; clientSecret: string }>("base");
         const result = await pollChannelSales(tenant.id, new BaseAdapter(baseCreds), since, db, queues.inventorySync, {
           canFetchMore,
+          catchUp: CATCH_UP,
           quotaScope: baseQuotaScope,
         });
         if (!result.complete) complete = false;
@@ -139,7 +146,7 @@ export async function handler(opts: { after?: string } = {}): Promise<{ next?: s
     if (await hasConnectedAccount(db, tenant.id, "ebay")) {
       await pollChannelIfHealthy(db, tenant.id, "ebay", async () => {
         const ebayCreds = await getAppCredentials<EbayAppCredentials>("ebay");
-        const result = await pollChannelSales(tenant.id, createEbayAdapter(ebayCreds), since, db, queues.inventorySync, { canFetchMore });
+        const result = await pollChannelSales(tenant.id, createEbayAdapter(ebayCreds), since, db, queues.inventorySync, { canFetchMore, catchUp: CATCH_UP });
         if (!result.complete) complete = false;
       });
     }
