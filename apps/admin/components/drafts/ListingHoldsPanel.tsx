@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { apiGet, apiPatch, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { Card } from "@/components/ui/Card";
 
@@ -53,7 +53,7 @@ export function useListingHolds(enabled: boolean, onNotify: (message: string) =>
     try {
       setHolds((await apiGet<{ holds: ListingHold[] }>("/admin/listing-holds")).holds);
     } catch (err) {
-      onNotify(`確認待ち一覧の取得に失敗しました: ${(err as Error).message}`);
+      onNotify(`確認待ち一覧を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setLoaded(true);
     }
@@ -76,7 +76,7 @@ export function useListingHolds(enabled: boolean, onNotify: (message: string) =>
       await Promise.all(targets.map((h) => apiPost(`/admin/listing-holds/${h.productId}/retry`, {})));
       onNotify(`BASEの情報から埋める設定にして、${targets.length}件を再判定しました。数分で結果が反映されます。`);
     } catch (err) {
-      onNotify(`設定に失敗しました: ${(err as Error).message}`);
+      onNotify(`設定に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setEnabling(false);
     }
@@ -88,7 +88,7 @@ export function useListingHolds(enabled: boolean, onNotify: (message: string) =>
       await apiPost(`/admin/listing-holds/${productId}/retry`, {});
       onNotify("再判定を受け付けました。数分で結果が反映されます。");
     } catch (err) {
-      onNotify(`再判定に失敗しました: ${(err as Error).message}`);
+      onNotify(`再判定に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setRetrying(null);
     }
@@ -101,7 +101,7 @@ export function useListingHolds(enabled: boolean, onNotify: (message: string) =>
       onNotify("項目を保存して再判定を受け付けました。数分で結果が反映されます。");
       await load();
     } catch (err) {
-      onNotify(`保存に失敗しました: ${(err as Error).message}`);
+      onNotify(`保存に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setRetrying(null);
     }

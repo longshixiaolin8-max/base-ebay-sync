@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -27,7 +27,6 @@ import {
   type NewListing,
   type PublishResult,
   publishProgressText,
-  serverMessage,
   shrinkPhoto,
   TARGETS,
   type UploadSlot,
@@ -160,7 +159,7 @@ function NewListingPage() {
           if (!cancelled) setUnfinished(listings.filter((l) => l.status !== "published"));
         }
       } catch (err) {
-        if (!cancelled) setError(serverMessage(err));
+        if (!cancelled) setError(apiErrorText(err));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -247,7 +246,7 @@ function NewListingPage() {
       const { readiness } = await apiGet<{ readiness: EbayReadiness }>(`/admin/new-listings/${listing.id}/ebay-check`);
       setEbayReady(readiness);
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
     } finally {
       setCheckingEbay(false);
     }
@@ -261,7 +260,7 @@ function NewListingPage() {
       const { readiness } = await apiPost<{ readiness: EbayReadiness }>(`/admin/new-listings/${listing.id}/ebay-answers`, answers);
       setEbayReady(readiness);
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
     } finally {
       setCheckingEbay(false);
     }
@@ -289,7 +288,7 @@ function NewListingPage() {
         );
       }
     } catch (err) {
-      setTidyNote(serverMessage(err));
+      setTidyNote(apiErrorText(err));
     } finally {
       setTidying(false);
     }
@@ -329,7 +328,7 @@ function NewListingPage() {
         setPhotos((ps) => ps.map((p) => (p.key === slot.path ? { ...p, state } : p)));
       });
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
     } finally {
       if (fileInput.current) fileInput.current.value = "";
     }
@@ -382,7 +381,7 @@ function NewListingPage() {
       }
       setError("時間がかかっています。少し待ってからもう一度「出品する」を押すと続きから再開します。");
     } catch (err) {
-      const message = serverMessage(err);
+      const message = apiErrorText(err);
       try {
         const parsed = JSON.parse((err as Error).message) as { error?: string; problems?: ListingProblem[] };
         if (parsed.problems?.length) setProblems(parsed.problems);
@@ -411,7 +410,7 @@ function NewListingPage() {
       await apiPost(`/admin/new-listings/${listing.id}/discard`);
       router.replace("/products/new");
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
     }
   }
 

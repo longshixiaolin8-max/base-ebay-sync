@@ -1,5 +1,6 @@
 "use client";
 
+import { apiErrorText } from "@/lib/api-client";
 import Link from "next/link";
 import { type FormEvent, useEffect, useState } from "react";
 import { useToast } from "@/components/Toast";
@@ -7,6 +8,7 @@ import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { ShieldIcon } from "@/components/icons";
 import { getSupabaseClient } from "@/lib/supabase-client";
+import { supabaseErrorMessage } from "@/lib/supabase-error-copy";
 
 export default function SecurityTab() {
   const { notify } = useToast();
@@ -60,7 +62,7 @@ export default function SecurityTab() {
       setNewPassword("");
       setConfirmPassword("");
     } catch (err) {
-      setError((err as Error).message);
+      setError(supabaseErrorMessage(err, apiErrorText(err)));
     } finally {
       setChanging(false);
     }
@@ -115,7 +117,7 @@ export default function SecurityTab() {
         </div>
         {mfaError && (
           <p className="settings-disabled-note">
-            設定状況の取得に失敗しました。
+            設定状況を読み込めませんでした。
             <button type="button" className="secondary" onClick={loadMfaPreference} style={{ marginLeft: "0.5rem" }}>
               再読み込み
             </button>

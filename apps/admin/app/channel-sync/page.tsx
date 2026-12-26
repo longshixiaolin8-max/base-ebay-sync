@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { describeConnectError, describeConnectionsLoadError, fetchConnectUrl } from "@/lib/channel-connect";
 import { Topbar } from "@/components/Topbar";
@@ -85,7 +85,7 @@ export default function ChannelSyncPage() {
       const res = await apiGet<PipelineResponse>(`/admin/sync/pipeline?from=${from}&to=${to}`);
       setPipeline(res);
     } catch (err) {
-      notify(`同期パイプラインの取得に失敗しました: ${(err as Error).message}`);
+      notify(`同期パイプラインを読み込めませんでした: ${apiErrorText(err)}`);
     }
   }, [from, to, notify]);
 
@@ -98,7 +98,7 @@ export default function ChannelSyncPage() {
       setJobCounts(res.counts);
       setSelectedJobIds(new Set());
     } catch (err) {
-      notify(`同期ジョブキューの取得に失敗しました: ${(err as Error).message}`);
+      notify(`同期ジョブキューを読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setJobsLoading(false);
     }
@@ -110,7 +110,7 @@ export default function ChannelSyncPage() {
       const res = await apiGet<{ syncErrors: SyncErrorRow[] }>("/admin/sync-errors?resolved=false");
       setErrors(res.syncErrors);
     } catch (err) {
-      notify(`同期エラーの取得に失敗しました: ${(err as Error).message}`);
+      notify(`同期エラーを読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setErrorsLoading(false);
     }
@@ -154,7 +154,7 @@ export default function ChannelSyncPage() {
       notify("次回の同期ポーリングで再試行されます。", "success");
       await loadJobs();
     } catch (err) {
-      notify(`再試行に失敗しました: ${(err as Error).message}`);
+      notify(`再試行に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setRetryingJobId(null);
     }
@@ -167,7 +167,7 @@ export default function ChannelSyncPage() {
       notify(`${res.retried}件を再試行対象にしました。`, "success");
       await loadJobs();
     } catch (err) {
-      notify(`一括再試行に失敗しました: ${(err as Error).message}`);
+      notify(`一括再試行に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setBulkRetrying(false);
     }
@@ -180,7 +180,7 @@ export default function ChannelSyncPage() {
       notify("再試行をキューに登録しました。", "success");
       await Promise.all([loadErrors(), loadJobs()]);
     } catch (err) {
-      notify(`再試行の登録に失敗しました: ${(err as Error).message}`);
+      notify(`再試行の登録に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setRetryingErrorId(null);
     }

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { apiGet, apiPost, ApiError } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPost, ApiError } from "@/lib/api-client";
 import Link from "next/link";
 import { CONDITIONS, conditionInDescription, withCondition, withoutCondition } from "@/lib/new-listing";
 import { EnglishDescriptionField } from "./EnglishDescriptionField";
@@ -70,18 +70,6 @@ export interface EditableProduct {
 export interface EditableDraft {
   titleEn: string;
   descriptionHtmlEn: string;
-}
-
-function serverMessage(err: unknown): string {
-  if (err instanceof ApiError) {
-    try {
-      const parsed = JSON.parse(err.message) as { message?: unknown };
-      if (typeof parsed.message === "string") return parsed.message;
-    } catch {
-      // not JSON
-    }
-  }
-  return (err as Error).message;
 }
 
 function serverCode(err: unknown): string | null {
@@ -192,7 +180,7 @@ export function ProductEditPanel({
         setTidyNote("お店の書き方に合わせました。内容を確かめてから保存してください。");
       }
     } catch (err) {
-      setTidyNote(serverMessage(err));
+      setTidyNote(apiErrorText(err));
     } finally {
       setTidying(false);
     }
@@ -265,7 +253,7 @@ export function ProductEditPanel({
       onSaved(lines.join(" ") || "変更を保存しました。", !r.base || r.base.status === "applied", r.ebay?.status === "redrafting");
       await loadChanges();
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
     } finally {
       setSaving(false);
     }
@@ -286,7 +274,7 @@ export function ProductEditPanel({
       if (r.base?.status === "applied" || r.ebay) onSaved(text.join(" "), r.base?.status === "applied", r.ebay?.status === "redrafting");
       await loadChanges();
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
     } finally {
       setRetrying(null);
     }
@@ -315,9 +303,9 @@ export function ProductEditPanel({
       onSaved(lines.join(" ") || "在庫数を保存しました。", !r.base || r.base.status === "applied");
       await loadChanges();
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
       // The number on screen is out of date: reload it so the next try starts from the real one.
-      if (serverCode(err) === "stock_changed") onSaved(serverMessage(err), false);
+      if (serverCode(err) === "stock_changed") onSaved(apiErrorText(err), false);
     } finally {
       setSavingStock(false);
     }
@@ -332,7 +320,7 @@ export function ProductEditPanel({
       if (r.base?.status === "applied") onSaved(describeEditResult(r).join(" "), true);
       await loadChanges();
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
     } finally {
       setRetrying(null);
     }

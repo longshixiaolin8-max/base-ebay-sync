@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { apiGet, apiPatch, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -41,7 +41,7 @@ export default function SelectProductsPage() {
   const load = useCallback(() => {
     apiGet<CandidatesResponse>("/admin/product-candidates")
       .then(setData)
-      .catch((err) => notify(`候補の取得に失敗しました: ${(err as Error).message}`));
+      .catch((err) => notify(`候補を読み込めませんでした: ${apiErrorText(err)}`));
   }, [notify]);
 
   useEffect(() => {
@@ -54,7 +54,7 @@ export default function SelectProductsPage() {
       await apiPost(`/admin/product-candidates/${encodeURIComponent(c.sku)}/pin`, { pinned });
       load();
     } catch (err) {
-      notify(`変更できませんでした: ${(err as Error).message}`);
+      notify(`変更できませんでした: ${apiErrorText(err)}`);
     } finally {
       setBusy(false);
     }
@@ -66,7 +66,7 @@ export default function SelectProductsPage() {
       await apiPatch("/admin/tenant/product-selection", { enabled });
       load();
     } catch (err) {
-      notify(`変更できませんでした: ${(err as Error).message}`);
+      notify(`変更できませんでした: ${apiErrorText(err)}`);
     } finally {
       setBusy(false);
     }

@@ -1,9 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { apiDelete, apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiDelete, apiGet, apiPost } from "@/lib/api-client";
 import { previewLayout, type LayoutProposal, type LayoutView } from "@/lib/writing-style";
-import { serverMessage } from "@/lib/new-listing";
 import { blankHint } from "@/lib/seller-blank";
 
 /**
@@ -36,7 +35,7 @@ export function WritingStyleSection(props: {
         setSaved(l);
         setLayout(l?.layout ?? "");
       })
-      .catch((err) => setError(serverMessage(err)))
+      .catch((err) => setError(apiErrorText(err)))
       .finally(() => setLoading(false));
   }, []);
 
@@ -47,7 +46,7 @@ export function WritingStyleSection(props: {
     try {
       return await fn();
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
       return null;
     } finally {
       setWorking(null);
@@ -239,7 +238,7 @@ export function EbayLearnButton(props: { fill: (text: string) => void }) {
         );
       }
     } catch (err) {
-      setMessage(serverMessage(err));
+      setMessage(apiErrorText(err));
     } finally {
       setWorking(false);
     }

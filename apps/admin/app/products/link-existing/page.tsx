@@ -4,7 +4,7 @@ import type { ProductMaster } from "@ai-ec/core";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { getCurrentUser } from "@/lib/supabase-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -107,7 +107,7 @@ function LinkExistingListingsInner() {
       setPhase("review");
     } catch (err) {
       setLoadFailed(true);
-      notify(`既存出品の取得に失敗しました: ${(err as Error).message}`);
+      notify(`既存出品を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setLoading(false);
     }
@@ -188,7 +188,7 @@ function LinkExistingListingsInner() {
           succeeded++;
         } catch (err) {
           failed++;
-          notify(`「${listing.title}」の紐付けに失敗しました: ${(err as Error).message}`);
+          notify(`「${listing.title}」の紐付けに失敗しました: ${apiErrorText(err)}`);
         }
       }
       if (succeeded > 0) notify(`${succeeded}件を紐付けました。`, "success");

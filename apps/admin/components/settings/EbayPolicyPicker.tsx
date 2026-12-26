@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { apiGet, apiPatch } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import {
   initialChoice,
   missingKinds,
@@ -42,7 +42,7 @@ export function EbayPolicyPicker({ onSaved }: { onSaved: () => void }) {
           res.return.some((x) => x.id === res.selected.returnPolicyId),
       );
     } catch (err) {
-      setError((err as Error).message);
+      setError(apiErrorText(err));
     } finally {
       setLoading(false);
     }
@@ -64,7 +64,7 @@ export function EbayPolicyPicker({ onSaved }: { onSaved: () => void }) {
       setSaved(true);
       onSaved();
     } catch (err) {
-      setError((err as Error).message);
+      setError(apiErrorText(err));
     } finally {
       setSaving(false);
     }

@@ -2,7 +2,7 @@
 
 import type { SyncError } from "@ai-ec/core";
 import { Fragment, useEffect, useState } from "react";
-import { ApiError, apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, ApiError, apiGet, apiPost } from "@/lib/api-client";
 import { planLabel, relativeTime } from "@/lib/format";
 import { ERROR_CODE_LABEL } from "@/lib/sync-error-copy";
 import { useRequireAuth } from "@/lib/use-require-auth";
@@ -56,7 +56,7 @@ export default function OpsPage() {
       if (err instanceof ApiError && err.status === 403) {
         setForbidden(true);
       } else {
-        notify(`テナント一覧の取得に失敗しました: ${(err as Error).message}`);
+        notify(`テナント一覧を読み込めませんでした: ${apiErrorText(err)}`);
       }
     } finally {
       setLoading(false);
@@ -78,7 +78,7 @@ export default function OpsPage() {
       const res = await apiGet<{ syncErrors: SyncError[] }>(`/admin/ops/tenants/${tenantId}/sync-errors`);
       setTenantErrors(res.syncErrors);
     } catch (err) {
-      notify(`エラー一覧の取得に失敗しました: ${(err as Error).message}`);
+      notify(`エラー一覧を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setErrorsLoading(false);
     }
@@ -94,7 +94,7 @@ export default function OpsPage() {
       setTenantErrors(res.syncErrors);
       await load();
     } catch (err) {
-      notify(`再試行の登録に失敗しました: ${(err as Error).message}`);
+      notify(`再試行の登録に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setBusyKey(null);
     }
@@ -108,7 +108,7 @@ export default function OpsPage() {
       notify(`${channel.toUpperCase()}の隔離を解除しました。`, "success");
       await load();
     } catch (err) {
-      notify(`隔離解除に失敗しました: ${(err as Error).message}`);
+      notify(`隔離解除に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setBusyKey(null);
     }

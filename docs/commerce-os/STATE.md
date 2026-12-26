@@ -961,6 +961,10 @@ V14.4 から、これらは**プログラム(ルール・辞書・対応表・�
     - BASE([公式](https://docs.thebase.in/api/orders/detail)): `dispatch_status` が dispatched(対応済)か shipping(配送中)なら注文全体、商品の `status` が dispatched ならその商品。発送日は BASE の `dispatched`。
     - eBay([公式](https://developer.ebay.com/api-docs/sell/fulfillment/types/sel:LineItemFulfillmentStatusEnum)): 商品ごとの `lineItemFulfillmentStatus` が FULFILLED で、個数が1のときだけ。2個以上は1個送っただけで FULFILLED になるので、お店が押す。
     - 購入者へのメールは送らない(サイトが知らせる)。関税の前払いの確認は求めず、確認したとも記録しない。eBay には追跡番号を送り直さない。
+155. **エラーの表示は、必ず日本語の説明にする(2026-12-27)。**
+    - 約60か所が `{"error":"not_found"}` や `Failed to fetch`、英語の理由をそのまま出していた。直し方が分からず、壊れたように見えた。
+    - `apps/admin/lib/api-error-text.ts` の `apiErrorText` に集めた。順番: サーバーの日本語の文 → 番号ごとの文 → HTTP の種類ごとの文。知らない番号と英語の理由は、最後に「(くわしい内容: …)」で残す(画面の写真から原因が分かるように)。SQL と HTML は出さない。
+    - 画面で `(err as Error).message` をそのまま出すと、試験(`api-error-text.test.ts`)が止める。
 
 ## Pricing Registry
 

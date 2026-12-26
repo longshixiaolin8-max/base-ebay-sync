@@ -2,7 +2,7 @@
 
 import type { ScalingDecision, ScalingPolicy, UpgradeOption } from "@ai-ec/core";
 import { useEffect, useState } from "react";
-import { ApiError, apiGet, apiPatch } from "@/lib/api-client";
+import { apiErrorText, ApiError, apiGet, apiPatch } from "@/lib/api-client";
 import { useToast } from "@/components/Toast";
 
 interface Snapshot {
@@ -44,7 +44,7 @@ export function ScalingPanel() {
       setView(res);
       setForm(res.policy);
     } catch (err) {
-      if (!(err instanceof ApiError && err.status === 403)) notify(`スケーリング情報の取得に失敗しました: ${(err as Error).message}`);
+      if (!(err instanceof ApiError && err.status === 403)) notify(`スケーリング情報を読み込めませんでした: ${apiErrorText(err)}`);
     }
   }
 
@@ -60,7 +60,7 @@ export function ScalingPanel() {
       notify("スケーリング方針を保存しました。", "success");
       await load();
     } catch (err) {
-      notify(`保存に失敗しました: ${(err as Error).message}`);
+      notify(`保存に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setSaving(false);
     }

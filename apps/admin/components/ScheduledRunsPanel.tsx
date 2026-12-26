@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ApiError, apiGet } from "@/lib/api-client";
+import { apiErrorText, ApiError, apiGet } from "@/lib/api-client";
 import { lastErrorCell, runHealth, SCHEDULED_ROUTES, type RunHealth, type ScheduledRunRecord } from "@/lib/cron-schedule";
 import { relativeTime } from "@/lib/format";
 
@@ -35,7 +35,7 @@ export function ScheduledRunsPanel() {
         setNow(Date.parse(res.now));
       })
       .catch((err: unknown) => {
-        if (!(err instanceof ApiError && err.status === 403)) setError((err as Error).message);
+        if (!(err instanceof ApiError && err.status === 403)) setError(apiErrorText(err));
       });
   }, []);
 

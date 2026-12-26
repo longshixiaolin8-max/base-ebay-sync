@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { apiGet, apiPatch } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -32,7 +32,7 @@ export default function NotificationsTab() {
   useEffect(() => {
     apiGet<NotificationPreferences>("/admin/tenant/notification-preferences")
       .then(setPrefs)
-      .catch((err) => notify(`通知設定の取得に失敗しました: ${(err as Error).message}`))
+      .catch((err) => notify(`通知設定を読み込めませんでした: ${apiErrorText(err)}`))
       .finally(() => setLoading(false));
   }, []);
 
@@ -46,7 +46,7 @@ export default function NotificationsTab() {
       setPrefs(updated);
     } catch (err) {
       setPrefs(prev);
-      notify(`通知設定の更新に失敗しました: ${(err as Error).message}`);
+      notify(`通知設定の更新に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setSavingKey(null);
     }

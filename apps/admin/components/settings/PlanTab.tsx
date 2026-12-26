@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { apiGet, apiPatch, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { billingErrorMessage } from "@/lib/billing-error-copy";
 // Browser-safe subpath: the package root also exports node:crypto-based helpers.
 import { PLAN_CATALOG, productLimitNoticeLevel, sellablePlanIds } from "@ai-ec/core/pricing";
@@ -112,7 +112,7 @@ export default function PlanTab() {
   useEffect(() => {
     apiGet<BillingStatus>("/admin/billing/status")
       .then(setBilling)
-      .catch((err) => notify(`請求情報の取得に失敗しました: ${(err as Error).message}`))
+      .catch((err) => notify(`請求情報を読み込めませんでした: ${apiErrorText(err)}`))
       .finally(() => setLoading(false));
     // /admin/usage and /admin/billing/details both sit behind the normal billing-active
     // gate -- an inactive tenant simply won't get these numbers, which is fine since the
@@ -124,7 +124,7 @@ export default function PlanTab() {
         setTenant(res);
         setTenantForm({ name: res.name, address: res.address, timezone: res.timezone, language: res.language, contactEmail: res.contactEmail });
       })
-      .catch((err) => notify(`テナント情報の取得に失敗しました: ${(err as Error).message}`));
+      .catch((err) => notify(`テナント情報を読み込めませんでした: ${apiErrorText(err)}`));
   }, []);
 
   async function openPortal() {
@@ -193,7 +193,7 @@ export default function PlanTab() {
       setTenant(updated);
       notify("テナント情報を更新しました。", "success");
     } catch (err) {
-      notify(`テナント情報の更新に失敗しました: ${(err as Error).message}`);
+      notify(`テナント情報の更新に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setSavingTenant(false);
     }

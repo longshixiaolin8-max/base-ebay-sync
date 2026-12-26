@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { describeConnectError, describeConnectionsLoadError, fetchConnectUrl, oauthResultMessage } from "@/lib/channel-connect";
 import { relativeTime } from "@/lib/format";
 import { CHANNEL_META, DISPLAYED_CHANNELS, type DisplayedChannel } from "@/lib/channel-meta";
@@ -226,7 +226,7 @@ export default function ConnectionsTab() {
       setConfirmDisconnect(null);
       await load();
     } catch (err) {
-      notify(`接続解除に失敗しました: ${(err as Error).message}`);
+      notify(`接続解除に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setDisconnecting(null);
     }

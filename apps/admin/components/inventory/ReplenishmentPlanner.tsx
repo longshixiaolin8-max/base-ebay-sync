@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { apiGet } from "@/lib/api-client";
+import { apiErrorText, apiGet } from "@/lib/api-client";
 import { estimateReplenishment } from "./replenishment";
 
 interface Risk {
@@ -41,7 +41,7 @@ export function ReplenishmentPlanner({ productId, available, archived }: {
       setRisk(result);
       setCheckedAt(Date.now());
     } catch (e) {
-      setError(e instanceof Error ? e.message : "販売実績を取得できませんでした。");
+      setError(apiErrorText(e));
     } finally {
       setLoading(false);
     }

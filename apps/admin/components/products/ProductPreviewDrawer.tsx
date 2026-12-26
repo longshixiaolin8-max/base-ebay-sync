@@ -4,7 +4,7 @@ import { RefusalText } from "@/components/products/DraftChecks";
 import { ebayRefusalJa } from "@/lib/ebay-refusal-copy";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { apiGet } from "@/lib/api-client";
+import { apiErrorText, apiGet } from "@/lib/api-client";
 import { ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { ebayUpdateRefused, productOriginLabel } from "@/lib/channel-status";
 import { useToast } from "@/components/Toast";
@@ -107,7 +107,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
         setHold(detail.hold ?? null);
         setInventory(inv);
       })
-      .catch((err) => notify(`商品情報の取得に失敗しました: ${(err as Error).message}`))
+      .catch((err) => notify(`商品情報を読み込めませんでした: ${apiErrorText(err)}`))
       .finally(() => setLoading(false));
   }, [productId, notify]);
 

@@ -67,7 +67,7 @@ export default function InventoryPage() {
       setHealthByChannel(res.inventoryHealthByChannel);
       setTrend(res.inventoryTrend);
     } catch (err) {
-      notify(`在庫一覧の取得に失敗しました: ${(err as Error).message}`);
+      notify(`在庫一覧を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setListLoading(false);
     }
@@ -85,7 +85,7 @@ export default function InventoryPage() {
       setPossibleDoubleSaleErrorId(doubleSale?.id ?? null);
       setMismatchErrorId(errors.syncErrors.find((e) => e.errorCode === "inventory_drift")?.id ?? null);
     } catch (err) {
-      notify(`商品詳細の取得に失敗しました: ${(err as Error).message}`);
+      notify(`商品詳細を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setDetailLoading(false);
     }
@@ -97,7 +97,7 @@ export default function InventoryPage() {
       const res = await apiGet<SyncTraceEntry[] | { entries: SyncTraceEntry[] }>(`/admin/products/${productId}/sync-trace?limit=${limit}`);
       setSyncTrace(Array.isArray(res) ? res : res.entries);
     } catch (err) {
-      notify(`イベント履歴の取得に失敗しました: ${(err as Error).message}`);
+      notify(`イベント履歴を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setSyncTraceLoading(false);
     }

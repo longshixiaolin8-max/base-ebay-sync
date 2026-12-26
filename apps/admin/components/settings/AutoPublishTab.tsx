@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { AUTO_PUBLISH_HOLD_LABELS, type AutoPublishHoldReason, type AutoPublishPolicy } from "@ai-ec/core/auto-publish";
-import { apiGet, apiPatch } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Checkbox } from "@/components/ui/Checkbox";
@@ -47,7 +47,7 @@ export default function AutoPublishTab() {
         setState(s);
         setForm({ min: s.policy.minPriceJpy?.toString() ?? "", max: s.policy.maxPriceJpy?.toString() ?? "" });
       })
-      .catch((err) => notify(`自動出品の設定を取得できませんでした: ${(err as Error).message}`));
+      .catch((err) => notify(`自動出品の設定を取得できませんでした: ${apiErrorText(err)}`));
   }, []);
 
   async function save(patch: Partial<AutoPublishPolicy>) {
@@ -58,7 +58,7 @@ export default function AutoPublishTab() {
       setState({ ...state, policy });
       notify("自動出品の設定を保存しました。", "success");
     } catch (err) {
-      notify(`保存できませんでした: ${(err as Error).message}`);
+      notify(`保存できませんでした: ${apiErrorText(err)}`);
     } finally {
       setSaving(false);
     }

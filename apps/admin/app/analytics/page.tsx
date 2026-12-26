@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGet } from "@/lib/api-client";
+import { apiErrorText, apiGet } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
@@ -55,7 +55,7 @@ export default function AnalyticsPage() {
       const res = await apiGet<AnalyticsSummary>(`/admin/analytics/summary?days=${days}&granularity=${granularity}`);
       if (request === summaryRequest.current) setSummary(res);
     } catch (err) {
-      if (request === summaryRequest.current) notify(`分析データの取得に失敗しました: ${(err as Error).message}`);
+      if (request === summaryRequest.current) notify(`分析データを読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       if (request === summaryRequest.current) setSummaryLoading(false);
     }
@@ -69,7 +69,7 @@ export default function AnalyticsPage() {
       const res = await apiGet<{ products: RankedProduct[] }>(`/admin/analytics/products?days=${days}&sort=${rankingSort}&limit=10`);
       if (request === rankingRequest.current) setRanking(res.products);
     } catch (err) {
-      if (request === rankingRequest.current) notify(`商品ランキングの取得に失敗しました: ${(err as Error).message}`);
+      if (request === rankingRequest.current) notify(`商品ランキングを読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       if (request === rankingRequest.current) setRankingLoading(false);
     }
