@@ -13,12 +13,15 @@ import { ProductEditPanel } from "@/components/products/ProductEditPanel";
 import { photoEditPlace, ProductPhotoOrder } from "@/components/products/ProductPhotoOrder";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
-import { CONFIDENCE_LABEL, ebayConditionLabel, FIELD_LABEL_JA, type ConditionCheck } from "@/lib/ai-draft-copy";
+import { ebayConditionLabel, type ConditionCheck } from "@/lib/ai-draft-copy";
+import { DraftChecks, LastRefusal } from "@/components/products/DraftChecks";
+import { priceToSendCents } from "@/components/drafts/price-to-send";
+import { TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import { EbayConditionChoice } from "@/components/products/EbayConditionChoice";
 import { guessedAspects } from "@/components/drafts/guessed-aspects";
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
-import { channelStatusList } from "@/lib/channel-status";
+import { channelStatusList, lastEbayRefusal } from "@/lib/channel-status";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -91,6 +94,9 @@ interface AiListingDraft {
   confidenceFlags: Record<string, "confirmed" | "uncertain" | "unknown">;
   needsHumanReview: boolean;
   reviewNotes: string[];
+  /** Cents, despite the name; "merchant" once the seller saved it. */
+  suggestedPriceUsd?: number | null;
+  priceSetBy?: string | null;
 }
 
 interface InventoryBreakdown {
@@ -143,6 +149,7 @@ function ProductDetailInner() {
   const [draft, setDraft] = useState<AiListingDraft | null>(null);
   const [inventory, setInventory] = useState<InventoryBreakdown | null>(null);
   const [dynamicPrice, setDynamicPrice] = useState<DynamicPrice | null>(null);
+  const [profit, setProfit] = useState<ProfitPreviewData | null>(null);
   const [customsRisk, setCustomsRisk] = useState<CustomsRiskResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -216,6 +223,9 @@ function ProductDetailInner() {
     apiGet<DynamicPrice>(`/admin/products/${id}/dynamic-price`)
       .then(setDynamicPrice)
       .catch(() => setDynamicPrice(null));
+    apiGet<ProfitPreviewData>(`/admin/products/${id}/profit-preview`)
+      .then(setProfit)
+      .catch(() => setProfit(null));
   }, [id, draft]);
 
   useEffect(() => {
@@ -227,6 +237,7 @@ function ProductDetailInner() {
 
   const mergedSpecifics = useMemo(() => ({ ...(draft?.itemSpecifics ?? {}), ...edits }), [draft, edits]);
   const editedKeys = useMemo(() => Object.keys(edits).filter((k) => edits[k] !== (draft?.itemSpecifics[k] ?? "")), [edits, draft]);
+  const sendCents = draft ? priceToSendCents(draft, profit) : null;
   const hasPendingEdits = editedKeys.length > 0;
 
   async function saveDraft() {
@@ -560,9 +571,9 @@ function ProductDetailInner() {
               <>
                 {/* 3. 英語タイトル・説明(AI生成) */}
                 <section className="card card-pad">
-                  <div className="section-eyebrow">AIが生成した内容(eBay向け・英語)</div>
+                  <div className="section-eyebrow">eBay に出す英語のタイトルと説明</div>
                   <p style={{ fontSize: "0.78rem", color: "var(--fg-subtle)", marginTop: "0.2rem" }}>
-                    タイトル・説明文は上の「商品を編集」から直せます。手で直した英語は、日本語の商品名・説明が変わるまで AI の作り直しで上書きされません。
+                    タイトル・説明文は上の「商品を編集」から直せます。手で直した英語は、日本語の商品名・説明が変わるまで、作り直しで消えません。
                   </p>
                   <h3 style={{ marginBottom: "0.4rem" }}>{draft.titleEn}</h3>
                   <div
@@ -573,7 +584,7 @@ function ProductDetailInner() {
 
                 {/* 4 + 5. item specifics + 未確認・不足項目 */}
                 <section className="card card-pad">
-                  <div className="section-eyebrow">Item Specifics(編集可能)</div>
+                  <div className="section-eyebrow">商品の詳細項目（直せます）</div>
                   <div className="specifics-grid">
                     {[...new Set([...(missingAspects ?? []), ...Object.keys(mergedSpecifics)])].map((key) => (
                       <label key={key} className="specifics-field">
@@ -588,33 +599,26 @@ function ProductDetailInner() {
                     ))}
                   </div>
 
-                  {draft.needsHumanReview && (
-                    <div className="auth-error" style={{ marginTop: "1rem" }}>
-                      <strong>要確認:</strong> AIが確信を持てなかった項目があります。BASEの元情報と照らして確認してください。
-                      <ul style={{ margin: "0.5rem 0 0", paddingLeft: "1.2rem" }}>
-                        {Object.entries(draft.confidenceFlags)
-                          .filter(([, v]) => v !== "confirmed")
-                          .map(([field, v]) => (
-                            <li key={field}>
-                              {FIELD_LABEL_JA[field] ?? field}: {CONFIDENCE_LABEL[v] ?? v}
-                            </li>
-                          ))}
-                      </ul>
-                      {draft.reviewNotes.length > 0 && (
-                        <ul style={{ margin: "0.5rem 0 0", paddingLeft: "1.2rem" }}>
-                          {draft.reviewNotes.map((note, i) => (
-                            <li key={i}>{note}</li>
-                          ))}
-                        </ul>
-                      )}
-                    </div>
-                  )}
+                  <DraftChecks draft={draft} specifics={mergedSpecifics} />
                 </section>
 
                 {/* 6. eBay価格と見込み利益 */}
                 <section className="card card-pad">
                   <div className="section-eyebrow">eBay価格と見込み利益</div>
-                  {dynamicPrice ? (
+                  {profit && sendCents !== null ? (
+                    <>
+                      <div className="detail-metric-value">約${(sendCents / 100).toFixed(2)}</div>
+                      <TakeHomeLine preview={profit} priceInput={(sendCents / 100).toFixed(2)} />
+                      {product.status === "ai_generated" && (
+                        <p className="inventory-detail-hint">
+                          {draft.priceSetBy === "merchant" ? "手で決めた値段です。" : "「利益の設定」から計算した値段です。"}
+                          <Link href={`/drafts/?id=${product.id}`}>値段を変える（確認待ち）</Link>
+                        </p>
+                      )}
+                    </>
+                  ) : profit && !profit.ok && !dynamicPrice ? (
+                    <TakeHomeLine preview={profit} priceInput="" />
+                  ) : dynamicPrice ? (
                     <div className="detail-metric-grid">
                       <div className="detail-metric">
                         <div className="detail-metric-value">${dynamicPrice.recommendedPriceUsd.toFixed(2)}</div>
@@ -626,9 +630,9 @@ function ProductDetailInner() {
                       </div>
                     </div>
                   ) : (
-                    <p style={{ color: "var(--fg-subtle)", fontSize: "0.85rem" }}>価格計算に必要な情報が未設定です(送料・目標利益率)。</p>
+                    <p style={{ color: "var(--fg-subtle)", fontSize: "0.85rem" }}>値段をまだ計算できません。<Link href="/billing/?tab=pricing">「請求・設定」の「価格設定」</Link>で、手数料と利益を決めてください。</p>
                   )}
-                  {dynamicPrice?.marginBaselineSource && (
+                  {sendCents === null && dynamicPrice?.marginBaselineSource && (
                     <p style={{ fontSize: "0.8rem", color: "var(--fg-subtle)" }}>
                       {MARGIN_BASELINE_LABEL[dynamicPrice.marginBaselineSource]}
                       {dynamicPrice.marginAdjustmentReason && dynamicPrice.marginAdjustmentReason !== "調整なし"
@@ -739,6 +743,7 @@ function ProductDetailInner() {
                 </section>
 
                 {/* 8. 保存・確認・承認操作 */}
+                {!approved && product.status === "ai_generated" && <LastRefusal reason={lastEbayRefusal(listings)} />}
                 {listings.some((l) => canRelistOnEbay(l, product.status)) ? (
                   <EbayEnded
                     key={product.id}
@@ -752,12 +757,12 @@ function ProductDetailInner() {
                 ) : product.status !== "ai_generated" ? (
                   <section className="card card-pad">
                     <p style={{ margin: 0 }}>
-                      この商品は現在「{product.status}」の状態のため、この画面からの承認操作はできません。
+                      {product.status === "active" ? "この商品は、もう eBay に出ています。" : product.status === "archived" ? "この商品は、このサービスでの管理から外れています。" : "この商品は、まだ承認できません。英語の出品文ができると、ここから承認できます。"}
                     </p>
                   </section>
                 ) : approved ? (
                   <section className="card card-pad">
-                    <p style={{ margin: 0, color: "var(--success)" }}>✓ 承認済み — eBayへの出品をキューに登録しました。</p>
+                    <p style={{ margin: 0, color: "var(--success)" }}>✓ 承認しました。eBay に送っています。断られたときは、この画面と「確認待ち」に理由が出ます。</p>
                   </section>
                 ) : confirming ? (
                   <section className="card card-pad">
@@ -769,7 +774,7 @@ function ProductDetailInner() {
                       </div>
                       <div>
                         <dt>価格</dt>
-                        <dd>{dynamicPrice ? `$${dynamicPrice.recommendedPriceUsd.toFixed(2)}` : "—"}</dd>
+                        <dd>{sendCents !== null ? `約$${(sendCents / 100).toFixed(2)}` : dynamicPrice ? `$${dynamicPrice.recommendedPriceUsd.toFixed(2)}` : "まだ計算できません"}</dd>
                       </div>
                       <div>
                         <dt>数量</dt>
@@ -783,7 +788,7 @@ function ProductDetailInner() {
                       )}
                       <div>
                         <dt>変更点</dt>
-                        <dd>{editedKeys.length > 0 ? `item specifics ${editedKeys.length}件を変更` : "変更なし"}</dd>
+                        <dd>{editedKeys.length > 0 ? `詳細項目を${editedKeys.length}件変更` : "変更なし"}</dd>
                       </div>
                     </dl>
                     {draft && guessedAspects(draft.reviewNotes, mergedSpecifics).length > 0 && (

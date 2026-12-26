@@ -3,6 +3,8 @@
  * (done / waiting / needs attention). Built from the product's channel listings only.
  */
 
+import { ebayRefusalJa } from "./ebay-refusal-copy";
+
 export interface ChannelListingLike {
   channel: string;
   status: string;
@@ -42,8 +44,15 @@ export function channelStatusView(l: ChannelListingLike): ChannelStatusView {
     site: SITE[l.channel] ?? l.channel.toUpperCase(),
     label: known?.label ?? l.status,
     tone: known?.tone ?? "wait",
-    detail: known?.tone === "ok" ? null : (l.lastError?.trim() || null),
+    detail: known?.tone === "ok" ? null : (l.lastError?.trim() ? ebayRefusalJa(l.lastError.trim()) : null),
   };
+}
+
+/** The reason the product is not on eBay after an approval; null while it is there or none was given. */
+export function lastEbayRefusal(listings: (ChannelListingLike & { externalId?: string | null })[]): string | null {
+  const ebay = listings.find((l) => l.channel === "ebay");
+  if (!ebay || ebay.externalId || (ebay.status !== "error" && ebay.status !== "pending_approval")) return null;
+  return channelStatusView(ebay).detail;
 }
 
 /** What the product page knows about eBay before eBay has a listing row for it. */
