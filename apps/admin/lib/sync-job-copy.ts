@@ -1,34 +1,50 @@
+import type { BadgeTone } from "@/components/ui/Badge";
+
 /**
- * Human-readable Japanese copy for sync_jobs.type -- grepped from every real writer of that
- * column (product-fetch's insertOutboxJob, packages/db's applySaleWithOutbox), not the
- * SyncJobType zod enum in packages/core/src/sync.ts, which lists a couple of values
- * ("base_product_import", "inventory_sync") that no code path actually writes, and is
- * missing "channel_inventory_push", which is the one a real worker does write for inventory
- * pushes. This file is the ground truth for what actually shows up in the table.
+ * What each sync_jobs.type is, for the seller: every type a real writer stores
+ * (product-fetch's insertOutboxJob, packages/db's applySaleWithOutbox, admin-api's
+ * order-tracking), not the SyncJobType enum, which lists some that nothing writes.
  */
-export const JOB_TYPE_LABEL: Record<string, string> = {
-  ai_generate: "AI出品ドラフト生成",
-  ebay_update: "eBay出品更新",
-  channel_inventory_push: "在庫プッシュ",
+const JOB_TYPE_LABEL: Record<string, string> = {
+  ai_generate: "英語の出品文づくり",
+  ebay_update: "eBay の出品の更新",
+  shopify_update: "Shopify の出品の更新",
+  channel_inventory_push: "在庫の数の連絡",
+  ebay_tracking_upload: "追跡番号の連絡",
 };
 
-export const JOB_STATUS_LABEL: Record<string, string> = {
-  pending: "待機中",
-  completed: "成功",
-  failed: "失敗",
-};
+export function jobTypeText(type: string): string {
+  return JOB_TYPE_LABEL[type] ?? "そのほかの作業";
+}
 
 /**
- * sync_jobs has no channel column -- ebay_update is always eBay, channel_inventory_push
- * carries its target channel in its own payload (see packages/db/src/inventory.ts's
- * applySaleWithOutbox), and ai_generate is channel-agnostic (it only produces listing
- * content, it doesn't push to either channel). Returns null rather than guessing when the
- * payload doesn't actually say.
+ * How far a job got. "completed" means handed over: writing the English text and updating the
+ * listing go on in their own queue after that, so it must not read as finished.
+ */
+export function jobStatusText(job: { type: string; status: string }, ebayConnected: boolean): { label: string; tone: BadgeTone } {
+  if (job.status === "failed") return { label: "できませんでした", tone: "error" };
+  if (job.status === "completed") return { label: job.type === "ai_generate" ? "始めました" : "送りました", tone: "ok" };
+  return { label: job.type === "ai_generate" && !ebayConnected ? "eBay をつなぐと始まります" : "順番待ち", tone: "neutral" };
+}
+
+/**
+ * What happens next to a failed job. Everything is sent again by itself except a tracking number
+ * eBay refused: that one needs the number put right.
+ */
+export function failedJobText(type: string): string {
+  return type === "ebay_tracking_upload"
+    ? "番号や配送会社が違っているときは、送り直しても通りません。「注文」で確かめて、直してください。"
+    : "自動でもう一度試します。理由は「同期エラー」で確かめられます。";
+}
+
+/**
+ * The site a job is for: sync_jobs has no column for it. A stock notice carries it in its
+ * payload, writing English text is for no site yet. Null rather than a guess.
  */
 export function jobChannel(type: string, payload: Record<string, unknown> | null | undefined): "base" | "ebay" | null {
-  if (type === "ebay_update") return "ebay";
+  if (type === "ebay_update" || type === "ebay_tracking_upload") return "ebay";
   if (type === "channel_inventory_push") {
-    const channel = payload?.channel;
+    const channel = payload?.otherChannel;
     return channel === "base" || channel === "ebay" ? channel : null;
   }
   return null;

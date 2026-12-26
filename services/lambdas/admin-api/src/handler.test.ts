@@ -992,7 +992,7 @@ describe("admin-api handler", () => {
     });
 
     it("resets a failed job to pending and records an audit log entry", async () => {
-      fakeDb = createFakeDb([[{ id: "j1", status: "failed" }]]);
+      fakeDb = createFakeDb([[{ id: "j1", type: "ebay_update", status: "failed" }]]);
       const res = await callHandler(makeEvent("POST", "/admin/sync/jobs/j1/retry"));
       expect(res.statusCode).toBe(200);
       expect(JSON.parse(res.body!)).toEqual({ status: "pending" });
@@ -1000,6 +1000,42 @@ describe("admin-api handler", () => {
         fakeDb,
         expect.objectContaining({ actor: "admin@example.com", action: "sync_job_retried", entityType: "sync_job", entityId: "j1" }),
       );
+    });
+  });
+
+  describe("a retried job reaches the worker that can do it", () => {
+    const notice = { id: "j1", status: "failed", type: "channel_inventory_push", productId: "p1", payload: { soldChannel: "base", otherChannel: "ebay", soldOut: true, tenantId: "victim-tenant" } };
+    const again = { type: "channel_inventory_push", tenantId: TENANT_A, productId: "p1", jobId: "j1", soldChannel: "base", otherChannel: "ebay", soldOut: true };
+    beforeEach(() => enqueueMock.mockClear());
+
+    it("a stock notice goes out from either screen, with the record it belongs to", async () => {
+      fakeDb = createFakeDb([[notice]]);
+      expect((await callHandler(makeEvent("POST", "/admin/sync/jobs/j1/retry"))).statusCode).toBe(200);
+      fakeDb = createFakeDb([[{ id: "e1", jobId: "j1" }], [notice]]);
+      expect((await callHandler(makeEvent("POST", "/admin/sync-errors/e1/retry"))).statusCode).toBe(202);
+      expect(enqueueMock.mock.calls.map((c) => c.slice(0, 2))).toEqual([["inventory-sync-url", again], ["inventory-sync-url", again]]);
+    });
+
+    it("a tracking number and Shopify work go to their own workers", async () => {
+      fakeDb = createFakeDb([[{ id: "j2", status: "failed", type: "ebay_tracking_upload", productId: "p1", payload: { orderId: "o1" } }]]);
+      await callHandler(makeEvent("POST", "/admin/sync/jobs/bulk-retry", {}, { ids: ["j2"] }));
+      fakeDb = createFakeDb([[{ id: "e1", jobId: "j3" }], [{ id: "j3", type: "shopify_update", productId: "p1", payload: {} }]]);
+      await callHandler(makeEvent("POST", "/admin/sync-errors/e1/retry"));
+      expect(enqueueMock.mock.calls.map((c) => c[0])).toEqual(["ebay-sync-url", "shopify-sync-url"]);
+    });
+
+    it("what the 15-minute check sends by itself is not sent twice", async () => {
+      fakeDb = createFakeDb([[{ id: "j4", status: "failed", type: "ai_generate", productId: "p1", payload: {} }]]);
+      expect((await callHandler(makeEvent("POST", "/admin/sync/jobs/j4/retry"))).statusCode).toBe(200);
+      expect(enqueueMock).not.toHaveBeenCalled();
+    });
+
+    it("an unknown kind of work keeps its error on the list", async () => {
+      closeSyncErrorMock.mockClear();
+      fakeDb = createFakeDb([[{ id: "e1", jobId: "j5" }], [{ id: "j5", type: "something_new", productId: "p1", payload: {} }]]);
+      expect((await callHandler(makeEvent("POST", "/admin/sync-errors/e1/retry"))).statusCode).toBe(400);
+      expect(enqueueMock).not.toHaveBeenCalled();
+      expect(closeSyncErrorMock).not.toHaveBeenCalled();
     });
   });
 
@@ -1012,41 +1048,14 @@ describe("admin-api handler", () => {
     it("retries only the (already-failed) jobs the query matched, one audit log entry each", async () => {
       fakeDb = createFakeDb([
         [
-          { id: "j1", status: "failed" },
-          { id: "j2", status: "failed" },
+          { id: "j1", type: "ai_generate", status: "failed" },
+          { id: "j2", type: "ebay_update", status: "failed" },
         ],
       ]);
       const res = await callHandler(makeEvent("POST", "/admin/sync/jobs/bulk-retry", {}, { ids: ["j1", "j2", "j3"] }));
       expect(res.statusCode).toBe(200);
       expect(JSON.parse(res.body!)).toEqual({ retried: 2 });
       expect(recordAuditLogMock).toHaveBeenCalledTimes(2);
-    });
-  });
-
-  describe("GET /admin/sync/pipeline", () => {
-    it("returns real per-stage counts for the given date range", async () => {
-      fakeDb = createFakeDb([
-        [{ count: 128 }], // fetched (productMaster)
-        [{ count: 96 }], // transformed (aiListingDraft)
-        [{ count: 72 }], // published (channelListings)
-        [{ count: 4 }], // pendingTransform (syncJobs ai_generate pending)
-        [{ count: 2 }], // pendingPublish (syncJobs ebay_update/channel_inventory_push pending)
-      ]);
-
-      const res = await callHandler(makeEvent("GET", "/admin/sync/pipeline", { from: "2024-04-01", to: "2024-04-30" }));
-      expect(res.statusCode).toBe(200);
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.fetched).toEqual({ count: 128 });
-      expect(parsed.transformed).toEqual({ count: 96, pending: 4 });
-      expect(parsed.published).toEqual({ count: 72, pending: 2 });
-    });
-
-    it("defaults to a trailing 30-day window when no from/to is given", async () => {
-      fakeDb = createFakeDb([[{ count: 0 }], [{ count: 0 }], [{ count: 0 }], [{ count: 0 }], [{ count: 0 }]]);
-      const res = await callHandler(makeEvent("GET", "/admin/sync/pipeline"));
-      const parsed = JSON.parse(res.body!);
-      const diffDays = (new Date(parsed.to).getTime() - new Date(parsed.from).getTime()) / (24 * 60 * 60 * 1000);
-      expect(diffDays).toBeCloseTo(30, 0);
     });
   });
 

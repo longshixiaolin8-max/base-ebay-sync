@@ -23,6 +23,7 @@ import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-
 import { ebaySiteListings } from "./ebay-site-listings.js";
 import { EBAY_STOCK_STATUS, EbayStockError, type EbayStockPort, ebayStockState, matchEbayStock } from "./ebay-stock.js";
 import { sendWatcherOffer, WATCHER_OFFER_STATUS, WatcherOfferError, type WatcherOfferPort, watcherOfferState } from "./watcher-offer.js";
+import { retryFailedSyncJob, sendSyncJobAgain } from "./retry-job.js";
 import { editProduct, isEbayPublished, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
   discardListing,
@@ -2635,14 +2636,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!job) return json(404, { error: "original_job_not_found" });
 
-      const queues = getQueueUrls();
-      const queueUrl =
-        job.type === "ai_generate" ? queues.aiGenerate : job.type.startsWith("ebay_") ? queues.ebaySync : queues.inventorySync;
-      await enqueue(
-        queueUrl,
-        { ...job.payload, type: job.type, tenantId, productId: job.productId },
-        `${tenantId}:retry:${id}:${Date.now()}`,
-      );
+      if (!(await sendSyncJobAgain(tenantId, job, `${tenantId}:retry:${id}:${Date.now()}`))) return json(400, { error: "error_has_no_retryable_job" });
       await closeSyncError(db, tenantId, id);
 
       await recordAuditLog(db, {
@@ -4893,10 +4887,6 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(200, { jobs, counts });
     }
 
-    // Resets a failed outbox row back to "pending" so the next dispatchPendingOutboxJobs poll
-    // (product-fetch, every 15min) picks it back up -- the same thing that already happens to
-    // every failed row automatically; this just lets an operator ask for it explicitly and see
-    // it reflected immediately, rather than waiting for the next scheduled poll.
     if (method === "POST" && /^\/admin\/sync\/jobs\/[^/]+\/retry$/.test(path)) {
       const id = path.split("/")[4]!;
       const [job] = await db
@@ -4907,7 +4897,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (!job) return json(404, { error: "not_found" });
       if (job.status !== "failed") return json(400, { error: "job_not_failed" });
 
-      await db.update(syncJobs).set({ status: "pending", updatedAt: new Date() }).where(and(eq(syncJobs.tenantId, tenantId), eq(syncJobs.id, id)));
+      await retryFailedSyncJob(db, tenantId, job);
       await recordAuditLog(db, {
         tenantId,
         actor: actorFromEvent(event),
@@ -4929,7 +4919,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .where(and(eq(syncJobs.tenantId, tenantId), inArray(syncJobs.id, ids), eq(syncJobs.status, "failed")));
 
       for (const row of failedJobs) {
-        await db.update(syncJobs).set({ status: "pending", updatedAt: new Date() }).where(and(eq(syncJobs.tenantId, tenantId), eq(syncJobs.id, row.id)));
+        await retryFailedSyncJob(db, tenantId, row);
         await recordAuditLog(db, {
           tenantId,
           actor: actorFromEvent(event),
@@ -4939,69 +4929,6 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         });
       }
       return json(200, { retried: failedJobs.length });
-    }
-
-    // Real per-stage counts for the selected date range, built from data this platform
-    // already records -- never a guessed/simulated queue-depth number:
-    //  - 取得: product_master rows touched by a BASE fetch in the window (source-of-truth for
-    //    "how much did we pull from BASE", since product-fetch itself keeps no fetch log).
-    //  - 変換: ai_listing_draft rows created in the window (AI turning BASE content into
-    //    eBay-ready listing content is literally what this stage is).
-    //  - 公開: channel_listings rows that reached eBay status=published with a lastSyncedAt in
-    //    the window (mirrors the drafts page's own "today公開" KPI, generalized to a range).
-    // "pending" on 変換/公開 is the CURRENT outbox backlog for that stage's job type(s), not
-    // range-scoped (a backlog is a right-now fact, not a historical one). 取得 has no queue --
-    // BASE import runs synchronously per poll -- so it reports no pending count.
-    if (method === "GET" && path === "/admin/sync/pipeline") {
-      const fromParam = event.queryStringParameters?.from;
-      const toParam = event.queryStringParameters?.to;
-      const from = fromParam ? new Date(fromParam) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-      const to = toParam ? new Date(toParam) : new Date();
-
-      const [fetchedRows, transformedRows, publishedRows, pendingTransform, pendingPublish] = await Promise.all([
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(productMaster)
-          .where(and(eq(productMaster.tenantId, tenantId), gte(productMaster.updatedAt, from), lte(productMaster.updatedAt, to))),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(aiListingDraft)
-          .where(and(eq(aiListingDraft.tenantId, tenantId), gte(aiListingDraft.createdAt, from), lte(aiListingDraft.createdAt, to))),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(channelListings)
-          .where(
-            and(
-              eq(channelListings.tenantId, tenantId),
-              eq(channelListings.channel, "ebay"),
-              eq(channelListings.status, "published"),
-              gte(channelListings.lastSyncedAt, from),
-              lte(channelListings.lastSyncedAt, to),
-            ),
-          ),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(syncJobs)
-          .where(and(eq(syncJobs.tenantId, tenantId), eq(syncJobs.type, "ai_generate"), eq(syncJobs.status, "pending"))),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(syncJobs)
-          .where(
-            and(
-              eq(syncJobs.tenantId, tenantId),
-              inArray(syncJobs.type, ["ebay_update", "channel_inventory_push"]),
-              eq(syncJobs.status, "pending"),
-            ),
-          ),
-      ]);
-
-      return json(200, {
-        from: from.toISOString(),
-        to: to.toISOString(),
-        fetched: { count: fetchedRows[0]?.count ?? 0 },
-        transformed: { count: transformedRows[0]?.count ?? 0, pending: pendingTransform[0]?.count ?? 0 },
-        published: { count: publishedRows[0]?.count ?? 0, pending: pendingPublish[0]?.count ?? 0 },
-      });
     }
 
     // --- Operator dashboard ("/admin/ops/*"): cross-tenant visibility + action for the
@@ -5134,14 +5061,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!job) return json(404, { error: "original_job_not_found" });
 
-      const queues = getQueueUrls();
-      const queueUrl =
-        job.type === "ai_generate" ? queues.aiGenerate : job.type.startsWith("ebay_") ? queues.ebaySync : queues.inventorySync;
-      await enqueue(
-        queueUrl,
-        { ...job.payload, type: job.type, tenantId: opsTenantId, productId: job.productId },
-        `${opsTenantId}:ops-retry:${id}:${Date.now()}`,
-      );
+      if (!(await sendSyncJobAgain(opsTenantId!, job, `${opsTenantId}:ops-retry:${id}:${Date.now()}`))) return json(400, { error: "error_has_no_retryable_job" });
       await closeSyncError(db, opsTenantId!, id!);
 
       await recordAuditLog(db, {

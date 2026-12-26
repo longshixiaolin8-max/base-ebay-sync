@@ -39,6 +39,22 @@ interface SaleDetectedMessage {
   sale: SaleEvent;
 }
 
+/** The seller pressed 「もう一度試す」 on a stock notice (admin-api's retry-job.ts). */
+interface StockNoticeMessage {
+  type: "channel_inventory_push";
+  tenantId: string;
+  jobId?: string;
+}
+
+/** Where a stock notice comes from: the sale itself, or the record kept of it. */
+interface NoticeSource {
+  soldOn: ChannelType;
+  externalOrderId: string;
+  soldOut: boolean;
+  /** The seller asked for it: never dropped in silence. */
+  asked?: boolean;
+}
+
 /**
  * Sales handled per run. The old SQS source delivered one at a time; the per-minute run here
  * then capped inventory sync at 1,440 sales a day for all tenants together, and a burst of k
@@ -110,9 +126,16 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
   let waiting = 0;
 
   while (processed + failed + waiting < MAX_SALES_PER_RUN && hasSubrequestBudget(FETCHES_PER_SALE) && Date.now() - startedAt < RUN_TIME_LIMIT_MS) {
-    const [job] = await claimJobs<SaleDetectedMessage>("inventory_sync", 1);
+    const [job] = await claimJobs<SaleDetectedMessage | StockNoticeMessage>("inventory_sync", 1);
     if (!job) break;
     const message = job.payload;
+    if (message.type === "channel_inventory_push") {
+      const result = await sendNoticeAgain(db, adapters, job.id, message);
+      if (result === "sent") processed++;
+      else if (result === "waiting") waiting++;
+      else failed++;
+      continue;
+    }
     const { tenantId } = message;
     const sale = reviveSale(message.sale);
     const idempotencyStore = getIdempotencyStore(tenantId);
@@ -196,6 +219,46 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
   }
 
   return { processed, failed };
+}
+
+/**
+ * Sends one stock notice again (decision 157). The sale was counted when it came in, so only the
+ * other site is told. This message used to be read as a sale: the missing sale stopped the whole
+ * run, and with it every real sale waiting behind it, while the screen said it had been retried.
+ */
+async function sendNoticeAgain(
+  db: ReturnType<typeof getDb>,
+  adapters: Partial<Record<ChannelType, ChannelAdapter>>,
+  queuedId: string,
+  { tenantId, jobId }: StockNoticeMessage,
+): Promise<"sent" | "waiting" | "failed"> {
+  try {
+    const [notice] = jobId
+      ? await db
+          .select()
+          .from(syncJobs)
+          .where(and(eq(syncJobs.id, jobId), eq(syncJobs.tenantId, tenantId), eq(syncJobs.type, "channel_inventory_push")))
+          .limit(1)
+      : [];
+    const { soldChannel, otherChannel, soldOut } = (notice?.payload ?? {}) as { soldChannel?: ChannelType; otherChannel?: ChannelType; soldOut?: boolean };
+    if (notice?.productId && soldChannel && otherChannel) {
+      // The order's number is kept only in the key (see applySaleWithOutbox).
+      const externalOrderId = notice.idempotencyKey.slice(`channel_inventory_push:${soldChannel}:`.length, -`:${notice.productId}:${otherChannel}`.length);
+      await dispatchToChannel(db, tenantId, adapters, notice.productId, { soldOn: soldChannel, externalOrderId, soldOut: soldOut === true, asked: true }, otherChannel, notice.id);
+    } else {
+      console.error(`inventory-sync-worker: no stock notice to send again for queued job ${queuedId}`);
+    }
+    await completeJob(db, queuedId);
+    return "sent";
+  } catch (err) {
+    const { message } = err as Error;
+    if (err instanceof ChannelPausedError) {
+      await deferJob(db, queuedId, new Date(Date.now() + PAUSED_RECHECK_MS), message);
+      return "waiting";
+    }
+    await failJob(db, queuedId, message);
+    return "failed";
+  }
 }
 
 /** A new BASE product is read in every 15 minutes: the retries have to outlast that. */
@@ -375,7 +438,15 @@ export async function dispatchPhaseB(
   let paused: ChannelPausedError | null = null;
   for (const { channel: otherChannel, jobId } of outboxJobs) {
     try {
-      await dispatchToChannel(db, tenantId, adapters, productId, sale, phaseA, otherChannel, jobId);
+      await dispatchToChannel(
+        db,
+        tenantId,
+        adapters,
+        productId,
+        { soldOn: sale.channel, externalOrderId: sale.externalOrderId, soldOut: phaseA.sale.soldOut },
+        otherChannel,
+        jobId,
+      );
     } catch (err) {
       // Keep going -- a 2nd/3rd channel's push must still be attempted even if an earlier
       // one in this same loop just failed. Each dispatchToChannel call has already recorded
@@ -393,8 +464,7 @@ async function dispatchToChannel(
   tenantId: string,
   adapters: Partial<Record<ChannelType, ChannelAdapter>>,
   productId: string,
-  sale: SaleEvent,
-  phaseA: ApplySaleWithOutboxResult,
+  source: NoticeSource,
   otherChannel: ChannelType,
   outboxJobId: string,
 ): Promise<void> {
@@ -406,7 +476,11 @@ async function dispatchToChannel(
     .from(channelListings)
     .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, otherChannel)))
     .limit(1);
-  if (otherListing?.status !== "published" || !otherListing.externalId) return;
+  if (otherListing?.status !== "published" || !otherListing.externalId) {
+    // Not for sale there any more: nothing to lower, so the notice must not stay "waiting".
+    await db.update(syncJobs).set({ status: "completed", updatedAt: new Date() }).where(eq(syncJobs.id, job.id));
+    return;
+  }
 
   try {
     // Item A of the third hardening round ("チャネル障害時の隔離モード"). This is exactly
@@ -432,8 +506,8 @@ async function dispatchToChannel(
 
     const [accountId] = await listConnectedAccountIds(db, tenantId, otherChannel);
     if (!accountId) {
-      if (phaseA.sale.soldOut) {
-        throw new Error(`Sold out on ${sale.channel} but no ${otherChannel} account is connected to zero it out`);
+      if (source.soldOut || source.asked) {
+        throw new Error(`Sold on ${source.soldOn} but no ${otherChannel} account is connected to tell it`);
       }
       // Not sold out — the other channel's own next scheduled/triggered sync will catch
       // this up once it's reconnected; nothing urgent enough to fail the whole sale event.
@@ -481,7 +555,7 @@ async function dispatchToChannel(
           otherChannel,
           product.sourceChannel,
         );
-      } else if (phaseA.sale.soldOut) {
+      } else if (source.soldOut) {
         pushedQuantity = 0;
       } else {
         return; // nothing to push without both rows
@@ -501,10 +575,10 @@ async function dispatchToChannel(
     await recordAuditLog(db, {
       tenantId,
       actor: "system:inventory-sync-worker",
-      action: phaseA.sale.soldOut && !pushedQuantity ? "inventory_zeroed_due_to_sale" : "inventory_immediate_sync_after_sale",
+      action: source.soldOut && !pushedQuantity ? "inventory_zeroed_due_to_sale" : "inventory_immediate_sync_after_sale",
       entityType: "product",
       entityId: productId,
-      after: { soldOnChannel: sale.channel, orderId: sale.externalOrderId, syncedChannel: otherChannel, pushedQuantity },
+      after: { soldOnChannel: source.soldOn, orderId: source.externalOrderId, syncedChannel: otherChannel, pushedQuantity },
     });
   } catch (err) {
     if (err instanceof ChannelPausedError) throw err;
@@ -522,7 +596,7 @@ async function dispatchToChannel(
       jobId: job.id,
       errorCode: "channel_inventory_push_failed",
       errorMessage: error.message,
-      payload: { externalOrderId: sale.externalOrderId },
+      payload: { externalOrderId: source.externalOrderId },
     });
     // Plain rethrow, not PhaseBDispatchError -- dispatchPhaseB's own loop (the only place that
     // needs to distinguish "a Phase B dispatch already recorded its own sync_error" from a
