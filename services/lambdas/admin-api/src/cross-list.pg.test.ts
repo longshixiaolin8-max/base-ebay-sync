@@ -160,6 +160,12 @@ describe.skipIf(!DATABASE_URL)("途中から一括で連携 (real Postgres, fake
           VALUES (${tenantId}, ${drafted}, 'h', 'Bangle', '<p>x</p>', '[]'::jsonb, '{}'::jsonb, '[]'::jsonb, 'Used', '{}'::jsonb, false, '[]'::jsonb)`,
     );
     expect(await addProductToEbay(ebayDeps(), drafted)).toEqual({ status: "ready" });
+    // Asked for the English itself: one written for an older text is made again, a current one is not.
+    await db.execute(sql`UPDATE product_master SET content_hash = 'newer' WHERE id = ${drafted}`);
+    expect(await addProductToEbay({ ...ebayDeps(), redraftStale: true }, drafted)).toEqual({ status: "drafting" });
+    expect(requested.splice(1)).toEqual([drafted]);
+    await db.execute(sql`UPDATE product_master SET content_hash = 'h' WHERE id = ${drafted}`);
+    expect(await addProductToEbay({ ...ebayDeps(), redraftStale: true }, drafted)).toEqual({ status: "ready" });
 
     const held = await product("base-12");
     await db.execute(sql`INSERT INTO listing_holds (tenant_id, product_id, content_hash, gaps, missing_aspects, reason) VALUES (${tenantId}, ${held}, 'h', '["ambiguous_condition"]'::jsonb, '[]'::jsonb, 'needs_merchant')`);

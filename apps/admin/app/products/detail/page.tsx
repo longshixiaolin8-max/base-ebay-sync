@@ -97,6 +97,7 @@ interface AiListingDraft {
   /** Cents, despite the name; "merchant" once the seller saved it. */
   suggestedPriceUsd?: number | null;
   priceSetBy?: string | null;
+  freshness?: "current" | "price_changed" | "stale";
 }
 
 interface InventoryBreakdown {
@@ -180,6 +181,8 @@ function ProductDetailInner() {
   const [checkingReconstruct, setCheckingReconstruct] = useState(false);
   const [applyingReconstruct, setApplyingReconstruct] = useState(false);
 
+  /** An edit just saved is having the English written again. */
+  const [redrafting, setRedrafting] = useState(false);
   const load = useCallback(async () => {
     if (!id) return;
     setLoading(true);
@@ -483,8 +486,9 @@ function ProductDetailInner() {
               ebayPublished={listings.some((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId))}
               baseListed={listings.some((l) => l.channel === "base" && l.status === "published" && Boolean(l.externalId))}
               stock={inventory?.onHand ?? null}
-              onSaved={(message, ok) => {
+              onSaved={(message, ok, redrafting) => {
                 notify(message, ok ? "success" : undefined);
+                setRedrafting(redrafting === true);
                 void load();
               }}
             />
@@ -571,6 +575,19 @@ function ProductDetailInner() {
               <EmptyStateBlock>この商品の英語の出品文は、まだ作成されていません。</EmptyStateBlock>
             ) : (
               <>
+                {draft.freshness === "stale" && !listings.some((l) => l.channel === "ebay" && l.status === "published") && (
+                  <MakeEnglishDraft
+                    key={String(redrafting)}
+                    productId={product.id}
+                    held={hold !== null}
+                    outdated
+                    making={redrafting}
+                    onReady={() => {
+                      setRedrafting(false);
+                      void load();
+                    }}
+                  />
+                )}
                 {/* 3. 英語タイトル・説明(AI生成) */}
                 <section className="card card-pad">
                   <div className="section-eyebrow">eBay に出す英語のタイトルと説明</div>

@@ -156,6 +156,22 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
     expect(recheckHold).not.toHaveBeenCalled();
   });
 
+  it("writes the English of a product waiting for approval again when its Japanese is edited here", async () => {
+    // Waiting, never on eBay: BASE will hold what was saved here, so no poll notices a change.
+    await db.execute(sql`UPDATE channel_listings SET status = 'pending_approval', external_id = NULL WHERE tenant_id = ${tenantId} AND channel = 'ebay'`);
+    const redraft = vi.fn<(productId: string) => Promise<void>>().mockResolvedValue(undefined);
+    const r = await editProduct({ ...deps(), redraft }, productId, { descriptionJa: "SEKIRO ps4\n刻印 : 925" });
+    expect(r.ebay).toEqual({ status: "redrafting" });
+    expect(redraft).toHaveBeenCalledExactlyOnceWith(productId);
+    expect(enqueueEbayUpdate).not.toHaveBeenCalled();
+
+    // The price alone, or English written in the same save, leaves the English as it is.
+    redraft.mockClear();
+    await editProduct({ ...deps(), redraft }, productId, { priceJpy: 4200 });
+    await editProduct({ ...deps(), redraft }, productId, { descriptionJa: "SEKIRO ps4 帯なし", descriptionHtmlEn: "<p>No obi</p>" });
+    expect(redraft).not.toHaveBeenCalled();
+  });
+
   it("sends an English edit to eBay with the change recorded, without touching BASE", async () => {
     const r = await editProduct(deps(), productId, { titleEn: "Street Fighter 6 PS4 Capcom" });
 

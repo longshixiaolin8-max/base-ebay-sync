@@ -325,6 +325,10 @@ export default function DraftsPage() {
         dirty={dirty}
         key={detail.product.id}
         phone={phoneParts !== undefined}
+        onRedrafted={() => {
+          void loadDrafts();
+          if (selectedProductId) void loadDetail(selectedProductId);
+        }}
       >
         {phoneParts}
       </DraftEditorPanel>
