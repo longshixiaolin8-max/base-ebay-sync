@@ -59,6 +59,7 @@ const loadGuardProductMock = vi.fn();
 const getFxQuoteMock = vi.fn();
 
 vi.mock("@ai-ec/db", async (importOriginal) => ({
+  approvedContentKey: async () => "approved-1",
   // The real rule for keeping the merchant's English through a regeneration.
   keptHumanEnglish: (await importOriginal<typeof import("@ai-ec/db")>()).keptHumanEnglish,
   readTaxonomyCache: async (_db: unknown, key: string) => translationCache.get(key),
@@ -404,7 +405,7 @@ describe("ai-generate-worker handler", () => {
       getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
       buildRuleDraftMock.mockResolvedValue({ ok: true, listing: RULE_LISTING });
       await handler();
-      expect(enqueueMock).toHaveBeenCalledWith("ebay_sync", { type: "ebay_publish", tenantId: "tenant-a", productId: "product-1" }, "tenant-a:ebay-publish:product-1");
+      expect(enqueueMock).toHaveBeenCalledWith("ebay_sync", { type: "ebay_publish", tenantId: "tenant-a", productId: "product-1", approvedContent: "approved-1" }, "tenant-a:ebay-publish:product-1");
     });
 
     it("holds for the merchant, without asking AI, when a fact only they can give is missing", async () => {
@@ -602,7 +603,7 @@ describe("ai-generate-worker handler", () => {
       await handler();
       // The plan's limit (standard: 1,500 managed products), not the policy's own maxPerDay (50).
       expect(tryReserveAutoPublishSlotMock).toHaveBeenCalledWith(fakeDb, "tenant-a", 1500);
-      expect(enqueueMock).toHaveBeenCalledWith("ebay_sync", { type: "ebay_publish", tenantId: "tenant-a", productId: "product-1" }, "tenant-a:ebay-publish:product-1");
+      expect(enqueueMock).toHaveBeenCalledWith("ebay_sync", { type: "ebay_publish", tenantId: "tenant-a", productId: "product-1", approvedContent: "approved-1" }, "tenant-a:ebay-publish:product-1");
       expect(recordAuditLogMock).toHaveBeenCalledWith(
         fakeDb,
         expect.objectContaining({ actor: "system:auto-publish", action: "ebay_listing_publish_approved", after: expect.objectContaining({ auto: true }) }),

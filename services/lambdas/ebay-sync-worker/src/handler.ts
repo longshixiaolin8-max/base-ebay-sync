@@ -46,6 +46,7 @@ import {
   markSyncJobCompleted,
   markSyncJobFailed,
   resolveTrackingErrors,
+  approvedContentKey,
   predictStockoutRisk,
   PREEMPTIVE_STOCKOUT_BUFFER,
   productMaster,
@@ -247,7 +248,12 @@ interface EbaySyncMessage {
    *  recorded on that edit's eBay target, and it is part of the replay key: an edit of the
    *  English text changes neither content_hash nor stock. */
   changeId?: string;
+  /** ebay_publish: what was approved (approvedContentKey). Absent on jobs queued before it existed. */
+  approvedContent?: string;
 }
+
+const CHANGED_AFTER_APPROVAL =
+  "承認したあとに出品内容が変わったため、まだ eBay に出していません。今の内容を確かめてください。";
 
 /**
  * The worker's own replay guard for an ebay_update job must change whenever
@@ -760,6 +766,32 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       // time. Send the current content as an update instead. "delisted" (offboarding, or ended
       // on eBay itself) is the one state where a publish really does mean listing it again.
       const alreadyLive = Boolean(listing.externalId) && listing.status !== "delisted";
+      if (
+        message.type === "ebay_publish" &&
+        !alreadyLive &&
+        message.approvedContent &&
+        message.approvedContent !== (await approvedContentKey(db, message.tenantId, product.id))
+      ) {
+        // Corrected (or rewritten from a changed BASE page) while this job waited or was being
+        // retried: nobody has approved what it would list now. After a refusal the listing
+        // already shows why and asks for a new approval; that reason stays.
+        if (listing.status !== "error") {
+          await db
+            .update(channelListings)
+            .set({ lastError: CHANGED_AFTER_APPROVAL, updatedAt: new Date() })
+            .where(and(eq(channelListings.productId, product.id), eq(channelListings.channel, "ebay")));
+        }
+        await recordAuditLog(db, {
+          tenantId: message.tenantId,
+          actor: "system:ebay-sync-worker",
+          action: "ebay_publish_held_changed_after_approval",
+          entityType: "product",
+          entityId: product.id,
+        });
+        await completeJob(db, job.id);
+        processed++;
+        continue;
+      }
       if (message.type === "ebay_publish" && !alreadyLive) {
         // Listing it again after it ended is not the first listing repeated, though the content
         // may be the same: the earlier listing's time tells them apart.
@@ -999,6 +1031,14 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       // also mean invalid/missing item specifics and is NOT a reliable classifier.
       if (sellerSetupRequired) {
         await completeJob(db, job.id);
+        continue;
+      }
+      // eBay read the listing and refused it, twice (its 4xx answers are about the request; its
+      // own faults are 5xx). The seller has been told what to correct and to approve again, so
+      // this approval ends here.
+      if (message.type === "ebay_publish" && job.attempts >= 1 && ebayAnswer(error)?.isRefusal) {
+        await completeJob(db, job.id);
+        failed++;
         continue;
       }
       await failJob(db, job.id, error.message);

@@ -75,6 +75,7 @@ vi.mock("@ai-ec/db", () => ({
   tryReserveMonthlyEbaySync: (...args: unknown[]) => tryReserveMonthlyEbaySyncMock(...args),
   releaseMonthlyEbaySyncReservation: (...args: unknown[]) => releaseMonthlyEbaySyncReservationMock(...args),
   getOrderById: (...args: unknown[]) => getOrderByIdMock(...args),
+  approvedContentKey: (...args: unknown[]) => approvedContentKeyMock(...args),
   resolveTrackingErrors: (...args: unknown[]) => resolveTrackingErrorsMock(...args),
   getSyncJobByIdempotencyKey: (...args: unknown[]) => getSyncJobByIdempotencyKeyMock(...args),
   markEbayTrackingSynced: (...args: unknown[]) => markEbayTrackingSyncedMock(...args),
@@ -92,6 +93,7 @@ const getEbayListingSetupMock = vi.fn(async (..._args: unknown[]): Promise<typeo
 
 const listListingTemplatesMock = vi.fn().mockResolvedValue([]);
 
+const approvedContentKeyMock = vi.fn().mockResolvedValue("approved-1");
 const resolveTrackingErrorsMock = vi.fn().mockResolvedValue(undefined);
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const settleChangeTargetMock = vi.fn().mockResolvedValue(true);
@@ -1678,6 +1680,52 @@ describe("handler", () => {
     expect(completeJobMock).not.toHaveBeenCalled();
     expect(result).toEqual({ processed: 0, failed: 1 });
   });
+  describe("an approval covers only what was approved", () => {
+    const job = (attempts: number, approvedContent?: string) => [
+      { id: "job-a", type: "ebay_sync", payload: { type: "ebay_publish", tenantId: TENANT_ID, productId: "p1", approvedContent }, attempts, maxAttempts: 5 },
+    ];
+    const run = async (row: object, attempts: number, approvedContent?: string) => {
+      handlerFakeDb = createFakeDb([[product], [{ externalId: null, publishedAt: null, ...row }]]);
+      claimJobsMock.mockResolvedValue(job(attempts, approvedContent));
+      createEbayAdapterMock.mockClear();
+      getEbayListingSetupMock.mockClear();
+      return handler();
+    };
+
+    it("does not list a draft changed since: the seller is asked to look again", async () => {
+      expect(await run({ status: "pending_approval" }, 0, "approved-0")).toEqual({ processed: 1, failed: 0 });
+      expect(getEbayListingSetupMock).not.toHaveBeenCalled();
+      expect(handlerFakeDb.setMock).toHaveBeenCalledWith({ lastError: expect.stringContaining("承認したあとに"), updatedAt: expect.any(Date) });
+      expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-a");
+      expect(recordSyncErrorMock).not.toHaveBeenCalled();
+    });
+
+    it("keeps eBay's reason on screen while the seller corrects a refused listing", async () => {
+      await run({ status: "error" }, 1, "approved-0");
+      expect(getEbayListingSetupMock).not.toHaveBeenCalled();
+      expect(handlerFakeDb.setMock).not.toHaveBeenCalled();
+      expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-a");
+    });
+
+    it.each([["the approved draft", "approved-1"], ["a job queued before this existed", undefined]])("goes on with %s", async (_name, key) => {
+      await run({ status: "pending_approval" }, 0, key);
+      expect(getEbayListingSetupMock).toHaveBeenCalled();
+    });
+
+    it.each([
+      [400, 0, false],
+      [400, 1, true],
+      [503, 1, false],
+      [429, 1, false],
+    ])("eBay's answer %i on attempt index %i ends the approval: %s", async (status, attempts, ends) => {
+      getEbayListingSetupMock.mockRejectedValueOnce(new EbayApiError(status, JSON.stringify({ errors: [{ errorId: 25002, message: "The title is too long." }] })));
+      await run({ status: "error" }, attempts, "approved-1");
+      expect(completeJobMock).toHaveBeenCalledTimes(ends ? 1 : 0);
+      expect(failJobMock).toHaveBeenCalledTimes(ends ? 0 : 1);
+      expect(recordSyncErrorMock).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("holds an item with variations for the seller with the reason, and waits without a failure when BASE's limit is spent", async () => {
     const publishJob = (id: string) => [{ id, type: "ebay_sync", payload: { type: "ebay_publish", tenantId: TENANT_ID, productId: "p1" }, attempts: 0, maxAttempts: 5 }];
     listConnectedAccountIdsMock.mockRejectedValueOnce(new BaseItemHoldError("variations"));

@@ -28,6 +28,7 @@ import {
   aiListingDraft,
   channelListings,
   clearListingHold,
+  approvedContentKey,
   getAutoPublishPolicy,
   getProfitPolicy,
   getServiceState,
@@ -162,7 +163,8 @@ async function autoPublishIfApproved(
       });
       return;
     }
-    await enqueue(getQueueUrls().ebaySync, { type: "ebay_publish", tenantId, productId: product.id }, `${tenantId}:ebay-publish:${product.id}`);
+    const approvedContent = await approvedContentKey(db, tenantId, product.id);
+    await enqueue(getQueueUrls().ebaySync, { type: "ebay_publish", tenantId, productId: product.id, ...(approvedContent ? { approvedContent } : {}) }, `${tenantId}:ebay-publish:${product.id}`);
     await recordAuditLog(db, {
       tenantId,
       actor: "system:auto-publish",
