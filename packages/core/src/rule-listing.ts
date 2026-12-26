@@ -1,3 +1,4 @@
+import { sellerDisclosures } from "./disclosures.js";
 import { hallmarkEn, metalFromHallmark, statedHallmark, type StatedHallmark } from "./hallmark.js";
 import { KEYWORD_LINES_NOTE, withoutKeywordLines } from "./keyword-lines.js";
 import type { AIGeneratedListing, ItemCondition } from "./ai.js";
@@ -37,6 +38,24 @@ export interface RuleSourceProduct {
   estimateAspects?: boolean;
   /** What an AI read off the photos for those aspects (null: looked, cannot tell). */
   photoAspects?: Readonly<Record<string, string | null>> | null;
+}
+
+/** Game consoles as sellers write them, with the names eBay's Platform list uses. */
+const PLATFORMS: readonly [RegExp, string][] = [
+  [/\bPS ?5\b|プレステ5|プレイステーション5/i, "Sony PlayStation 5"],
+  [/\bPS ?4\b|プレステ4|プレイステーション4/i, "Sony PlayStation 4"],
+  [/\bPS ?3\b|プレステ3|プレイステーション3/i, "Sony PlayStation 3"],
+  [/\bPS ?2\b|プレステ2|プレイステーション2/i, "Sony PlayStation 2"],
+  [/\bPS ?Vita\b/i, "Sony PlayStation Vita"],
+  [/\bPSP\b/i, "Sony PSP"],
+  [/\bSwitch ?2\b|スイッチ2/i, "Nintendo Switch 2"],
+  [/\bSwitch\b(?! ?2)|(?:ニンテンドー|任天堂) ?スイッチ(?!2)/i, "Nintendo Switch"],
+  [/\b3DS\b/i, "Nintendo 3DS"],
+];
+
+/** eBay's names of the consoles a title names. Only ever matched against eBay's own value list. */
+function platformNames(title: string): string {
+  return PLATFORMS.filter(([ja]) => ja.test(title.normalize("NFKC"))).map(([, en]) => en).join(" | ");
 }
 
 /** The review note naming the item specifics that came from the photos. */
@@ -466,6 +485,8 @@ export interface RuleAnalysis {
   category: CategoryMatch | null;
   specs: SpecFacts;
   hallmark: StatedHallmark | null;
+  /** What the seller disclosed about its state, in English (sellerDisclosures). */
+  disclosures: string[];
   /** Item specifics stated by the merchant (BASE fields or labelled description lines). */
   itemSpecifics: Record<string, string | null>;
   confidence: { brand: boolean; material: boolean; size: boolean };
@@ -563,6 +584,7 @@ export function analyzeProduct(source: RuleSourceProduct, glossary: Readonly<Rec
     category: matched,
     specs,
     hallmark,
+    disclosures: sellerDisclosures(p.titleJa, p.descriptionJa),
     itemSpecifics,
     confidence: { brand: brandEn !== null, material: material !== null, size: size !== null },
     gaps,
@@ -598,6 +620,7 @@ export function buildDescriptionHtml(titleEn: string, condition: ItemCondition, 
     ["Size", a.itemSpecifics.Size],
     ["Length", a.specs.length],
     ["Weight", a.specs.weight],
+    ["Seller's notes", a.disclosures.join(" ")],
   ];
   const items = facts.filter(([, v]) => v).map(([k, v]) => `<li>${k}: ${escapeHtml(v!)}</li>`).join("");
   const original = escapeHtml(withoutKeywordLines(descriptionJa).trim()).replace(/\r?\n/g, "<br>");
@@ -655,6 +678,7 @@ export function assembleRuleListing(
       const texts = [
         analysis.titleEn ?? "",
         p.titleJa,
+        platformNames(`${p.titleJa} ${analysis.titleEn ?? ""}`),
         p.material ?? "",
         p.sizeLabel ?? "",
         ...Object.entries(analysis.itemSpecifics)

@@ -35,6 +35,7 @@ export * from "./listing-glossary.js";
 export * from "./rule-listing.js";
 export * from "./aspect-lines.js";
 export * from "./hallmark.js";
+export * from "./disclosures.js";
 export * from "./ebay-tracking.js";
 export * from "./keyword-lines.js";
 export * from "./title-mismatch.js";

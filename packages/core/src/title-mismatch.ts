@@ -1,4 +1,5 @@
 import { withoutKeywordLines } from "./keyword-lines.js";
+import { BUILTIN_GLOSSARY } from "./listing-glossary.js";
 import { translateJa } from "./rule-listing.js";
 
 /** Words both an item's name and any other item's text can hold: sharing or missing one proves nothing. */
@@ -7,6 +8,14 @@ const GENERIC = new Set(
     "note item shop store online instagram twitter line http https www com html japan made")
     .split(" "),
 );
+/** English that describes any item, so it never names one: headings, places, what the dictionary itself writes ("silver"). */
+const DESCRIBING = new Set([
+  ...GENERIC,
+  ...("condition brand material weight length width height detail details description comment about shipping price sterling plated hallmark stamp stamped marking " +
+    "mexico italy france germany england spain usa america american china korea india thailand taxco tokyo kyoto osaka europe asia " +
+    "pattern design style type total approx medium large small measurements unisex mens womens ladies kids").split(" "),
+  ...Object.values(BUILTIN_GLOSSARY).flatMap((en) => en.toLowerCase().split(/[^a-z0-9]+/)),
+]);
 const NOT_TEXT = /<[^>]*>|https?:\/\/\S+|\S+@\S+/giu;
 
 interface Named {
@@ -48,7 +57,7 @@ export function otherProductNames(title: string, descriptionJa: string): string[
   if ([...t.words].some((w) => d.words.has(w))) return [];
   if (t.unknown.some((p) => sharesPart(p, description))) return [];
 
-  const latin = (description.match(/[A-Za-z][A-Za-z0-9'-]{3,}/g) ?? []).filter((w) => !GENERIC.has(w.toLowerCase()));
+  const latin = (description.match(/[A-Za-z][A-Za-z0-9'-]{3,}/g) ?? []).filter((w) => !DESCRIBING.has(w.toLowerCase()));
   const katakana = d.unknown.flatMap((p) => p.match(/[ァ-ヴー]{4,}/gu) ?? []);
   return [...new Set([...latin, ...katakana])].slice(0, 3);
 }

@@ -1,3 +1,4 @@
+import { BUILTIN_GLOSSARY } from "./listing-glossary.js";
 import { describe, expect, it } from "vitest";
 import { evaluateAutoPublish } from "./auto-publish.js";
 import {
@@ -206,5 +207,23 @@ describe("analyzeProduct + assembleRuleListing", () => {
     const a = analyzeProduct({ ...bracelet, titleJa: "シルバー925 リング 11号", brand: "TIFFANY&Co." });
     expect(a.titleEn).toBe("TIFFANY&Co. Silver 925 Ring 11 (JP Size)");
     expect(a.confidence.brand).toBe(true);
+  });
+});
+
+describe("a used game as the seller wrote it", () => {
+  const p: RuleSourceProduct = {
+    titleJa: "ストリートファイター6 PS4",
+    descriptionJa: "PS4用ソフトです。\n動作とディスク裏面の傷は未確認です。\n\n【商品の状態】目立った傷や汚れなし",
+    brand: null, material: null, sizeLabel: null, priceJpy: 5000, imageCount: 2, estimateAspects: true,
+  };
+  const spec = (name: string, values: string[]) => ({ name, required: true, selectionOnly: false, multi: false, values });
+  const specs = [spec("Platform", ["Sony PlayStation 5", "Sony PlayStation 4", "Nintendo Switch"]), spec("Game Name", ["Street Fighter 6", "Street Fighter V"])];
+
+  it("names the console as eBay does and tells the buyer what was not checked", () => {
+    const a = analyzeProduct(p, { ...BUILTIN_GLOSSARY, ストリートファイター: "Street Fighter" });
+    const r = assembleRuleListing(p, a, { ebayCategoryId: "139973", label: "Video Games" }, specs.map((s) => s.name), { specs, merchant: null });
+    if (!r.ok) throw new Error(r.gaps.join());
+    expect(r.listing.itemSpecifics).toMatchObject({ Platform: "Sony PlayStation 4", "Game Name": "Street Fighter 6" });
+    expect(r.listing.descriptionHtmlEn).toContain("<li>Seller's notes: Operation has not been tested. The disc surface has not been checked for scratches.</li>");
   });
 });
