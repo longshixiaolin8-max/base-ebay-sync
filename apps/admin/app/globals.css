@@ -924,6 +924,18 @@ a.stat-card:hover {
   flex-wrap: wrap;
 }
 
+.ai-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+  font-size: 0.8rem;
+  line-height: 1.6;
+  background: var(--surface-hover);
+  padding: 0.75rem;
+  border-radius: 6px;
+  margin: 0.5rem 0;
+}
+
 .status-bar-meta {
   font-weight: 500;
   color: var(--fg-muted);

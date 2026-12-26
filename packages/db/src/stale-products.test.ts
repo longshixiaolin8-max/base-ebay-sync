@@ -9,8 +9,8 @@ function daysAgo(days: number): Date {
 }
 
 /**
- * findStaleProducts issues two queries via Promise.all: product_master with no .where(), and
- * inventory_master with .where(). Promise.all adopts each array element in order, and this
+ * findStaleProducts issues three queries via Promise.all: product_master, inventory_master and
+ * the last sales (none here; commerce.pg.test.ts has them). Promise.all adopts each array element in order, and this
  * mock's `then` resolves synchronously, so a shared call counter reliably matches responses
  * to queries by position regardless of which path (.from() directly vs .from().where()) a
  * given query takes.
@@ -21,7 +21,7 @@ function fakeDb(products: { id: string; sku: string; title: string; createdAt: D
     products,
     products.filter((p) => !soldOutIds.includes(p.id)).map((p) => ({ productId: p.id, soldOut: false })),
   ];
-  const thenable = () => ({ then: (resolve: (v: unknown) => void) => resolve(responses[call++]!) });
+  const thenable = () => ({ then: (resolve: (v: unknown) => void) => resolve(responses[call++]!), groupBy: () => Promise.resolve([]) });
 
   return {
     select: () => ({

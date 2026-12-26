@@ -3,9 +3,10 @@
 import { channelStateText } from "@/lib/channel-state-copy";
 import type { AuditLogEntry } from "@ai-ec/core";
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
 import { PriceReview } from "@/components/products/PriceReview";
+import { COMMERCE_TABS, centsToYen, commerceCsv, marginText, overallMargin, stockCost, yenText, type CommerceRow, type CommerceTab } from "@/lib/commerce-copy";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { AUDIT_ACTION_LABEL } from "@/lib/audit-action-copy";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -18,72 +19,30 @@ interface ChannelSyncState {
   state: "HEALTHY" | "DEGRADED" | "ISOLATED" | "RECOVERING" | "RECONCILING";
 }
 
-interface InventoryBreakdown {
-  onHand: number;
-  reserved: number;
-  available: number;
-  safetyBuffer: number;
-  sellableByChannel: Record<string, number>;
-}
-
-interface SnsStatus {
-  videoCreated: boolean;
-  instagramPosted: boolean;
-  tiktokPosted: boolean;
-  scriptText: string | null;
-}
-
-interface CommerceRow {
-  productId: string;
-  sku: string;
-  title: string;
-  status: string;
-  images: string[];
-  channelStatus: Record<string, string>;
-  lastSyncedAt: Record<string, string | null>;
-  inventory: InventoryBreakdown | null;
-  costUsdCents: number | null;
-  currentEbayPriceUsdCents: number | null;
-  revenueUsdCents: number;
-  netProfitUsdCents: number;
-  profitMarginBasisPoints: number | null;
-  daysListed: number;
-  staleLevel: "fresh" | "stale_30" | "stale_60" | "stale_90";
-  snsStatus: SnsStatus | null;
-}
-
-const STALE_BADGE: Record<CommerceRow["staleLevel"], string> = {
+const UNSOLD_BADGE: Record<CommerceRow["staleLevel"], string> = {
   fresh: "badge ok",
   stale_30: "badge warn",
   stale_60: "badge warn",
   stale_90: "badge error",
 };
 
-const LOW_MARGIN_THRESHOLD_BP = 1500; // 15% -- this screen's own definition, not a platform-wide setting.
-
-function usd(cents: number): string {
-  return `$${(cents / 100).toFixed(2)}`;
-}
-
-function pct(basisPoints: number | null): string {
-  return basisPoints === null ? "—" : `${(basisPoints / 100).toFixed(1)}%`;
-}
-
-function csvEscape(value: string | number): string {
-  const s = String(value);
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+interface CommerceResponse {
+  products: CommerceRow[];
+  total: number;
+  waitingApproval: number;
+  usdPerJpy: number;
 }
 
 export default function CommercePage() {
   const { ready } = useRequireAuth();
   const { notify } = useToast();
-  const [rows, setRows] = useState<CommerceRow[]>([]);
+  const [data, setData] = useState<CommerceResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<Record<string, string>>({});
   const [query, setQuery] = useState("");
-  const [tab, setTab] = useState<"all" | "stale" | "lowmargin" | "lowstock">("all");
+  const [tab, setTab] = useState<CommerceTab>("all");
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [baseState, setBaseState] = useState<ChannelSyncState | null>(null);
   const [ebayState, setEbayState] = useState<ChannelSyncState | null>(null);
@@ -94,33 +53,12 @@ export default function CommercePage() {
     setLoading(true);
     setLoadError(false);
     try {
-      const res = await apiGet<{ products: CommerceRow[] }>("/admin/commerce-dashboard");
-      setRows(res.products);
+      setData(await apiGet<CommerceResponse>("/admin/commerce-dashboard"));
     } catch (err) {
-      // Without this, a fetch failure left `rows` at its initial [] and rendered the exact
-      // same "商品がまだありません" empty-state as a tenant with genuinely zero products --
-      // telling them to check their BASE connection when the real problem was this request.
-      setLoadError(true);
-      notify(`コマース統合ビューの取得に失敗しました: ${(err as Error).message}`);
+      setLoadError(true); // not the same as having no products
+      notify(`商品を読み込めませんでした: ${(err as Error).message}`);
     } finally {
       setLoading(false);
-    }
-  }
-
-  // The public GET /oauth/ebay/authorize route was removed (round 12 hardening); OAuth
-  // connect now always starts from this authenticated admin session via the authenticated
-  // GET /admin/oauth/ebay/authorize-url, which mints the signed state for this caller's own
-  // tenantId server-side.
-  async function reconnectEbay() {
-    try {
-      const res = await apiGet<{ url: string }>("/admin/oauth/ebay/authorize-url");
-      // window.open returns null when the browser blocks the popup -- without this check, a
-      // blocked popup left the user with no feedback at all (no tab opened, no error shown).
-      if (!window.open(res.url, "_blank", "noopener,noreferrer")) {
-        notify(`ポップアップがブロックされました。次のURLを手動で開いて連携してください: ${res.url}`);
-      }
-    } catch (err) {
-      notify(`連携の開始に失敗しました: ${(err as Error).message}`);
     }
   }
 
@@ -148,7 +86,7 @@ export default function CommercePage() {
         [productId]: [res.suggestion, ...res.suggestedActions.map((a) => `・${a}`)].join("\n"),
       }));
     } catch (err) {
-      notify(`AI提案の生成に失敗しました: ${(err as Error).message}`);
+      notify(`AIの案を作れませんでした: ${(err as Error).message}`);
     } finally {
       setBusyId(null);
     }
@@ -158,72 +96,44 @@ export default function CommercePage() {
     setBusyId(productId);
     try {
       await apiPost(`/admin/products/${productId}/sns/script`);
-      notify("SNS台本を生成しました。", "success");
+      notify("動画の台本を作りました。", "success");
       await load();
     } catch (err) {
-      notify(`SNS台本の生成に失敗しました: ${(err as Error).message}`);
+      notify(`動画の台本を作れませんでした: ${(err as Error).message}`);
     } finally {
       setBusyId(null);
     }
   }
 
+  async function copyScript(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify("コピーしました。", "success");
+    } catch {
+      notify("コピーできませんでした。文章を長押しして選んでください。");
+    }
+  }
+
   function exportCsv() {
-    const header = ["SKU", "商品名", "BASE状態", "eBay状態", "手持在庫", "販売可能", "売上", "純利益", "滞留日数"];
-    const lines = filtered.map((r) =>
-      [
-        r.sku,
-        r.title,
-        r.channelStatus.base ?? "",
-        r.channelStatus.ebay ?? "",
-        r.inventory?.onHand ?? "",
-        r.inventory?.available ?? "",
-        (r.revenueUsdCents / 100).toFixed(2),
-        (r.netProfitUsdCents / 100).toFixed(2),
-        r.daysListed,
-      ]
-        .map(csvEscape)
-        .join(","),
-    );
-    const csv = [header.join(","), ...lines].join("\n");
-    const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" });
+    const blob = new Blob(["\uFEFF" + commerceCsv(filtered, usdPerJpy)], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `commerce-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `profit-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }
 
-  const staleRows = rows.filter((r) => r.staleLevel !== "fresh");
-  const lowMarginRows = rows.filter((r) => r.profitMarginBasisPoints !== null && r.profitMarginBasisPoints < LOW_MARGIN_THRESHOLD_BP);
-  const lowStockRows = rows.filter((r) => r.inventory && r.inventory.available <= r.inventory.safetyBuffer);
-
-  // 在庫原価: only summed across rows that actually have cost data entered -- a product
-  // with no cost_jpy is excluded rather than silently treated as costing 0, and the count
-  // of excluded rows is disclosed next to the total so it never reads as a complete figure
-  // when it isn't.
-  // typeof-checked rather than !== null: until this round's backend deploy lands, the
-  // live API simply omits costUsdCents (undefined), which must be treated the same as an
-  // explicit null (no cost entered) -- never coerced into NaN/0 by an unguarded arithmetic op.
-  const rowsWithCost = rows.filter((r) => typeof r.costUsdCents === "number" && r.inventory);
-  const totalCostUsdCents = rowsWithCost.reduce((sum, r) => sum + r.costUsdCents! * r.inventory!.onHand, 0);
-  const missingCostCount = rows.filter((r) => typeof r.costUsdCents !== "number").length;
-
-  const totalRevenue = rows.reduce((sum, r) => sum + r.revenueUsdCents, 0);
-  const totalProfit = rows.reduce((sum, r) => sum + r.netProfitUsdCents, 0);
-  const overallMarginBp = totalRevenue > 0 ? Math.round((totalProfit / totalRevenue) * 10000) : null;
-
-  const filtered = useMemo(() => {
-    let list = rows;
-    if (tab === "stale") list = list.filter((r) => r.staleLevel !== "fresh");
-    else if (tab === "lowmargin") list = list.filter((r) => r.profitMarginBasisPoints !== null && r.profitMarginBasisPoints < LOW_MARGIN_THRESHOLD_BP);
-    else if (tab === "lowstock") list = list.filter((r) => r.inventory && r.inventory.available <= r.inventory.safetyBuffer);
-    if (query.trim()) {
-      const q = query.toLowerCase();
-      list = list.filter((r) => r.title.toLowerCase().includes(q) || r.sku.toLowerCase().includes(q));
-    }
-    return list;
-  }, [rows, tab, query]);
+  const rows = data?.products ?? [];
+  const usdPerJpy = data?.usdPerJpy ?? 1; // never shown before the figures are there
+  const cost = stockCost(rows);
+  const unsoldCount = rows.filter(COMMERCE_TABS[1]!.has).length;
+  const q = query.trim().toLowerCase();
+  const filtered = rows
+    .filter(COMMERCE_TABS.find((t) => t.id === tab)!.has)
+    .filter((r) => !q || r.title.toLowerCase().includes(q) || r.sku.toLowerCase().includes(q));
+  const partial = data !== null && data.total > rows.length;
+  const syncOk = baseState?.state === "HEALTHY" && ebayState?.state === "HEALTHY";
 
   return (
     <>
@@ -231,12 +141,12 @@ export default function CommercePage() {
       <div className="page">
         <div className="page-header">
           <div>
-            <h1>コマース統合</h1>
-            <p className="page-lead">在庫・利益・滞留状況を、ひとつの画面で。</p>
+            <h1>利益と売れ行き</h1>
+            <p className="page-lead">商品ごとの利益と、長く売れていない商品が分かります。</p>
           </div>
           <div style={{ display: "flex", gap: "0.6rem" }}>
-            <button type="button" className="secondary" onClick={exportCsv}>
-              <DownloadIcon /> CSV出力
+            <button type="button" className="secondary" onClick={exportCsv} disabled={filtered.length === 0}>
+              <DownloadIcon /> 表計算用に保存(CSV)
             </button>
             <button type="button" onClick={() => void load()} disabled={loading}>
               <RefreshIcon /> 更新
@@ -248,58 +158,42 @@ export default function CommercePage() {
           <SkeletonRows count={3} />
         ) : (
           <>
-            <div className={`status-bar${baseState?.state === "HEALTHY" && ebayState?.state === "HEALTHY" ? "" : " warn"}`}>
-              <div className="status-bar-left">
-                <span className={`status-dot ${baseState?.state === "HEALTHY" && ebayState?.state === "HEALTHY" ? "ok" : "warn"}`} />
-                {baseState?.state === "HEALTHY" && ebayState?.state === "HEALTHY" ? "同期は正常です" : "同期状態を確認してください"}
+            {baseState && ebayState && !syncOk && (
+              <div className="status-bar warn">
+                <div className="status-bar-left">
+                  <span className="status-dot warn" />
+                  BASE: {channelStateText(baseState.state)}・eBay: {channelStateText(ebayState.state)}
+                </div>
+                <Link href="/channel-sync">くわしく見る</Link>
               </div>
-              <div className="connection-badges">
-                <span className="connection-badge">
-                  <span className={`status-dot ${baseState ? (baseState.state === "HEALTHY" ? "ok" : "warn") : "warn"}`} />
-                  BASE {channelStateText(baseState?.state)}
-                </span>
-                <span className="connection-badge">
-                  <span className={`status-dot ${ebayState ? (ebayState.state === "HEALTHY" ? "ok" : "warn") : "warn"}`} />
-                  eBay {channelStateText(ebayState?.state)}
-                  {ebayState && ebayState.state !== "HEALTHY" && (
-                    <button type="button" onClick={reconnectEbay} className="reconnect-link">
-                      再接続
-                    </button>
-                  )}
-                </span>
-              </div>
-            </div>
+            )}
 
             <div className="kpi-grid" style={{ marginTop: "1rem" }}>
               <div className="kpi-card">
                 <span className="stat-card-icon blue">
                   <CoinIcon width={18} height={18} />
                 </span>
-                <div className="kpi-value">{usd(totalCostUsdCents)}</div>
-                <div className="kpi-label">在庫原価</div>
+                <div className="kpi-value">{yenText(cost.yen)}</div>
+                <div className="kpi-label">在庫の仕入れ額</div>
                 <div className="kpi-sub">
-                  {missingCostCount > 0 ? (
-                    <span>{missingCostCount}商品は仕入価格未入力のため未集計</span>
-                  ) : (
-                    <span>全商品を集計済み</span>
-                  )}
+                  {cost.missing > 0 ? `仕入れ値が未入力の${cost.missing}商品は入っていません` : "すべての商品の合計です"}
                 </div>
               </div>
               <div className="kpi-card">
                 <span className="stat-card-icon green">
                   <CoinIcon width={18} height={18} />
                 </span>
-                <div className="kpi-value">{pct(overallMarginBp)}</div>
-                <div className="kpi-label">見込み利益率</div>
-                <div className="kpi-sub">確定前の実績ベース(FX変動により実際の着金額とは異なる場合があります)</div>
+                <div className="kpi-value">{marginText(overallMargin(rows))}</div>
+                <div className="kpi-label">利益率</div>
+                <div className="kpi-sub">これまでの注文から。未入力の手数料や送料は引かれていません</div>
               </div>
               <div className="kpi-card">
                 <span className="stat-card-icon orange">
                   <ClockIcon width={18} height={18} />
                 </span>
-                <div className="kpi-value">{staleRows.length}点</div>
-                <div className="kpi-label">滞留商品</div>
-                <div className="kpi-sub">出品から30日以上動きのない商品</div>
+                <div className="kpi-value">{unsoldCount}商品</div>
+                <div className="kpi-label">30日以上売れていない</div>
+                <div className="kpi-sub">最後に売れた日(まだなら登録した日)から数えます</div>
               </div>
             </div>
 
@@ -307,41 +201,40 @@ export default function CommercePage() {
               <div className="table-wrapper" style={{ marginTop: "1.25rem" }}>
                 {loadError ? (
                   <EmptyState>
-                    コマース統合ビューの取得に失敗しました。
+                    商品を読み込めませんでした。
                     <button type="button" className="secondary" onClick={() => void load()} style={{ marginLeft: "0.6rem" }}>
                       再読み込み
                     </button>
                   </EmptyState>
                 ) : (
                   <EmptyState>
-                    商品がまだありません。BASEの商品は自動で取り込まれます(最短15分ごと)。導入設定がお済みでない場合は
-                    <Link href="/onboarding">導入設定</Link>からBASE連携をご確認ください。
+                    商品がまだありません。BASEの商品は自動で取り込まれます(最短15分ごと)。まだつないでいない場合は
+                    <Link href="/onboarding">BASE・eBayの接続</Link>からつないでください。
                   </EmptyState>
                 )}
               </div>
             ) : (
               <>
                 <div className="filter-tabs" style={{ marginTop: "1.25rem", marginBottom: "0.75rem" }}>
-                  <button type="button" className="filter-tab" data-active={tab === "all"} onClick={() => setTab("all")}>
-                    全商品 ({rows.length})
-                  </button>
-                  <button type="button" className="filter-tab" data-active={tab === "stale"} onClick={() => setTab("stale")}>
-                    滞留 {staleRows.length > 0 && staleRows.length}
-                  </button>
-                  <button type="button" className="filter-tab" data-active={tab === "lowmargin"} onClick={() => setTab("lowmargin")}>
-                    低利益率 {lowMarginRows.length > 0 && lowMarginRows.length}
-                  </button>
-                  <button type="button" className="filter-tab" data-active={tab === "lowstock"} onClick={() => setTab("lowstock")}>
-                    在庫注意 {lowStockRows.length > 0 && lowStockRows.length}
-                  </button>
+                  {COMMERCE_TABS.map((t) => (
+                    <button key={t.id} type="button" className="filter-tab" data-active={tab === t.id} onClick={() => setTab(t.id)}>
+                      {t.label} ({rows.filter(t.has).length})
+                    </button>
+                  ))}
                 </div>
+
+                {partial && (
+                  <p className="inventory-detail-hint" style={{ marginBottom: "0.75rem" }}>
+                    全{data.total}商品のうち、最近更新された{rows.length}商品で計算しています。
+                  </p>
+                )}
 
                 {filtered.length === 0 ? (
                   <div className="table-wrapper">
                     <EmptyState>該当する商品がありません。</EmptyState>
                   </div>
                 ) : (
-                  <div className="product-card-list">
+                  <div className="product-card-list" style={{ alignItems: "start" }}>
                     {filtered.map((row) => {
                       const expanded = expandedId === row.productId;
                       return (
@@ -365,15 +258,14 @@ export default function CommercePage() {
                             {row.images?.[0] ? <img src={row.images[0]} alt="" className="product-card-thumb" /> : <div className="product-card-thumb" />}
                             <div style={{ flex: 1, minWidth: 0 }}>
                               <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", alignItems: "center" }}>
-                                {row.staleLevel !== "fresh" && <span className={STALE_BADGE[row.staleLevel]}>滞留{row.daysListed}日</span>}
+                                {row.staleLevel !== "fresh" && <span className={UNSOLD_BADGE[row.staleLevel]}>{row.daysUnsold}日売れていない</span>}
                               </div>
                               <div style={{ fontWeight: 700, marginTop: "0.2rem" }}>{row.title}</div>
                               <div style={{ color: "var(--fg-subtle)", fontSize: "0.8rem" }}>{row.sku}</div>
                               <div style={{ display: "flex", gap: "1rem", fontSize: "0.8rem", marginTop: "0.35rem", flexWrap: "wrap" }}>
-                                <span>BASE在庫 {row.inventory?.sellableByChannel.base ?? "—"}</span>
-                                <span>eBay在庫 {row.inventory?.sellableByChannel.ebay ?? "—"}</span>
+                                <span>在庫 {row.inventory ? `${row.inventory.onHand}個` : "—"}</span>
                                 <span style={{ color: row.netProfitUsdCents < 0 ? "var(--danger)" : undefined }}>
-                                  見込み利益 {usd(row.netProfitUsdCents)}
+                                  {row.revenueUsdCents > 0 ? `利益 ${yenText(centsToYen(row.netProfitUsdCents, usdPerJpy))}(${marginText(row.profitMarginBasisPoints)})` : "まだ売れていません"}
                                 </span>
                               </div>
                             </div>
@@ -399,44 +291,34 @@ export default function CommercePage() {
                                   onClick={() => generateSuggestion(row.productId)}
                                   disabled={busyId === row.productId}
                                 >
-                                  {busyId === row.productId ? "生成中..." : "滞留対策のAI提案を生成"}
+                                  {busyId === row.productId ? "作っています..." : "売るための案をAIに聞く(AIを1回使います)"}
                                 </button>
                               )}
                               {suggestions[row.productId] && (
-                                <pre
-                                  style={{
-                                    whiteSpace: "pre-wrap",
-                                    fontSize: "0.75rem",
-                                    background: "var(--surface-hover)",
-                                    padding: "0.6rem",
-                                    borderRadius: 6,
-                                    marginTop: "0.5rem",
-                                  }}
-                                >
-                                  {suggestions[row.productId]}
-                                </pre>
+                                <pre className="ai-text">{suggestions[row.productId]}</pre>
                               )}
 
-                              {row.snsStatus ? (
-                                <div style={{ fontSize: "0.8rem", margin: "0.6rem 0" }}>
-                                  <div>動画: {row.snsStatus.videoCreated ? "✓" : "—"}</div>
-                                  <div>Instagram: {row.snsStatus.instagramPosted ? "✓" : "—"}</div>
-                                  <div>TikTok: {row.snsStatus.tiktokPosted ? "✓" : "—"}</div>
+                              {row.snsScript && (
+                                <div style={{ marginTop: "0.9rem" }}>
+                                  <div className="section-eyebrow">英語の動画台本(Reels・TikTok用)</div>
+                                  <pre className="ai-text">{row.snsScript}</pre>
+                                  <button type="button" className="secondary" onClick={() => void copyScript(row.snsScript!)}>
+                                    台本をコピー
+                                  </button>
                                 </div>
-                              ) : (
-                                <button
-                                  type="button"
-                                  className="secondary"
-                                  style={{ width: "100%", marginTop: "0.5rem" }}
-                                  onClick={() => generateSnsScript(row.productId)}
-                                  disabled={busyId === row.productId}
-                                >
-                                  {busyId === row.productId ? "生成中..." : "SNS台本を生成"}
-                                </button>
                               )}
+                              <button
+                                type="button"
+                                className="secondary"
+                                style={{ width: "100%", marginTop: "0.5rem" }}
+                                onClick={() => generateSnsScript(row.productId)}
+                                disabled={busyId === row.productId}
+                              >
+                                {busyId === row.productId ? "作っています..." : `英語の動画台本をAIで${row.snsScript ? "作り直す" : "作る"}(AIを1回使います)`}
+                              </button>
 
                               <Link href={`/products/detail?id=${row.productId}`} className="button secondary" style={{ width: "100%", marginTop: "0.6rem", display: "block", textAlign: "center" }}>
-                                商品詳細を開く
+                                商品のページを開く
                               </Link>
                             </div>
                           )}
@@ -451,15 +333,15 @@ export default function CommercePage() {
             <div className="two-col-grid" style={{ marginTop: "1.5rem" }}>
               <div className="card card-pad">
                 <h2 style={{ marginBottom: "0.5rem" }}>対応が必要</h2>
-                <Link href="/products" className="attention-item">
-                  承認待ちの商品 <span className="badge warn">{rows.filter((r) => r.status === "ai_generated").length}件</span>
+                <Link href="/drafts" className="attention-item">
+                  確認待ちの商品 <span className="badge warn">{data?.waitingApproval ?? 0}件</span>
                 </Link>
                 <Link href="/sync-errors" className="attention-item">
                   同期エラー <span className="badge error">{errorCount}件</span>
                 </Link>
               </div>
               <div className="card card-pad">
-                <h2 style={{ marginBottom: "0.5rem" }}>最近の同期</h2>
+                <h2 style={{ marginBottom: "0.5rem" }}>最近の操作</h2>
                 {recentAudit.length === 0 ? (
                   <EmptyState>まだ記録がありません。</EmptyState>
                 ) : (

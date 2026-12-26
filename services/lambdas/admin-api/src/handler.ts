@@ -71,9 +71,9 @@ import {
   assessDdpRequirement,
   classifyStaleness,
   countsAsSale,
+  daysWithoutSale,
   computeDynamicPrice,
   computeLearnedTargetMargin,
-  daysBetween,
   DEFAULT_SHIPPING_USD,
   DEFAULT_TARGET_MARGIN_RATIO,
   draftConfidenceScore,
@@ -158,6 +158,8 @@ import {
   deletePendingTenant,
   finalizeOrderProfit,
   findStaleProducts,
+  lastSaleDates,
+  listCommerceProducts,
   getInventoryBreakdown,
   listCatalogProducts,
   getInventoryTotals,
@@ -302,16 +304,16 @@ async function resolveLearnedMarginRatio(
   product: { id: string; createdAt: Date },
   usdPerJpy: number,
 ): Promise<{ targetMarginRatio: number; baselineSource: string; adjustmentReason: string }> {
-  const [marginHistory, stockoutRisk] = await Promise.all([
+  const [marginHistory, stockoutRisk, lastSale] = await Promise.all([
     getTenantMarginHistory(db, tenantId, usdPerJpy),
     predictStockoutRisk(db, tenantId, product.id),
+    lastSaleDates(db, tenantId, [product.id]),
   ]);
-  const daysListed = daysBetween(product.createdAt, new Date());
   const learned = computeLearnedTargetMargin({
     historicalAvgMarginRatio: marginHistory.avgMarkupRatio,
     sampleSize: marginHistory.sampleSize,
     fallbackMarginRatio: DEFAULT_TARGET_MARGIN_RATIO,
-    staleness: classifyStaleness(daysListed),
+    staleness: classifyStaleness(daysWithoutSale(product.createdAt, lastSale.get(product.id) ?? null, new Date())),
     highDemand: stockoutRisk.highRisk,
   });
   return { targetMarginRatio: learned.targetMarginRatio, baselineSource: learned.baselineSource, adjustmentReason: learned.adjustmentReason };
@@ -4538,7 +4540,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         return json(429, { error: "ai_quota_exceeded", reason: staleAdmission.reason, message: aiRefusalMessage(staleAdmission.reason) });
       }
 
-      const daysListed = Math.max(0, Math.floor((Date.now() - product.createdAt.getTime()) / (24 * 60 * 60 * 1000)));
+      const daysListed = daysWithoutSale(product.createdAt, (await lastSaleDates(db, tenantId, [id])).get(id) ?? null, new Date());
       let suggestion;
       try {
         const staleMetered = meterModelClient(createPlatformAiClient(db, process.env, staleBilling?.plan ?? "standard", "text"));
@@ -5217,85 +5219,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // --- Commercial-features round: unified commerce dashboard (UI, item requested separately) ---
 
     if (method === "GET" && path === "/admin/commerce-dashboard") {
-      // Each product row costs several DB round trips (channel_listings, inventory
-      // breakdown, orders, sns_content) run in parallel across products -- a modest default
-      // keeps this endpoint's total concurrent RDS Data API calls bounded; pass ?limit= for
-      // a larger catalog at the caller's own risk.
-      const limit = boundedDashboardLimit(event.queryStringParameters?.limit, 30, 100);
+      const limit = boundedDashboardLimit(event.queryStringParameters?.limit, 100, 100);
       if (limit === null) return json(400, { error: "invalid_limit" });
-      const products = await db
-        .select()
-        .from(productMaster)
-        .where(eq(productMaster.tenantId, tenantId))
-        .orderBy(desc(productMaster.updatedAt))
-        .limit(limit);
       const usdPerJpy = await currentFxRate();
-
-      const rows = await Promise.all(
-        products.map(async (product) => {
-          const [listings, breakdown, productOrders, sns] = await Promise.all([
-            db
-              .select()
-              .from(channelListings)
-              .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, product.id))),
-            getInventoryBreakdown(db, tenantId, product.id),
-            listOrdersForProduct(db, tenantId, product.id),
-            getSnsContent(db, tenantId, product.id),
-          ]);
-
-          let totalRevenueUsdCents = 0;
-          let totalNetProfitUsdCents = 0;
-          for (const order of productOrders.filter(countsAsSale)) {
-            const profit = getLiveOrderProfit(order, usdPerJpy);
-            totalRevenueUsdCents += profit.revenueUsdCents;
-            totalNetProfitUsdCents += order.profitFinalizedAt ? (order.finalizedNetProfitUsdCents ?? 0) : profit.netProfitUsdCents;
-          }
-          const profitMarginBasisPoints =
-            totalRevenueUsdCents > 0 ? Math.round((totalNetProfitUsdCents / totalRevenueUsdCents) * 10000) : null;
-
-          const daysListed = Math.max(0, Math.floor((Date.now() - product.createdAt.getTime()) / (24 * 60 * 60 * 1000)));
-          const sortedByPlacedAt = productOrders.filter(countsAsSale).sort((a, b) => a.placedAt.getTime() - b.placedAt.getTime());
-          const firstOrder = sortedByPlacedAt[0];
-          const daysToFirstSale = firstOrder
-            ? Math.max(0, Math.floor((firstOrder.placedAt.getTime() - product.createdAt.getTime()) / (24 * 60 * 60 * 1000)))
-            : null;
-          const latestOrder = sortedByPlacedAt[sortedByPlacedAt.length - 1] ?? null;
-          const hasReturn = productOrders.some((o) => ["RETURN_REQUESTED", "RETURNED", "REFUNDED"].includes(o.status));
-
-          const ebayListing = listings.find((l) => l.channel === "ebay");
-
-          return {
-            productId: product.id,
-            sku: product.sku,
-            title: product.title,
-            status: product.status,
-            images: product.images,
-            channelStatus: Object.fromEntries(listings.map((l) => [l.channel, l.status])),
-            lastSyncedAt: Object.fromEntries(listings.map((l) => [l.channel, l.lastSyncedAt?.toISOString() ?? null])),
-            // The dollars last sent to eBay, as profit-preview reads them. Never the yen price
-            // turned into dollars: fees, shipping and profit are in the real one.
-            currentEbayPriceUsdCents: ebayListing?.repricedUsdCents ?? ebayListing?.lastSyncedPriceUsdCents ?? null,
-            inventory: breakdown,
-            // Nullable, not defaulted to 0 -- a product whose cost was never entered has no
-            // cost data at all, distinct from one that genuinely cost nothing (see
-            // product_master.cost_jpy's own schema comment). The commerce page sums this
-            // across products that do have it and discloses which ones don't, rather than
-            // silently treating "unknown" as "free" in an aggregate total.
-            costUsdCents: typeof product.costJpy === "number" ? Math.round(product.costJpy * usdPerJpy * 100) : null,
-            revenueUsdCents: totalRevenueUsdCents,
-            netProfitUsdCents: totalNetProfitUsdCents,
-            profitMarginBasisPoints,
-            daysListed,
-            daysToFirstSale,
-            staleLevel: classifyStaleness(daysListed),
-            latestOrderStatus: latestOrder?.status ?? null,
-            hasReturn,
-            snsStatus: sns,
-          };
-        }),
-      );
-
-      return json(200, { products: rows });
+      return json(200, { ...(await listCommerceProducts(db, tenantId, usdPerJpy, limit)), usdPerJpy });
     }
 
     // --- Dashboard summary (UI): month-to-date/previous-month KPIs, a daily revenue/profit

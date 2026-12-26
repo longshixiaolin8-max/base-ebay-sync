@@ -131,8 +131,8 @@ export function buildStaleProductSuggestionPrompt(
 
 Produce a JSON object with exactly these fields:
 {
-  "suggestion": string (1-2 sentences, the single most impactful next step),
-  "suggestedActions": string[] (short tactical bullet points, e.g. "Cut price by 15%", "Add 2-3 more photos in natural light")
+  "suggestion": string (in Japanese, 1-2 plain sentences, the single most impactful next step),
+  "suggestedActions": string[] (in Japanese, short tactical bullet points, e.g. "15%値下げする", "明るい場所で写真を2〜3枚足す")
 }`;
   return { system: STALE_PRODUCT_SYSTEM_PROMPT, user };
 }

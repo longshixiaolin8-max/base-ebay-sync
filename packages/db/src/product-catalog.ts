@@ -37,6 +37,7 @@ export interface CatalogRow {
   /** When the eBay listing last synced. */
   lastSyncedAt: string | null;
   aiDraftCount: number;
+  createdAt: string;
   updatedAt: string;
 }
 
@@ -68,6 +69,7 @@ interface RawCatalogRow extends Record<string, unknown> {
   images: unknown;
   price_jpy: number;
   cost_jpy: number | null;
+  created_at: Date | string;
   updated_at: Date | string;
   ebay_status: string | null;
   ebay_error: string | null;
@@ -144,7 +146,7 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
     ),
     r AS (
       SELECT
-        p.id, p.sku, p.title, p.source_channel, p.status, p.images, p.price_jpy, p.cost_jpy, p.updated_at,
+        p.id, p.sku, p.title, p.source_channel, p.status, p.images, p.price_jpy, p.cost_jpy, p.created_at, p.updated_at,
         l.status AS ebay_status,
         l.last_error AS ebay_error,
         l.last_synced_at AS ebay_last_synced_at,
@@ -203,6 +205,7 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
         safetyStockBuffer: quantity - calculateChannelAvailableQuantity(quantity, buffer, "ebay", r.source_channel),
         lastSyncedAt: r.ebay_last_synced_at === null ? null : toIso(r.ebay_last_synced_at),
         aiDraftCount: Number(r.draft_count),
+        createdAt: toIso(r.created_at),
         updatedAt: toIso(r.updated_at),
       };
     });

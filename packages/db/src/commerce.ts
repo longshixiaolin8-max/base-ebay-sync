@@ -1,0 +1,112 @@
+import { classifyStaleness, countsAsSale, daysWithoutSale, type StaleLevel } from "@ai-ec/core";
+import { and, eq, inArray, max, ne } from "drizzle-orm";
+import type { Database } from "./client.js";
+import type { InventoryBreakdown } from "./inventory-breakdown.js";
+import { getLiveOrderProfit } from "./orders.js";
+import { listCatalogProducts } from "./product-catalog.js";
+import { channelListings, orders, snsContent } from "./schema.js";
+
+export interface CommerceProduct {
+  productId: string;
+  sku: string;
+  title: string;
+  images: string[];
+  channelStatus: Record<string, string>;
+  inventory: InventoryBreakdown | null;
+  /** Per unit; null when the seller never entered it, which is not the same as free. */
+  costJpy: number | null;
+  /** The dollars last sent to eBay, as profit-preview reads them; never the yen price converted. */
+  currentEbayPriceUsdCents: number | null;
+  revenueUsdCents: number;
+  netProfitUsdCents: number;
+  profitMarginBasisPoints: number | null;
+  /** Days since the last sale, or since it was registered; null when there is none left to sell. */
+  daysUnsold: number | null;
+  staleLevel: StaleLevel;
+  snsScript: string | null;
+}
+
+/** When each product last sold. Cancelled orders are not sales (decision 147). */
+export async function lastSaleDates(db: Database, tenantId: string, productIds?: string[]): Promise<Map<string, Date>> {
+  if (productIds?.length === 0) return new Map();
+  const rows = await db
+    .select({ productId: orders.productId, at: max(orders.placedAt) })
+    .from(orders)
+    .where(and(eq(orders.tenantId, tenantId), ne(orders.status, "CANCELLED"), productIds ? inArray(orders.productId, productIds) : undefined))
+    .groupBy(orders.productId);
+  return new Map(rows.flatMap((r) => (r.at ? [[r.productId, r.at] as const] : [])));
+}
+
+/**
+ * The 利益と売れ行き page: every product with its profit and how long it has gone unsold, in
+ * four queries however many products there are (it was seven per product, see listCatalogProducts).
+ */
+export async function listCommerceProducts(
+  db: Database,
+  tenantId: string,
+  usdPerJpy: number,
+  limit: number,
+): Promise<{ products: CommerceProduct[]; total: number; waitingApproval: number }> {
+  const { products, total, kpi } = await listCatalogProducts(db, tenantId, { limit, offset: 0 });
+  if (products.length === 0) return { products: [], total, waitingApproval: kpi.draft };
+  const ids = products.map((p) => p.id);
+  const [listings, sales, scripts] = await Promise.all([
+    db
+      .select({
+        productId: channelListings.productId,
+        channel: channelListings.channel,
+        status: channelListings.status,
+        repriced: channelListings.repricedUsdCents,
+        synced: channelListings.lastSyncedPriceUsdCents,
+      })
+      .from(channelListings)
+      .where(and(eq(channelListings.tenantId, tenantId), inArray(channelListings.productId, ids))),
+    db.select().from(orders).where(and(eq(orders.tenantId, tenantId), inArray(orders.productId, ids))),
+    db
+      .select({ productId: snsContent.productId, scriptText: snsContent.scriptText })
+      .from(snsContent)
+      .where(and(eq(snsContent.tenantId, tenantId), inArray(snsContent.productId, ids))),
+  ]);
+
+  const sums = new Map<string, { revenue: number; profit: number; last: Date | null }>();
+  for (const order of sales.filter(countsAsSale)) {
+    const sum = sums.get(order.productId) ?? { revenue: 0, profit: 0, last: null };
+    const live = getLiveOrderProfit(order, usdPerJpy);
+    sum.revenue += live.revenueUsdCents;
+    sum.profit += order.profitFinalizedAt ? (order.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents;
+    if (!sum.last || order.placedAt > sum.last) sum.last = order.placedAt;
+    sums.set(order.productId, sum);
+  }
+  const listingsOf = new Map<string, typeof listings>();
+  for (const l of listings) listingsOf.set(l.productId, [...(listingsOf.get(l.productId) ?? []), l]);
+  const scriptOf = new Map(scripts.map((s) => [s.productId, s.scriptText]));
+  const now = new Date();
+
+  return {
+    total,
+    waitingApproval: kpi.draft,
+    products: products.map((p) => {
+      const own = listingsOf.get(p.id) ?? [];
+      const ebay = own.find((l) => l.channel === "ebay");
+      const sum = sums.get(p.id);
+      const soldOut = !p.inventory || p.inventory.available <= 0;
+      const daysUnsold = soldOut ? null : daysWithoutSale(new Date(p.createdAt), sum?.last ?? null, now);
+      return {
+        productId: p.id,
+        sku: p.sku,
+        title: p.title,
+        images: p.images,
+        channelStatus: Object.fromEntries(own.map((l) => [l.channel, l.status])),
+        inventory: p.inventory,
+        costJpy: p.costJpy,
+        currentEbayPriceUsdCents: ebay?.repriced ?? ebay?.synced ?? null,
+        revenueUsdCents: sum?.revenue ?? 0,
+        netProfitUsdCents: sum?.profit ?? 0,
+        profitMarginBasisPoints: sum && sum.revenue > 0 ? Math.round((sum.profit / sum.revenue) * 10_000) : null,
+        daysUnsold,
+        staleLevel: classifyStaleness(daysUnsold ?? 0),
+        snsScript: scriptOf.get(p.id) ?? null,
+      };
+    }),
+  };
+}
