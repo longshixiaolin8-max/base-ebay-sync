@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiGet } from "@/lib/api-client";
+import { ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { productOriginLabel } from "@/lib/channel-status";
 import { useToast } from "@/components/Toast";
 import { SkeletonRows } from "@/components/Skeleton";
@@ -252,7 +253,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                   <>
                     <div>
                       <dt>コンディション</dt>
-                      <dd>{draft.condition}</dd>
+                      <dd>{ebayConditionLabel(draft.condition)}</dd>
                     </div>
                     <div>
                       <dt>レビュー状態</dt>

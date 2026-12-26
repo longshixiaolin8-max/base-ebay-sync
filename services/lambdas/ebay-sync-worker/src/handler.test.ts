@@ -113,6 +113,7 @@ const deferJobMock = vi.fn();
 const checkBaseItemMock = vi.fn().mockResolvedValue("ok");
 const hasSubrequestBudgetMock = vi.fn((_needed: number) => true);
 const measureImageSizeMock = vi.fn(async (_url: string): Promise<{ width: number; height: number } | null> => ({ width: 1280, height: 1280 }));
+const checkConditionMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ status: "ok", send: _args[3] }));
 vi.mock("@ai-ec/lambda-shared", () => ({
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
@@ -132,6 +133,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   getFxQuote: (...args: unknown[]) => getFxQuoteMock(...args),
   deferJob: (...args: unknown[]) => deferJobMock(...args),
   checkBaseItemForEbay: (...args: unknown[]) => checkBaseItemMock(...args),
+  checkConditionForCategory: (...args: unknown[]) => checkConditionMock(...args),
   BASE_ITEM_HOLD_MESSAGES: { variations: "種類がある商品", not_found: "見つからない", not_connected: "つながりが切れている" },
   hasSubrequestBudget: (needed: number) => hasSubrequestBudgetMock(needed),
   measureImageSize: (url: string) => measureImageSizeMock(url),
@@ -147,6 +149,7 @@ const {
   processTrackingUploadRetry,
   resolveEbayImages,
   ImageMeasureDeferredError,
+  ConditionNotAllowedError,
   NoUsableImagesError,
   BaseCheckDeferredError,
   BaseItemHoldError,
@@ -319,6 +322,21 @@ describe("publish", () => {
 
     expect(checkBaseItemMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, "base-1");
     expect(adapter.createListing).not.toHaveBeenCalled();
+  });
+
+  it("sends the condition in the category's own scale, and never lists with one the category does not take", async () => {
+    const adapter = ebayAdapter();
+    const attempt = () => publish(createFakeDb([[product], [draft], [listing], [{ quantity: 5 }]]), TENANT_ID, adapter, "token", "p1");
+    checkConditionMock.mockResolvedValueOnce({ status: "not_allowed", allowed: ["NEW"] });
+    const refused = await attempt().catch((e: Error) => e);
+    expect(refused).toBeInstanceOf(ConditionNotAllowedError);
+    expect((refused as Error).message).toContain("商品の状態");
+    expect(adapter.createListing).not.toHaveBeenCalled();
+    expect(tryReserveMonthlyEbaySyncMock).not.toHaveBeenCalled();
+
+    checkConditionMock.mockResolvedValueOnce({ status: "ok", send: "PRE_OWNED_FAIR" });
+    await attempt();
+    expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ condition: "PRE_OWNED_FAIR" }));
   });
 
   it("refuses to publish once the tenant's plan eBay-sync quota is exhausted, without ever calling createListing", async () => {
@@ -790,6 +808,18 @@ describe("update", () => {
     tryReserveMonthlyEbaySyncMock.mockResolvedValue(true);
     releaseMonthlyEbaySyncReservationMock.mockClear();
     releaseMonthlyEbaySyncReservationMock.mockResolvedValue(undefined);
+  });
+
+  it("still sends price and stock when the category does not take the draft's condition, leaving eBay's as it is", async () => {
+    const updateListing = vi.fn().mockResolvedValue(undefined);
+    const adapter = {
+      updateListing,
+      getApplicationAccessToken: vi.fn().mockResolvedValue("app-token"),
+      getRequiredItemAspects: vi.fn().mockResolvedValue([]),
+    } as unknown as EbayAdapter;
+    checkConditionMock.mockResolvedValueOnce({ status: "not_allowed", allowed: ["NEW"] });
+    await update(createFakeDb([[product], [draft], [listing], [{ quantity: 5 }]]), TENANT_ID, adapter, "token", "p1", "base-1");
+    expect(updateListing).toHaveBeenCalledWith("token", "base-1", expect.objectContaining({ quantity: 5, condition: undefined }));
   });
 
   it("refuses to update once the tenant's plan eBay-sync quota is exhausted, without ever calling updateListing", async () => {
@@ -1545,6 +1575,22 @@ describe("handler", () => {
     expect(await handler()).toEqual({ processed: 0, failed: 0 });
     expect(deferJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-q", expect.any(Date), expect.any(String));
     expect(recordSyncErrorMock).not.toHaveBeenCalled();
+    expect(failJobMock).not.toHaveBeenCalled();
+  });
+
+  it("holds an ebay_publish whose condition the category does not take, without a retry", async () => {
+    const error = new ConditionNotAllowedError({ status: "not_allowed", allowed: ["NEW"] });
+    listConnectedAccountIdsMock.mockRejectedValueOnce(error);
+    claimJobsMock.mockResolvedValueOnce([
+      { id: "job-c", type: "ebay_sync", payload: { type: "ebay_publish", tenantId: TENANT_ID, productId: "p1" }, attempts: 0, maxAttempts: 5 },
+    ]);
+    expect(await handler()).toEqual({ processed: 1, failed: 0 });
+    expect(recordSyncErrorMock).toHaveBeenCalledWith(
+      handlerFakeDb,
+      expect.objectContaining({ errorCode: "ebay_condition_not_allowed", payload: { jobId: "job-c", status: "not_allowed", allowed: ["NEW"] } }),
+    );
+    expect(handlerFakeDb.setMock).toHaveBeenCalledWith(expect.objectContaining({ status: "pending_approval", lastError: error.message }));
+    expect(completeJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-c");
     expect(failJobMock).not.toHaveBeenCalled();
   });
 

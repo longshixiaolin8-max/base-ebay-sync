@@ -1545,6 +1545,21 @@ tbody tr:hover {
   margin-top: 1.25rem;
 }
 
+.condition-choice {
+  margin-top: 1rem;
+}
+.condition-choice p {
+  margin: 0 0 0.75rem;
+  line-height: 1.6;
+}
+.condition-choice-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.5rem;
+}
+.condition-choice-options button {
+  min-height: 44px;
+}
 .auth-error {
   background: var(--danger-soft);
   color: var(--danger);

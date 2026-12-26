@@ -47,6 +47,7 @@ export const ItemCondition = z.enum([
   // instead of the generic USED_* scale above (confirmed live via
   // EbayAdapter.getConditionPolicies -- category 262003 only accepts these plus NEW*).
   "PRE_OWNED_EXCELLENT",
+  // Not one of eBay's values (see ebayConditionValue); kept so older drafts still read.
   "PRE_OWNED_GOOD",
   "PRE_OWNED_FAIR",
 ]);

@@ -287,6 +287,32 @@ describe("EbayAdapter", () => {
     ]);
   });
 
+  it("getConditionPolicies says which conditions need details of their own (a trading card's grade)", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      jsonResponse({
+        itemConditionPolicies: [
+          {
+            categoryId: "183454",
+            itemConditions: [
+              { conditionId: "2750", conditionDescription: "Graded", conditionDescriptors: [{ conditionDescriptorId: "27501", conditionDescriptorConstraint: { usage: "REQUIRED" } }] },
+              { conditionId: "3000", conditionDescription: "Used", conditionDescriptors: [{ conditionDescriptorId: "1", conditionDescriptorConstraint: { mode: "FREE_TEXT" } }] },
+              { conditionId: "1000", conditionDescription: "New" },
+            ],
+          },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const conditions = await new EbayAdapter(config).getConditionPolicies("app-token", "183454");
+
+    expect(conditions).toEqual([
+      { conditionId: "2750", conditionDescription: "Graded", needsDetails: true },
+      { conditionId: "3000", conditionDescription: "Used", needsDetails: false },
+      { conditionId: "1000", conditionDescription: "New", needsDetails: false },
+    ]);
+  });
+
   it("getRequiredItemAspects survives a transient 500 via fetchWithRetry instead of failing the whole publish preflight", async () => {
     // Called before every publish/update (see ebay-sync-worker's publish()) -- before this
     // was routed through fetchWithRetry, one transient 500 here failed the entire attempt

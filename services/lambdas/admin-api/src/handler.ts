@@ -77,6 +77,7 @@ import {
   ebayImagePlan,
   ebayImagePlanNote,
   findMissingRequiredAspects,
+  withConditionLine,
   getPlanLimits,
   autoPublishLimit,
   EBAY_FREE_LISTINGS_PER_MONTH,
@@ -191,6 +192,7 @@ import {
 import {
   baseQuotaScope,
   checkBaseItemForEbay,
+  checkConditionForCategory,
   hasSubrequestBudget,
   resolveOutdatedPhotoErrors,
   resolveProductSyncErrors,
@@ -2151,7 +2153,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (!draft) return json(404, { error: "no_draft_for_product" });
 
       const primaryCategory = draft.categoryCandidates[0];
-      if (!primaryCategory) return json(200, { missingAspects: [], categoryId: null });
+      if (!primaryCategory) return json(200, { missingAspects: [], categoryId: null, condition: null });
 
       const creds = await getAppCredentials<EbayAppCredentials>("ebay");
       const adapter = createEbayAdapter(creds);
@@ -2166,7 +2168,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const itemSpecifics = applyStandardAspectFallbacks(mergeMerchantAspects(draft.itemSpecifics, owner?.merchantAspects), requiredAspects);
       const missingAspects = findMissingRequiredAspects(itemSpecifics, requiredAspects);
 
-      return json(200, { categoryId: primaryCategory.ebayCategoryId, missingAspects });
+      const condition = await checkConditionForCategory(db, adapter, primaryCategory.ebayCategoryId, draft.condition);
+
+      return json(200, { categoryId: primaryCategory.ebayCategoryId, missingAspects, condition });
     }
 
     if (method === "POST" && /^\/admin\/products\/[^/]+\/draft-condition$/.test(path)) {
@@ -2183,7 +2187,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!draft) return json(404, { error: "no_draft_for_product" });
 
-      await db.update(aiListingDraft).set({ condition: parsed.data }).where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
+      await db.update(aiListingDraft).set({ condition: parsed.data, descriptionHtmlEn: withConditionLine(draft.descriptionHtmlEn, parsed.data) }).where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
 
       await recordAuditLog(db, {
         tenantId,

@@ -252,6 +252,11 @@ const CONDITION_LABELS: Record<string, string> = {
   USED_GOOD: "Used - Good (visible signs of use)",
   USED_ACCEPTABLE: "Used - Acceptable (noticeable wear)",
   FOR_PARTS_OR_NOT_WORKING: "For parts or not working",
+  // Only chosen by the merchant, never read from the text.
+  NEW_WITH_DEFECTS: "New with defects",
+  LIKE_NEW: "Like new",
+  PRE_OWNED_EXCELLENT: "Pre-owned - Excellent (little to no signs of wear)",
+  PRE_OWNED_FAIR: "Pre-owned - Fair (significant signs of wear)",
 };
 
 // ---------------------------------------------------------------------------------------
@@ -547,6 +552,18 @@ export function analyzeProduct(p: RuleSourceProduct, glossary: Readonly<Record<s
 
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/**
+ * The description after the merchant chose another condition: the line buildDescriptionHtml
+ * wrote says the new one, so the text and eBay's own condition field never contradict each
+ * other. Text without that line (AI drafts) or a condition without words is left as it is.
+ */
+export function withConditionLine(descriptionHtml: string, condition: ItemCondition): string {
+  const label = CONDITION_LABELS[condition];
+  const written = new Set(Object.values(CONDITION_LABELS));
+  if (!label) return descriptionHtml;
+  return descriptionHtml.replace(/<li>Condition: ([^<]*)<\/li>/, (line, was: string) => (written.has(was) ? `<li>Condition: ${label}</li>` : line));
 }
 
 /** English description from stated facts only, followed by the merchant's own Japanese text. */

@@ -688,7 +688,7 @@ export class EbayAdapter implements ChannelAdapter {
   async getConditionPolicies(
     appAccessToken: string,
     categoryId: string,
-  ): Promise<Array<{ conditionId: string; conditionDescription: string }>> {
+  ): Promise<Array<{ conditionId: string; conditionDescription: string; needsDetails: boolean }>> {
     const marketplaceId = this.config.marketplaceId ?? "EBAY_US";
     const res = await fetchWithRetry(
       `${this.apiBaseUrl}/sell/metadata/v1/marketplace/${marketplaceId}/get_item_condition_policies?filter=categoryIds:{${encodeURIComponent(categoryId)}}`,
@@ -697,10 +697,20 @@ export class EbayAdapter implements ChannelAdapter {
     if (!res.ok) throw new EbayApiError(res.status, await res.text());
     const json = (await res.json()) as {
       itemConditionPolicies?: Array<{
-        itemConditions?: Array<{ conditionId: string; conditionDescription: string }>;
+        itemConditions?: Array<{
+          conditionId: string;
+          conditionDescription: string;
+          conditionDescriptors?: Array<{ conditionDescriptorConstraint?: { usage?: string } }>;
+        }>;
       }>;
     };
-    return json.itemConditionPolicies?.[0]?.itemConditions ?? [];
+    return (json.itemConditionPolicies?.[0]?.itemConditions ?? []).map((c) => ({
+      conditionId: c.conditionId,
+      conditionDescription: c.conditionDescription,
+      // eBay returns `usage` only for a descriptor the condition cannot be listed without
+      // (trading cards: the card's grade).
+      needsDetails: (c.conditionDescriptors ?? []).some((d) => Boolean(d.conditionDescriptorConstraint?.usage)),
+    }));
   }
 
   private async requestToken(extra: Record<string, string>): Promise<OAuthTokenSet> {

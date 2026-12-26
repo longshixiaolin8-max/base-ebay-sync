@@ -138,6 +138,13 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     ],
     retryable: false,
   },
+  ebay_condition_not_allowed: {
+    title: "選んだ「商品の状態」が、eBay のこのカテゴリでは使えません",
+    summary: "eBay に断られる前に、出品を止めました。",
+    cause: "eBay で選べる商品の状態は、カテゴリごとに決まっています。今の状態は、この商品のカテゴリにはありません。",
+    steps: ["商品のページで承認（または「eBay にもう一度出す」）を押すと、使える状態が並びます。実物にいちばん近いものを選んでください。", "選び直したら、もう一度承認してください。"],
+    retryable: false,
+  },
   ebay_listing_on_hold: {
     title: "eBay が出品を一時的に止めています",
     summary: "買い手から見えず、買うこともできません。",

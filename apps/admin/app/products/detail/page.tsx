@@ -13,7 +13,8 @@ import { ProductEditPanel } from "@/components/products/ProductEditPanel";
 import { photoEditPlace, ProductPhotoOrder } from "@/components/products/ProductPhotoOrder";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
-import { CONFIDENCE_LABEL, FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
+import { CONFIDENCE_LABEL, ebayConditionLabel, FIELD_LABEL_JA, type ConditionCheck } from "@/lib/ai-draft-copy";
+import { EbayConditionChoice } from "@/components/products/EbayConditionChoice";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import { channelStatusList } from "@/lib/channel-status";
 import { useRequireAuth } from "@/lib/use-require-auth";
@@ -147,6 +148,7 @@ function ProductDetailInner() {
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [savingDraft, setSavingDraft] = useState(false);
   const [missingAspects, setMissingAspects] = useState<string[] | null>(null);
+  const [conditionCheck, setConditionCheck] = useState<ConditionCheck | null>(null);
   const [checkingPreflight, setCheckingPreflight] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [approving, setApproving] = useState(false);
@@ -333,8 +335,9 @@ function ProductDetailInner() {
     if (hasPendingEdits) await saveDraft();
     setCheckingPreflight(true);
     try {
-      const res = await apiGet<{ missingAspects: string[] }>(`/admin/products/${id}/preflight-check`);
+      const res = await apiGet<{ missingAspects: string[]; condition?: ConditionCheck | null }>(`/admin/products/${id}/preflight-check`);
       setMissingAspects(res.missingAspects);
+      setConditionCheck(res.condition ?? null);
       setConfirming(true);
     } catch (err) {
       notify(`確認に失敗しました: ${(err as Error).message}`);
@@ -741,6 +744,8 @@ function ProductDetailInner() {
                     ended={listings.some((l) => l.channel === "ebay" && l.status === "delisted")}
                     reason={listings.find((l) => l.channel === "ebay")?.lastError ?? null}
                     available={inventory?.available ?? null}
+                    condition={draft?.condition ?? null}
+                    onConditionChange={(condition) => setDraft((d) => (d ? { ...d, condition } : d))}
                   />
                 ) : product.status !== "ai_generated" ? (
                   <section className="card card-pad">
@@ -768,12 +773,28 @@ function ProductDetailInner() {
                         <dt>数量</dt>
                         <dd>{inventory ? `${inventory.available}点` : "—"}</dd>
                       </div>
+                      {draft && (
+                        <div>
+                          <dt>商品の状態</dt>
+                          <dd>{ebayConditionLabel(conditionCheck?.status === "ok" ? conditionCheck.send : draft.condition)}</dd>
+                        </div>
+                      )}
                       <div>
                         <dt>変更点</dt>
                         <dd>{editedKeys.length > 0 ? `item specifics ${editedKeys.length}件を変更` : "変更なし"}</dd>
                       </div>
                     </dl>
-                    {missingAspects && missingAspects.length > 0 ? (
+                    {conditionCheck && conditionCheck.status !== "ok" && draft ? (
+                      <EbayConditionChoice
+                        productId={product.id}
+                        current={draft.condition}
+                        check={conditionCheck}
+                        onSaved={(condition) => {
+                          setDraft((d) => (d ? { ...d, condition } : d));
+                          void reviewBeforeApproval();
+                        }}
+                      />
+                    ) : missingAspects && missingAspects.length > 0 ? (
                       <div className="auth-error">
                         以下の必須項目が未入力のため承認できません: {missingAspects.join("、")}
                       </div>
