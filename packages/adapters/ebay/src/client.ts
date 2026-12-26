@@ -40,6 +40,9 @@ interface EbayOffer {
   sku: string;
   status?: string;
   listing?: { listingId?: string; listingStatus?: string };
+  format?: string;
+  /** The offer's own limit on the quantity: a listing shows the smaller of it and the inventory item's. */
+  availableQuantity?: number;
   pricingSummary?: { price?: { value: string; currency: string } };
   listingDescription?: string;
   [field: string]: unknown;
@@ -766,14 +769,7 @@ export class EbayAdapter implements ChannelAdapter {
    * is "still active". INACTIVE, any other value and a SKU without an offer are "unknown".
    */
   async getListingState(accessToken: string, sku: string): Promise<ChannelListingState> {
-    let offers: EbayOffer[];
-    try {
-      const res = await this.authedFetch(accessToken, `/sell/inventory/v1/offer?sku=${encodeURIComponent(sku)}`);
-      offers = ((await res.json()) as EbayOffersResponse).offers ?? [];
-    } catch (err) {
-      if (err instanceof EbayApiError && err.status === 404) return "unknown";
-      throw err;
-    }
+    const offers = await this.findOffers(accessToken, sku);
     const states = offers.map((o): ChannelListingState => {
       if (o.status === "UNPUBLISHED") return "ended_by_seller";
       const status = o.listing?.listingStatus;
@@ -1073,7 +1069,8 @@ export class EbayAdapter implements ChannelAdapter {
    *
    * Returns the exact pre-update body (a full no-op restore of what was just overwritten),
    * so a caller that also modifies the offer afterward (see updateListing) can roll
-   * this content half back if that second call fails.
+   * this content half back if that second call fails. A quantity sent along stays as sent:
+   * going back to the earlier number could put an item that has just sold on sale again.
    */
   private async replaceInventoryItemPreservingFields(
     accessToken: string,
@@ -1113,7 +1110,7 @@ export class EbayAdapter implements ChannelAdapter {
         },
       };
     };
-    const priorBody = body({});
+    const priorBody = body({ quantity: overrides.quantity });
     await this.authedFetch(accessToken, `/sell/inventory/v1/inventory_item/${externalId}`, {
       method: "PUT",
       body: JSON.stringify(body(overrides)),
@@ -1122,6 +1119,12 @@ export class EbayAdapter implements ChannelAdapter {
   }
 
   async updateListing(accessToken: string, externalId: string, input: UpdateListingInput): Promise<void> {
+    const { quantity, ...rest } = input;
+    if (quantity !== undefined && Object.values(rest).every((v) => v === undefined)) {
+      await this.setInventory(accessToken, externalId, quantity);
+      return;
+    }
+
     let contentPutApplied = false;
     let priorInventoryItemBody: Record<string, unknown> | undefined;
 
@@ -1145,9 +1148,13 @@ export class EbayAdapter implements ChannelAdapter {
       contentPutApplied = true;
     }
 
-    if (input.priceUsd !== undefined || input.descriptionHtmlEn !== undefined) {
+    if (input.priceUsd !== undefined || input.descriptionHtmlEn !== undefined || input.quantity !== undefined) {
       try {
-        await this.replaceOfferPreservingFields(accessToken, externalId, { priceUsd: input.priceUsd, descriptionHtmlEn: input.descriptionHtmlEn });
+        await this.replaceOfferPreservingFields(accessToken, externalId, {
+          priceUsd: input.priceUsd,
+          descriptionHtmlEn: input.descriptionHtmlEn,
+          quantity: input.quantity,
+        });
       } catch (err) {
         if (!contentPutApplied || !priorInventoryItemBody) throw err; // nothing was applied, nothing to roll back
         await this.authedFetch(accessToken, `/sell/inventory/v1/inventory_item/${externalId}`, {
@@ -1167,14 +1174,14 @@ export class EbayAdapter implements ChannelAdapter {
    * and sent back whole. Nothing is sent when eBay already has these values: each send counts
    * toward eBay's 250 revisions a day per listing.
    *
-   * availableQuantity is left out on purpose, as in createListing: eBay then uses the inventory
-   * item's quantity, the one number this service keeps up to date. Sending back an older number
-   * would cap the listing at it.
+   * availableQuantity is left out unless the quantity itself is being changed, as in
+   * createListing: eBay then uses the inventory item's quantity. Sending back the number read
+   * here could undo a sale made meanwhile.
    */
   private async replaceOfferPreservingFields(
     accessToken: string,
     sku: string,
-    change: { priceUsd?: number; descriptionHtmlEn?: string },
+    change: { priceUsd?: number; descriptionHtmlEn?: string; quantity?: number },
   ): Promise<void> {
     const current = await this.findOffer(accessToken, sku);
     if (!current) return;
@@ -1182,12 +1189,15 @@ export class EbayAdapter implements ChannelAdapter {
     const price = change.priceUsd === undefined ? currentPrice : { value: change.priceUsd.toFixed(2), currency: "USD" };
     const listingDescription = change.descriptionHtmlEn ?? current.listingDescription;
     const samePrice = price === currentPrice || (Number(currentPrice?.value) === Number(price?.value) && currentPrice?.currency === price?.currency);
-    if (samePrice && listingDescription === current.listingDescription) return;
+    const limit = current.availableQuantity;
+    const newLimit = change.quantity !== undefined && limit !== undefined && limit !== change.quantity ? change.quantity : undefined;
+    if (samePrice && listingDescription === current.listingDescription && newLimit === undefined) return;
 
     const body: Record<string, unknown> = {};
     for (const field of OFFER_WRITABLE_FIELDS) if (current[field] !== undefined) body[field] = current[field];
     body.pricingSummary = { ...current.pricingSummary, price };
     body.listingDescription = listingDescription;
+    if (change.quantity !== undefined && limit !== undefined) body.availableQuantity = change.quantity;
     await this.authedFetch(accessToken, `/sell/inventory/v1/offer/${current.offerId}`, { method: "PUT", body: JSON.stringify(body) });
   }
 
@@ -1198,8 +1208,45 @@ export class EbayAdapter implements ChannelAdapter {
     }
   }
 
+  /**
+   * eBay's guide: "when updating the quantity of an item, it must be updated at both the
+   * inventory item and offer level", and the listing shows the smaller of the two. One
+   * bulkUpdatePriceQuantity changes both, and nothing else about the item.
+   *
+   * When eBay refuses that request, the inventory item alone is changed the older way: a sold
+   * item must stop selling, and the smaller number is the one that counts.
+   */
   async setInventory(accessToken: string, externalId: string, quantity: number): Promise<void> {
-    await this.replaceInventoryItemPreservingFields(accessToken, externalId, { quantity });
+    try {
+      await this.bulkSetQuantity(accessToken, externalId, quantity);
+    } catch (err) {
+      const refused = err instanceof EbayApiError && err.status >= 400 && err.status < 500 && ![401, 403, 429].includes(err.status);
+      if (!refused) throw err;
+      console.warn(`eBay refused the bulk quantity update, changing the inventory item instead: ${err.message.slice(0, 500)}`);
+      await this.replaceInventoryItemPreservingFields(accessToken, externalId, { quantity });
+    }
+  }
+
+  private async bulkSetQuantity(accessToken: string, sku: string, quantity: number): Promise<void> {
+    // "This call is not designed to work with unpublished offers", and an auction has no
+    // availableQuantity: those are left to the inventory item's number.
+    const offers = (await this.findOffers(accessToken, sku)).filter((o) => o.status === "PUBLISHED" && o.format !== "AUCTION");
+    const res = await this.authedFetch(accessToken, `/sell/inventory/v1/bulk_update_price_quantity`, {
+      method: "POST",
+      body: JSON.stringify({
+        requests: [
+          {
+            sku,
+            shipToLocationAvailability: { quantity },
+            ...(offers.length > 0 ? { offers: offers.map((o) => ({ offerId: o.offerId, availableQuantity: quantity })) } : {}),
+          },
+        ],
+      }),
+    });
+    // The request can succeed (200 or 207) while eBay refuses what is in it.
+    const { responses = [] } = (await res.json()) as { responses?: Array<{ statusCode?: number; errors?: unknown[] }> };
+    const failed = responses.find((r) => (r.statusCode ?? 200) >= 400 || (r.errors?.length ?? 0) > 0);
+    if (failed) throw new EbayApiError(failed.statusCode && failed.statusCode >= 400 ? failed.statusCode : 400, JSON.stringify({ errors: failed.errors ?? [] }));
   }
 
   async getInventory(accessToken: string, externalId: string): Promise<number | null> {
@@ -1542,18 +1589,21 @@ export class EbayAdapter implements ChannelAdapter {
   }
 
   private async findOffer(accessToken: string, sku: string): Promise<EbayOffer | null> {
+    return (await this.findOffers(accessToken, sku))[0] ?? null;
+  }
+
+  private async findOffers(accessToken: string, sku: string): Promise<EbayOffer[]> {
     try {
-      const res = await this.authedFetch(accessToken, `/sell/inventory/v1/offer?sku=${sku}`);
-      const json = (await res.json()) as EbayOffersResponse;
-      return json.offers[0] ?? null;
+      const res = await this.authedFetch(accessToken, `/sell/inventory/v1/offer?sku=${encodeURIComponent(sku)}`);
+      return ((await res.json()) as Partial<EbayOffersResponse>).offers ?? [];
     } catch (err) {
       // Confirmed live: eBay's own getOffers call returns a bare 404 ("This Offer is not
       // available.", errorId 25713) for a SKU that has never had an offer created, not a
-      // 200 with an empty offers array as its own docs imply. Every caller here treats a
-      // null return as "no offer yet, go create one" -- without this, a brand-new SKU's
+      // 200 with an empty offers array as its own docs imply. createListing treats that
+      // as "no offer yet, go create one" -- without this, a brand-new SKU's
       // very first publish attempt crashed here before it ever reached the create-offer
       // step, every single time.
-      if (err instanceof EbayApiError && err.status === 404) return null;
+      if (err instanceof EbayApiError && err.status === 404) return [];
       throw err;
     }
   }

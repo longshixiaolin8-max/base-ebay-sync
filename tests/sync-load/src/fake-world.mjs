@@ -186,6 +186,17 @@ export class FakeWorld {
       this.ebay.set(sku, body.availability?.shipToLocationAvailability?.quantity ?? 0);
       return new Response(null, { status: 204 });
     }
+    if (path === "/sell/inventory/v1/offer") {
+      this.count("ebay:offers_get");
+      const sku = url.searchParams.get("sku");
+      return json({ offers: [{ offerId: `offer-${sku}`, sku, status: "PUBLISHED", format: "FIXED_PRICE", listing: { listingId: `l-${sku}`, listingStatus: "ACTIVE" } }] });
+    }
+    if (path === "/sell/inventory/v1/bulk_update_price_quantity") {
+      this.count("ebay:bulk_quantity");
+      const { requests } = JSON.parse(await req.text());
+      for (const r of requests) this.ebay.set(r.sku, r.shipToLocationAvailability.quantity);
+      return json({ responses: requests.map((r) => ({ sku: r.sku, statusCode: 200 })) });
+    }
     this.count(`ebay:other:${path}`);
     return json({}, 404);
   }
