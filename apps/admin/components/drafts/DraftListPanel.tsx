@@ -1,12 +1,6 @@
 import type { DraftListItem } from "./types";
-import { Badge, type BadgeTone } from "@/components/ui/Badge";
+import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/Skeleton";
-
-function confidenceTone(score: number): BadgeTone {
-  if (score >= 90) return "ok";
-  if (score >= 70) return "info";
-  return "warn";
-}
 
 const dateFormatter = new Intl.DateTimeFormat("ja-JP", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
 
@@ -18,7 +12,7 @@ interface DraftListPanelProps {
 
 export function DraftListPanel({ drafts, selectedProductId, onSelect }: DraftListPanelProps) {
   if (drafts.length === 0) {
-    return <EmptyState>レビュー待ちの下書きはありません。</EmptyState>;
+    return <EmptyState>条件に合う商品はありません。</EmptyState>;
   }
   return (
     <ul className="draft-list">
@@ -33,8 +27,6 @@ export function DraftListPanel({ drafts, selectedProductId, onSelect }: DraftLis
             <div className="draft-list-body">
               <div className="draft-list-title">{d.title}</div>
               <div className="draft-list-badges">
-                <Badge tone={confidenceTone(d.confidenceScore)}>{d.confidenceScore}%</Badge>
-                <Badge tone="neutral">{d.generationSource === "rules" ? "ルール作成" : d.generationSource === "translation" ? "ルール作成＋AI翻訳" : "AI作成"}</Badge>
                 {d.needsHumanReview && <Badge tone="warn">要確認</Badge>}
                 {d.sourceMismatch && <Badge tone="error">BASEの内容が変わりました</Badge>}
               </div>
