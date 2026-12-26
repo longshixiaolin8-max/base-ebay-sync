@@ -121,7 +121,20 @@ export interface EbayInventoryLocationAddress {
 export interface EbayInventoryLocation {
   merchantLocationKey: string;
   merchantLocationStatus?: string;
-  location?: { address?: EbayInventoryLocationAddress };
+  location?: { address?: Partial<EbayInventoryLocationAddress> };
+}
+
+/**
+ * Whether a listing can be published from this place: switched on, and with what eBay needs
+ * of a warehouse (country, and a postcode or a city and state; createInventoryLocation).
+ * A place made on eBay's own site may lack them, and eBay then refuses the listing.
+ */
+export function isPublishableLocation(l: EbayInventoryLocation): boolean {
+  return l.merchantLocationStatus === "ENABLED" && isPublishableAddress(l.location?.address);
+}
+
+export function isPublishableAddress(a: Partial<EbayInventoryLocationAddress> | undefined): boolean {
+  return Boolean(a && /^[A-Z]{2}$/.test(a.country ?? "") && (a.postalCode?.trim() || (a.city?.trim() && a.stateOrProvince?.trim())));
 }
 
 /**

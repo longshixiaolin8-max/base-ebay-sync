@@ -2,7 +2,7 @@ import { BaseAdapter } from "@ai-ec/adapter-base";
 import { continueProductPhotos, editProductPhotos, validatePhotoOrderEdit } from "./product-photos.js";
 import type { PhotoReorderDeps } from "./base-photo-reorder.js";
 import { movePhotosOffEbaySandbox, type SandboxPhotoDeps } from "./sandbox-photos.js";
-import type { EbayInventoryLocationAddress } from "@ai-ec/adapter-ebay";
+import { type EbayInventoryLocationAddress, isPublishableAddress, isPublishableLocation } from "@ai-ec/adapter-ebay";
 import {
   AiCapacityError,
   analyzeProductPhotos,
@@ -2671,8 +2671,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (!accountId) return json(409, { error: "no_ebay_account_connected" });
 
       const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
-      const locations = await adapter.listInventoryLocations(accessToken);
-      return json(200, { locations });
+      const [locations, [tenant]] = await Promise.all([
+        adapter.listInventoryLocations(accessToken),
+        db.select({ current: tenants.ebayLocationKey }).from(tenants).where(eq(tenants.id, tenantId)).limit(1),
+      ]);
+      return json(200, { locations: locations.map((l) => ({ ...l, usable: isPublishableLocation(l) })), current: tenant?.current ?? null });
     }
 
     if (method === "POST" && path === "/admin/ebay/location") {
@@ -2688,32 +2691,38 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
       const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
 
-      // Reuse an existing enabled location on the seller's eBay account instead of ever
-      // creating a duplicate -- same reasoning as the GET handler above.
-      const existing = (await adapter.listInventoryLocations(accessToken)).find(
-        (l) => l.merchantLocationStatus === "ENABLED",
-      );
+      // Never a duplicate: a place already on the seller's eBay account is reused. The one the
+      // seller picked, or the first eBay accepts a listing from when an address was typed.
+      const places = await adapter.listInventoryLocations(accessToken);
+      const usable = places.filter(isPublishableLocation);
+      const picked = body.merchantLocationKey && !body.address;
+      const existing = picked ? usable.find((l) => l.merchantLocationKey === body.merchantLocationKey) : usable[0];
+      if (picked && !existing) return json(409, { error: "location_not_usable", message: "この発送元は、eBay で止められているか、国や郵便番号がありません。別の発送元を選んでください。" });
       if (existing) {
         await db.update(tenants).set({ ebayLocationKey: existing.merchantLocationKey }).where(eq(tenants.id, tenantId));
         return json(200, { merchantLocationKey: existing.merchantLocationKey, reused: true });
       }
 
-      if (!body.merchantLocationKey || !body.address) {
+      if (!body.merchantLocationKey || !body.address || !isPublishableAddress(body.address)) {
         return json(400, { error: "merchantLocationKey_and_address_required" });
       }
 
-      await adapter.createInventoryLocation(accessToken, body.merchantLocationKey, body.address);
-      await db.update(tenants).set({ ebayLocationKey: body.merchantLocationKey }).where(eq(tenants.id, tenantId));
+      // A key already taken by a place eBay would refuse (no country, switched off) is left alone.
+      const taken = new Set(places.map((l) => l.merchantLocationKey));
+      let locationKey = body.merchantLocationKey;
+      for (let n = 2; taken.has(locationKey); n++) locationKey = `${body.merchantLocationKey}-${n}`;
+      await adapter.createInventoryLocation(accessToken, locationKey, body.address);
+      await db.update(tenants).set({ ebayLocationKey: locationKey }).where(eq(tenants.id, tenantId));
 
       await recordAuditLog(db, {
         tenantId,
         actor: actorFromEvent(event),
         action: "ebay_inventory_location_created",
         entityType: "ebay_location",
-        entityId: body.merchantLocationKey,
+        entityId: locationKey,
       });
 
-      return json(201, { merchantLocationKey: body.merchantLocationKey, reused: false });
+      return json(201, { merchantLocationKey: locationKey, reused: false });
     }
 
     // 出品の設定は、お店が eBay ですでに作ってある送料・支払い・返品の設定から選ぶ (decision 98).

@@ -1569,27 +1569,43 @@ describe("admin-api handler", () => {
     });
   });
 
-  it("GET /admin/ebay/location returns the seller's existing eBay inventory locations", async () => {
-    fakeDb = createFakeDb([]);
-    listInventoryLocationsMock.mockResolvedValueOnce([
-      { merchantLocationKey: "osaka-main", merchantLocationStatus: "ENABLED" },
-    ]);
+  const TOKYO = { country: "JP", postalCode: "100-0001" };
+  const place = (merchantLocationKey: string, address?: object, merchantLocationStatus = "ENABLED") => ({ merchantLocationKey, merchantLocationStatus, location: { address } });
+
+  it("GET /admin/ebay/location says which of the seller's places eBay lists from, and the current one", async () => {
+    fakeDb = createFakeDb([[{ current: "tokyo" }]]);
+    const places = [place("no-address"), place("off", TOKYO, "DISABLED"), place("tokyo", TOKYO), place("city", { country: "JP", city: "大阪市", stateOrProvince: "大阪府" })];
+    listInventoryLocationsMock.mockResolvedValueOnce(places);
     const res = await callHandler(makeEvent("GET", "/admin/ebay/location", {}));
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!)).toEqual({
-      locations: [{ merchantLocationKey: "osaka-main", merchantLocationStatus: "ENABLED" }],
-    });
+    const body = JSON.parse(res.body!) as { locations: { merchantLocationKey: string; usable: boolean }[]; current: string };
+    expect(body.current).toBe("tokyo");
+    expect(body.locations.map((l) => [l.merchantLocationKey, l.usable])).toEqual([["no-address", false], ["off", false], ["tokyo", true], ["city", true]]);
   });
 
-  it("POST /admin/ebay/location reuses an existing ENABLED location instead of creating a duplicate", async () => {
+  it("POST /admin/ebay/location uses the place the seller picked, not the first one", async () => {
     fakeDb = createFakeDb([]);
-    listInventoryLocationsMock.mockResolvedValueOnce([
-      { merchantLocationKey: "osaka-main", merchantLocationStatus: "ENABLED" },
-    ]);
-    const res = await callHandler(makeEvent("POST", "/admin/ebay/location", {}, {}));
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!)).toEqual({ merchantLocationKey: "osaka-main", reused: true });
+    listInventoryLocationsMock.mockResolvedValue([place("osaka", TOKYO), place("tokyo", TOKYO), place("no-address")]);
+    const post = async (body: unknown) => {
+      const res = await callHandler(makeEvent("POST", "/admin/ebay/location", {}, body));
+      return [res.statusCode, JSON.parse(res.body!)];
+    };
+    expect(await post({ merchantLocationKey: "tokyo" })).toEqual([200, { merchantLocationKey: "tokyo", reused: true }]);
+    expect(await post({ merchantLocationKey: "no-address" })).toEqual([409, expect.objectContaining({ error: "location_not_usable" })]);
+    // An address was typed although a usable place exists: no duplicate is made.
+    expect(await post({ merchantLocationKey: "warehouse-1", address: TOKYO })).toEqual([200, { merchantLocationKey: "osaka", reused: true }]);
     expect(createInventoryLocationMock).not.toHaveBeenCalled();
+    listInventoryLocationsMock.mockReset().mockResolvedValue([]);
+  });
+
+  it("POST /admin/ebay/location leaves a place without a country alone and registers a new one", async () => {
+    fakeDb = createFakeDb([]);
+    listInventoryLocationsMock.mockResolvedValueOnce([place("warehouse-1")]);
+    const res = await callHandler(makeEvent("POST", "/admin/ebay/location", {}, { merchantLocationKey: "warehouse-1", address: TOKYO }));
+    expect(res.statusCode).toBe(201);
+    expect(createInventoryLocationMock).toHaveBeenCalledWith("token", "warehouse-1-2", TOKYO);
+    const noCountry = await callHandler(makeEvent("POST", "/admin/ebay/location", {}, { merchantLocationKey: "x", address: { postalCode: "100-0001" } }));
+    expect(noCountry.statusCode).toBe(400);
   });
 
   it("POST /admin/ebay/location creates the location and records an audit log entry", async () => {
@@ -1620,7 +1636,7 @@ describe("admin-api handler", () => {
 
   it("POST /admin/ebay/location returns 400 when address is missing", async () => {
     fakeDb = createFakeDb([]);
-    const res = await callHandler(makeEvent("POST", "/admin/ebay/location", {}, { merchantLocationKey: "x" }));
+    const res = await callHandler(makeEvent("POST", "/admin/ebay/location", {}, {}));
     expect(res.statusCode).toBe(400);
   });
 
