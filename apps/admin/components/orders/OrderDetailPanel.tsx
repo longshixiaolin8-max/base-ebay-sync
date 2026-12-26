@@ -70,6 +70,7 @@ export function OrderDetailPanel({
   onClose,
 }: OrderDetailPanelProps) {
   const nextOptions = validNextOrderStatuses(order.status);
+  const cancelled = order.status === "CANCELLED";
   const revenueJpy = usdPerJpy ? Math.round(order.profit.revenueUsdCents / 100 / usdPerJpy) : null;
   const feesJpy = usdPerJpy ? Math.round(((order.ebayFeeUsdCents ?? 0) + (order.paymentFeeUsdCents ?? 0)) / 100 / usdPerJpy) : null;
   const netProfitJpy = usdPerJpy ? Math.round(order.profit.netProfitUsdCents / 100 / usdPerJpy) : null;
@@ -228,9 +229,9 @@ export function OrderDetailPanel({
                         </label>
                       </>
                     )}
-                    {(nextStatus === "RETURNED" || order.status === "RETURN_REQUESTED") && (
+                    {(nextStatus === "RETURNED" || nextStatus === "REFUNDED") && (
                       <label className="specifics-field">
-                        <span>返金額(USD)</span>
+                        <span>返金額(USD){nextStatus === "REFUNDED" ? "・空欄なら前に入れた額か全額" : ""}</span>
                         <input type="text" inputMode="decimal" value={extra.returnAmountUsdCents} onChange={(e) => onExtraChange({ ...extra, returnAmountUsdCents: e.target.value })} />
                       </label>
                     )}
@@ -319,7 +320,7 @@ export function OrderDetailPanel({
             </div>
             <div>
               <dt>原価</dt>
-              <dd>{order.costJpy != null ? jpy(order.costJpy) : "—"}</dd>
+              <dd>{order.costJpy != null ? jpy(order.costJpy * order.quantity) : "—"}</dd>
             </div>
             <div>
               <dt>販売手数料</dt>
@@ -331,7 +332,7 @@ export function OrderDetailPanel({
             </div>
             <div className="order-profit-highlight">
               <dt>{order.profit.finalized ? "確定利益" : "粗利(見込み)"}</dt>
-              <dd>{netProfitJpy !== null ? jpy(netProfitJpy) : "—"}</dd>
+              <dd>{netProfitJpy !== null && !cancelled ? jpy(netProfitJpy) : "—"}</dd>
             </div>
             <div className="order-profit-highlight">
               <dt>利益率</dt>
@@ -339,7 +340,11 @@ export function OrderDetailPanel({
             </div>
           </dl>
 
-          {!order.profitFinalizedAt && (
+          {cancelled && <p className="inventory-detail-hint">キャンセルされた注文なので、売上と利益には入れていません。</p>}
+          {order.status === "REFUNDED" && order.returnAmountUsdCents === null && (
+            <p className="inventory-detail-hint">返金額が入っていないため、全額を返したものとして計算しています。</p>
+          )}
+          {!order.profitFinalizedAt && !cancelled && (
             <button type="button" className="secondary" style={{ marginTop: "0.9rem" }} onClick={onFinalizeProfit} disabled={busy}>
               {busy ? "処理中..." : "利益を確定する"}
             </button>

@@ -70,6 +70,7 @@ import {
   assessCustomsRisk,
   assessDdpRequirement,
   classifyStaleness,
+  countsAsSale,
   computeDynamicPrice,
   computeLearnedTargetMargin,
   daysBetween,
@@ -3641,6 +3642,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // This lets a finalized order still get a real, consistent margin figure here (finalized_
       // net_profit_usd_cents / this same live revenue) instead of one being unavailable.
       function marginBasisPointsFor(order: typeof orders.$inferSelect): number | null {
+        if (!countsAsSale(order)) return null;
         const live = getLiveOrderProfit(order, usdPerJpy);
         if (!order.profitFinalizedAt) return live.profitMarginBasisPoints;
         return live.revenueUsdCents > 0 ? Math.round(((order.finalizedNetProfitUsdCents ?? 0) / live.revenueUsdCents) * 10000) : null;
@@ -3657,6 +3659,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
       function enrich(r: { order: typeof orders.$inferSelect; product: typeof productMaster.$inferSelect | null }) {
         const live = getLiveOrderProfit(r.order, usdPerJpy);
+        const sold = countsAsSale(r.order);
         const marginBasisPoints = marginBasisPointsFor(r.order);
         return {
           ...r.order,
@@ -3671,8 +3674,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           profit: {
             finalized: Boolean(r.order.profitFinalizedAt),
             revenueUsdCents: live.revenueUsdCents,
-            costUsdCents: live.costUsdCents,
-            netProfitUsdCents: r.order.profitFinalizedAt ? (r.order.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents,
+            costUsdCents: sold ? live.costUsdCents : 0,
+            netProfitUsdCents: !sold ? 0 : r.order.profitFinalizedAt ? (r.order.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents,
             profitMarginBasisPoints: marginBasisPoints,
           },
           hasPossibleDoubleSale: doubleSaleProductIds.has(r.order.productId),
@@ -3750,10 +3753,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const since = rangeStart < prev24hStart ? rangeStart : prev24hStart;
 
       const usdPerJpy = await currentFxRate();
-      const relevantOrders = await db
+      const placed = await db
         .select()
         .from(orders)
         .where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, since)));
+      const relevantOrders = placed.filter(countsAsSale);
 
       function usdCentsToJpy(cents: number): number {
         return Math.round(cents / 100 / usdPerJpy);
@@ -3767,7 +3771,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             {
               revenueUsdCents: live.revenueUsdCents,
               netProfitUsdCents: order.profitFinalizedAt ? (order.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents,
-              costJpy: order.costJpy ?? 0,
+              costJpy: (order.costJpy ?? 0) * order.quantity,
               feesUsdCents: (order.ebayFeeUsdCents ?? 0) + (order.paymentFeeUsdCents ?? 0),
               shippingJpy: order.shippingCostJpy ?? 0,
             },
@@ -3916,7 +3920,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
       const usdPerJpy = await currentFxRate();
 
-      const [relevantOrders, draftsInRange, approvalLogs, ebayPublishedCount, inventoryTotalRows, baseConfidence, ebayConfidence, syncErrorsInRange] =
+      const [placedOrders, draftsInRange, approvalLogs, ebayPublishedCount, inventoryTotalRows, baseConfidence, ebayConfidence, syncErrorsInRange] =
         await Promise.all([
           db.select().from(orders).where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, since))),
           db
@@ -3939,6 +3943,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             .from(syncErrors)
             .where(and(eq(syncErrors.tenantId, tenantId), gte(syncErrors.createdAt, since))),
         ]);
+
+      const relevantOrders = placedOrders.filter(countsAsSale);
 
       // Category proxy: an order's product's LATEST ai_listing_draft.category_candidates[0]
       // (regardless of when that draft was made -- unlike draftsInRange above, which is
@@ -4092,7 +4098,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         const p = orderProfit(o);
         waterfallRevenueUsdCents += p.revenueUsdCents;
         waterfallProfitUsdCents += p.netProfitUsdCents;
-        waterfallCostJpy += o.costJpy ?? 0;
+        waterfallCostJpy += (o.costJpy ?? 0) * o.quantity;
         waterfallFeesUsdCents += (o.ebayFeeUsdCents ?? 0) + (o.paymentFeeUsdCents ?? 0);
         waterfallShippingJpy += o.shippingCostJpy ?? 0;
       }
@@ -4242,13 +4248,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const rangeStart = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
       const usdPerJpy = await currentFxRate();
 
-      const [rangeOrders, ebayConfidence] = await Promise.all([
+      const [placedOrders, ebayConfidence] = await Promise.all([
         db.select().from(orders).where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, rangeStart))),
         computeSyncConfidence(db, tenantId, "ebay", days * 24),
       ]);
 
       const byProduct = new Map<string, { revenueUsdCents: number; netProfitUsdCents: number; orderCount: number; unitsSold: number }>();
-      for (const o of rangeOrders) {
+      for (const o of placedOrders.filter(countsAsSale)) {
         const live = getLiveOrderProfit(o, usdPerJpy);
         const netProfitUsdCents = o.profitFinalizedAt ? (o.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents;
         const entry = byProduct.get(o.productId) ?? { revenueUsdCents: 0, netProfitUsdCents: 0, orderCount: 0, unitsSold: 0 };
@@ -5239,20 +5245,16 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
           let totalRevenueUsdCents = 0;
           let totalNetProfitUsdCents = 0;
-          for (const order of productOrders) {
-            if (order.profitFinalizedAt) {
-              totalNetProfitUsdCents += order.finalizedNetProfitUsdCents ?? 0;
-            } else {
-              const profit = getLiveOrderProfit(order, usdPerJpy);
-              totalRevenueUsdCents += profit.revenueUsdCents;
-              totalNetProfitUsdCents += profit.netProfitUsdCents;
-            }
+          for (const order of productOrders.filter(countsAsSale)) {
+            const profit = getLiveOrderProfit(order, usdPerJpy);
+            totalRevenueUsdCents += profit.revenueUsdCents;
+            totalNetProfitUsdCents += order.profitFinalizedAt ? (order.finalizedNetProfitUsdCents ?? 0) : profit.netProfitUsdCents;
           }
           const profitMarginBasisPoints =
             totalRevenueUsdCents > 0 ? Math.round((totalNetProfitUsdCents / totalRevenueUsdCents) * 10000) : null;
 
           const daysListed = Math.max(0, Math.floor((Date.now() - product.createdAt.getTime()) / (24 * 60 * 60 * 1000)));
-          const sortedByPlacedAt = [...productOrders].sort((a, b) => a.placedAt.getTime() - b.placedAt.getTime());
+          const sortedByPlacedAt = productOrders.filter(countsAsSale).sort((a, b) => a.placedAt.getTime() - b.placedAt.getTime());
           const firstOrder = sortedByPlacedAt[0];
           const daysToFirstSale = firstOrder
             ? Math.max(0, Math.floor((firstOrder.placedAt.getTime() - product.createdAt.getTime()) / (24 * 60 * 60 * 1000)))
@@ -5363,8 +5365,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         };
       };
 
-      const currentMonthOrders = relevantOrders.filter((o) => o.placedAt >= monthStart);
-      const previousMonthOrders = relevantOrders.filter((o) => o.placedAt >= prevMonthStart && o.placedAt < monthStart);
+      const sales = relevantOrders.filter(countsAsSale); // recentOrders also shows the cancelled ones
+      const currentMonthOrders = sales.filter((o) => o.placedAt >= monthStart);
+      const previousMonthOrders = sales.filter((o) => o.placedAt >= prevMonthStart && o.placedAt < monthStart);
 
       const trend: Array<{
         date: string;
@@ -5376,7 +5379,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       for (let i = 0; i < TREND_DAYS; i++) {
         const dayStart = new Date(trendStart.getTime() + i * 24 * 60 * 60 * 1000);
         const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
-        const dayOrders = relevantOrders.filter((o) => o.placedAt >= dayStart && o.placedAt < dayEnd);
+        const dayOrders = sales.filter((o) => o.placedAt >= dayStart && o.placedAt < dayEnd);
         let revenueUsdCents = 0;
         let netProfitUsdCents = 0;
         const channelRevenueUsdCents: Record<string, number> = {};
@@ -5427,7 +5430,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // trend buckets above -- computed from relevantOrders (already covers this range,
       // since `since` is always at least a full month back) rather than a separate query.
       const last24hStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-      const last24hOrders = relevantOrders.filter((o) => o.placedAt >= last24hStart);
+      const last24hOrders = sales.filter((o) => o.placedAt >= last24hStart);
       const last24h = {
         revenueUsdCents: last24hOrders.reduce((sum, o) => sum + profitFor(o).revenueUsdCents, 0),
         orderCount: last24hOrders.length,
