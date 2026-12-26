@@ -9,6 +9,10 @@ describe("isValidOrderTransition", () => {
     expect(isValidOrderTransition("SHIPPED", "DELIVERED")).toBe(true);
   });
 
+  it("lets an unshipped order be shipped at once, whatever was noted before", () => {
+    for (const from of ["ORDER_RECEIVED", "PAID", "ALLOCATED"] as const) expect(isValidOrderTransition(from, "SHIPPED")).toBe(true);
+  });
+
   it("allows a return starting from either SHIPPED or DELIVERED", () => {
     expect(isValidOrderTransition("SHIPPED", "RETURN_REQUESTED")).toBe(true);
     expect(isValidOrderTransition("DELIVERED", "RETURN_REQUESTED")).toBe(true);
@@ -17,8 +21,10 @@ describe("isValidOrderTransition", () => {
   });
 
   it("rejects an illegal jump", () => {
-    expect(isValidOrderTransition("ORDER_RECEIVED", "SHIPPED")).toBe(false);
     expect(isValidOrderTransition("ORDER_RECEIVED", "DELIVERED")).toBe(false);
+    expect(isValidOrderTransition("ORDER_RECEIVED", "RETURNED")).toBe(false);
+    expect(isValidOrderTransition("SHIPPED", "PAID")).toBe(false);
+    expect(isValidOrderTransition("SHIPPED", "CANCELLED")).toBe(false);
   });
 
   it("rejects resurrecting a terminal status", () => {

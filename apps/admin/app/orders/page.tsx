@@ -3,7 +3,7 @@
 import { trackingResultText, type TrackingSyncStatus } from "@/lib/order-tracking";
 import type { OrderStatus } from "@ai-ec/core";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { ORDER_STATUS_LABEL } from "@/lib/order-copy";
 import { Topbar } from "@/components/Topbar";
@@ -15,6 +15,13 @@ import { RevenueTrendChart } from "@/components/orders/RevenueTrendChart";
 import { ChannelProfitChart } from "@/components/orders/ChannelProfitChart";
 import { OrdersTable } from "@/components/orders/OrdersTable";
 import { OrderDetailPanel, type ExtraFields } from "@/components/orders/OrderDetailPanel";
+import { OrderFilters, type OrderFilterValues } from "@/components/orders/OrderFilters";
+import { PhoneOrderList } from "@/components/orders/PhoneOrderList";
+import { Fold } from "@/components/drafts/Fold";
+import { EmptyState, SkeletonRows } from "@/components/Skeleton";
+import { Card } from "@/components/ui/Card";
+import { Pagination } from "@/components/ui/Pagination";
+import { PHONE_QUERY, useIsPhone } from "@/lib/use-is-phone";
 import type { OrderRow, OrdersSummary } from "@/components/orders/types";
 
 const EMPTY_EXTRA: ExtraFields = {
@@ -30,6 +37,10 @@ const EMPTY_EXTRA: ExtraFields = {
 
 function isoDate(d: Date): string {
   return d.toISOString().slice(0, 10);
+}
+
+function daysAgo(days: number): string {
+  return isoDate(new Date(Date.now() - days * 24 * 60 * 60 * 1000));
 }
 
 function jpy(n: number): string {
@@ -58,7 +69,7 @@ export default function OrdersPage() {
   const { notify } = useToast();
 
   const [summary, setSummary] = useState<OrdersSummary | null>(null);
-  const [from, setFrom] = useState(() => isoDate(new Date(Date.now() - 29 * 24 * 60 * 60 * 1000)));
+  const [from, setFrom] = useState(() => daysAgo(29));
   const [to, setTo] = useState(() => isoDate(new Date()));
 
   const [orders, setOrders] = useState<OrderRow[]>([]);
@@ -77,7 +88,7 @@ export default function OrdersPage() {
       setStatus(fromLink);
       // A cancellation can come weeks after the order: look back further than the usual 30 days
       // (orders are checked for cancellation up to 60 days, and stay on やること 14 days more).
-      setFrom(isoDate(new Date(Date.now() - 89 * 24 * 60 * 60 * 1000)));
+      setFrom(daysAgo(fromLink === "UNSHIPPED" ? 364 : 89));
     }
   }, []);
   const [profitStatus, setProfitStatus] = useState("all");
@@ -141,6 +152,36 @@ export default function OrdersPage() {
     if (ready) void loadOrders();
   }, [ready, loadOrders]);
 
+  // On a phone the open order follows the address: the back button returns to the list.
+  const isPhone = useIsPhone();
+  const listScroll = useRef(0);
+  useEffect(() => {
+    const follow = () => {
+      if (window.matchMedia(PHONE_QUERY).matches) setSelectedOrderId(new URLSearchParams(window.location.search).get("id"));
+    };
+    follow();
+    window.addEventListener("popstate", follow);
+    return () => window.removeEventListener("popstate", follow);
+  }, []);
+  useEffect(() => {
+    if (isPhone) window.scrollTo(0, selectedOrderId ? 0 : listScroll.current);
+  }, [isPhone, selectedOrderId]);
+
+  function openOnPhone(id: string) {
+    listScroll.current = window.scrollY;
+    const params = new URLSearchParams(window.location.search);
+    params.set("id", id);
+    window.history.pushState(null, "", `?${params.toString()}`);
+    setSelectedOrderId(id);
+  }
+
+  function backToList() {
+    const params = new URLSearchParams(window.location.search);
+    params.delete("id");
+    window.history.replaceState(null, "", params.size > 0 ? `?${params.toString()}` : window.location.pathname);
+    setSelectedOrderId(null);
+  }
+
   useEffect(() => {
     setNextStatus(null);
     setExtra(EMPTY_EXTRA);
@@ -166,8 +207,23 @@ export default function OrdersPage() {
     setSelectedIds((prev) => (prev.size === orders.length ? new Set() : new Set(orders.map((o) => o.id))));
   }
 
+  function changeFilters(next: Partial<OrderFilterValues>) {
+    if (next.from !== undefined) setFrom(next.from);
+    if (next.to !== undefined) setTo(next.to);
+    if (next.channel !== undefined) setChannel(next.channel);
+    if (next.profitStatus !== undefined) setProfitStatus(next.profitStatus);
+    if (next.status !== undefined) {
+      setStatus(next.status);
+      // Whatever still has to be sent is shown however old it is.
+      if (next.status === "UNSHIPPED" && from > daysAgo(364)) setFrom(daysAgo(364));
+    }
+    setPage(1);
+  }
+
   function clearFilters() {
     setQ("");
+    setFrom(daysAgo(29));
+    setTo(daysAgo(0));
     setChannel("all");
     setStatus("all");
     setProfitStatus("all");
@@ -218,7 +274,7 @@ export default function OrdersPage() {
       setExtra(EMPTY_EXTRA);
       await Promise.all([loadOrders(), loadSummary()]);
     } catch (err) {
-      notify(`状態の更新に失敗しました: ${(err as Error).message}`);
+      notify(`状態を変えられませんでした: ${apiErrorText(err)}`);
     } finally {
       setBusy(false);
     }
@@ -232,7 +288,7 @@ export default function OrdersPage() {
       notify("利益を確定しました。", "success");
       await Promise.all([loadOrders(), loadSummary()]);
     } catch (err) {
-      notify(`利益の確定に失敗しました: ${(err as Error).message}`);
+      notify(`利益を確定できませんでした: ${apiErrorText(err)}`);
     } finally {
       setBusy(false);
     }
@@ -242,9 +298,12 @@ export default function OrdersPage() {
     setBulkFinalizing(true);
     try {
       const ids = [...selectedIds];
-      await Promise.all(ids.map((id) => apiPost(`/admin/orders/${id}/finalize-profit`).catch(() => null)));
-      notify(`${ids.length}件の利益を確定しました。`, "success");
-      setSelectedIds(new Set());
+      const failed: string[] = [];
+      await Promise.all(ids.map((id) => apiPost(`/admin/orders/${id}/finalize-profit`).catch(() => failed.push(id))));
+      const done = ids.length - failed.length;
+      if (failed.length === 0) notify(`${done}件の利益を確定しました。`, "success");
+      else notify(`${failed.length}件は利益を確定できませんでした。${done > 0 ? `${done}件は確定しました。` : ""}選んだままにしてあるので、もう一度押してください。`);
+      setSelectedIds(new Set(failed));
       await Promise.all([loadOrders(), loadSummary()]);
     } catch (err) {
       notify(`一括確定に失敗しました: ${(err as Error).message}`);
@@ -260,40 +319,113 @@ export default function OrdersPage() {
   const profitDelta = summary ? deltaBadge(summary.kpi.netProfitJpy.deltaPct) : null;
   const marginDelta = summary ? deltaBadge(summary.kpi.profitMarginPct.deltaPct) : null;
 
+  const filters = <OrderFilters values={{ from, to, channel, status, profitStatus }} onChange={changeFilters} onClear={clearFilters} />;
+  const changeSearch = (v: string) => {
+    setQ(v);
+    setPage(1);
+  };
+  const changePageSize = (n: number) => {
+    setPageSize(n);
+    setPage(1);
+  };
+  const detail = selectedOrder && (
+    <OrderDetailPanel
+      order={selectedOrder}
+      usdPerJpy={usdPerJpy}
+      avgProfitMarginBasisPoints={avgProfitMarginBasisPoints}
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+      nextStatus={nextStatus}
+      onNextStatusChange={handleNextStatusChange}
+      extra={extra}
+      onExtraChange={setExtra}
+      ddpConfirmed={ddpConfirmed}
+      onDdpConfirmedChange={setDdpConfirmed}
+      onSubmitStatusChange={handleSubmitStatusChange}
+      onFinalizeProfit={handleFinalizeProfit}
+      onTrackingSent={() => void loadOrders()}
+      busy={busy}
+      onClose={isPhone ? undefined : () => setSelectedOrderId(null)}
+    />
+  );
+  const figures = (
+    <div className="kpi-grid">
+      <KpiCard icon={CartIcon} color="blue" value={summary?.kpi.orderCount.value ?? "..."} label="24時間の注文" sub={orderCountDelta ? <span className={orderCountDelta.up ? "kpi-trend up" : "kpi-trend down"}>{orderCountDelta.up ? "↑" : "↓"} {orderCountDelta.text}</span> : undefined} />
+      <KpiCard icon={CoinIcon} color="green" value={summary ? jpy(summary.kpi.revenueJpy.value) : "..."} label="24時間の売上" sub={revenueDelta ? <span className={revenueDelta.up ? "kpi-trend up" : "kpi-trend down"}>{revenueDelta.up ? "↑" : "↓"} {revenueDelta.text}</span> : undefined} />
+      <KpiCard icon={TagIcon} color="orange" value={summary ? jpy(summary.kpi.ebayRevenueJpy.value) : "..."} label="うち eBay" sub={ebayRevenueDelta ? <span className={ebayRevenueDelta.up ? "kpi-trend up" : "kpi-trend down"}>{ebayRevenueDelta.up ? "↑" : "↓"} {ebayRevenueDelta.text}</span> : undefined} />
+      <KpiCard icon={TrendUpIcon} color="green" value={summary ? jpy(summary.kpi.netProfitJpy.value) : "..."} label="利益" sub={profitDelta ? <span className={profitDelta.up ? "kpi-trend up" : "kpi-trend down"}>{profitDelta.up ? "↑" : "↓"} {profitDelta.text}</span> : undefined} />
+      <KpiCard icon={ClockIcon} color="orange" value={summary?.kpi.returnCount.value ?? "..."} label="返品" sub={summary ? <span className={summary.kpi.returnCount.deltaAbs <= 0 ? "kpi-trend up" : "kpi-trend down"}>{summary.kpi.returnCount.deltaAbs >= 0 ? "↑" : "↓"} {summary.kpi.returnCount.deltaAbs}(前日比)</span> : undefined} />
+      <KpiCard icon={TrendUpIcon} color="green" value={summary?.kpi.profitMarginPct.value != null ? `${summary.kpi.profitMarginPct.value.toFixed(1)}%` : "..."} label="利益率" sub={marginDelta ? <span className={marginDelta.up ? "kpi-trend up" : "kpi-trend down"}>{marginDelta.up ? "↑" : "↓"} {marginDelta.text}</span> : undefined} />
+    </div>
+  );
+  const charts = (
+    <div className="inventory-charts-row">
+      <div className="card card-pad">
+        <h2 style={{ marginBottom: "0.75rem" }}>日ごとの売上</h2>
+        {summary && <RevenueTrendChart data={summary.trend} formatJpy={jpy} />}
+      </div>
+      <div className="card card-pad">
+        <h2 style={{ marginBottom: "0.75rem" }}>BASE と eBay の利益</h2>
+        {summary && <ChannelProfitChart base={summary.channelBreakdown.base} ebay={summary.channelBreakdown.ebay} formatJpy={jpy} />}
+      </div>
+    </div>
+  );
+
+  if (isPhone) {
+    return (
+      <>
+        <Topbar />
+        <div className="page">
+          {selectedOrderId ? (
+            <>
+              <div className="review-nav">
+                <button type="button" className="review-back" onClick={backToList}>
+                  ← 一覧に戻る
+                </button>
+              </div>
+              {detail ?? <Card>{listLoading ? <SkeletonRows count={3} /> : <EmptyState>この注文は、いまの一覧にありません。</EmptyState>}</Card>}
+            </>
+          ) : (
+            <>
+              <PageHeader title={`注文（${total.toLocaleString()}件）`} lead="注文をタップすると、発送先を見て「発送した」を記録できます。" />
+              <input type="text" className="inventory-search-input" aria-label="注文を探す" placeholder="注文番号・商品名で探す" value={q} onChange={(e) => changeSearch(e.target.value)} />
+              <div className="filter-tabs" style={{ margin: "0.75rem 0" }}>
+                {[
+                  ["all", "すべて"],
+                  ["UNSHIPPED", "これから発送"],
+                ].map(([value, label]) => (
+                  <button key={value} type="button" className="filter-tab" data-active={status === value} onClick={() => changeFilters({ status: value })}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {orders.length > 0 ? (
+                <PhoneOrderList orders={orders} usdPerJpy={usdPerJpy} onOpen={openOnPhone} />
+              ) : (
+                <Card>{!ready || listLoading ? <SkeletonRows count={3} /> : <EmptyState>{status === "UNSHIPPED" ? "これから発送する注文はありません。" : "あてはまる注文はありません。"}</EmptyState>}</Card>
+              )}
+              {total > pageSize && <Pagination page={page} totalPages={Math.max(1, Math.ceil(total / pageSize))} onPageChange={setPage} pageSize={pageSize} onPageSizeChange={changePageSize} totalCount={total} />}
+              <Fold title="絞り込み">
+                <div className="orders-table-filters">{filters}</div>
+              </Fold>
+              <Fold title="売上と利益のまとめ">
+                {figures}
+                {charts}
+              </Fold>
+            </>
+          )}
+        </div>
+      </>
+    );
+  }
+
   return (
     <>
       <Topbar />
       <div className="page">
-        <PageHeader
-          title="注文"
-          lead="BASE・eBayの注文履歴、発送状況、利益を一元管理します。"
-          actions={
-            <div className="draft-date-range">
-              <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} max={to} />〜
-              <input type="date" value={to} onChange={(e) => setTo(e.target.value)} min={from} max={isoDate(new Date())} />
-            </div>
-          }
-        />
+        <PageHeader title="注文" lead="注文を選ぶと、発送先を見て「発送した」を記録できます。" />
 
-        <div className="kpi-grid">
-          <KpiCard icon={CartIcon} color="blue" value={summary?.kpi.orderCount.value ?? "..."} label="今日の注文数" sub={orderCountDelta ? <span className={orderCountDelta.up ? "kpi-trend up" : "kpi-trend down"}>{orderCountDelta.up ? "↑" : "↓"} {orderCountDelta.text}</span> : undefined} />
-          <KpiCard icon={CoinIcon} color="green" value={summary ? jpy(summary.kpi.revenueJpy.value) : "..."} label="24時間売上" sub={revenueDelta ? <span className={revenueDelta.up ? "kpi-trend up" : "kpi-trend down"}>{revenueDelta.up ? "↑" : "↓"} {revenueDelta.text}</span> : undefined} />
-          <KpiCard icon={TagIcon} color="orange" value={summary ? jpy(summary.kpi.ebayRevenueJpy.value) : "..."} label="eBay売上" sub={ebayRevenueDelta ? <span className={ebayRevenueDelta.up ? "kpi-trend up" : "kpi-trend down"}>{ebayRevenueDelta.up ? "↑" : "↓"} {ebayRevenueDelta.text}</span> : undefined} />
-          <KpiCard icon={TrendUpIcon} color="green" value={summary ? jpy(summary.kpi.netProfitJpy.value) : "..."} label="粗利" sub={profitDelta ? <span className={profitDelta.up ? "kpi-trend up" : "kpi-trend down"}>{profitDelta.up ? "↑" : "↓"} {profitDelta.text}</span> : undefined} />
-          <KpiCard icon={ClockIcon} color="orange" value={summary?.kpi.returnCount.value ?? "..."} label="返品件数" sub={summary ? <span className={summary.kpi.returnCount.deltaAbs <= 0 ? "kpi-trend up" : "kpi-trend down"}>{summary.kpi.returnCount.deltaAbs >= 0 ? "↑" : "↓"} {summary.kpi.returnCount.deltaAbs}(前日比)</span> : undefined} />
-          <KpiCard icon={TrendUpIcon} color="green" value={summary?.kpi.profitMarginPct.value != null ? `${summary.kpi.profitMarginPct.value.toFixed(1)}%` : "..."} label="利益率" sub={marginDelta ? <span className={marginDelta.up ? "kpi-trend up" : "kpi-trend down"}>{marginDelta.up ? "↑" : "↓"} {marginDelta.text}</span> : undefined} />
-        </div>
-
-        <div className="inventory-charts-row">
-          <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>売上推移</h2>
-            {summary && <RevenueTrendChart data={summary.trend} formatJpy={jpy} />}
-          </div>
-          <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>チャネル別利益</h2>
-            {summary && <ChannelProfitChart base={summary.channelBreakdown.base} ebay={summary.channelBreakdown.ebay} formatJpy={jpy} />}
-          </div>
-        </div>
+        {figures}
 
         <div className="inventory-main-layout">
           <div className="inventory-main-col">
@@ -303,37 +435,12 @@ export default function OrdersPage() {
               loading={listLoading}
               usdPerJpy={usdPerJpy}
               q={q}
-              onQChange={(v) => {
-                setQ(v);
-                setPage(1);
-              }}
-              from={from}
-              to={to}
-              onFromChange={setFrom}
-              onToChange={setTo}
-              channel={channel}
-              onChannelChange={(v) => {
-                setChannel(v);
-                setPage(1);
-              }}
-              status={status}
-              onStatusChange={(v) => {
-                setStatus(v);
-                setPage(1);
-              }}
-              profitStatus={profitStatus}
-              onProfitStatusChange={(v) => {
-                setProfitStatus(v);
-                setPage(1);
-              }}
-              onClearFilters={clearFilters}
+              onQChange={changeSearch}
+              filters={filters}
               page={page}
               pageSize={pageSize}
               onPageChange={setPage}
-              onPageSizeChange={(n) => {
-                setPageSize(n);
-                setPage(1);
-              }}
+              onPageSizeChange={changePageSize}
               selectedIds={selectedIds}
               onToggleSelect={toggleSelect}
               onToggleSelectAll={toggleSelectAll}
@@ -344,29 +451,10 @@ export default function OrdersPage() {
             />
           </div>
 
-          {selectedOrder && (
-            <div className="inventory-side-col">
-              <OrderDetailPanel
-                order={selectedOrder}
-                usdPerJpy={usdPerJpy}
-                avgProfitMarginBasisPoints={avgProfitMarginBasisPoints}
-                activeTab={activeTab}
-                onTabChange={setActiveTab}
-                nextStatus={nextStatus}
-                onNextStatusChange={handleNextStatusChange}
-                extra={extra}
-                onExtraChange={setExtra}
-                ddpConfirmed={ddpConfirmed}
-                onDdpConfirmedChange={setDdpConfirmed}
-                onSubmitStatusChange={handleSubmitStatusChange}
-                onFinalizeProfit={handleFinalizeProfit}
-                onTrackingSent={() => void loadOrders()}
-                busy={busy}
-                onClose={() => setSelectedOrderId(null)}
-              />
-            </div>
-          )}
+          {detail && <div className="inventory-side-col">{detail}</div>}
         </div>
+
+        {charts}
       </div>
     </>
   );

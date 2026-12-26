@@ -7,7 +7,8 @@ import { z } from "zod";
  *
  * CANCELLED/REFUNDED are terminal; RETURN_REQUESTED/RETURNED/REFUNDED model a return that
  * can start from either SHIPPED or DELIVERED (a carrier can lose a package before delivery
- * is even confirmed).
+ * is even confirmed). PAID and ALLOCATED are notes the seller may keep, never steps an order has
+ * to pass through on its way to SHIPPED (decision 149).
  */
 export const OrderStatus = z.enum([
   "ORDER_RECEIVED",
@@ -22,9 +23,12 @@ export const OrderStatus = z.enum([
 ]);
 export type OrderStatus = z.infer<typeof OrderStatus>;
 
+/** Orders the seller still has to send. */
+export const UNSHIPPED_ORDER_STATUSES = ["ORDER_RECEIVED", "PAID", "ALLOCATED"] as const satisfies readonly OrderStatus[];
+
 const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  ORDER_RECEIVED: ["PAID", "CANCELLED"],
-  PAID: ["ALLOCATED", "CANCELLED"],
+  ORDER_RECEIVED: ["SHIPPED", "PAID", "ALLOCATED", "CANCELLED"],
+  PAID: ["SHIPPED", "ALLOCATED", "CANCELLED"],
   ALLOCATED: ["SHIPPED", "CANCELLED"],
   SHIPPED: ["DELIVERED", "RETURN_REQUESTED"],
   DELIVERED: ["RETURN_REQUESTED"],
@@ -35,7 +39,7 @@ const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 };
 
 /**
- * Server-side guard against an illegal jump (e.g. ORDER_RECEIVED -> SHIPPED, or resurrecting
+ * Server-side guard against an illegal jump (e.g. ORDER_RECEIVED -> DELIVERED, or resurrecting
  * a CANCELLED order) -- every status-changing admin action calls this before writing, so a
  * bad request 400s instead of corrupting the order's history.
  */

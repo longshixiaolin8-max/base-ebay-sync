@@ -1,7 +1,9 @@
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
-import { findHandledSaleOrderIds } from "./orders.js";
+import { and, eq } from "drizzle-orm";
+import { findHandledSaleOrderIds, orderStatusCondition } from "./orders.js";
+import { orders } from "./schema.js";
 
 /** Real-Postgres test (skipped without DATABASE_URL, always run in CI). */
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -36,6 +38,18 @@ describe.skipIf(!DATABASE_URL)("findHandledSaleOrderIds (real Postgres)", () => 
     await db.execute(sql`DELETE FROM product_master WHERE tenant_id = ${tenantId}`);
     await db.execute(sql`DELETE FROM tenants WHERE id IN (${tenantId}, ${otherTenantId})`);
     await db.$client.end();
+  });
+
+  it("lists what still has to be sent, one status, or everything for a status it does not know", async () => {
+    const [recorded] = await db.select().from(orders).where(eq(orders.tenantId, tenantId));
+    const { id: _id, ...row } = recorded!;
+    await db.insert(orders).values(["PAID", "ALLOCATED", "SHIPPED", "CANCELLED", "RETURNED"].map((status) => ({ ...row, status, externalOrderId: `list-${status}` })));
+    const list = async (status?: string) =>
+      (await db.select({ s: orders.status }).from(orders).where(and(eq(orders.tenantId, tenantId), orderStatusCondition(status)))).map((o) => o.s).sort();
+    expect(await list("UNSHIPPED")).toEqual(["ALLOCATED", "ORDER_RECEIVED", "PAID"]);
+    expect(await list("SHIPPED")).toEqual(["SHIPPED"]);
+    expect(await list("nonsense")).toHaveLength(6);
+    expect(await list()).toHaveLength(6);
   });
 
   it("finds recorded orders and queued or running sale jobs, of this tenant and channel only", async () => {

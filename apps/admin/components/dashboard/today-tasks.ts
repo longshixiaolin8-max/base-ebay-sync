@@ -118,7 +118,7 @@ export function todayTasks(s: TodaySummary): TodayTask[] {
     out.push({
       key: "unshipped",
       label: `未発送の注文 ${s.unshipped.count}件`,
-      href: "/orders/",
+      href: "/orders/?status=UNSHIPPED",
       urgent: s.unshipped.overdueCount > 0,
       hint: s.unshipped.overdueCount > 0 ? `うち${s.unshipped.overdueCount}件は注文から3日以上経過` : undefined,
     });

@@ -3,12 +3,14 @@ import {
   computeOrderProfit,
   countsAsSale,
   isValidOrderTransition,
+  UNSHIPPED_ORDER_STATUSES,
   jpyToUsdCents,
   type OrderProfitInputs,
   type OrderProfitResult,
+  OrderStatus as OrderStatusSchema,
   type OrderStatus,
 } from "@ai-ec/core";
-import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { orders, syncErrors } from "./schema.js";
 
@@ -440,7 +442,14 @@ export async function listOrdersForProduct(db: Database, tenantId: string, produ
 
 /** Units tied up in orders placed but not yet shipped -- see getInventoryBreakdown's
  *  "reserved" figure, which calls this same list for its sum. */
-export const RESERVED_ORDER_STATUSES: OrderStatus[] = ["ORDER_RECEIVED", "PAID", "ALLOCATED"];
+export const RESERVED_ORDER_STATUSES: OrderStatus[] = [...UNSHIPPED_ORDER_STATUSES];
+
+/** The order list's ?status=: one status, UNSHIPPED for everything still to be sent, or no condition. */
+export function orderStatusCondition(status: string | undefined): SQL | undefined {
+  if (status === "UNSHIPPED") return inArray(orders.status, [...UNSHIPPED_ORDER_STATUSES]);
+  const one = OrderStatusSchema.safeParse(status);
+  return one.success ? eq(orders.status, one.data) : undefined;
+}
 
 export async function listOrders(
   db: Database,

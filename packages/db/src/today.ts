@@ -1,4 +1,4 @@
-import { PRICE_HOLD_MESSAGE_PREFIX } from "@ai-ec/core";
+import { PRICE_HOLD_MESSAGE_PREFIX, UNSHIPPED_ORDER_STATUSES } from "@ai-ec/core";
 import { and, asc, count, eq, gte, inArray, isNotNull, isNull, like, min, not, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { liveOnEbay } from "./rule-listing.js";
@@ -11,7 +11,7 @@ import { channelListings, listingHolds, orders, productMaster, syncErrors, tenan
  */
 
 /** Order states that still need to be shipped (paid or not yet; not cancelled/returned). */
-export const UNSHIPPED_STATUSES = ["ORDER_RECEIVED", "PAID", "ALLOCATED"] as const;
+export const UNSHIPPED_STATUSES = UNSHIPPED_ORDER_STATUSES;
 
 export interface UnshippedOrder {
   orderId: string;

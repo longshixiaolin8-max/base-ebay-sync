@@ -160,6 +160,7 @@ import {
   findStaleProducts,
   lastSaleDates,
   listCommerceProducts,
+  orderStatusCondition,
   getInventoryBreakdown,
   listCatalogProducts,
   getInventoryTotals,
@@ -3601,7 +3602,6 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // --- Commercial-features round: Order model (item #1) ---
 
     if (method === "GET" && path === "/admin/orders") {
-      const statusParsed = OrderStatus.safeParse(event.queryStringParameters?.status);
       const channelRaw = event.queryStringParameters?.channel;
       const channelFilter = channelRaw === "base" || channelRaw === "ebay" ? channelRaw : undefined;
       const fromRaw = event.queryStringParameters?.from;
@@ -3616,7 +3616,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           : undefined;
 
       const conditions = [eq(orders.tenantId, tenantId)];
-      if (statusParsed.success) conditions.push(eq(orders.status, statusParsed.data));
+      const statusCondition = orderStatusCondition(event.queryStringParameters?.status);
+      if (statusCondition) conditions.push(statusCondition);
       if (channelFilter) conditions.push(eq(orders.channel, channelFilter));
       if (fromRaw) conditions.push(gte(orders.placedAt, new Date(fromRaw)));
       if (toRaw) conditions.push(lte(orders.placedAt, new Date(`${toRaw}T23:59:59.999Z`)));

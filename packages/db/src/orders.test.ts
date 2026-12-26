@@ -132,7 +132,7 @@ describe("transitionOrderStatus", () => {
     const current = baseOrder({ status: "ORDER_RECEIVED" });
     const { db } = fakeOrderDb(current);
 
-    await expect(transitionOrderStatus(db, "tenant-a", "order-1", "SHIPPED")).rejects.toThrow(InvalidOrderTransitionError);
+    await expect(transitionOrderStatus(db, "tenant-a", "order-1", "DELIVERED")).rejects.toThrow(InvalidOrderTransitionError);
   });
 
   it("merges extra financial fields supplied at transition time", async () => {
@@ -224,6 +224,11 @@ describe("transitionOrderStatus", () => {
     it("rejects marking a DDP-required order SHIPPED without ddpConfirmed", async () => {
       const { db } = fakeOrderDb(ddpRequiredOrder());
 
+      await expect(transitionOrderStatus(db, "tenant-a", "order-1", "SHIPPED")).rejects.toThrow(DdpConfirmationRequiredError);
+    });
+
+    it("asks for it just the same when a new order is shipped at once", async () => {
+      const { db } = fakeOrderDb(ddpRequiredOrder({ status: "ORDER_RECEIVED" }));
       await expect(transitionOrderStatus(db, "tenant-a", "order-1", "SHIPPED")).rejects.toThrow(DdpConfirmationRequiredError);
     });
 
