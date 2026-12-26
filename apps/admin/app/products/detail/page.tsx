@@ -479,8 +479,9 @@ function ProductDetailInner() {
               )}
             </section>
 
+            {/* Siblings with the same key are drawn twice by React: each panel's key names it. */}
             <ProductEditPanel
-              key={product.id}
+              key={`edit-${product.id}`}
               product={product}
               draft={draft}
               ebayPublished={listings.some((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId))}
@@ -557,7 +558,7 @@ function ProductDetailInner() {
               </section>
             )}
 
-            <ReplenishmentPlanner key={product.id} productId={product.id} available={inventory?.available ?? null} archived={product.status === "archived"} />
+            <ReplenishmentPlanner key={`replenish-${product.id}`} productId={product.id} available={inventory?.available ?? null} archived={product.status === "archived"} />
             <ProductSlotActions
               productId={product.id}
               status={product.status}

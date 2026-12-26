@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, ApiError } from "@/lib/api-client";
 import Link from "next/link";
 import { CONDITIONS, conditionInDescription, withCondition, withoutCondition } from "@/lib/new-listing";
+import { EnglishDescriptionField } from "./EnglishDescriptionField";
 import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
 
 /** V2 一元管理: edit a product once here; it reaches BASE (Japanese) and eBay (English). */
@@ -480,10 +481,7 @@ export function ProductEditPanel({
                 </span>
                 <input type="text" value={titleEn} onChange={(e) => setTitleEn(e.target.value)} />
               </label>
-              <label className="specifics-field">
-                <span>説明(HTML)</span>
-                <textarea rows={6} value={descriptionEn} onChange={(e) => setDescriptionEn(e.target.value)} />
-              </label>
+              <EnglishDescriptionField value={descriptionEn} onChange={setDescriptionEn} />
               {(edit.titleJa !== undefined || edit.descriptionJa !== undefined) && edit.titleEn === undefined && edit.descriptionHtmlEn === undefined && ebayPublished && (
                 <p className="inventory-detail-hint">日本語だけを直した場合、英語(以前に手で直した英語も含む)は新しい日本語から作り直してから eBay に反映します。</p>
               )}
