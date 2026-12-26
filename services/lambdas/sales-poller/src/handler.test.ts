@@ -64,6 +64,8 @@ describe("handler", () => {
     expect(getAppCredentialsMock).toHaveBeenCalledTimes(1);
     expect(getAppCredentialsMock).toHaveBeenCalledWith("ebay");
     expect(pollChannelSalesMock).toHaveBeenCalledTimes(1);
+    // After a gap it catches up, a week at most.
+    expect(pollChannelSalesMock.mock.calls[0]?.[5]).toMatchObject({ catchUp: { marginMs: 4 * 60_000, maxMs: 7 * 24 * 3600_000 } });
   });
 
   it("looks for cancelled orders on the shop's own minute, on the sites it connected, and a failure there stops nothing", async () => {
