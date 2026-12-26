@@ -710,6 +710,104 @@ describe("EbayAdapter", () => {
     expect(body.product.aspects).toEqual({ Type: ["Bracelet"], Brand: ["Unbranded"] });
   });
 
+  describe("updateListing on the offer (eBay replaces it whole)", () => {
+    const LIVE_OFFER = {
+      offerId: "offer-1",
+      sku: "SKU-1",
+      marketplaceId: "EBAY_US",
+      format: "FIXED_PRICE",
+      status: "PUBLISHED",
+      listing: { listingId: "1100", listingStatus: "ACTIVE" },
+      availableQuantity: 1,
+      categoryId: "261988",
+      listingDescription: "<p>old</p>",
+      listingDuration: "GTC",
+      listingStartDate: "2026-12-01T00:00:00Z",
+      listingPolicies: { fulfillmentPolicyId: "f", paymentPolicyId: "p", returnPolicyId: "r" },
+      merchantLocationKey: "loc",
+      pricingSummary: { price: { value: "10.0", currency: "USD" }, originalRetailPrice: { value: "30.0", currency: "USD" } },
+      tax: { applyTax: false },
+    };
+    const itemOnEbay = {
+      sku: "SKU-1",
+      locale: "en_US",
+      condition: "USED_GOOD",
+      product: { title: "T", description: "<p>old</p>", imageUrls: [] },
+      availability: { shipToLocationAvailability: { quantity: 1 } },
+    };
+    const bodyOf = (call: unknown[]) => JSON.parse((call[1] as RequestInit).body as string);
+
+    it("a price change sends back every field eBay requires, not the price alone", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ offers: [LIVE_OFFER] })).mockResolvedValueOnce(jsonResponse({}));
+      vi.stubGlobal("fetch", fetchMock);
+      await new EbayAdapter(config).updateListing("token", "SKU-1", { priceUsd: 12.5 });
+      expect(fetchMock.mock.calls[1]![0]).toBe("https://api.example-ebay.test/sell/inventory/v1/offer/offer-1");
+      expect(bodyOf(fetchMock.mock.calls[1]!)).toEqual({
+        categoryId: "261988",
+        listingDescription: "<p>old</p>",
+        listingDuration: "GTC",
+        listingPolicies: LIVE_OFFER.listingPolicies,
+        merchantLocationKey: "loc",
+        pricingSummary: { price: { value: "12.50", currency: "USD" }, originalRetailPrice: { value: "30.0", currency: "USD" } },
+        tax: { applyTax: false },
+      });
+    });
+
+    it("a new description reaches the listing itself, at the price it has", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(itemOnEbay))
+        .mockResolvedValueOnce(jsonResponse({}))
+        .mockResolvedValueOnce(jsonResponse({ offers: [LIVE_OFFER] }))
+        .mockResolvedValueOnce(jsonResponse({}));
+      vi.stubGlobal("fetch", fetchMock);
+      await new EbayAdapter(config).updateListing("token", "SKU-1", { descriptionHtmlEn: "<p>new</p>" });
+      expect(bodyOf(fetchMock.mock.calls[1]!).product.description).toBe("<p>new</p>");
+      const offer = bodyOf(fetchMock.mock.calls[3]!);
+      expect(offer.listingDescription).toBe("<p>new</p>");
+      expect(offer.pricingSummary).toEqual(LIVE_OFFER.pricingSummary);
+    });
+
+    it("does not send the offer again when eBay already has this price and description", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(itemOnEbay))
+        .mockResolvedValueOnce(jsonResponse({}))
+        .mockResolvedValueOnce(jsonResponse({ offers: [LIVE_OFFER] }));
+      vi.stubGlobal("fetch", fetchMock);
+      await new EbayAdapter(config).updateListing("token", "SKU-1", { descriptionHtmlEn: "<p>old</p>", priceUsd: 10 });
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  it("keeps the item fields this service does not manage: weight, condition note, brand, part number", async () => {
+    const current = {
+      sku: "SKU-1",
+      locale: "en_US",
+      groupIds: [],
+      condition: "USED_GOOD",
+      conditionDescription: "Light scratches on the back",
+      packageWeightAndSize: { weight: { value: 200, unit: "GRAM" } },
+      product: { title: "T", description: "<p>d</p>", imageUrls: ["https://img/1"], aspects: { Type: ["Ring"] }, brand: "Acme", mpn: "A-1" },
+      availability: { shipToLocationAvailability: { quantity: 9, allocationByFormat: { fixedPrice: 9 } } },
+    };
+    const put = async (input: Parameters<EbayAdapter["updateListing"]>[2]) => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(current)).mockResolvedValueOnce(jsonResponse({}));
+      vi.stubGlobal("fetch", fetchMock);
+      await new EbayAdapter(config).updateListing("token", "SKU-1", input);
+      return JSON.parse((fetchMock.mock.calls[1]![1] as RequestInit).body as string);
+    };
+    expect(await put({ quantity: 4 })).toEqual({
+      availability: { shipToLocationAvailability: { quantity: 4 } },
+      condition: "USED_GOOD",
+      conditionDescription: "Light scratches on the back",
+      packageWeightAndSize: { weight: { value: 200, unit: "GRAM" } },
+      product: current.product,
+    });
+    // The note described the old condition.
+    expect(await put({ condition: "NEW" })).not.toHaveProperty("conditionDescription");
+  });
+
   it("rolls back the content PUT and throws EbayPartialUpdateRolledBackError when the price PUT fails after content already succeeded", async () => {
     // Item #3 of the second hardening round ("自動ロールバック"). updateListing() makes two
     // independent calls -- if the content PUT lands but the price PUT then fails, the live

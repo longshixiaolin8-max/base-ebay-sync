@@ -31,7 +31,7 @@ interface EbayTokenResponse {
 interface EbayInventoryItem {
   sku: string;
   product: { title: string; description: string; imageUrls: string[]; aspects?: Record<string, string[]> };
-  availability: { shipToLocationAvailability: { quantity: number } };
+  availability: { shipToLocationAvailability: { quantity: number }; pickupAtLocationAvailability?: unknown };
 }
 
 interface EbayOffer {
@@ -40,6 +40,38 @@ interface EbayOffer {
   status?: string;
   listing?: { listingId?: string; listingStatus?: string };
   pricingSummary?: { price?: { value: string; currency: string } };
+  listingDescription?: string;
+  [field: string]: unknown;
+}
+
+/**
+ * What updateOffer accepts (EbayOfferDetailsWithId in eBay's own OpenAPI file) and this service
+ * does not change itself. Left out: availableQuantity (see replaceOfferPreservingFields) and
+ * listingStartDate ("doesn't apply to offers where the corresponding listing is already active").
+ */
+const OFFER_WRITABLE_FIELDS = [
+  "categoryId",
+  "charity",
+  "extendedProducerResponsibility",
+  "hideBuyerDetails",
+  "includeCatalogProductDetails",
+  "listingDuration",
+  "listingPolicies",
+  "lotSize",
+  "merchantLocationKey",
+  "quantityLimitPerBuyer",
+  "regulatory",
+  "secondaryCategoryId",
+  "storeCategoryNames",
+  "tax",
+] as const;
+
+/** Fields createOrReplaceInventoryItem clears when they are not sent back (InventoryItem in eBay's OpenAPI file). */
+interface EbayItemWritableFields {
+  condition?: string;
+  conditionDescription?: string;
+  conditionDescriptors?: unknown;
+  packageWeightAndSize?: unknown;
 }
 
 /** What eBay itself currently shows for one SKU: the public page and the photos on it. */
@@ -1012,7 +1044,7 @@ export class EbayAdapter implements ChannelAdapter {
    * the fields actually passed in `overrides`.
    *
    * Returns the exact pre-update body (a full no-op restore of what was just overwritten),
-   * so a caller than also modifies the offer's price afterward (see updateListing) can roll
+   * so a caller that also modifies the offer afterward (see updateListing) can roll
    * this content half back if that second call fails.
    */
   private async replaceInventoryItemPreservingFields(
@@ -1028,35 +1060,35 @@ export class EbayAdapter implements ChannelAdapter {
     },
   ): Promise<{ priorBody: Record<string, unknown> }> {
     const currentRes = await this.authedFetch(accessToken, `/sell/inventory/v1/inventory_item/${externalId}`);
-    const current = (await currentRes.json()) as EbayInventoryItem & { condition?: string };
-    const priorBody = {
-      availability: {
-        shipToLocationAvailability: { quantity: current.availability?.shipToLocationAvailability?.quantity ?? 0 },
-      },
-      condition: current.condition,
-      product: {
-        title: current.product?.title,
-        description: current.product?.description,
-        imageUrls: current.product?.imageUrls,
-        aspects: current.product?.aspects,
-      },
+    const current = (await currentRes.json()) as Partial<EbayInventoryItem> & EbayItemWritableFields;
+    const pickup = current.availability?.pickupAtLocationAvailability;
+    const body = (over: typeof overrides) => {
+      const condition = over.condition ?? current.condition;
+      return {
+        availability: {
+          ...(pickup ? { pickupAtLocationAvailability: pickup } : {}),
+          shipToLocationAvailability: { quantity: over.quantity ?? current.availability?.shipToLocationAvailability?.quantity ?? 0 },
+        },
+        condition,
+        // The seller's own note on the condition, and a trading card's grade: only true of the
+        // condition they were written for.
+        ...(condition === current.condition
+          ? { conditionDescription: current.conditionDescription, conditionDescriptors: current.conditionDescriptors }
+          : {}),
+        packageWeightAndSize: current.packageWeightAndSize,
+        product: {
+          ...current.product, // brand, mpn, upc, subtitle, videos: not this service's, never to be cleared
+          title: over.titleEn ?? current.product?.title,
+          description: over.descriptionHtmlEn ?? current.product?.description,
+          imageUrls: over.images ?? current.product?.imageUrls,
+          aspects: over.itemSpecifics ? toAspects(over.itemSpecifics) : current.product?.aspects,
+        },
+      };
     };
+    const priorBody = body({});
     await this.authedFetch(accessToken, `/sell/inventory/v1/inventory_item/${externalId}`, {
       method: "PUT",
-      body: JSON.stringify({
-        availability: {
-          shipToLocationAvailability: {
-            quantity: overrides.quantity ?? current.availability?.shipToLocationAvailability?.quantity ?? 0,
-          },
-        },
-        condition: overrides.condition ?? current.condition,
-        product: {
-          title: overrides.titleEn ?? current.product?.title,
-          description: overrides.descriptionHtmlEn ?? current.product?.description,
-          imageUrls: overrides.images ?? current.product?.imageUrls,
-          aspects: overrides.itemSpecifics ? toAspects(overrides.itemSpecifics) : current.product?.aspects,
-        },
-      }),
+      body: JSON.stringify(body(overrides)),
     });
     return { priorBody };
   }
@@ -1085,17 +1117,9 @@ export class EbayAdapter implements ChannelAdapter {
       contentPutApplied = true;
     }
 
-    if (input.priceUsd !== undefined) {
+    if (input.priceUsd !== undefined || input.descriptionHtmlEn !== undefined) {
       try {
-        const offerId = await this.findOfferId(accessToken, externalId);
-        if (offerId) {
-          await this.authedFetch(accessToken, `/sell/inventory/v1/offer/${offerId}`, {
-            method: "PUT",
-            body: JSON.stringify({
-              pricingSummary: { price: { value: input.priceUsd.toFixed(2), currency: "USD" } },
-            }),
-          });
-        }
+        await this.replaceOfferPreservingFields(accessToken, externalId, { priceUsd: input.priceUsd, descriptionHtmlEn: input.descriptionHtmlEn });
       } catch (err) {
         if (!contentPutApplied || !priorInventoryItemBody) throw err; // nothing was applied, nothing to roll back
         await this.authedFetch(accessToken, `/sell/inventory/v1/inventory_item/${externalId}`, {
@@ -1105,6 +1129,38 @@ export class EbayAdapter implements ChannelAdapter {
         throw new EbayPartialUpdateRolledBackError(err as Error);
       }
     }
+  }
+
+  /**
+   * The price and the description a buyer sees live on the offer, and eBay's updateOffer "does a
+   * complete replacement of the existing offer object, so all fields that make up the current
+   * offer object are required, regardless of whether their values changed" (category, policies,
+   * location and, for a published offer, listingDescription). So the offer is read, changed
+   * and sent back whole. Nothing is sent when eBay already has these values: each send counts
+   * toward eBay's 250 revisions a day per listing.
+   *
+   * availableQuantity is left out on purpose, as in createListing: eBay then uses the inventory
+   * item's quantity, the one number this service keeps up to date. Sending back an older number
+   * would cap the listing at it.
+   */
+  private async replaceOfferPreservingFields(
+    accessToken: string,
+    sku: string,
+    change: { priceUsd?: number; descriptionHtmlEn?: string },
+  ): Promise<void> {
+    const current = await this.findOffer(accessToken, sku);
+    if (!current) return;
+    const currentPrice = current.pricingSummary?.price;
+    const price = change.priceUsd === undefined ? currentPrice : { value: change.priceUsd.toFixed(2), currency: "USD" };
+    const listingDescription = change.descriptionHtmlEn ?? current.listingDescription;
+    const samePrice = price === currentPrice || (Number(currentPrice?.value) === Number(price?.value) && currentPrice?.currency === price?.currency);
+    if (samePrice && listingDescription === current.listingDescription) return;
+
+    const body: Record<string, unknown> = {};
+    for (const field of OFFER_WRITABLE_FIELDS) if (current[field] !== undefined) body[field] = current[field];
+    body.pricingSummary = { ...current.pricingSummary, price };
+    body.listingDescription = listingDescription;
+    await this.authedFetch(accessToken, `/sell/inventory/v1/offer/${current.offerId}`, { method: "PUT", body: JSON.stringify(body) });
   }
 
   async delistProduct(accessToken: string, externalId: string): Promise<void> {
@@ -1454,10 +1510,14 @@ export class EbayAdapter implements ChannelAdapter {
   }
 
   private async findOfferId(accessToken: string, sku: string): Promise<string | null> {
+    return (await this.findOffer(accessToken, sku))?.offerId ?? null;
+  }
+
+  private async findOffer(accessToken: string, sku: string): Promise<EbayOffer | null> {
     try {
       const res = await this.authedFetch(accessToken, `/sell/inventory/v1/offer?sku=${sku}`);
       const json = (await res.json()) as EbayOffersResponse;
-      return json.offers[0]?.offerId ?? null;
+      return json.offers[0] ?? null;
     } catch (err) {
       // Confirmed live: eBay's own getOffers call returns a bare 404 ("This Offer is not
       // available.", errorId 25713) for a SKU that has never had an offer created, not a
