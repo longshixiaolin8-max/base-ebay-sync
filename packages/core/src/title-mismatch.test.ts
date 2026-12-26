@@ -28,6 +28,26 @@ describe("otherProductNames", () => {
     expect(otherProductNames("ボールビーズブレスレット", real)).toEqual([]);
   });
 
+  it("does not take a sentence about the item for another item's name", () => {
+    const ordinary = [
+      "動作とディスク裏面の傷は未確認です。箱なし", "クリックポストで発送します", "リサイクルショップで購入しました", "エアコンの効いた部屋で保管しています", "オプションはありません",
+      "発送: ヤマト運輸 ネコポス", "ディスク、ケース、ブックレット", "デッドストックです", "iPhoneで撮影しています", "マンションの一室で保管", "ノークレームノーリターン",
+    ];
+    for (const d of ordinary) {
+      expect(otherProductNames("ストリートファイター", d), d).toEqual([]);
+      expect(describesAnotherProduct("ストリートファイター", d), d).toBe(false);
+    }
+  });
+
+  it.each([
+    ["バイオハザード RE:4 PS5", "バイオハザード"],
+    ["商品名：ドラゴンクエスト", "ドラゴンクエスト"],
+    ["美品です。\nポケモンケースです", "ポケモンケース"],
+    ["箱なし。NARUTO", "NARUTO"],
+  ])("still finds the name in %s", (description, name) => {
+    expect(otherProductNames("ストリートファイター", description)).toContain(name);
+  });
+
   it("does not take a list of search words for the item's name", () => {
     expect(otherProductNames("バングル", "キーワード: Mexico / Taxco / Hopi")).toEqual([]);
   });

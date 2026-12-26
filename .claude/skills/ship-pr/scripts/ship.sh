@@ -2,6 +2,8 @@
 # ship.sh <PR number> <head sha>   local checks, CI, squash-merge, deploy of the merge commit.
 # ship.sh --check-only             local checks of the working tree; merges nothing.
 set -u
+# bash reads a script as it runs, and the branch may change after the local checks: run a copy.
+if [ -z "${SHIP_COPY:-}" ]; then c=$(mktemp); cat "$0" >"$c"; SHIP_COPY=1 exec bash "$c" "$@"; fi
 cd "$(git rev-parse --show-toplevel)" || exit 1
 LOG=${SHIP_LOG_DIR:-$(mktemp -d)}; mkdir -p "$LOG"; echo "logs: $LOG"
 export DATABASE_URL=${DATABASE_URL:-postgres://cutest:cutest@localhost:5432/v2test}
@@ -21,6 +23,19 @@ wait_for() {
     esac
   done
   echo "$2 timeout (${1:0:7})"; return 1
+}
+
+# The deploy runs only for the paths in deploy-cloudflare.yml: a change to documents alone has
+# none, so "the last deploy" is the last run of that workflow, not a check on main's newest commit.
+DEPLOYS='^(apps/admin|packages|services)/|^pnpm-lock\.yaml$|^\.github/workflows/deploy-cloudflare\.yml$'
+last_deploy_ok() {
+  local s
+  for _ in $(seq 1 90); do
+    s=$(gh api "$R/actions/workflows/deploy-cloudflare.yml/runs?branch=main&per_page=1" --jq '.workflow_runs[0]|.status+":"+(.conclusion//"")+" "+.head_sha[0:7]') || return 1
+    case "$s" in completed:*) echo "last deploy $s"; [[ "$s" == completed:success* ]]; return ;; esac
+    sleep 8
+  done
+  echo "last deploy timeout"; return 1
 }
 
 if [ "${1:-}" != "--check-only" ]; then
@@ -54,11 +69,13 @@ echo "local checks ok"
 [ "${1:-}" = "--check-only" ] && exit 0
 
 wait_for "$HEAD_SHA" build-test || exit 1
-wait_for "$(gh api "$R/commits/main" --jq .sha)" deploy || { echo "the previous deploy did not succeed; not merging on top of it"; exit 1; }
+last_deploy_ok || { echo "the previous deploy did not succeed; not merging on top of it"; exit 1; }
 gh api -X POST "$R/pulls/$PR/ccr/ready_for_review" >/dev/null 2>&1
 M=$(gh api -X PUT "$R/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD_SHA" --jq .sha) || { echo "merge refused: $M"; exit 1; }
 echo "merged $M"
-wait_for "$M" deploy & d=$!; wait_for "$M" build-test & b=$!
+if git diff --name-only "origin/main...$HEAD_SHA" | grep -qE "$DEPLOYS"; then wait_for "$M" deploy & d=$!
+else echo "no deploy: nothing in this change runs in production"; true & d=$!; fi
+wait_for "$M" build-test & b=$!
 wait $d; dr=$?; wait $b; br=$?
 [ $dr = 0 ] && [ $br = 0 ] || { echo "MERGED BUT NOT VERIFIED: open a revert PR if the deploy failed"; exit 1; }
 echo "live and verified"

@@ -16,6 +16,34 @@ const DESCRIBING = new Set([
     "pattern design style type total approx medium large small measurements unisex mens womens ladies kids").split(" "),
   ...Object.values(BUILTIN_GLOSSARY).flatMap((en) => en.toLowerCase().split(/[^a-z0-9]+/)),
 ]);
+/** Katakana that can stand alone as a whole line about any item ("デッドストックです", "ケース、シール"). */
+const PLAIN_KATAKANA = (
+  "ディスク パッケージ ケース カバー ボックス ポケット ファスナー ボタン バックル ベルト ストラップ ショルダー ハンドル チェーン カートリッジ バッテリー アダプター ケーブル コード コントローラー リモコン " +
+  "ステッカー シール ラベル タグ バーコード シリアル ナンバー マニュアル ブックレット スタンド プレート コンディション ダメージ メンテナンス クリーニング チェック ユーズド ジャンク デッドストック ストック " +
+  "ヴィンテージ ビンテージ アンティーク レトロ プラスチック アクリル ガラス メタル レザー コットン ウール ナイロン ポリエステル シルバー ゴールド ブラック ホワイト ブラウン グレー ネイビー ブルー グリーン ピンク レッド イエロー ベージュ " +
+  "カラー サイズ フリー メンズ レディース キッズ ユニセックス シンプル カジュアル フォーマル オリジナル ハンドメイド デザイン スタイル シリーズ モデル タイプ バージョン ブランド アイテム コレクション インテリア アクセサリー " +
+  "グッズ プレゼント ギフト ラッピング クリックポスト レターパック ライト プラス ネコポス ゆうパック キャンセル ノークレーム ノーリターン コメント メッセージ オークション フリマ アプリ メルカリ ラクマ " +
+  "ショップ ストア クーポン セール アウトレット イメージ サンプル セット オプション ワンオーナー ポリウレタン"
+).split(" ").sort((a, b) => b.length - a.length);
+const PLAIN = new RegExp(PLAIN_KATAKANA.join("|"), "gu");
+/** Something is left of the word without the plain ones: not of "ギフトボックス", but of "ポケモンケース". */
+const isName = (run: string) => run.replace(PLAIN, "").replace(/ー/gu, "").length >= 3;
+
+/**
+ * The parts of a description that say what the item is: a line or clause of nothing but nouns
+ * ("SEKIRO ps4", "ポケモンカードのセットです"). A sentence that tells something about it
+ * ("リサイクルショップで購入しました") holds many words that no list of plain ones could cover,
+ * and a labelled line ("発送: ネコポス") says what its label says.
+ */
+function namingParts(description: string): string {
+  return description
+    .split(/[。\n、,!?;|]+/u)
+    .map((part) => part.replace(/^[\s■□●○◆◇★☆・※*#>-]+/u, "").replace(/^(?:商品名?|品名|タイトル|作品名?)\s*:/u, "").trim())
+    .map((part) => part.replace(/\s*(?:です|になります|でございます)[\s!~♪]*$/u, "").trim())
+    .filter((part) => part !== "" && !/^[\p{Script=Hiragana}\p{Script=Katakana}ー\p{Script=Han}\s]{1,12}[:=]/u.test(part) && !/[ぁ-ん]/u.test(part.replace(/の(?=[^\sぁ-ん])/gu, "")))
+    .join("\n");
+}
+
 const NOT_TEXT = /<[^>]*>|https?:\/\/\S+|\S+@\S+/giu;
 
 interface Named {
@@ -57,8 +85,9 @@ export function otherProductNames(title: string, descriptionJa: string): string[
   if ([...t.words].some((w) => d.words.has(w))) return [];
   if (t.unknown.some((p) => sharesPart(p, description))) return [];
 
-  const latin = (description.match(/[A-Za-z][A-Za-z0-9'-]{3,}/g) ?? []).filter((w) => !DESCRIBING.has(w.toLowerCase()));
-  const katakana = d.unknown.flatMap((p) => p.match(/[ァ-ヴー]{4,}/gu) ?? []);
+  const naming = namingParts(description);
+  const latin = (naming.match(/[A-Za-z][A-Za-z0-9'-]{3,}/g) ?? []).filter((w) => !DESCRIBING.has(w.toLowerCase()));
+  const katakana = named(naming).unknown.flatMap((p) => p.match(/[ァ-ヴー]{4,}/gu) ?? []).filter(isName);
   return [...new Set([...latin, ...katakana])].slice(0, 3);
 }
 
