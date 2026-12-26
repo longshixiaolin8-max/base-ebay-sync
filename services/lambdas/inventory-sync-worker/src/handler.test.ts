@@ -7,6 +7,7 @@ const isChannelIsolatedMock = vi.fn().mockResolvedValue({ channel: "ebay", isola
 const upsertOrderReceivedMock = vi.fn().mockResolvedValue(undefined);
 
 const closeOrderRecordErrorsMock = vi.fn().mockResolvedValue(0);
+const closeJobErrorsMock = vi.fn().mockResolvedValue(0);
 const isLeftOutBaseProductMock = vi.fn().mockResolvedValue(false);
 const addApiUsageMock = vi.fn().mockResolvedValue(undefined);
 const markApiQuotaSpentMock = vi.fn().mockResolvedValue(undefined);
@@ -19,6 +20,7 @@ vi.mock("@ai-ec/db", async () => ({
   calculateChannelAvailableQuantity: (await vi.importActual<typeof import("@ai-ec/db")>("@ai-ec/db")).calculateChannelAvailableQuantity,
   channelListings: {},
   isLeftOutBaseProduct: (...args: unknown[]) => isLeftOutBaseProductMock(...args),
+  closeJobErrors: (...args: unknown[]) => closeJobErrorsMock(...args),
   closeOrderRecordErrors: (...args: unknown[]) => closeOrderRecordErrorsMock(...args),
   inventoryMaster: {},
   productMaster: {},

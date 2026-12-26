@@ -8,10 +8,13 @@ import {
   listConnectedAccountIds,
   loadImplementedChannelAdapters,
   recordSyncError,
+  resolveProductSyncErrors,
+  resolveRecoveredSyncErrors,
   runResumableJob,
   runWithApiQuota,
 } from "@ai-ec/lambda-shared";
 import { and, asc, eq, gt, inArray, isNotNull, type SQL } from "drizzle-orm";
+import { CHECK_FAILED, openCheckFailures } from "./check-failures.js";
 import { markListingEnded } from "./ended-listing.js";
 import { closeHold, reportHold, standingHolds } from "./listing-hold.js";
 import { closeMismatch, type OpenMismatches, openMismatches, reportMismatch } from "./stock-mismatch.js";
@@ -126,12 +129,13 @@ export async function checkTenant(
           ? await checkBaseByList(db, tenantId, adapter, accountId, position)
           : await checkByListing(db, tenantId, channel, adapter, accountId, position, round);
       if (stoppedAt !== undefined) return { channel, position: stoppedAt };
+      await resolveRecoveredSyncErrors(db, { tenantId, channel, errorCode: CHECK_FAILED });
     } catch (err) {
       await recordSyncError(db, {
         tenantId,
         channel,
         productId: null,
-        errorCode: "inventory_diff_check_failed",
+        errorCode: CHECK_FAILED,
         errorMessage: (err as Error).message,
       });
     }
@@ -183,6 +187,10 @@ async function checkByListing(
   const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
   const held = adapter.getListingState ? await standingHolds(db, tenantId) : new Set<string>();
   const open = await openMismatches(db, tenantId, channel);
+  const failing = await openCheckFailures(db, tenantId, channel);
+  const answered = async (productId: string) => {
+    if (failing.delete(productId)) await resolveProductSyncErrors(db, { tenantId, productId, channel, errorCodes: [CHECK_FAILED] });
+  };
   let afterId = position;
   for (;;) {
     const rows = await loadListings(db, tenantId, channel, afterId ? gt(channelListings.id, afterId) : undefined, ITEM_PAGE);
@@ -201,16 +209,18 @@ async function checkByListing(
         if (state !== "on_hold" && state !== "unknown" && asks && held.has(row.productId)) await closeHold(db, tenantId, row.productId);
         if (state === "ended_by_seller" || state === "ended_by_ebay") {
           await markListingEnded(db, tenantId, { listingId: row.listingId, productId: row.productId, externalId: row.externalId! }, state);
+          await answered(row.productId);
           afterId = row.listingId;
           continue;
         }
         await compare(db, tenantId, row, await adapter.getInventory(accessToken, row.externalId!), open);
+        await answered(row.productId);
       } catch (err) {
         await recordSyncError(db, {
           tenantId,
           channel,
           productId: row.productId,
-          errorCode: "inventory_diff_check_failed",
+          errorCode: CHECK_FAILED,
           errorMessage: (err as Error).message,
         });
       }

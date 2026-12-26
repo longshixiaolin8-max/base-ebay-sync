@@ -12,11 +12,12 @@ import {
   getRepricesToday,
   listWorkerEligibleTenants,
   productMaster,
+  syncErrors,
   tenants,
   toGuardProduct,
   tryReserveDailyReprice,
 } from "@ai-ec/db";
-import { enqueue, getDb, getFxQuote, getQueueUrls, recordAuditLog, recordSyncError, runResumableJob } from "@ai-ec/lambda-shared";
+import { enqueue, getDb, getFxQuote, getQueueUrls, recordAuditLog, recordSyncError, resolveProductSyncErrors, runResumableJob } from "@ai-ec/lambda-shared";
 import { and, asc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 
 type Db = ReturnType<typeof getDb>;
@@ -103,6 +104,11 @@ async function repriceTenant(
     .where(eq(tenants.id, tenantId))
     .limit(1);
   let capLeft = Math.max(0, policy.repricing.maxChangesPerDay - (await getRepricesToday(db, tenantId, now)));
+  // Products reported as sold below the profit floor: over once a check finds the price is not.
+  const reported = await openLossReports(db, tenantId);
+  const clearsFloor = async (productId: string) => {
+    if (reported.delete(productId)) await resolveProductSyncErrors(db, { tenantId, productId, channel: "ebay", errorCodes: [PRICE_BELOW_FLOOR] });
+  };
   let checked = 0;
   const dueBefore = new Date(now.getTime() - CHECK_INTERVAL_MS);
   const changes: Array<{ productId: string; fromUsdCents: number | null; toUsdCents: number; reason: RepriceReason | "baseline"; floorUsdCents: number }> = [];
@@ -194,6 +200,7 @@ async function repriceTenant(
           })
           .where(eq(channelListings.id, r.listingId));
         await enqueueUpdate(tenantId, r.productId, now);
+        await clearsFloor(r.productId);
         stats.changed[decision.reason]++;
         if (r.pausedReason) stats.unpaused++;
         changes.push({
@@ -208,6 +215,7 @@ async function repriceTenant(
 
       // Keep. A listing paused for a loss whose price now clears the floor (FX or costs moved
       // back) is reopened.
+      await clearsFloor(r.productId);
       if (r.pausedReason) {
         await db.update(channelListings).set({ pausedReason: null, updatedAt: now }).where(eq(channelListings.id, r.listingId));
         await enqueueUpdate(tenantId, r.productId, now);
@@ -272,10 +280,20 @@ async function handleLossRisk(
     tenantId,
     channel: "ebay",
     productId: r.productId,
-    errorCode: "price_below_floor",
+    errorCode: PRICE_BELOW_FLOOR,
     errorMessage: `eBay price ${currentUsdCents / 100} USD is below the profit floor ${requiredUsdCents / 100} USD and the automatic increase cap does not allow fixing it`,
     payload: { currentUsdCents, requiredUsdCents },
   });
+}
+
+const PRICE_BELOW_FLOOR = "price_below_floor";
+
+async function openLossReports(db: Db, tenantId: string): Promise<Set<string>> {
+  const rows = await db
+    .select({ productId: syncErrors.productId })
+    .from(syncErrors)
+    .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.errorCode, PRICE_BELOW_FLOOR), eq(syncErrors.resolved, false), isNotNull(syncErrors.productId)));
+  return new Set(rows.map((r) => r.productId!));
 }
 
 async function enqueueUpdate(tenantId: string, productId: string, now: Date): Promise<void> {
