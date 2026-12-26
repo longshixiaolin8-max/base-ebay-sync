@@ -75,6 +75,9 @@ interface AiGenerateMessage {
    *  (new AI key, AI allowance reset, newly learned category) instead of replaying the
    *  cached outcome of the last evaluation. */
   retry?: string;
+  /** The seller asked only for the text, to read it first: it waits for approval even while
+   *  auto-publish is on. */
+  reviewFirst?: boolean;
 }
 
 // Mirrors the old SQS event source's batchSize (5) -- see infra/lib/lambda-stack.ts.
@@ -272,7 +275,8 @@ async function saveDraftAndAdvance(db: Db, tenantId: string, product: ProductRow
 }
 
 /** Publishes or updates on eBay after a draft is saved (see autoPublishIfApproved). */
-async function afterDraft(db: Db, tenantId: string, product: ProductRow, listing: AIGeneratedListing, firstDraft: boolean): Promise<void> {
+async function afterDraft(db: Db, message: AiGenerateMessage, product: ProductRow, listing: AIGeneratedListing, firstDraft: boolean): Promise<void> {
+  const { tenantId } = message;
   if (!draftChannels(product.sourceChannel as ChannelType).includes("ebay")) return;
   if (await isLiveOnEbay(db, product.id)) {
     if (firstDraft) {
@@ -297,7 +301,7 @@ async function afterDraft(db: Db, tenantId: string, product: ProductRow, listing
       { type: "ebay_update", tenantId, productId: product.id },
       `${tenantId}:ebay-update:${product.id}:${product.contentHash}`,
     );
-  } else {
+  } else if (!message.reviewFirst) {
     await autoPublishIfApproved(db, tenantId, product, listing);
   }
 }
@@ -427,7 +431,7 @@ async function generateOne(
   let rules = await buildRuleDraft(db, message.tenantId, source, deps);
   if (rules.ok) {
     const { firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, rules.listing, "rules");
-    await afterDraft(db, message.tenantId, product, rules.listing, firstDraft);
+    await afterDraft(db, message, product, rules.listing, firstDraft);
     return "rules";
   }
 
@@ -445,7 +449,7 @@ async function generateOne(
           reviewNotes: [...again.listing.reviewNotes, `Title words translated by AI (validated): ${t.phrases.join(", ")}`],
         };
         const { firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, listing, "translation");
-        await afterDraft(db, message.tenantId, product, listing, firstDraft);
+        await afterDraft(db, message, product, listing, firstDraft);
         return "translation";
       }
       rules = again;
@@ -487,7 +491,7 @@ async function generateOne(
     await releaseAiProcessing(db, admission.reservation);
     throw err;
   }
-  await afterDraft(db, message.tenantId, product, listing, firstDraft);
+  await afterDraft(db, message, product, listing, firstDraft);
   return "ai";
 }
 
