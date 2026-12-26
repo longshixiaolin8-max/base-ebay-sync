@@ -185,6 +185,57 @@ describe("EbayAdapter", () => {
     );
   });
 
+  describe("a first listing whose answer never came back", () => {
+    const input = {
+      productId: "p1", sku: "SKU-1", titleEn: "T", descriptionHtmlEn: "<p>d</p>", priceUsd: 10, quantity: 1, images: [], categoryId: "1", itemSpecifics: {}, condition: "NEW" as const,
+    };
+    const offer = (listingStatus?: string) => ({
+      offers: [{ offerId: "o1", sku: "SKU-1", ...(listingStatus ? { status: "PUBLISHED", listing: { listingId: "11", listingStatus } } : { status: "UNPUBLISHED" }) }],
+    });
+    /** eBay: what each look at the offer finds, and what the publish request gets. */
+    function ebay(looks: object[], publish: () => unknown) {
+      const calls: string[] = [];
+      vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+        const call = `${init?.method ?? "GET"} ${url.split("/v1/")[1]}`;
+        calls.push(call);
+        if (call.endsWith("/publish")) return publish();
+        return jsonResponse(call.startsWith("GET offer") ? looks.shift()! : {});
+      }));
+      return calls;
+    }
+    const never = () => {
+      throw new Error("published twice");
+    };
+
+    it.each(["ACTIVE", "OUT_OF_STOCK"])("is taken as listed on the next attempt (%s), with the current content sent", async (status) => {
+      const calls = ebay([offer(status)], never);
+      expect(await new EbayAdapter(config).createListing("token", input)).toEqual({ externalId: "SKU-1" });
+      expect(calls).toEqual(["PUT inventory_item/SKU-1", "GET offer?sku=SKU-1", "PUT offer/o1"]);
+    });
+
+    it("lists again when the earlier listing has ended", async () => {
+      const calls = ebay([offer("ENDED")], () => jsonResponse({ listingId: "12" }));
+      await new EbayAdapter(config).createListing("token", input);
+      expect(calls.at(-1)).toBe("POST offer/o1/publish");
+    });
+
+    it.each([
+      ["no answer", () => Promise.reject(new TypeError("fetch failed"))],
+      ["a fault on eBay's side", () => jsonResponse({ errors: [{ errorId: 25001, message: "A system error has occurred." }] }, 500)],
+    ])("after %s, looks whether it was listed", async (_, publish) => {
+      ebay([offer(), offer("ACTIVE")], publish);
+      expect(await new EbayAdapter(config).createListing("token", input)).toEqual({ externalId: "SKU-1" });
+      ebay([offer(), offer()], publish);
+      await expect(new EbayAdapter(config).createListing("token", input)).rejects.toThrow(/fetch failed|25001/);
+    });
+
+    it("does not look again when eBay refused it", async () => {
+      const calls = ebay([offer()], () => jsonResponse({ errors: [{ errorId: 25002, message: "A user error has occurred." }] }, 400));
+      await expect(new EbayAdapter(config).createListing("token", input)).rejects.toThrow("25002");
+      expect(calls.at(-1)).toBe("POST offer/o1/publish");
+    });
+  });
+
   it("never asserts a null item specific as a real aspect value", async () => {
     const fetchMock = vi
       .fn()
