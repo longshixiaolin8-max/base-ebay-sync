@@ -292,7 +292,7 @@ export default function TemplatesPage() {
 
         <details className="card card-pad templates-more">
           <summary>eBay のカテゴリごとに分ける(上級者向け)</summary>
-          <p className="inventory-detail-hint">カテゴリ番号は、確認待ちの下書きの「カテゴリ候補」に出る番号です(使用中のカテゴリに付きます)。</p>
+          <p className="inventory-detail-hint">カテゴリ番号は、「確認待ち」で商品を開くと、「カテゴリ」のところに出ています(「使用中」と付いているものの番号です)。</p>
           <label>
             eBay カテゴリ番号
             <input type="text" inputMode="numeric" value={newCategory} onChange={(e) => setNewCategory(e.target.value.replace(/[^\d]/g, ""))} placeholder="例: 139973" />

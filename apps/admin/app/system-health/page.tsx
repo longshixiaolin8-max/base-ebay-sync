@@ -54,7 +54,7 @@ export default function SystemHealthPage() {
       const res = await apiGet<SloSummary>(`/admin/slo?windowHours=${windowHours}`);
       setData(res);
     } catch (err) {
-      notify(`システム状態を読み込めませんでした: ${apiErrorText(err)}`);
+      notify(`システムの状態を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setLoading(false);
     }
@@ -70,7 +70,7 @@ export default function SystemHealthPage() {
       <div className="page">
         <div className="page-header">
           <div>
-            <h1>システム状態</h1>
+            <h1>システムの状態</h1>
             <p className="page-lead">同期の信頼性・在庫整合性・AI生成・失敗ジョブの状況を、集計期間を選んで確認します。</p>
           </div>
           <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>

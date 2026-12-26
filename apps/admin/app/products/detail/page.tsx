@@ -347,7 +347,7 @@ function ProductDetailInner() {
       <>
         <Topbar />
         <div className="page">
-          <EmptyStateBlock>商品IDが指定されていません。商品マスターから開き直してください。</EmptyStateBlock>
+          <EmptyStateBlock>どの商品か分かりませんでした。「商品」から開き直してください。</EmptyStateBlock>
         </div>
       </>
     );
@@ -360,7 +360,7 @@ function ProductDetailInner() {
         <div className="page-header">
           <div>
             <button type="button" className="button secondary" onClick={() => router.push("/products")}>
-              ← 商品マスターへ戻る
+              ← 商品の一覧へ戻る
             </button>
           </div>
         </div>
@@ -595,7 +595,7 @@ function ProductDetailInner() {
                       <TakeHomeLine preview={profit} priceInput={(sendCents / 100).toFixed(2)} />
                       {product.status === "ai_generated" && (
                         <p className="inventory-detail-hint">
-                          {draft.priceSetBy === "merchant" ? "手で決めた値段です。" : "「利益の設定」から計算した値段です。"}
+                          {draft.priceSetBy === "merchant" ? "手で決めた値段です。" : "「価格設定」の利益の決め方から計算した値段です。"}
                           <Link href={`/drafts/?id=${product.id}`}>値段を変える（確認待ち）</Link>
                         </p>
                       )}
@@ -614,7 +614,7 @@ function ProductDetailInner() {
                       </div>
                     </div>
                   ) : (
-                    <p style={{ color: "var(--fg-subtle)", fontSize: "0.85rem" }}>値段をまだ計算できません。<Link href="/billing/?tab=pricing">「請求・設定」の「価格設定」</Link>で、手数料と利益を決めてください。</p>
+                    <p style={{ color: "var(--fg-subtle)", fontSize: "0.85rem" }}>値段をまだ計算できません。<Link href="/billing/?tab=pricing">「プラン・各種設定」の「価格設定」</Link>で、手数料と利益を決めてください。</p>
                   )}
                   {sendCents === null && dynamicPrice?.marginBaselineSource && (
                     <p style={{ fontSize: "0.8rem", color: "var(--fg-subtle)" }}>

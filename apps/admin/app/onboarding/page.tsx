@@ -271,7 +271,7 @@ export default function OnboardingPage() {
               </div>
 
               <div className="auth-callout">
-                <span>商品が自動で出品されることはありません。接続後に、AIが生成した出品ドラフトを確認・承認してから出品します。</span>
+                <span>商品が自動で出品されることはありません。接続したあとに英語の下書きができるので、内容を確かめて承認してから出品します。</span>
               </div>
 
               <div className="page-actions" style={{ position: "static", background: "none", border: "none", padding: 0 }}>
@@ -369,16 +369,16 @@ export default function OnboardingPage() {
                 <h3 style={{ margin: 0 }}>初回出品</h3>
                 <p style={{ margin: "0.4rem 0 0.8rem", color: "var(--fg-muted)", fontSize: "0.85rem", lineHeight: 1.6 }}>
                   {baseDone && ebayDone
-                    ? "BASEの商品は次回の自動取込(最短15分以内)で取り込まれます。取り込まれた商品はeBay用の出品ドラフトが作られ、「商品マスター」画面で内容を確認・承認するとeBayへの出品が始まります。"
+                    ? "BASEの商品は次回の自動取込(最短15分以内)で取り込まれます。取り込まれると、eBay 用の英語の下書きができます。「確認待ち」で内容を確かめて承認すると、eBay への出品が始まります。"
                     : baseDone
                       ? "BASEの商品は次回の自動取込(最短15分以内)で取り込まれ、在庫と内容をこのサービスでまとめて管理できます。eBay を使わない場合、eBay 用の下書きは作られません。あとから eBay を接続すると、その時点から下書きづくりが始まります。"
                       : "eBay だけで使えます。「出品する」から写真と内容を入れると、BASE を通さずに eBay 用の下書きが作られ、確認・承認すると eBay に出品されます。"}
                 </p>
                 {pendingApprovalCount !== null && pendingApprovalCount > 0 && (
-                  <span className="badge warn">承認待ちの商品 {pendingApprovalCount}件</span>
+                  <span className="badge warn">確認待ちの商品 {pendingApprovalCount}件</span>
                 )}
-                <Link href="/products" className="button" style={{ display: "block", textAlign: "center", marginTop: "0.8rem" }}>
-                  商品マスターを開く
+                <Link href={pendingApprovalCount ? "/drafts" : baseDone ? "/products" : "/products/new"} className="button" style={{ display: "block", textAlign: "center", marginTop: "0.8rem" }}>
+                  {pendingApprovalCount ? "確認待ちを開く" : baseDone ? "商品の一覧を開く" : "出品をはじめる"}
                 </Link>
               </div>
               <div className="card card-pad">

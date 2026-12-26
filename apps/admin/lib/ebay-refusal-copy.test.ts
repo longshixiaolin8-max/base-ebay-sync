@@ -15,7 +15,7 @@ describe("eBay's refusals in Japanese", () => {
     ["The resolution for provided picture(s) does not meet eBay's Picture Policy requirements. Please only use pictures that are at least 500 pixels on the longest side.", "500ピクセル以上"],
     ["Listing titles are limited to 80 characters.", "長すぎます(80文字まで)"],
     ["The eBay listing associated with the inventory item, or the unpublished offer has invalid item condition information. ", "商品の状態"],
-    ["The eBay listing associated with the inventory item, or the unpublished offer has invalid data in the associated Fulfillment policy. ", "「送料と発送」"],
+    ["The eBay listing associated with the inventory item, or the unpublished offer has invalid data in the associated Fulfillment policy. ", "「送料(配送)」"],
     ["The eBay listing associated with the inventory item, or the unpublished offer has invalid data in the associated Return policy. ", "「返品」"],
     ["Invalid inventory location. ", "発送元の住所"],
     ["Access token for ebay/default expired and no refresh token is stored", "つなぎ直して"],
