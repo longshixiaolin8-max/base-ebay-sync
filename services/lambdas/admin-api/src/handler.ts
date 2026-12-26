@@ -23,7 +23,7 @@ import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-
 import { ebaySiteListings } from "./ebay-site-listings.js";
 import { EBAY_STOCK_STATUS, EbayStockError, type EbayStockPort, ebayStockState, matchEbayStock } from "./ebay-stock.js";
 import { sendWatcherOffer, WATCHER_OFFER_STATUS, WatcherOfferError, type WatcherOfferPort, watcherOfferState } from "./watcher-offer.js";
-import { retryFailedSyncJob, sendSyncJobAgain } from "./retry-job.js";
+import { RETRY_ERROR_STATUS, retryFailedSyncJob, retrySyncError } from "./retry-job.js";
 import { editProduct, isEbayPublished, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
   discardListing,
@@ -2621,23 +2621,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     if (method === "POST" && /^\/admin\/sync-errors\/[^/]+\/retry$/.test(path)) {
       const id = path.split("/")[3]!;
-      const [error] = await db
-        .select()
-        .from(syncErrors)
-        .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.id, id)))
-        .limit(1);
-      if (!error) return json(404, { error: "not_found" });
-      if (!error.jobId) return json(400, { error: "error_has_no_retryable_job" });
-
-      const [job] = await db
-        .select()
-        .from(syncJobs)
-        .where(and(eq(syncJobs.tenantId, tenantId), eq(syncJobs.id, error.jobId)))
-        .limit(1);
-      if (!job) return json(404, { error: "original_job_not_found" });
-
-      if (!(await sendSyncJobAgain(tenantId, job, `${tenantId}:retry:${id}:${Date.now()}`))) return json(400, { error: "error_has_no_retryable_job" });
-      await closeSyncError(db, tenantId, id);
+      const result = await retrySyncError(db, tenantId, id);
+      if (result !== "queued") return json(RETRY_ERROR_STATUS[result], { error: result });
 
       await recordAuditLog(db, {
         tenantId,
@@ -5046,23 +5031,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const authError = requireOperator(event);
       if (authError) return authError;
       const [, , , , opsTenantId, , id] = path.split("/");
-      const [error] = await db
-        .select()
-        .from(syncErrors)
-        .where(and(eq(syncErrors.tenantId, opsTenantId!), eq(syncErrors.id, id!)))
-        .limit(1);
-      if (!error) return json(404, { error: "not_found" });
-      if (!error.jobId) return json(400, { error: "error_has_no_retryable_job" });
-
-      const [job] = await db
-        .select()
-        .from(syncJobs)
-        .where(and(eq(syncJobs.tenantId, opsTenantId!), eq(syncJobs.id, error.jobId)))
-        .limit(1);
-      if (!job) return json(404, { error: "original_job_not_found" });
-
-      if (!(await sendSyncJobAgain(opsTenantId!, job, `${opsTenantId}:ops-retry:${id}:${Date.now()}`))) return json(400, { error: "error_has_no_retryable_job" });
-      await closeSyncError(db, opsTenantId!, id!);
+      const result = await retrySyncError(db, opsTenantId!, id!);
+      if (result !== "queued") return json(RETRY_ERROR_STATUS[result], { error: result });
 
       await recordAuditLog(db, {
         tenantId: opsTenantId!,

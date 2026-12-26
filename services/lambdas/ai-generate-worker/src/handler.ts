@@ -68,6 +68,7 @@ import {
   readBaseItemCategories,
   recordAuditLog,
   recordSyncError,
+  resolveProductSyncErrors,
   releaseAiProcessing,
   settleAiCalls,
   settleAiTranslation,
@@ -599,6 +600,8 @@ async function generateOne(
   return "ai";
 }
 
+const RESOLVED_BY_DRAFT = ["ai_generate_failed", "ai_quota_exceeded", "ai_free_pool_spent"] as const;
+
 /**
  * Claims and processes a batch of pending ai_generate jobs. Despite the queue's name, since
  * V14.4 most products never reach AI: see generateOne.
@@ -652,6 +655,10 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
       const key = buildIdempotencyKey(message.tenantId, ["ai_generate", product.id, product.contentHash, ...(message.retry ? [message.retry] : [])]);
       const outcome = await withIdempotency(idempotencyStore, key, () => generateOne(db, message, product, { aiAllowed, model, photoModel, taxonomy, learned, stats }));
       if (outcome === "rules" || outcome === "translation" || outcome === "ai" || outcome === "held") outcomes[outcome]++;
+      // This product's text has been worked out now: "could not" and "waiting for AI" are over.
+      await resolveProductSyncErrors(db, { tenantId: message.tenantId, productId: product.id, channel: "ebay", errorCodes: RESOLVED_BY_DRAFT }).catch((err: unknown) => {
+        console.error("draft errors", (err as Error).message); // a leftover notice is no reason to draft again
+      });
       await completeJob(db, job.id);
       processed++;
     } catch (err) {

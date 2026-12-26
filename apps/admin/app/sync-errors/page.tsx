@@ -112,7 +112,7 @@ export default function SyncErrorsPage() {
                     </div>
                   </Link>
                   <div className="sync-error-card-actions">
-                    {e.jobId && (copy?.retryable ?? true) && (
+                    {e.canRetry && (
                       <button type="button" className="secondary" onClick={() => retry(e.id)} disabled={busyId === e.id}>
                         {busyId === e.id ? "処理中..." : "もう一度試す"}
                       </button>

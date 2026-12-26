@@ -24,6 +24,7 @@ const CODE_TEXT: Record<string, string> = {
   fx_unavailable: "いまの為替を読めないため、計算できません。時間をおいて、もう一度お試しください。",
   cost_not_set: "仕入れ値が入っていないため、計算できません。商品の画面で仕入れ値を入れてください。",
   invalid_price: "価格を正しく読み取れませんでした。数字だけで入れてください。",
+  error_already_resolved: "もう解決済みになっています。画面を開き直してください。",
   error_has_no_retryable_job: "このエラーは、ボタンではやり直せません。案内のとおりに直してください。",
   original_job_not_found: "やり直す作業が見つかりません。もう終わっているかもしれません。画面を開き直してください。",
   job_not_failed: "この作業は、もう動いているか終わっています。画面を開き直してください。",

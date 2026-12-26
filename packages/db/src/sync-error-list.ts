@@ -1,3 +1,4 @@
+import { canRetrySyncError } from "@ai-ec/core";
 import { and, count, desc, eq, inArray, min, sql, type SQL } from "drizzle-orm";
 import { alias, type AnyPgColumn } from "drizzle-orm/pg-core";
 import type { Database } from "./client.js";
@@ -45,6 +46,8 @@ export type SyncErrorListItem = typeof syncErrors.$inferSelect & {
   /** How many times it happened while open. */
   times: number;
   firstAt: Date;
+  /** Whether 「もう一度試す」 is offered. */
+  canRetry: boolean;
 };
 
 const joined = { error: syncErrors, productTitle: productMaster.title, productSku: productMaster.sku, jobType: syncJobs.type };
@@ -58,7 +61,7 @@ async function readRows(db: Database, where: SQL | undefined, limit: number): Pr
     .where(where)
     .orderBy(desc(syncErrors.createdAt))
     .limit(limit);
-  return rows.map(({ error, ...rest }) => ({ ...error, ...rest, times: 1, firstAt: error.createdAt }));
+  return rows.map(({ error, ...rest }) => ({ ...error, ...rest, times: 1, firstAt: error.createdAt, canRetry: canRetrySyncError(error) }));
 }
 
 /** Open errors, one entry each (its latest row); or the closed ones, row by row. Newest first. */

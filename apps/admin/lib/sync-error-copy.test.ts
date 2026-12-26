@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { canRetrySyncError, RETRY_BY_JOB, RETRY_BY_PRODUCT } from "@ai-ec/core";
 import { NAV_DETAILS, NAV_MAIN, NAV_SETTINGS } from "./nav";
 import { ERROR_CODE_LABEL, errorLine, errorReason, laterOrderText } from "./sync-error-copy";
 
@@ -47,16 +48,21 @@ describe("ERROR_CODE_LABEL", () => {
     expect(text.filter(([, t]) => /チャネル|ジョブ|キュー|API|認証|ドラフト|同期|基盤|再試行|リクエスト|ステータス/.test(t)).map(([code]) => code)).toEqual([]);
   });
 
-  it("marks the eBay seller-setup-required error as a dead end for the retry button, not a false promise", () => {
-    // sync_errors never carries a jobId for an ebay_publish/ebay_update failure (see
-    // ebay-sync-worker's recordSyncError call), so the detail page's retry button
-    // (gated on error.jobId) can never actually appear for this code -- retryable: true
-    // here would describe a button the user will never see.
-    expect(ERROR_CODE_LABEL.ebay_seller_setup_required?.retryable).toBe(false);
+  it("tells the seller to press 「もう一度試す」 exactly where the button is shown", () => {
+    const button = [...RETRY_BY_JOB, ...Object.keys(RETRY_BY_PRODUCT)].sort();
+    const told = Object.entries(ERROR_CODE_LABEL).filter(([, c]) => c.steps.some((s) => s.includes("「もう一度試す」"))).map(([code]) => code);
+    expect(told.sort()).toEqual(button);
   });
 
-  it("marks the eBay tracking-upload failure as retryable -- it's the one job type that does carry a jobId", () => {
-    expect(ERROR_CODE_LABEL.ebay_tracking_sync_failed?.retryable).toBe(true);
+  it("offers no retry for a first listing on eBay, a closed error, or one that names no product", () => {
+    const e = { errorCode: "ai_generate_failed", jobId: null, productId: "p1", resolved: false };
+    expect(canRetrySyncError(e)).toBe(true);
+    expect(canRetrySyncError({ ...e, resolved: true })).toBe(false);
+    expect(canRetrySyncError({ ...e, productId: null })).toBe(false);
+    expect(canRetrySyncError({ ...e, errorCode: "ebay_publish_failed", jobId: "j1" })).toBe(false);
+    expect(canRetrySyncError({ ...e, errorCode: "channel_inventory_push_failed" })).toBe(false);
+    expect(canRetrySyncError({ ...e, errorCode: "channel_inventory_push_failed", jobId: "j1" })).toBe(true);
+    expect(canRetrySyncError({ ...e, errorCode: "toString" })).toBe(false);
   });
 });
 

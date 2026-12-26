@@ -82,6 +82,7 @@ vi.mock("@ai-ec/db", async (importOriginal) => ({
 
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
+const resolveProductSyncErrorsMock = vi.fn().mockResolvedValue(0);
 const claimJobsMock = vi.fn();
 const completeJobMock = vi.fn().mockResolvedValue(undefined);
 const failJobMock = vi.fn().mockResolvedValue(undefined);
@@ -103,6 +104,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   getIdempotencyStore: vi.fn(() => fakeIdempotencyStore()),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  resolveProductSyncErrors: (...args: unknown[]) => resolveProductSyncErrorsMock(...args),
   claimJobs: (...args: unknown[]) => claimJobsMock(...args),
   completeJob: (...args: unknown[]) => completeJobMock(...args),
   failJob: (...args: unknown[]) => failJobMock(...args),
@@ -210,6 +212,7 @@ describe("ai-generate-worker handler", () => {
     enqueueMock.mockClear();
     recordAuditLogMock.mockClear();
     recordSyncErrorMock.mockClear();
+    resolveProductSyncErrorsMock.mockClear();
     claimJobsMock.mockReset().mockResolvedValue([job("tenant-a", "product-1")]);
     completeJobMock.mockClear();
     failJobMock.mockClear();
@@ -370,6 +373,19 @@ describe("ai-generate-worker handler", () => {
     expect(result).toMatchObject({ processed: 1, failed: 0, outcomes: { rules: 0, ai: 1, held: 0 } });
   });
 
+  it("takes this product's earlier drafting failures off the list once its text is made", async () => {
+    resolveProductSyncErrorsMock.mockRejectedValueOnce(new Error("connection reset"));
+    // Not being able to close them is no reason to draft (and pay for) it again.
+    expect(await handler()).toMatchObject({ processed: 1, failed: 0 });
+    expect(resolveProductSyncErrorsMock).toHaveBeenCalledWith(fakeDb, {
+      tenantId: "tenant-a",
+      productId: PRODUCT.id,
+      channel: "ebay",
+      errorCodes: ["ai_generate_failed", "ai_quota_exceeded", "ai_free_pool_spent"],
+    });
+    expect(failJobMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["daily_limit", "2026-12-08T15:00:00.000Z"],
     ["monthly_limit", "2027-01-01T00:00:00.000Z"],
@@ -393,6 +409,7 @@ describe("ai-generate-worker handler", () => {
     expect(deferJobMock).toHaveBeenCalledTimes(1);
     expect(completeJobMock).not.toHaveBeenCalled();
     expect(failJobMock).not.toHaveBeenCalled();
+    expect(resolveProductSyncErrorsMock).not.toHaveBeenCalled();
     expect(result).toMatchObject({ processed: 0, failed: 0 });
   });
 

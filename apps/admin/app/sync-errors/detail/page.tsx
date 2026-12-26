@@ -169,7 +169,7 @@ function SyncErrorDetailInner() {
                 ))}
               </ol>
               <div className="page-actions" style={{ position: "static", background: "none", border: "none", padding: 0, marginTop: "0.9rem" }}>
-                {error.jobId && (copy?.retryable ?? true) && !error.resolved && (
+                {error.canRetry && (
                   <button type="button" onClick={retry} disabled={busy}>
                     {busy ? "処理中..." : "もう一度試す"}
                   </button>
