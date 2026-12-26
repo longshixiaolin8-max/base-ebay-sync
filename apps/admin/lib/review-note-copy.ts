@@ -10,6 +10,7 @@ export function reviewNotesJa(notes: readonly string[]): string[] {
     if (condition) out.push(`「商品の状態」は、BASE の説明にある「${condition.split(", ").join("」「")}」から決めました。`);
     const skipped = /^Spec lines left out \(untranslatable\): (.*)$/.exec(note)?.[1];
     if (skipped) out.push(`英語にできず、省いた行があります: ${skipped}`);
+    if (note.startsWith("Search-word lines left out")) out.push("BASE の説明にある検索用の言葉の並びは、eBay には送りません。商品と関係のない言葉は、eBay のルールで使えないためです。");
     const words = /^Title words translated by AI \(validated\): (.*)$/.exec(note)?.[1];
     if (words) out.push(`商品名のうち、AI が訳した言葉: ${words}`);
   }

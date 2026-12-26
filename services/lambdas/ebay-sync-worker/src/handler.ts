@@ -23,6 +23,7 @@ import {
   type PriceHoldReason,
   repriceUsdForBaseChange,
   withIdempotency,
+  withoutKeywordLinesHtml,
   appendEbayTemplate,
   pickTemplate,
 } from "@ai-ec/core";
@@ -1067,7 +1068,7 @@ export async function publish(
 
   const listingPayload = {
     titleEn: draft.titleEn,
-    descriptionHtmlEn: await withShopTemplate(db, tenantId, draft.descriptionHtmlEn, primaryCategory.ebayCategoryId),
+    descriptionHtmlEn: await withShopTemplate(db, tenantId, withoutKeywordLinesHtml(draft.descriptionHtmlEn), primaryCategory.ebayCategoryId),
     priceUsd: Math.round(priceUsd * 100) / 100,
     quantity: availableQuantity,
     images: imagePlan.use,
@@ -1202,7 +1203,7 @@ export async function update(
 
   const updatePayload = {
     titleEn: draft?.titleEn,
-    descriptionHtmlEn: draft ? await withShopTemplate(db, tenantId, draft.descriptionHtmlEn, primaryCategory?.ebayCategoryId) : undefined,
+    descriptionHtmlEn: draft ? await withShopTemplate(db, tenantId, withoutKeywordLinesHtml(draft.descriptionHtmlEn), primaryCategory?.ebayCategoryId) : undefined,
     images: imagePlan.use.length > 0 ? imagePlan.use : undefined,
     priceUsd: priceUsd === undefined ? undefined : Math.round(priceUsd * 100) / 100,
     quantity: availableQuantity,

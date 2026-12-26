@@ -420,6 +420,14 @@ describe("publish", () => {
     );
     expect(draft.descriptionHtmlEn).toBe("<p>d</p>");
   });
+  it("leaves the shop's BASE search words out of what goes to eBay", async () => {
+    const adapter = ebayAdapter();
+    const section = (t: string) => `<h2>Ring</h2><h3>Original description (Japanese)</h3><p>${t}</p>`;
+    const tags = "Mexico / Taxco / ITALY / 古着 / ホピ / ズニ / ナバホ / 天然石 / etc";
+    await publish(createFakeDb([[product], [{ ...draft, descriptionHtmlEn: section(`純銀です。<br><br>${tags}`) }], [listing], [{ quantity: 1 }]]), TENANT_ID, adapter, "token", "p1");
+    expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ descriptionHtmlEn: section("純銀です。") }));
+  });
+
 
   it("withholds one extra unit on top of the dynamic buffer for a product predicted to sell out soon", async () => {
     predictStockoutRiskMock.mockResolvedValue({
