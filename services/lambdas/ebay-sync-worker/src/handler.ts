@@ -51,6 +51,7 @@ import {
   releaseMonthlyEbaySyncReservation,
   tryReserveMonthlyEbaySync,
   settleChangeTarget,
+  statusAfterFailedSend,
   listListingTemplates,
   getEbayListingSetup,
 } from "@ai-ec/db";
@@ -922,7 +923,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
             // month, so marking it "error" here would permanently exclude it from
             // resyncing (an eBay-side oversell risk). Only an ebay_publish hitting
             // quota is accurately "error" -- nothing is live on eBay for it yet.
-            ...(message.type === "ebay_publish" ? { status: "error" } : {}),
+            ...(message.type === "ebay_publish" ? { status: statusAfterFailedSend() } : {}),
             lastError: `今月のeBay同期回数の上限(${error.limit}件)に達しました。来月になると自動的にリセットされます。`,
             updatedAt: new Date(),
           })
@@ -937,12 +938,12 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         // own human-readable message (and sometimes an actionable URL, e.g. a seller
         // registration link for SELLING_PRIVILEGE_REQUIRED), show that instead of a raw
         // JSON blob no seller using this platform could otherwise act on.
-        const displayError =
-          error instanceof EbayApiError && error.userMessage
-            ? error.actionUrl
-              ? `${error.userMessage}\n\n次のステップ: ${error.actionUrl}`
-              : error.userMessage
-            : error.message;
+        const refusal = ebayAnswer(error);
+        const displayError = refusal?.userMessage
+          ? refusal.actionUrl
+            ? `${refusal.userMessage}\n\n次のステップ: ${refusal.actionUrl}`
+            : refusal.userMessage
+          : error.message;
         await recordSyncError(db, {
           tenantId: message.tenantId,
           channel: "ebay",
@@ -953,7 +954,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         });
         await db
           .update(channelListings)
-          .set({ status: "error", lastError: displayError, updatedAt: new Date() })
+          .set({ status: statusAfterFailedSend(), lastError: displayError, updatedAt: new Date() })
           .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
       }
       // A seller account blocked by eBay cannot recover through retries.
@@ -973,9 +974,47 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
   return { processed, failed };
 }
 
+/** eBay's own answer inside a failure, also when the update was rolled back because of it. */
+function ebayAnswer(error: unknown): EbayApiError | null {
+  const cause = error instanceof EbayPartialUpdateRolledBackError ? error.cause : error;
+  return cause instanceof EbayApiError ? cause : null;
+}
+
+/**
+ * The number a live listing should show: the stock less this shop's safety buffer, and 0 while
+ * it is paused because it would sell at a loss (V15). Undefined when the stock is not known.
+ */
+async function liveQuantity(
+  db: ReturnType<typeof getDb>,
+  tenantId: string,
+  product: { id: string; sourceChannel: string },
+  pausedReason: string | null | undefined,
+): Promise<number | undefined> {
+  const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, product.id)).limit(1);
+  if (pausedReason) return 0;
+  if (!inventory) return undefined;
+  return calculateChannelAvailableQuantity(inventory.quantity, await resolveSafetyStockBuffer(db, tenantId, product.id), "ebay", product.sourceChannel);
+}
+
+/**
+ * Sends the stock alone when the rest of an update cannot go now (eBay refused the text or
+ * price, or the English text is being rewritten). An update is all or nothing on eBay, so
+ * without this a refused word would leave a sold item for sale. Never replaces the real
+ * outcome: if this fails too, the caller's own error is the one that counts.
+ */
+async function sendStockAlone(adapter: EbayAdapter, accessToken: string, externalId: string, quantity: number | undefined): Promise<void> {
+  if (quantity === undefined) return;
+  try {
+    await adapter.setInventory(accessToken, externalId, quantity);
+  } catch (err) {
+    console.warn(`eBay stock-only update failed too for ${externalId}: ${(err as Error).message.slice(0, 500)}`);
+  }
+}
+
 /** What the admin screen shows for an edit eBay did not take: eBay's own message when it has one. */
 function changeFailureMessage(error: Error): string {
-  if (error instanceof EbayApiError && error.userMessage) return error.userMessage;
+  const refusal = ebayAnswer(error);
+  if (refusal?.userMessage) return refusal.userMessage;
   if (error instanceof PriceGuardHoldError) return priceHoldMessage(error.reasons);
   return error.message;
 }
@@ -1148,7 +1187,21 @@ export async function update(
     .orderBy(desc(aiListingDraft.createdAt))
     .limit(1);
 
-  const freshness = await enforceContentConsistency(db, tenantId, product, draft);
+  let freshness: Exclude<DraftFreshness, "stale">;
+  try {
+    freshness = await enforceContentConsistency(db, tenantId, product, draft);
+  } catch (err) {
+    // The new English text can take until tomorrow (the day's AI limit); the stock cannot wait.
+    if (err instanceof StaleDraftError) {
+      const [live] = await db
+        .select()
+        .from(channelListings)
+        .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
+        .limit(1);
+      await sendStockAlone(adapter, accessToken, externalId, await liveQuantity(db, tenantId, product, live?.pausedReason));
+    }
+    throw err;
+  }
 
   // The live listing keeps the photos it has when every BASE photo is too small (sending
   // none would be refused, and sending them could get the listing blocked).
@@ -1170,18 +1223,7 @@ export async function update(
   // Also re-syncs quantity (with the safety-stock buffer applied) on every content update —
   // previously only the initial publish ever pushed a quantity, so a BASE restock after
   // publish never reached eBay at all.
-  const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, productId)).limit(1);
-  // V15: a listing paused because it would sell at a loss shows 0 on eBay until it is fixed.
-  const availableQuantity = listing?.pausedReason
-    ? 0
-    : inventory
-      ? calculateChannelAvailableQuantity(
-          inventory.quantity,
-          await resolveSafetyStockBuffer(db, tenantId, productId),
-          "ebay",
-          product.sourceChannel,
-        )
-      : undefined;
+  const availableQuantity = await liveQuantity(db, tenantId, product, listing?.pausedReason);
 
   // Same standard-placeholder fallback as publish() (see applyStandardAspectFallbacks) --
   // needed here too, not just at publish time: this function always resends the full
@@ -1245,6 +1287,12 @@ export async function update(
         entityId: productId,
         after: { reason: err.message },
       });
+    }
+    // Refused for what is in it, so trying again will not help: the stock still has to go.
+    // (An expired login, a rate limit or an eBay outage would refuse this one as well.)
+    const refusal = ebayAnswer(err);
+    if (refusal && refusal.status >= 400 && refusal.status < 500 && ![401, 403, 429].includes(refusal.status)) {
+      await sendStockAlone(adapter, accessToken, externalId, availableQuantity);
     }
     throw err;
   }

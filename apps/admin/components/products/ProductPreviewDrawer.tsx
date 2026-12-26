@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiGet } from "@/lib/api-client";
 import { ebayConditionLabel } from "@/lib/ai-draft-copy";
-import { productOriginLabel } from "@/lib/channel-status";
+import { ebayUpdateRefused, productOriginLabel } from "@/lib/channel-status";
 import { useToast } from "@/components/Toast";
 import { SkeletonRows } from "@/components/Skeleton";
 import { Drawer } from "@/components/ui/Drawer";
@@ -145,10 +145,10 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
             {baseListing && <Badge tone="neutral">BASE</Badge>}
             {ebayListing && (
               <Badge
-                tone={ebayListing.status === "published" ? "ok" : ebayListing.status === "error" ? "error" : "warn"}
-                title={ebayListing.status === "error" ? (ebayListing.lastError ?? undefined) : undefined}
+                tone={ebayUpdateRefused(ebayListing) ? "error" : ebayListing.status === "published" ? "ok" : ebayListing.status === "error" ? "error" : "warn"}
+                title={ebayListing.status === "error" || ebayUpdateRefused(ebayListing) ? (ebayListing.lastError ?? undefined) : undefined}
               >
-                eBay: {CHANNEL_LISTING_LABEL[ebayListing.status] ?? ebayListing.status}
+                eBay: {ebayUpdateRefused(ebayListing) ? "公開中(変更が未反映)" : (CHANNEL_LISTING_LABEL[ebayListing.status] ?? ebayListing.status)}
               </Badge>
             )}
             {!ebayListing && hold && <Badge tone="error">eBay: 確認が必要</Badge>}
@@ -270,7 +270,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                   <dt>eBay同期</dt>
                   <dd>{ebayListing?.lastSyncedAt ? new Date(ebayListing.lastSyncedAt).toLocaleString("ja-JP") : "—"}</dd>
                 </div>
-                {ebayListing?.status === "error" && ebayListing.lastError && (
+                {ebayListing?.lastError && (ebayListing.status === "error" || ebayUpdateRefused(ebayListing)) && (
                   <div>
                     <dt>eBayエラー内容</dt>
                     <dd style={{ color: "var(--color-error, #d33)", whiteSpace: "pre-wrap" }}>{ebayRefusalJa(ebayListing.lastError)}</dd>

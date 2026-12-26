@@ -1,4 +1,4 @@
-import { EbayPartialUpdateRolledBackError, type EbayAdapter } from "@ai-ec/adapter-ebay";
+import { EbayApiError, EbayPartialUpdateRolledBackError, type EbayAdapter } from "@ai-ec/adapter-ebay";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const computeSyncConfidenceMock = vi.fn().mockResolvedValue({
@@ -57,6 +57,7 @@ const loadGuardProductMock = vi.fn().mockResolvedValue({ priceJpy: 10000, costJp
 const getFxQuoteMock = vi.fn().mockResolvedValue(null);
 
 vi.mock("@ai-ec/db", () => ({
+  statusAfterFailedSend: () => "status-after-failed-send",
   productMaster: {},
   aiListingDraft: {},
   channelListings: { productId: "productId", channel: "channel" },
@@ -1026,6 +1027,55 @@ describe("update", () => {
     await update(createFakeDb([[product], [draft], [listing], []]), TENANT_ID, adapter, "token", "p1", "base-1");
 
     expect(updateListing).toHaveBeenCalledWith("token", "base-1", expect.objectContaining({ quantity: undefined }));
+  });
+
+  describe("when the rest of an update cannot go, the stock still does", () => {
+    const refused = (status: number) => new EbayApiError(status, JSON.stringify({ errors: [{ errorId: 25002, message: "The title is too long." }] }));
+    const withUpdate = (updateListing: () => Promise<void>) => {
+      const setInventory = vi.fn().mockResolvedValue(undefined);
+      const adapter = {
+        updateListing,
+        setInventory,
+        getApplicationAccessToken: vi.fn().mockResolvedValue("app-token"),
+        getRequiredItemAspects: vi.fn().mockResolvedValue([]),
+      } as unknown as EbayAdapter;
+      return { adapter, setInventory };
+    };
+    const rows = (quantity: number, over: object = {}) => createFakeDb([[product], [draft], [{ ...listing, ...over }], [{ quantity, safetyStockBuffer: 0 }]]);
+
+    it("sends the stock alone after eBay refuses the content, also when the update was rolled back", async () => {
+      for (const err of [refused(400), new EbayPartialUpdateRolledBackError(refused(400))]) {
+        const { adapter, setInventory } = withUpdate(vi.fn().mockRejectedValue(err));
+        await expect(update(rows(3), TENANT_ID, adapter, "token", "p1", "base-1")).rejects.toBe(err);
+        expect(setInventory.mock.calls).toEqual([["token", "base-1", 3]]);
+      }
+    });
+
+    it("keeps eBay's refusal as the outcome when the stock is refused too", async () => {
+      const err = refused(400);
+      const warned = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { adapter, setInventory } = withUpdate(vi.fn().mockRejectedValue(err));
+      setInventory.mockRejectedValue(refused(400));
+      await expect(update(rows(3), TENANT_ID, adapter, "token", "p1", "base-1")).rejects.toBe(err);
+      warned.mockRestore();
+    });
+
+    it("leaves it to the retry when eBay is down, limiting calls, or the login expired", async () => {
+      for (const status of [401, 403, 429, 500]) {
+        const { adapter, setInventory } = withUpdate(vi.fn().mockRejectedValue(refused(status)));
+        await expect(update(rows(3), TENANT_ID, adapter, "token", "p1", "base-1")).rejects.toThrow();
+        expect(setInventory).not.toHaveBeenCalled();
+      }
+    });
+
+    it("sends the stock while the English text is being rewritten, and 0 for a paused listing", async () => {
+      for (const [over, sent] of [[{}, 3], [{ pausedReason: "loss" }, 0]] as const) {
+        const { adapter, setInventory } = withUpdate(vi.fn());
+        const db = createFakeDb([[product], [{ ...draft, sourceContentHash: "hash-0" }], [{ ...listing, ...over }], [{ quantity: 3, safetyStockBuffer: 0 }]]);
+        await expect(update(db, TENANT_ID, adapter, "token", "p1", "base-1")).rejects.toThrow(/no longer matches/);
+        expect(setInventory.mock.calls).toEqual([["token", "base-1", sent]]);
+      }
+    });
   });
 
   it("blocks update and enqueues regeneration when the draft's content hash is stale", async () => {

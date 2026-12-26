@@ -17,6 +17,7 @@ import {
   inventoryMaster,
   isChannelIsolated,
   productMaster,
+  statusAfterFailedSend,
 } from "@ai-ec/db";
 import {
   claimJobs,
@@ -348,7 +349,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         });
         await db
           .update(channelListings)
-          .set({ status: "error", lastError: error.message, updatedAt: new Date() })
+          .set({ status: statusAfterFailedSend(), lastError: error.message, updatedAt: new Date() })
           .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "shopify")));
       }
       await failJob(db, job.id, error.message);

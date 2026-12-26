@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const isChannelIsolatedMock = vi.fn().mockResolvedValue({ channel: "shopify", isolated: false, reasons: [], windowMinutes: 15 });
 
 vi.mock("@ai-ec/db", () => ({
+  statusAfterFailedSend: () => "status-after-failed-send",
   productMaster: {},
   aiListingDraft: {},
   channelListings: { productId: "productId", channel: "channel" },

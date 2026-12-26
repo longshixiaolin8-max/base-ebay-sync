@@ -100,13 +100,16 @@ function asStringArray(value: unknown): string[] {
  * one SQL statement here instead of ~30 query-builder queries is what keeps this page under
  * that budget. Same numbers as the general list: `inventory` matches getInventoryBreakdown
  * (on hand = available = inventory_master.quantity, reserved = unshipped orders), the KPIs
- * match countProducts / countProductsByStatus / countChannelListingsByStatus.
+ * match countProducts / countProductsByStatus / countChannelListingsByStatus, except that
+ * "needs attention" also counts live listings whose last update did not go through.
  */
 export async function listCatalogProducts(db: Database, tenantId: string, filter: CatalogFilter): Promise<CatalogPage> {
   const conditions: SQL[] = [sql`p.tenant_id = ${tenantId}`];
   if (filter.status) conditions.push(sql`p.status = ${filter.status}`);
   if (filter.sourceChannel) conditions.push(sql`p.source_channel = ${filter.sourceChannel}`);
-  if (filter.ebaySyncStatus) conditions.push(sql`l.status = ${filter.ebaySyncStatus}`);
+  // A live listing whose last edit was refused stays "published" (see statusAfterFailedSend).
+  if (filter.ebaySyncStatus === "error") conditions.push(sql`(l.status = 'error' OR (l.status = 'published' AND l.last_error IS NOT NULL))`);
+  else if (filter.ebaySyncStatus) conditions.push(sql`l.status = ${filter.ebaySyncStatus}`);
   if (filter.productIds) {
     conditions.push(
       filter.productIds.length > 0
@@ -135,7 +138,8 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
         (SELECT count(*) FROM channel_listings WHERE tenant_id = ${tenantId} AND channel = 'ebay' AND status = 'published')::int AS kpi_published,
         (SELECT count(*) FROM product_master WHERE tenant_id = ${tenantId} AND status = 'ai_generated')::int AS kpi_draft,
         (SELECT count(*) FROM product_master WHERE tenant_id = ${tenantId} AND status = 'sold_out')::int AS kpi_sold_out,
-        (SELECT count(*) FROM channel_listings WHERE tenant_id = ${tenantId} AND channel = 'ebay' AND status = 'error')::int AS kpi_needs_attention
+        (SELECT count(*) FROM channel_listings WHERE tenant_id = ${tenantId} AND channel = 'ebay'
+          AND (status = 'error' OR (status = 'published' AND last_error IS NOT NULL)))::int AS kpi_needs_attention
     ),
     r AS (
       SELECT
