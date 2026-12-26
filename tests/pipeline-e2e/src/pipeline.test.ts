@@ -520,6 +520,35 @@ describe.skipIf(!DATABASE_URL)(`BASE -> rules/AI -> eBay pipeline, ${N} products
     expect(row).toEqual({ status: "published", last_synced_price_jpy: newPrice });
   }, 5 * 60_000);
 
+  it("an update waits while eBay is not answering, spends no attempt, and goes once it answers", async () => {
+    const [live] = await db.execute<{ sku: string; product_id: string }>(sql`
+      SELECT pm.sku, pm.id AS product_id FROM channel_listings cl JOIN product_master pm ON pm.id = cl.product_id
+      WHERE cl.tenant_id = ${tenantId} AND cl.channel = 'ebay' AND cl.status = 'published' AND pm.sku <> 'base-e2e-900000'
+        AND cl.last_synced_price_jpy = pm.price_jpy ORDER BY pm.sku DESC LIMIT 1`);
+    const { sku, product_id: productId } = live!;
+    await db.execute(sql`UPDATE inventory_master SET version = version + 1 WHERE product_id = ${productId}`);
+    for (let i = 0; i < 3; i++) {
+      await db.execute(sql`
+        INSERT INTO sync_errors (tenant_id, channel, error_code, error_message) VALUES (${tenantId}, 'ebay', 'e2e_outage', 'eBay API error 503: unavailable')`);
+    }
+    const sentBefore = updated.length;
+    await enqueue(getQueueUrls().ebaySync, { type: "ebay_update", tenantId, productId });
+    // Looked at again and again during the outage: more often than the five attempts a job has.
+    for (let i = 0; i < 6; i++) {
+      expect(await drain(ebayWorker.handler)).toEqual({ processed: 0, failed: 0 });
+      const [job] = await db.execute<{ status: string; attempts: number; later: boolean }>(sql`
+        SELECT status, attempts, available_at > now() + interval '4 minutes' AS later FROM jobs
+        WHERE payload->>'productId' = ${productId} AND status <> 'completed'`);
+      expect(job).toEqual({ status: "pending", attempts: 0, later: true });
+      await db.execute(sql`UPDATE jobs SET available_at = now() WHERE status = 'pending' AND payload->>'productId' = ${productId}`);
+    }
+    expect(updated.length).toBe(sentBefore);
+
+    await db.execute(sql`DELETE FROM sync_errors WHERE tenant_id = ${tenantId} AND error_code = 'e2e_outage'`);
+    expect(await drain(ebayWorker.handler)).toEqual({ processed: 1, failed: 0 });
+    expect(updated.slice(sentBefore)).toEqual([sku]);
+  }, 5 * 60_000);
+
   it("an update eBay refuses leaves the listing live and its stock right: a later sale on BASE still reaches it", async () => {
     const [live] = await db.execute<{ sku: string; product_id: string }>(sql`
       SELECT pm.sku, pm.id AS product_id FROM channel_listings cl JOIN product_master pm ON pm.id = cl.product_id

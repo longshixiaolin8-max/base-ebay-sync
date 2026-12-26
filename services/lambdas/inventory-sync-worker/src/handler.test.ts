@@ -35,6 +35,7 @@ const loadImplementedChannelAdaptersMock = vi.fn().mockResolvedValue({ base: {},
 const claimJobsMock = vi.fn().mockResolvedValue([]);
 let budget = Infinity;
 const completeJobMock = vi.fn().mockResolvedValue(undefined);
+const deferJobMock = vi.fn().mockResolvedValue(undefined);
 const failJobMock = vi.fn().mockResolvedValue(undefined);
 
 vi.mock("@ai-ec/lambda-shared", () => ({
@@ -50,6 +51,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   claimJobs: (...args: unknown[]) => claimJobsMock(...args),
   hasSubrequestBudget: (needed: number) => budget >= needed,
   completeJob: (...args: unknown[]) => completeJobMock(...args),
+  deferJob: (...args: unknown[]) => deferJobMock(...args),
   failJob: (...args: unknown[]) => failJobMock(...args),
 }));
 
@@ -237,6 +239,29 @@ describe("dispatchPhaseB", () => {
     expect(recordAuditLogMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "inventory_zeroed_due_to_sale" }));
   });
 
+  it("sends the stock there is now when a sold-out item was restocked before the sale could be sent", async () => {
+    const setInventory = vi.fn().mockResolvedValue(undefined);
+    const adapters = { base: {}, ebay: { setInventory } } as unknown as Record<string, ChannelAdapter>;
+    const phaseA: ApplySaleWithOutboxResult = { sale: { quantity: 0, soldOut: true, alreadyZero: false }, outboxJobs: [{ channel: "ebay", jobId: "job-1" }] };
+    const push = (quantity: number) =>
+      dispatchPhaseB(
+        createFakeDb([
+          [{ id: "job-1", status: "pending", attempts: 0 }],
+          [{ status: "published", externalId: "ebay-sku-1" }],
+          [{ sourceChannel: "base" }],
+          [{ quantity, safetyStockBuffer: 1 }],
+        ]),
+        TENANT_ID,
+        adapters as never,
+        "product-1",
+        sale,
+        phaseA,
+      );
+    await push(3);
+    await push(0);
+    expect(setInventory.mock.calls.map((c) => c[2])).toEqual([2, 0]);
+  });
+
   it("tells BASE about an eBay sale relative to BASE's own number, counting both calls against the BASE quota", async () => {
     const setInventory = vi.fn().mockResolvedValue(undefined);
     const getProduct = vi.fn().mockResolvedValue({ quantity: 5, hasVariations: undefined });
@@ -391,7 +416,7 @@ describe("dispatchPhaseB", () => {
     );
   });
 
-  it("skips the other channel gracefully (no throw) when it is isolated, even on a sellout", async () => {
+  it("waits, recording no failure, when the other channel is isolated, even on a sellout", async () => {
     isChannelIsolatedMock.mockResolvedValue({
       channel: "ebay",
       isolated: true,
@@ -411,9 +436,10 @@ describe("dispatchPhaseB", () => {
         sale,
         phaseA,
       ),
-    ).resolves.toBeUndefined();
+    ).rejects.toMatchObject({ name: "ChannelPausedError" });
 
     expect(setInventory).not.toHaveBeenCalled();
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
     expect(listConnectedAccountIdsMock).not.toHaveBeenCalled();
     expect(recordAuditLogMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: "other_channel_isolated_skip" }));
   });
@@ -464,9 +490,10 @@ describe("dispatchPhaseB", () => {
       expect.anything(),
       expect.objectContaining({ action: "inventory_immediate_sync_after_sale", after: expect.objectContaining({ syncedChannel: "shopify" }) }),
     );
+    // Counted against eBay, which failed -- not against BASE, where the item sold.
     expect(recordSyncErrorMock).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ errorCode: "channel_inventory_push_failed", jobId: "job-ebay" }),
+      expect.objectContaining({ errorCode: "channel_inventory_push_failed", jobId: "job-ebay", channel: "ebay" }),
     );
   });
 });
@@ -525,6 +552,31 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
     budget = Infinity;
     completeJobMock.mockClear();
     failJobMock.mockClear();
+  });
+
+  it("a sale made while eBay is not answering waits, and its stock goes out once eBay answers", async () => {
+    const tracker = createStockTracker(1);
+    applySaleWithOutboxMock.mockImplementation(tracker.apply);
+    getIdempotencyStoreMock.mockReturnValue(createInMemoryIdempotencyStore());
+    deferJobMock.mockClear();
+    const setInventory = vi.fn().mockResolvedValue(undefined);
+    loadImplementedChannelAdaptersMock.mockResolvedValue({ base: {}, ebay: { setInventory } });
+    const outbox = [[{ id: "job-1", status: "pending", attempts: 0 }], [{ status: "published", externalId: "ebay-sku-1" }]];
+
+    isChannelIsolatedMock.mockResolvedValueOnce({ channel: "ebay", isolated: true, reasons: ["3 server errors"], windowMinutes: 15 });
+    claimJobsMock.mockResolvedValueOnce([job(sale)]);
+    getDbMock.mockReturnValue(createFakeDb([[{ productId: "product-1" }], [{ costJpy: null }], ...outbox]));
+    expect(await handler()).toEqual({ processed: 0, failed: 0 });
+    expect(deferJobMock).toHaveBeenCalledWith(expect.anything(), "job-1", expect.any(Date), expect.stringContaining("paused"));
+    expect(completeJobMock).not.toHaveBeenCalled();
+    expect(failJobMock).not.toHaveBeenCalled();
+
+    claimJobsMock.mockResolvedValueOnce([job(sale)]);
+    getDbMock.mockReturnValue(createFakeDb([[{ productId: "product-1" }], ...outbox, [{ sourceChannel: "base" }], [{ quantity: 0, safetyStockBuffer: 0 }]]));
+    expect(await handler()).toEqual({ processed: 1, failed: 0 });
+    expect(setInventory).toHaveBeenCalledWith("token-123", "ebay-sku-1", 0);
+    expect(tracker.stock).toBe(0);
+    expect(applySaleWithOutboxMock).toHaveBeenCalledTimes(1);
   });
 
   it("never decrements central stock more than once for the same sale, even across repeated job redeliveries where the external push keeps failing", async () => {

@@ -26,7 +26,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   inventory_reconstructed: "在庫を再構築しました",
   auto_rollback_applied: "自動ロールバックを適用しました",
   anomaly_detected_sync_paused: "異常検知により同期を一時停止しました",
-  other_channel_isolated_skip: "他チャネル分離のため同期をスキップしました",
+  other_channel_isolated_skip: "相手のサイトが応答しないため、在庫の連絡を待っています(自動で送り直します)",
   channel_isolated_skip: "チャネル分離のため同期をスキップしました",
   product_listed_base: "BASEから商品を取り込みました",
   product_purchased: "商品の購入(仕入)を記録しました",

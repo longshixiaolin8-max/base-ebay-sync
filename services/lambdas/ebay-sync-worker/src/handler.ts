@@ -488,7 +488,22 @@ async function resolveSafetyStockBuffer(db: ReturnType<typeof getDb>, tenantId: 
 async function enforceChannelNotIsolated(db: ReturnType<typeof getDb>, tenantId: string): Promise<void> {
   const isolation = await isChannelIsolated(db, tenantId, "ebay");
   if (isolation.isolated) {
-    throw new Error(`eBay is currently isolated (${isolation.reasons.join("; ")}). Sync is paused until it recovers.`);
+    throw new EbayPausedError(isolation.reasons);
+  }
+}
+
+/** How long a send waits before looking again whether eBay answers. */
+export const EBAY_PAUSED_RECHECK_MS = 5 * 60_000;
+
+/**
+ * eBay is failing, or refusing our login, and is left alone for a while. Not this job's
+ * failure: it waits without spending an attempt. It used to fail once a minute, so its five
+ * attempts were gone before the 15-minute pause was over and the change was never sent.
+ */
+export class EbayPausedError extends Error {
+  constructor(reasons: string[]) {
+    super(`eBay is currently isolated (${reasons.join("; ")}). Sync is paused until it recovers.`);
+    this.name = "EbayPausedError";
   }
 }
 
@@ -778,7 +793,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       const error = err as Error;
       // The admin screen shows each edit's eBay result. A later successful retry still moves
       // it to "applied"; "failed" only records the latest attempt.
-      if (message.changeId && error.name !== "IdempotencyInProgressError" && !(error instanceof ImageMeasureDeferredError)) {
+      if (message.changeId && error.name !== "IdempotencyInProgressError" && !(error instanceof ImageMeasureDeferredError) && !(error instanceof EbayPausedError)) {
         await settleChangeTarget(db, message.tenantId, message.changeId, "ebay", "failed", changeFailureMessage(error));
       }
       if (error instanceof StaleDraftError) {
@@ -791,6 +806,17 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
           processed++;
         } else {
           await deferJob(db, job.id, new Date(Date.now() + STALE_DRAFT_RECHECK_MS), "waiting for regenerated AI draft");
+        }
+        continue;
+      }
+      if (error instanceof EbayPausedError) {
+        await deferJob(db, job.id, new Date(Date.now() + EBAY_PAUSED_RECHECK_MS), error.message);
+        // The seller just approved it: say why it is not on eBay yet.
+        if (message.type === "ebay_publish") {
+          await db
+            .update(channelListings)
+            .set({ lastError: "eBay がうまく応答していないため、待っています。応答が戻ったら自動で送ります。もう一度承認する必要はありません。", updatedAt: new Date() })
+            .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
         }
         continue;
       }

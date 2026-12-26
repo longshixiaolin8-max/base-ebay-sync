@@ -1570,6 +1570,25 @@ describe("processTrackingUploadRetry", () => {
  * processTrackingUploadRetry, itself already covered above) and a generic early failure
  * (no eBay account connected) for the ebay_publish/ebay_update branch.
  */
+describe("while eBay is not answering", () => {
+  it("an approved product waits with the reason shown, and is not a failure", async () => {
+    isChannelIsolatedMock.mockResolvedValueOnce({ channel: "ebay", isolated: true, reasons: ["3 server errors"], windowMinutes: 15 });
+    recordSyncErrorMock.mockClear();
+    failJobMock.mockClear();
+    deferJobMock.mockClear();
+    settleChangeTargetMock.mockClear();
+    claimJobsMock.mockResolvedValueOnce([
+      { id: "job-w", type: "ebay_sync", payload: { type: "ebay_publish", tenantId: TENANT_ID, productId: "p1", changeId: "c1" }, attempts: 0, maxAttempts: 5 },
+    ]);
+    handlerFakeDb = createFakeDb([[product], [{ ...listing, externalId: null, status: "pending_approval" }], [{ quantity: 1 }]]);
+
+    expect(await handler()).toEqual({ processed: 0, failed: 0 });
+    expect(deferJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-w", expect.any(Date), expect.stringContaining("isolated"));
+    expect(handlerFakeDb.setMock.mock.calls).toEqual([[{ lastError: expect.stringContaining("自動で送ります"), updatedAt: expect.any(Date) }]]);
+    for (const m of [recordSyncErrorMock, failJobMock, settleChangeTargetMock]) expect(m).not.toHaveBeenCalled();
+  });
+});
+
 describe("handler", () => {
   beforeEach(() => {
     handlerFakeDb = createFakeDb([]);
