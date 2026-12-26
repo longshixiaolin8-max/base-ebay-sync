@@ -14,7 +14,6 @@
  */
 import {
   applySellerStockEdit,
-  calculateChannelAvailableQuantity,
   type Database,
   type FieldDiff,
   inventoryMaster,
@@ -125,8 +124,8 @@ export async function editStock(deps: ProductEditDeps, productId: string, edit: 
 async function editAppStock(
   deps: ProductEditDeps,
   productId: string,
-  product: { contentHash: string; sourceChannel: string },
-  inventory: { quantity: number; safetyStockBuffer: number; ebaySoldSinceBaseSync: number },
+  product: { contentHash: string },
+  inventory: { quantity: number; ebaySoldSinceBaseSync: number },
   edit: StockEdit,
 ): Promise<StockEditResult> {
   const { db, tenantId } = deps;
@@ -137,7 +136,6 @@ async function editAppStock(
   // BASE sale is still on its way here; then BASE is given the new number first, as for a BASE
   // product, so a failure there changes nothing.
   const baseItemId = await baseListingIdOf(db, tenantId, productId);
-  const onBase = (n: number) => calculateChannelAvailableQuantity(n, inventory.safetyStockBuffer, "base", product.sourceChannel);
   let access: BaseItemAccess | null = null;
   if (baseItemId) {
     if (inventory.ebaySoldSinceBaseSync > 0) {
@@ -147,7 +145,7 @@ async function editAppStock(
     if (!access) throw new ProductEditError("base_not_connected", "BASE が接続されていません。設定から BASE を接続してください。");
     const remote = await access.getItem();
     if (!remote) throw new ProductEditError("product_not_found", "BASE にこの商品が見つかりません(削除された可能性があります)。");
-    if (remote.quantity !== onBase(edit.seen)) throw changed(remote.quantity);
+    if (remote.quantity !== edit.seen) throw changed(remote.quantity);
   }
 
   const fields = { stock: { before: edit.seen, after: edit.stock } } as unknown as FieldDiff;
@@ -163,7 +161,7 @@ async function editAppStock(
   const result: StockEditResult = { changeId, fields };
   if (access) {
     try {
-      await access.setStock(onBase(edit.stock));
+      await access.setStock(edit.stock);
     } catch (err) {
       const message = `BASE への反映に失敗しました: ${(err as Error).message.slice(0, 300)}`;
       await settleChangeTarget(db, tenantId, changeId, "base", "failed", message);

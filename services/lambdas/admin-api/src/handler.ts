@@ -1501,7 +1501,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           .select({ sourceChannel: productMaster.sourceChannel, count: sql<number>`count(*)::int` })
           .from(productMaster)
           .leftJoin(inventoryMaster, eq(inventoryMaster.productId, productMaster.id))
-          .where(and(eq(productMaster.tenantId, tenantId), sql`${inventoryMaster.safetyStockBuffer} > 0`))
+          .where(and(eq(productMaster.tenantId, tenantId), sql`${productMaster.sourceChannel} <> 'ebay' AND ${inventoryMaster.safetyStockBuffer} > 0 AND ${inventoryMaster.quantity} > 1`))
           .groupBy(productMaster.sourceChannel),
       ]);
 
@@ -1526,10 +1526,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       let safetyStockCountCentral = 0;
       for (const row of safetyStockBySourceChannel) {
         safetyStockCountCentral += row.count;
-        // A source channel never has safety stock withheld from it (calculateChannelAvailableQuantity)
-        // -- only the *other* channel does.
+        // Held back on eBay alone, never on BASE (calculateChannelAvailableQuantity).
         if (row.sourceChannel === "base") safetyStockCountByChannel.ebay! += row.count;
-        else if (row.sourceChannel === "ebay") safetyStockCountByChannel.base! += row.count;
       }
 
       // Rows, total and KPIs from the same one-statement query as the 商品 page (the old ~4

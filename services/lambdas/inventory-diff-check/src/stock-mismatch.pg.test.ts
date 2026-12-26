@@ -75,6 +75,23 @@ describe.skipIf(!DATABASE_URL)("a site showing the wrong stock (real Postgres)",
     expect((await reports()).filter((r) => !r.resolved).map((r) => [r.channel, r.errorCode]).sort()).toEqual([["base", "inventory_drift"], ["ebay", "possible_double_sale"]]);
   });
 
+  it("sees nothing wrong with the last unit still for sale on eBay after a sale", async () => {
+    await db.update(inventoryMaster).set({ quantity: 1, safetyStockBuffer: 1 }).where(eq(inventoryMaster.productId, productId));
+    live = 1;
+    await check();
+    expect(await reports()).toEqual([]);
+  });
+
+  it("sees nothing wrong with BASE showing the whole stock of a product that began on eBay", async () => {
+    await db.update(productMaster).set({ sourceChannel: "ebay" }).where(eq(productMaster.id, productId));
+    await db.update(inventoryMaster).set({ quantity: 4, safetyStockBuffer: 1 }).where(eq(inventoryMaster.productId, productId));
+    await db.insert(channelListings).values({ tenantId, productId, channel: "base", status: "published", externalId: "777" });
+    const base = { listProducts: async () => ({ items: [{ externalId: "777", quantity: 4 }] }) } as unknown as ChannelAdapter;
+    live = 4;
+    await checkTenant(db, tenantId, { base, ebay });
+    expect(await reports()).toEqual([]);
+  });
+
   it("closes nothing when eBay's number could not be read", async () => {
     live = 2;
     await check();

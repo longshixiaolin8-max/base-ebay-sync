@@ -143,6 +143,10 @@ describe.skipIf(!DATABASE_URL)("listCatalogProducts (real Postgres)", () => {
     expect((await listCatalogProducts(db, tenantId, { limit: 10, offset: 0, soldOutOnly: true })).products.map((p) => p.sku)).toEqual(["pc-soldout"]);
     const all = await listCatalogProducts(db, tenantId, { limit: 10, offset: 0 });
     expect(all.products[0]).toMatchObject({ sku: "pc-listed", safetyStockBuffer: 2, lastSyncedAt: "2026-12-18T01:02:03.000Z" });
+    // what is really held back, not the stored number
+    await db.execute(sql`UPDATE inventory_master SET quantity = 1 WHERE product_id = ${ids.listed!}`);
+    expect((await listCatalogProducts(db, tenantId, { limit: 1, offset: 0 })).products[0]).toMatchObject({ safetyStockBuffer: 0, inventory: { sellableByChannel: { base: 1, ebay: 1 } } });
+    await db.execute(sql`UPDATE inventory_master SET quantity = 5 WHERE product_id = ${ids.listed!}`);
     expect(all.products[2]).toMatchObject({ sku: "pc-noinv", safetyStockBuffer: 0, lastSyncedAt: null });
   });
 

@@ -9,12 +9,12 @@ const upsertOrderReceivedMock = vi.fn().mockResolvedValue(undefined);
 const addApiUsageMock = vi.fn().mockResolvedValue(undefined);
 const markApiQuotaSpentMock = vi.fn().mockResolvedValue(undefined);
 const writeSoldElsewhereToBaseMock = vi.fn();
-vi.mock("@ai-ec/db", () => ({
+vi.mock("@ai-ec/db", async () => ({
   addApiUsage: (...args: unknown[]) => addApiUsageMock(...args),
   markApiQuotaSpent: (...args: unknown[]) => markApiQuotaSpentMock(...args),
   applySaleWithOutbox: (...args: unknown[]) => applySaleWithOutboxMock(...args),
-  calculateChannelAvailableQuantity: (trueQuantity: number, buffer: number, channel: string, sourceChannel: string) =>
-    channel === sourceChannel ? trueQuantity : Math.max(0, trueQuantity - buffer),
+  // the real rule: a copy here kept passing after the rule changed
+  calculateChannelAvailableQuantity: (await vi.importActual<typeof import("@ai-ec/db")>("@ai-ec/db")).calculateChannelAvailableQuantity,
   channelListings: {},
   inventoryMaster: {},
   productMaster: {},

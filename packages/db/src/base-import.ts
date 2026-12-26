@@ -196,14 +196,13 @@ export async function publishAppProductOnBase(
 ): Promise<{ quantity: number }> {
   return db.transaction(async (tx) => {
     const [row] = await tx
-      .select({ quantity: inventoryMaster.quantity, buffer: inventoryMaster.safetyStockBuffer, sourceChannel: productMaster.sourceChannel })
+      .select({ quantity: inventoryMaster.quantity })
       .from(inventoryMaster)
-      .innerJoin(productMaster, eq(productMaster.id, inventoryMaster.productId))
       .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, productId)))
-      .for("update", { of: inventoryMaster })
+      .for("update")
       .limit(1);
     if (!row) throw new Error(`inventory_master row missing for product ${productId}`);
-    const quantity = row.sourceChannel === "base" ? row.quantity : Math.max(0, row.quantity - row.buffer);
+    const { quantity } = row;
     await show(quantity);
     await tx
       .update(inventoryMaster)
