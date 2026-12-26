@@ -166,6 +166,7 @@ import {
   getTenantMarginHistory,
   InvalidOrderTransitionError,
   setEbayOrderTracking,
+  approvedContentKey,
   inventoryMaster,
   listOrdersForProduct,
   listTenantsOpsSummary,
@@ -2105,7 +2106,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
 
       const queues = getQueueUrls();
-      await enqueue(queues.ebaySync, { type: "ebay_publish", tenantId, productId: id }, `${tenantId}:ebay-publish:${id}`);
+      const approvedContent = await approvedContentKey(db, tenantId, id);
+      await enqueue(queues.ebaySync, { type: "ebay_publish", tenantId, productId: id, ...(approvedContent ? { approvedContent } : {}) }, `${tenantId}:ebay-publish:${id}`);
 
       await recordAuditLog(db, {
         tenantId,

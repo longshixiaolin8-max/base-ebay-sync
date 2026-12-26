@@ -263,6 +263,7 @@ vi.mock("@ai-ec/db", () => ({
   deletePendingTenant: (...args: unknown[]) => deletePendingTenantMock(...args),
   getTenantMarginHistory: (...args: unknown[]) => getTenantMarginHistoryMock(...args),
   markEbayTrackingSynced: (...args: unknown[]) => markEbayTrackingSyncedMock(...args),
+  approvedContentKey: async () => "approved-1",
   setEbayOrderTracking: (...args: unknown[]) => setEbayOrderTrackingMock(...args),
   resolveTrackingErrors: (...args: unknown[]) => resolveTrackingErrorsMock(...args),
   insertSyncJob: (...args: unknown[]) => insertSyncJobMock(...args),
@@ -1231,7 +1232,7 @@ describe("admin-api handler", () => {
     expect(res.statusCode).toBe(202);
     expect(enqueueMock).toHaveBeenCalledWith(
       "ebay-sync-url",
-      { type: "ebay_publish", tenantId: TENANT_A, productId: "p1" },
+      { type: "ebay_publish", tenantId: TENANT_A, productId: "p1", approvedContent: "approved-1" },
       `${TENANT_A}:ebay-publish:p1`,
     );
     expect(recordAuditLogMock).toHaveBeenCalledWith(
