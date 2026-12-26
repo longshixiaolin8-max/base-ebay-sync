@@ -2,7 +2,7 @@ import Link from "next/link";
 import { EmptyState } from "@/components/Skeleton";
 import { Tabs } from "@/components/ui/Tabs";
 import { LinkIcon } from "@/components/icons";
-import { isOrderStatusTerminal, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, validNextOrderStatuses } from "@/lib/order-copy";
+import { isOrderStatusTerminal, ORDER_ACTION_LABEL, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, orderActionNote, orderActions } from "@/lib/order-copy";
 import { OrderRestockBox } from "./OrderRestockBox";
 import { OrderShipTo } from "./OrderShipTo";
 import { OrderTimeline } from "./OrderTimeline";
@@ -40,7 +40,8 @@ interface OrderDetailPanelProps {
   onFinalizeProfit: () => void;
   onTrackingSent: () => void;
   busy: boolean;
-  onClose: () => void;
+  /** Absent on a phone, where "back to the list" is above the panel. */
+  onClose?: () => void;
 }
 
 function jpy(n: number): string {
@@ -69,8 +70,14 @@ export function OrderDetailPanel({
   busy,
   onClose,
 }: OrderDetailPanelProps) {
-  const nextOptions = validNextOrderStatuses(order.status);
+  const actions = orderActions(order.status);
   const cancelled = order.status === "CANCELLED";
+  const actionNote = nextStatus ? orderActionNote(nextStatus, order) : null;
+  const actionButton = (s: OrderStatus) => (
+    <button key={s} type="button" className={nextStatus === s ? "" : "secondary"} aria-pressed={nextStatus === s} onClick={() => onNextStatusChange(s)}>
+      {ORDER_ACTION_LABEL[s]}
+    </button>
+  );
   const revenueJpy = usdPerJpy ? Math.round(order.profit.revenueUsdCents / 100 / usdPerJpy) : null;
   const feesJpy = usdPerJpy ? Math.round(((order.ebayFeeUsdCents ?? 0) + (order.paymentFeeUsdCents ?? 0)) / 100 / usdPerJpy) : null;
   const netProfitJpy = usdPerJpy ? Math.round(order.profit.netProfitUsdCents / 100 / usdPerJpy) : null;
@@ -80,56 +87,57 @@ export function OrderDetailPanel({
 
   return (
     <div className="card inventory-detail-panel">
-      <button type="button" className="icon-button inventory-detail-close" onClick={onClose} aria-label="閉じる">
-        ✕
-      </button>
+      {onClose && (
+        <button type="button" className="icon-button inventory-detail-close" onClick={onClose} aria-label="閉じる">
+          ✕
+        </button>
+      )}
 
       <div className="inventory-detail-header">
         {order.product?.images[0] ? <img src={order.product.images[0]} alt="" className="inventory-detail-thumb" /> : <div className="inventory-detail-thumb inventory-detail-thumb-empty" aria-hidden="true" />}
         <div>
           <div style={{ display: "flex", gap: "0.4rem", alignItems: "center", flexWrap: "wrap" }}>
-            <h3>{order.externalOrderId}</h3>
+            <h3>{order.product?.title ?? "(商品が見つかりません)"}</h3>
             <span className={ORDER_STATUS_BADGE[order.status]}>{ORDER_STATUS_LABEL[order.status]}</span>
           </div>
-          <div className="inventory-detail-meta">{order.channel === "ebay" ? "eBay注文" : "BASE注文"}</div>
           <div className="inventory-detail-meta">
-            {order.product?.title ?? order.productId} ・ SKU: {order.product?.sku ?? "—"}
+            {order.channel === "ebay" ? "eBay" : "BASE"}の注文 {order.externalOrderId}
           </div>
         </div>
-        <Link href={`/products/detail?id=${order.productId}`} className="icon-button" aria-label="商品詳細ページを開く" title="商品詳細ページを開く">
+        <Link href={`/products/detail?id=${order.productId}`} className="icon-button" aria-label="商品のページを開く" title="商品のページを開く">
           <LinkIcon width={16} height={16} />
         </Link>
       </div>
 
       {ddpUnconfirmed && (
         <div className="order-margin-alert">
-          DDP(関税前払い)対応が必要な可能性があります
+          関税の前払い(DDP)で送る必要がありそうです
           <p>{order.ddp.reasonJa}</p>
         </div>
       )}
 
       {ddpUnknown && (
         <div className="order-margin-alert">
-          DDP(関税前払い)対応が必要か判定できません
+          関税の前払い(DDP)が必要か、判定できません
           <p>{order.ddp.reasonJa}</p>
         </div>
       )}
 
       {order.belowAverageMargin && (
         <div className="order-margin-alert">
-          利益率がやや低下しています
+          利益率が低めです
           <p>
-            この注文の利益率({pct(order.profit.profitMarginBasisPoints)})は、直近の注文の平均利益率({pct(avgProfitMarginBasisPoints)})と比べて低くなっています。
+            この注文は{pct(order.profit.profitMarginBasisPoints)}、最近の注文の平均は{pct(avgProfitMarginBasisPoints)}です。
           </p>
         </div>
       )}
 
       <Tabs
         tabs={[
-          { id: "info", label: "注文情報" },
-          { id: "customer", label: "顧客情報" },
-          { id: "profit", label: "コスト・利益" },
-          { id: "timeline", label: "タイムライン" },
+          { id: "info", label: "発送・状態" },
+          { id: "customer", label: "購入者" },
+          { id: "profit", label: "利益" },
+          { id: "timeline", label: "これまでの動き" },
         ]}
         active={activeTab}
         onChange={(id) => onTabChange(id as typeof activeTab)}
@@ -139,16 +147,12 @@ export function OrderDetailPanel({
         <div className="inventory-detail-overview">
           <dl className="inventory-detail-rows">
             <div>
-              <dt>注文ID</dt>
+              <dt>注文番号</dt>
               <dd>{order.externalOrderId}</dd>
             </div>
             <div>
               <dt>注文日時</dt>
               <dd>{new Date(order.placedAt).toLocaleString("ja-JP")}</dd>
-            </div>
-            <div>
-              <dt>チャネル</dt>
-              <dd>{order.channel === "ebay" ? "eBay(海外マーケット)" : "BASE(自社ストア)"}</dd>
             </div>
             <div>
               <dt>数量</dt>
@@ -162,11 +166,11 @@ export function OrderDetailPanel({
                   {order.channel === "ebay" &&
                     (order.ebayTrackingSyncedAt ? (
                       <span className="badge ok" style={{ marginLeft: "0.4rem" }}>
-                        eBay連携済み
+                        eBay に送信済み
                       </span>
                     ) : (
                       <span className="badge warn" style={{ marginLeft: "0.4rem" }}>
-                        eBay未連携
+                        eBay にまだ送っていません
                       </span>
                     ))}
                 </dd>
@@ -190,22 +194,23 @@ export function OrderDetailPanel({
 
           {showsRestockBox(order.status) && <OrderRestockBox orderId={order.id} status={order.status} />}
 
-          {!order.profitFinalizedAt && (
+          <div className="section-eyebrow" style={{ marginTop: "1rem" }}>
+            この注文はどうなりましたか
+          </div>
+          {isOrderStatusTerminal(order.status) ? (
+            <p className="inventory-detail-hint">この注文は終わっています。</p>
+          ) : (
             <>
-              <div className="section-eyebrow" style={{ marginTop: "1rem" }}>
-                状態を更新
+              <div className="inventory-detail-actions">
+                {actions.main.map(actionButton)}
               </div>
-              {isOrderStatusTerminal(order.status) ? (
-                <p className="inventory-detail-hint">この注文はこれ以上状態を進められません。</p>
-              ) : (
-                <div className="inventory-detail-actions">
-                  {nextOptions.map((s) => (
-                    <button key={s} type="button" className={nextStatus === s ? "" : "secondary"} onClick={() => onNextStatusChange(s)}>
-                      {ORDER_STATUS_LABEL[s]}
-                    </button>
-                  ))}
-                </div>
+              {actions.optional.length > 0 && (
+                <details className="order-costs">
+                  <summary>発送の前の記録を残す(しなくてもかまいません)</summary>
+                  <div className="inventory-detail-actions">{actions.optional.map(actionButton)}</div>
+                </details>
               )}
+              {order.profitFinalizedAt && <p className="inventory-detail-hint">利益は確定済みです。費用や返金を入れると、確定は取り消され、計算し直します。</p>}
 
               {nextStatus && (
                 <div style={{ marginTop: "0.75rem" }}>
@@ -236,7 +241,7 @@ export function OrderDetailPanel({
                       </label>
                     )}
                     <label className="specifics-field">
-                      <span>送料(JPY)</span>
+                      <span>かかった送料(円・任意)</span>
                       <input type="text" inputMode="numeric" value={extra.shippingCostJpy} onChange={(e) => onExtraChange({ ...extra, shippingCostJpy: e.target.value })} />
                     </label>
                   </div>
@@ -267,10 +272,11 @@ export function OrderDetailPanel({
                       </label>
                     </div>
                   </details>
+                  {actionNote && <p className="inventory-detail-hint">{actionNote}</p>}
                   {nextStatus === "SHIPPED" && ddpUnconfirmed && (
                     <label className="specifics-field" style={{ marginTop: "0.75rem", flexDirection: "row", alignItems: "center", gap: "0.5rem" }}>
                       <input type="checkbox" checked={ddpConfirmed} onChange={(e) => onDdpConfirmedChange(e.target.checked)} />
-                      <span>DDP(関税前払い)対応の配送方法で発送済みです</span>
+                      <span>関税の前払い(DDP)ができる送り方で発送しました</span>
                     </label>
                   )}
                   <button
@@ -279,7 +285,7 @@ export function OrderDetailPanel({
                     onClick={onSubmitStatusChange}
                     disabled={busy || trackingBlocked || (nextStatus === "SHIPPED" && ddpUnconfirmed && !ddpConfirmed)}
                   >
-                    {busy ? "更新中..." : `「${ORDER_STATUS_LABEL[nextStatus]}」に更新`}
+                    {busy ? "更新中..." : `「${ORDER_STATUS_LABEL[nextStatus]}」にする`}
                   </button>
                 </div>
               )}
@@ -302,7 +308,7 @@ export function OrderDetailPanel({
               </div>
             </dl>
           ) : order.channel === "ebay" ? (
-            <EmptyState>eBay の購入者の情報は、このサービスに保存していません。発送先は「注文情報」の「発送先を見る」で確認できます。</EmptyState>
+            <EmptyState>eBay の購入者の情報は、このサービスに保存していません。発送先は「発送・状態」の「発送先を見る」で確認できます。</EmptyState>
           ) : (
             <EmptyState>購入者情報がまだ記録されていません(この注文がこの機能の追加前に同期された可能性があります)。</EmptyState>
           )}
@@ -312,18 +318,18 @@ export function OrderDetailPanel({
 
       {activeTab === "profit" && (
         <div className="inventory-detail-overview">
-          <div className="section-eyebrow">コスト・利益サマリー</div>
+          <div className="section-eyebrow">利益の内わけ</div>
           <dl className="inventory-detail-rows order-profit-summary">
             <div>
-              <dt>販売価格{order.quantity > 1 ? `(${order.quantity}点)` : ""}</dt>
+              <dt>売れた金額{order.quantity > 1 ? `(${order.quantity}点)` : ""}</dt>
               <dd>{revenueJpy !== null ? jpy(revenueJpy) : "—"}</dd>
             </div>
             <div>
-              <dt>原価</dt>
+              <dt>仕入れ値</dt>
               <dd>{order.costJpy != null ? jpy(order.costJpy * order.quantity) : "—"}</dd>
             </div>
             <div>
-              <dt>販売手数料</dt>
+              <dt>手数料</dt>
               <dd>{feesJpy !== null ? jpy(feesJpy) : "—"}</dd>
             </div>
             <div>
@@ -331,7 +337,7 @@ export function OrderDetailPanel({
               <dd>{order.shippingCostJpy != null ? jpy(order.shippingCostJpy) : "—"}</dd>
             </div>
             <div className="order-profit-highlight">
-              <dt>{order.profit.finalized ? "確定利益" : "粗利(見込み)"}</dt>
+              <dt>{order.profit.finalized ? "確定利益" : "利益(見込み)"}</dt>
               <dd>{netProfitJpy !== null && !cancelled ? jpy(netProfitJpy) : "—"}</dd>
             </div>
             <div className="order-profit-highlight">

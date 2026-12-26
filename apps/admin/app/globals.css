@@ -450,14 +450,14 @@ h2 {
   }
 }
 
-.topbar-search input {
+.app-topbar .topbar-search input {
   margin-top: 0;
   padding-left: 2.1rem;
   background: var(--surface-hover);
   border-color: transparent;
 }
 
-.topbar-search input:focus {
+.app-topbar .topbar-search input:focus {
   background: var(--surface);
 }
 
@@ -3550,6 +3550,9 @@ input.otp-digit {
   font-size: 1.35rem;
   color: var(--fg);
 }
+.fold + .fold {
+  margin-top: 0.75rem;
+}
 .fold > summary {
   min-height: 48px;
   padding: 0.75rem 1rem;
@@ -3564,6 +3567,14 @@ input.otp-digit {
 }
 .fold-body > * {
   min-width: 0;
+}
+.order-list-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.6rem;
+  font-size: 0.8rem;
+  color: var(--fg-muted);
 }
 /* Always in reach: just above the bottom navigation. */
 .review-action-bar {
@@ -4054,7 +4065,7 @@ input.otp-digit {
 
 @media (max-width: 1100px) {
   .inventory-charts-row {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -4154,6 +4165,10 @@ input.otp-digit {
   .inventory-main-layout {
     grid-template-columns: 1fr;
   }
+}
+/* Nothing opened beside the list: the list takes the whole width. */
+.inventory-main-layout:not(:has(.inventory-side-col)) {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .inventory-main-col {
@@ -4407,7 +4422,7 @@ tr[data-active="true"] {
 }
 
 .order-margin-alert {
-  margin-top: 0.9rem;
+  margin: 0.9rem 0;
   padding: 0.65rem 0.8rem;
   border-radius: var(--radius-sm);
   background: var(--warn-soft);

@@ -1,9 +1,9 @@
 import { EmptyState, SkeletonRows } from "@/components/Skeleton";
-import { Badge } from "@/components/ui/Badge";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Pagination } from "@/components/ui/Pagination";
-import { Select } from "@/components/ui/Select";
 import { ORDER_STATUS_BADGE, ORDER_STATUS_LABEL } from "@/lib/order-copy";
+import type { ReactNode } from "react";
+import { OrderFlags } from "./OrderFlags";
 import type { OrderRow } from "./types";
 
 interface OrdersTableProps {
@@ -13,17 +13,8 @@ interface OrdersTableProps {
   usdPerJpy: number | null;
   q: string;
   onQChange: (v: string) => void;
-  from: string;
-  to: string;
-  onFromChange: (v: string) => void;
-  onToChange: (v: string) => void;
-  channel: string;
-  onChannelChange: (v: string) => void;
-  status: string;
-  onStatusChange: (v: string) => void;
-  profitStatus: string;
-  onProfitStatusChange: (v: string) => void;
-  onClearFilters: () => void;
+  /** The other filters, beside the search box. */
+  filters: ReactNode;
   page: number;
   pageSize: number;
   onPageChange: (p: number) => void;
@@ -52,17 +43,7 @@ export function OrdersTable({
   usdPerJpy,
   q,
   onQChange,
-  from,
-  to,
-  onFromChange,
-  onToChange,
-  channel,
-  onChannelChange,
-  status,
-  onStatusChange,
-  profitStatus,
-  onProfitStatusChange,
-  onClearFilters,
+  filters,
   page,
   pageSize,
   onPageChange,
@@ -84,40 +65,15 @@ export function OrdersTable({
         <h2>注文一覧(全{total.toLocaleString()}件)</h2>
       </div>
       <div className="orders-table-filters">
-        <input type="text" className="inventory-search-input" placeholder="注文ID・商品名・購入者名で検索..." value={q} onChange={(e) => onQChange(e.target.value)} />
-        <div className="draft-date-range">
-          <input type="date" value={from} onChange={(e) => onFromChange(e.target.value)} max={to} />〜
-          <input type="date" value={to} onChange={(e) => onToChange(e.target.value)} min={from} />
-        </div>
-        <Select label="チャネル" value={channel} onChange={onChannelChange}>
-          <option value="all">全チャネル</option>
-          <option value="base">BASE</option>
-          <option value="ebay">eBay</option>
-        </Select>
-        <Select label="ステータス" value={status} onChange={onStatusChange}>
-          <option value="all">全ステータス</option>
-          {Object.entries(ORDER_STATUS_LABEL).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </Select>
-        <Select label="利益状況" value={profitStatus} onChange={onProfitStatusChange}>
-          <option value="all">利益状況(すべて)</option>
-          <option value="finalized">確定済み</option>
-          <option value="unfinalized">未確定</option>
-          <option value="below_average">利益率低下</option>
-        </Select>
-        <button type="button" className="secondary" onClick={onClearFilters}>
-          フィルタをクリア
-        </button>
+        <input type="text" className="inventory-search-input" aria-label="注文を探す" placeholder="注文番号・商品名で探す" value={q} onChange={(e) => onQChange(e.target.value)} />
+        {filters}
       </div>
 
       {selectedIds.size > 0 && (
         <div className="inventory-bulk-bar">
-          <span>{selectedIds.size}件選択中</span>
+          <span>{selectedIds.size}件を選んでいます</span>
           <button type="button" className="secondary" onClick={onBulkFinalize} disabled={bulkFinalizing}>
-            {bulkFinalizing ? "確定中..." : "選択した注文の利益を一括確定"}
+            {bulkFinalizing ? "確定中..." : "選んだ注文の利益を確定"}
           </button>
         </div>
       )}
@@ -134,16 +90,16 @@ export function OrdersTable({
                 <th>
                   <Checkbox checked={allSelected} onChange={onToggleSelectAll} label="すべて選択" labelHidden />
                 </th>
-                <th>注文ID</th>
+                <th>注文番号</th>
                 <th>商品</th>
-                <th>チャネル</th>
+                <th>状態</th>
+                <th>売れた場所</th>
                 <th>数量</th>
-                <th>販売価格</th>
-                <th>原価</th>
+                <th>売れた金額</th>
+                <th>仕入れ値</th>
                 <th>手数料</th>
                 <th>送料</th>
                 <th>利益</th>
-                <th>ステータス</th>
                 <th>注文日時</th>
               </tr>
             </thead>
@@ -155,21 +111,9 @@ export function OrdersTable({
                   </td>
                   <td>
                     {o.externalOrderId}
-                    {o.hasPossibleDoubleSale && (
-                      <div>
-                        <Badge tone="error">重複の可能性</Badge>
-                      </div>
-                    )}
-                    {o.ddp.status === "required" && !o.ddpConfirmedAt && (
-                      <div>
-                        <Badge tone="warn">DDP要対応</Badge>
-                      </div>
-                    )}
-                    {o.ddp.status === "unknown" && (
-                      <div>
-                        <Badge tone="warn">DDP要確認</Badge>
-                      </div>
-                    )}
+                    <div className="order-list-line">
+                      <OrderFlags order={o} />
+                    </div>
                   </td>
                   <td>
                     <div className="inventory-row-product">
@@ -180,7 +124,10 @@ export function OrdersTable({
                       </div>
                     </div>
                   </td>
-                  <td>{o.channel === "ebay" ? "ebay" : "BASE"}</td>
+                  <td>
+                    <span className={ORDER_STATUS_BADGE[o.status]}>{ORDER_STATUS_LABEL[o.status]}</span>
+                  </td>
+                  <td>{o.channel === "ebay" ? "eBay" : "BASE"}</td>
                   <td>{o.quantity}</td>
                   <td>{usdPerJpy ? jpy(Math.round(o.profit.revenueUsdCents / 100 / usdPerJpy)) : "—"}</td>
                   <td>{o.costJpy != null ? jpy(o.costJpy * o.quantity) : "—"}</td>
@@ -188,14 +135,6 @@ export function OrdersTable({
                   <td>{o.shippingCostJpy != null ? jpy(o.shippingCostJpy) : "—"}</td>
                   <td>
                     {usdPerJpy && o.status !== "CANCELLED" ? jpy(Math.round(o.profit.netProfitUsdCents / 100 / usdPerJpy)) : "—"}
-                    {o.belowAverageMargin && (
-                      <div>
-                        <Badge tone="warn">利益率低下</Badge>
-                      </div>
-                    )}
-                  </td>
-                  <td>
-                    <span className={ORDER_STATUS_BADGE[o.status]}>{ORDER_STATUS_LABEL[o.status]}</span>
                   </td>
                   <td>{new Date(o.placedAt).toLocaleString("ja-JP")}</td>
                 </tr>

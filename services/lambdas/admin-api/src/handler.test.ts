@@ -225,6 +225,7 @@ vi.mock("@ai-ec/db", () => ({
   traceSyncHistory: (...args: unknown[]) => traceSyncHistoryMock(...args),
   finalizeOrderProfit: (...args: unknown[]) => finalizeOrderProfitMock(...args),
   findStaleProducts: (...args: unknown[]) => findStaleProductsMock(...args),
+  orderStatusCondition: () => undefined,
   listCommerceProducts: (...args: unknown[]) => listCommerceProductsMock(...args),
   lastSaleDates: (...args: unknown[]) => lastSaleDatesMock(...args),
   getInventoryBreakdown: (...args: unknown[]) => getInventoryBreakdownMock(...args),

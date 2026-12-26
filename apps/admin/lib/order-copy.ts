@@ -1,16 +1,50 @@
 import type { OrderStatus } from "@ai-ec/core";
 
 export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {
-  ORDER_RECEIVED: "受注",
+  ORDER_RECEIVED: "新しい注文",
   PAID: "入金済み",
-  ALLOCATED: "引当済み",
+  ALLOCATED: "発送の準備中",
   SHIPPED: "発送済み",
   DELIVERED: "配達完了",
   CANCELLED: "キャンセル",
-  RETURN_REQUESTED: "返品申請中",
+  RETURN_REQUESTED: "返品の申し出",
   RETURNED: "返品完了",
   REFUNDED: "返金済み",
 };
+
+/** What pressing the button records, in the seller's words. */
+export const ORDER_ACTION_LABEL: Record<OrderStatus, string> = {
+  ORDER_RECEIVED: "新しい注文に戻す",
+  PAID: "入金を確認した",
+  ALLOCATED: "発送の準備を始めた",
+  SHIPPED: "発送した",
+  DELIVERED: "届いた",
+  CANCELLED: "キャンセルになった",
+  RETURN_REQUESTED: "返品の申し出があった",
+  RETURNED: "返品が戻ってきた",
+  REFUNDED: "返金した",
+};
+
+/** Notes an unshipped order can carry; never needed before shipping it. */
+const OPTIONAL_STATUSES: OrderStatus[] = ["PAID", "ALLOCATED"];
+
+/** The buttons of an order: what usually comes next, and the notes nobody has to keep. */
+export function orderActions(status: OrderStatus): { main: OrderStatus[]; optional: OrderStatus[] } {
+  const next = validNextOrderStatuses(status);
+  return { main: next.filter((s) => !OPTIONAL_STATUSES.includes(s)), optional: next.filter((s) => OPTIONAL_STATUSES.includes(s)) };
+}
+
+/** What else happens, or does not, when an order is moved to this status: said before the button is pressed. */
+export function orderActionNote(next: OrderStatus, order: { channel: string; buyerEmail: string | null }): string | null {
+  const site = order.channel === "ebay" ? "eBay" : "BASE";
+  if (next === "SHIPPED" && site === "BASE") {
+    return `BASE には送られません。BASE の管理画面でも発送済みにしてください。${order.buyerEmail ? "更新すると、このサービスから購入者に発送のお知らせメールを送ります。" : ""}`;
+  }
+  if (next === "CANCELLED" || next === "REFUNDED") {
+    return `ここで変わるのは、このサービスの記録だけです。購入者への${next === "CANCELLED" ? "キャンセルと返金" : "返金"}は、${site} の管理画面で行ってください。`;
+  }
+  return null;
+}
 
 /** Badge color class (see globals.css's .badge variants) for each order status. */
 export const ORDER_STATUS_BADGE: Record<OrderStatus, string> = {
@@ -32,8 +66,8 @@ export const ORDER_STATUS_BADGE: Record<OrderStatus, string> = {
  * sides are pure data with no reason to diverge; a change to one must be mirrored in the other.
  */
 const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  ORDER_RECEIVED: ["PAID", "CANCELLED"],
-  PAID: ["ALLOCATED", "CANCELLED"],
+  ORDER_RECEIVED: ["SHIPPED", "PAID", "ALLOCATED", "CANCELLED"],
+  PAID: ["SHIPPED", "ALLOCATED", "CANCELLED"],
   ALLOCATED: ["SHIPPED", "CANCELLED"],
   SHIPPED: ["DELIVERED", "RETURN_REQUESTED"],
   DELIVERED: ["RETURN_REQUESTED"],
