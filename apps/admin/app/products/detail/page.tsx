@@ -14,7 +14,7 @@ import { photoEditPlace, ProductPhotoOrder } from "@/components/products/Product
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { ebayConditionLabel, type ConditionCheck } from "@/lib/ai-draft-copy";
-import { DraftChecks, LastRefusal } from "@/components/products/DraftChecks";
+import { DraftChecks, LastRefusal, OtherProduct } from "@/components/products/DraftChecks";
 import { priceToSendCents } from "@/components/drafts/price-to-send";
 import { TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import { EbayConditionChoice } from "@/components/products/EbayConditionChoice";
@@ -172,6 +172,7 @@ function ProductDetailInner() {
   const [orders, setOrders] = useState<OrderSummary[] | null>(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnosticsLoaded, setDiagnosticsLoaded] = useState(false);
+  const [otherNames, setOtherNames] = useState<string[]>([]);
   const [hold, setHold] = useState<{ reasons: string[] } | null>(null);
   const [safetyStock, setSafetyStock] = useState<SafetyStockRecommendation | null>(null);
   const [syncTrace, setSyncTrace] = useState<SyncTraceEntry[] | null>(null);
@@ -185,7 +186,7 @@ function ProductDetailInner() {
     setLoadError(null);
     try {
       const [detail, breakdown] = await Promise.all([
-        apiGet<{ product: ProductMasterRow; listings: ChannelListing[]; draft: AiListingDraft | null; hold?: { reasons: string[] } | null }>(
+        apiGet<{ product: ProductMasterRow; listings: ChannelListing[]; draft: AiListingDraft | null; hold?: { reasons: string[] } | null; otherProductNames?: string[] }>(
           `/admin/products/${id}`,
         ),
         apiGet<InventoryBreakdown | null>(`/admin/products/${id}/inventory-breakdown`).catch(() => null),
@@ -194,6 +195,7 @@ function ProductDetailInner() {
       setListings(detail.listings);
       setDraft(detail.draft);
       setHold(detail.hold ?? null);
+      setOtherNames(detail.otherProductNames ?? []);
       setInventory(breakdown);
       setCostJpyInput(detail.product.costJpy !== null ? String(detail.product.costJpy) : "");
       setShippingUsdInput(detail.product.shippingCostUsdCents !== null ? (detail.product.shippingCostUsdCents / 100).toString() : "");
@@ -743,6 +745,7 @@ function ProductDetailInner() {
                 </section>
 
                 {/* 8. 保存・確認・承認操作 */}
+                {!approved && product.status === "ai_generated" && <OtherProduct names={otherNames} />}
                 {!approved && product.status === "ai_generated" && <LastRefusal reason={lastEbayRefusal(listings)} />}
                 {listings.some((l) => canRelistOnEbay(l, product.status)) ? (
                   <EbayEnded

@@ -40,6 +40,19 @@ export function DraftChecks({ draft, specifics }: { draft: CheckedDraft; specifi
   );
 }
 
+/** The BASE title and description seem to be about two products (core's otherProductNames). */
+export function OtherProduct({ names }: { names?: string[] }) {
+  if (!names || names.length === 0) return null;
+  return (
+    <div className="auth-error" role="alert">
+      <strong>商品名と説明文が、別の商品のように見えます。</strong>
+      <div>
+        商品名の言葉が説明文に見つからず、説明文には「{names.join("」「")}」とあります。違う商品のまま eBay に出すと、返品や返金につながります。間違っているほうを直してください。同じ商品なら、このまま進めて大丈夫です。
+      </div>
+    </div>
+  );
+}
+
 /** Why eBay (or this service) did not list it after the last approval. */
 export function LastRefusal({ reason }: { reason: string | null }) {
   if (!reason) return null;

@@ -34,6 +34,7 @@ export * from "./stable-slot.js";
 export * from "./listing-glossary.js";
 export * from "./rule-listing.js";
 export * from "./keyword-lines.js";
+export * from "./title-mismatch.js";
 export * from "./new-listing.js";
 export * from "./listing-template.js";
 export * from "./writing-style.js";

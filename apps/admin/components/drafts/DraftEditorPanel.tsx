@@ -6,7 +6,7 @@ import { ProfitPreview, TakeHomeLine, type ProfitPreviewData } from "./ProfitPre
 import { MarketPrices } from "@/components/products/MarketPrices";
 import { FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
-import { LastRefusal } from "@/components/products/DraftChecks";
+import { LastRefusal, OtherProduct } from "@/components/products/DraftChecks";
 import { Fold } from "./Fold";
 import { guessedAspects } from "./guessed-aspects";
 import { PhotoStrip } from "./PhotoStrip";
@@ -31,6 +31,8 @@ interface DraftEditorPanelProps {
   dirty: boolean;
   /** Why the last approval did not reach eBay. */
   refusal?: string | null;
+  /** What the description names, when it seems to be about another product than the title. */
+  otherProductNames?: string[];
   /** One product on a phone screen: price and condition first, the long parts folded. */
   phone?: boolean;
   /** Phone only: more folded parts, above the buttons. */
@@ -55,6 +57,7 @@ export function DraftEditorPanel({
   approving,
   dirty,
   refusal = null,
+  otherProductNames,
   phone = false,
   children,
 }: DraftEditorPanelProps) {
@@ -207,6 +210,7 @@ export function DraftEditorPanel({
       )}
 
       <LastRefusal reason={refusal} />
+      <OtherProduct names={otherProductNames} />
 
       {guesses.length > 0 && (
         <div className="auth-error" role="alert">

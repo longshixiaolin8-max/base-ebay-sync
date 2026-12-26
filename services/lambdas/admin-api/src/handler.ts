@@ -78,6 +78,7 @@ import {
   ebayImagePlanNote,
   findMissingRequiredAspects,
   withConditionLine,
+  otherProductNames,
   withoutKeywordLinesHtml,
   getPlanLimits,
   autoPublishLimit,
@@ -1642,6 +1643,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
               missingAspects: hold.missingAspects,
             }
           : null,
+        // The description seems to be about another product: the approval screens ask to look.
+        otherProductNames: otherProductNames(product.title, product.descriptionJa),
       });
     }
 
