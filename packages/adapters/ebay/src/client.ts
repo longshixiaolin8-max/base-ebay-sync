@@ -9,7 +9,7 @@ import type {
   SaleEvent,
   UpdateListingInput,
 } from "@ai-ec/core";
-import { fetchWithRetry, type ItemAspectSpec, type MarketListing, toEbayCarrierCode, toEbayTrackingNumber } from "@ai-ec/core";
+import { ebayLineItems, fetchWithRetry, type ItemAspectSpec, type MarketListing, toEbayCarrierCode, toEbayTrackingNumber } from "@ai-ec/core";
 import {
   EBAY_API_DEFAULT_HOST,
   EBAY_API_SANDBOX_HOST,
@@ -1498,7 +1498,7 @@ export class EbayAdapter implements ChannelAdapter {
     await this.authedFetch(accessToken, `/sell/fulfillment/v1/order/${orderId}/shipping_fulfillment`, {
       method: "POST",
       body: JSON.stringify({
-        lineItems: [{ lineItemId, quantity }],
+        lineItems: ebayLineItems(lineItemId, quantity),
         shippedDate: new Date().toISOString(),
         shippingCarrierCode: toEbayCarrierCode(shippingCarrierCode),
         trackingNumber: toEbayTrackingNumber(trackingNumber),
@@ -1513,8 +1513,9 @@ export class EbayAdapter implements ChannelAdapter {
       fulfillments?: Array<{ shipmentTrackingNumber?: string; lineItems?: Array<{ lineItemId?: string }> }>;
     };
     const number = toEbayTrackingNumber(trackingNumber);
+    const ours = ebayLineItems(lineItemId, 1).map((l) => l.lineItemId);
     return fulfillments.some(
-      (f) => toEbayTrackingNumber(f.shipmentTrackingNumber ?? "") === number && (f.lineItems ?? []).some((l) => l.lineItemId === lineItemId),
+      (f) => toEbayTrackingNumber(f.shipmentTrackingNumber ?? "") === number && (f.lineItems ?? []).some((l) => ours.includes(l.lineItemId ?? "")),
     );
   }
 

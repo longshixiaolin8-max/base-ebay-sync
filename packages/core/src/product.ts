@@ -78,7 +78,8 @@ export interface SaleEvent {
   externalOrderId: string;
   /** eBay's own line-item id within externalOrderId -- needed to later call eBay's
    *  Fulfillment API (createShippingFulfillment) for this specific line item. Undefined for
-   *  a BASE sale, which has no such concept. */
+   *  a BASE sale, which has no such concept. Read it with ebayLineItems: an order with the
+   *  same product on several lines holds them all (mergeSaleLines). */
   externalLineItemId?: string;
   /** The buyer's own contact info, when the channel's order API exposes it. Only BASE does
    *  (mail_address/first_name/last_name on its order detail response) -- eBay's API doesn't

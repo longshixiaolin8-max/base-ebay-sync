@@ -1,4 +1,4 @@
-import { claimPendingJobs, completeJob, countJobs, deferJob, deferTenantJobs, enqueueJob, failJob, redriveDeadJobs, type Job } from "@ai-ec/db";
+import { claimPendingJobs, completeJob, countJobs, deferJob, deferTenantJobs, enqueueJob, enqueueJobs, failJob, redriveDeadJobs, type Job } from "@ai-ec/db";
 import { getDb } from "./db.js";
 
 export type { Job };
@@ -28,6 +28,11 @@ export function getQueueUrls() {
  */
 export async function enqueue(jobType: string, payload: unknown, _dedupeId?: string): Promise<void> {
   await enqueueJob(getDb(), jobType, payload);
+}
+
+/** Queues all of these at once, or none of them if it fails. */
+export async function enqueueTogether(jobType: string, payloads: readonly unknown[]): Promise<void> {
+  await enqueueJobs(getDb(), jobType, payloads);
 }
 
 /** Pending-job depth for a queue (job type) -- same meaning `getApproximateMessageCount`

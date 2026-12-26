@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
-import type { ChannelAdapter, SaleEvent } from "@ai-ec/core";
+import { mergeSaleLines, type ChannelAdapter, type SaleEvent } from "@ai-ec/core";
 import { findHandledSaleOrderIds, readJobCursor, saveJobCursor, type Database } from "@ai-ec/db";
 import { runWithApiQuota } from "./api-quota.js";
-import { enqueue } from "./queue.js";
+import { enqueueTogether } from "./queue.js";
 import { getValidAccessToken, listConnectedAccountIds } from "./secrets.js";
 
 /**
- * Polls a single channel for orders placed since `since` and forwards every line item
- * as a "sale happened" event onto the inventory sync queue. Shared between the scheduled
+ * Polls a single channel for orders placed since `since` and forwards every product
+ * sold in them as a "sale happened" event onto the inventory sync queue. Shared between the scheduled
  * sales-poller (broad lookback, all channels) and event-triggered pollers (narrow lookback,
  * a single channel reacting to a near-real-time signal like an eBay webhook) so both paths
  * dedupe and enqueue sales identically.
@@ -88,10 +88,7 @@ export async function pollChannelSales(
       const sales = await adapter.listRecentSales(accessToken, from, { knownOrderIds, canFetchMore: canFetch });
       // Channels whose list call already carries line items ignore knownOrderIds: filter here.
       const handled = await knownOrderIds([...new Set(sales.map((s) => s.externalOrderId))]);
-      for (const sale of sales) {
-        if (handled.has(sale.externalOrderId)) continue;
-        await enqueueSale(queueUrl, tenantId, sale);
-      }
+      await enqueueSales(queueUrl, tenantId, sales.filter((s) => !handled.has(s.externalOrderId)));
     };
     const scope = options.quotaScope?.(accountId) ?? null;
     if (scope) {
@@ -105,10 +102,25 @@ export async function pollChannelSales(
   return { complete };
 }
 
-async function enqueueSale(queueUrl: string, tenantId: string, sale: SaleEvent): Promise<void> {
-  // tenantId prefixed for the same reason buildIdempotencyKey requires it: channel-native
-  // order/item ids are only unique within one tenant's own connected account, so two
-  // independent tenants could otherwise collide on the same FIFO dedupe id.
-  const dedupeId = `${tenantId}:${sale.channel}:${sale.externalOrderId}:${sale.externalProductId}`;
-  await enqueue(queueUrl, { type: "sale_detected", tenantId, sale }, dedupeId);
+/** How many sales go into one write. An order larger than this still goes in whole. */
+const SALES_PER_WRITE = 200;
+
+/**
+ * An order counts as handled as soon as one of its products is queued (findHandledSaleOrderIds),
+ * so its products are queued together: written one by one, a failure between two of them left the
+ * rest out for good.
+ */
+async function enqueueSales(queueUrl: string, tenantId: string, sales: SaleEvent[]): Promise<void> {
+  const byOrder = new Map<string, SaleEvent[]>();
+  for (const sale of mergeSaleLines(sales)) byOrder.set(sale.externalOrderId, [...(byOrder.get(sale.externalOrderId) ?? []), sale]);
+  const write = (batch: SaleEvent[]) => enqueueTogether(queueUrl, batch.map((sale) => ({ type: "sale_detected", tenantId, sale })));
+  let batch: SaleEvent[] = [];
+  for (const order of byOrder.values()) {
+    if (batch.length > 0 && batch.length + order.length > SALES_PER_WRITE) {
+      await write(batch);
+      batch = [];
+    }
+    batch.push(...order);
+  }
+  if (batch.length > 0) await write(batch);
 }

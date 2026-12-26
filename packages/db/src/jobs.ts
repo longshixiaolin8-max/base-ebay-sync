@@ -15,6 +15,12 @@ export async function enqueueJob(db: Database, type: string, payload: unknown): 
   await db.insert(jobs).values({ type, payload: payload as object });
 }
 
+/** Several jobs in one statement: all of them are queued, or none. */
+export async function enqueueJobs(db: Database, type: string, payloads: readonly unknown[]): Promise<void> {
+  if (payloads.length === 0) return;
+  await db.insert(jobs).values(payloads.map((payload) => ({ type, payload: payload as object })));
+}
+
 /** A claimed job left 'processing' this long is assumed abandoned (the worker was stopped
  *  mid-batch: a deploy, a crash, a Workers CPU or wall-time limit) and is handed back. Far
  *  above any real batch's run time; a job that really was still running is protected from

@@ -6,7 +6,14 @@ const getValidAccessTokenMock = vi.fn().mockResolvedValue("token");
 
 const findHandledMock = vi.fn().mockResolvedValue(new Set());
 
-vi.mock("./queue.js", () => ({ enqueue: (...args: unknown[]) => enqueueMock(...args) }));
+// One call per batch written at once; most tests look at the sales inside.
+const batches: unknown[][] = [];
+vi.mock("./queue.js", () => ({
+  enqueueTogether: async (queue: string, payloads: unknown[]) => {
+    batches.push(payloads);
+    for (const p of payloads) await enqueueMock(queue, p);
+  },
+}));
 const runWithApiQuotaMock = vi.fn();
 const cursors = new Map<string, string>();
 vi.mock("@ai-ec/db", () => ({
@@ -25,8 +32,35 @@ const { pollChannelSales } = await import("./sales-sync.js");
 describe("pollChannelSales", () => {
   beforeEach(() => {
     enqueueMock.mockClear();
+    batches.length = 0;
     listConnectedAccountIdsMock.mockReset();
     findHandledMock.mockReset().mockResolvedValue(new Set());
+  });
+
+  it("counts every line of the same product in an order, and writes an order's lines all at once", async () => {
+    listConnectedAccountIdsMock.mockResolvedValueOnce(["shop-1"]);
+    const line = (order: string, product: string, quantitySold: number, salePriceJpy: number) => ({ channel: "base", externalProductId: product, externalOrderId: order, quantitySold, salePriceJpy, occurredAt: new Date() });
+    // Ring 1 twice, engraved differently: the worker knows a sale by order and product, so the
+    // second line used to look like the first one again, and its stock was never taken.
+    const adapter = { channel: "base" as const, listRecentSales: vi.fn().mockResolvedValue([line("B-1", "ring", 1, 3000), line("B-1", "bag", 1, 5000), line("B-1", "ring", 2, 7000), line("B-2", "ring", 1, 3000)]) };
+    await pollChannelSales("tenant-a", adapter as never, new Date(0), {} as never, "queue-url");
+    const sent = enqueueMock.mock.calls.map((c) => (c[1] as { sale: Record<string, unknown> }).sale);
+    expect(sent.map((x) => [x.externalOrderId, x.externalProductId, x.quantitySold, x.salePriceJpy])).toEqual([
+      ["B-1", "ring", 3, 10000],
+      ["B-1", "bag", 1, 5000],
+      ["B-2", "ring", 1, 3000],
+    ]);
+    expect(batches).toHaveLength(1);
+  });
+
+  it("never splits one order between two writes", async () => {
+    listConnectedAccountIdsMock.mockResolvedValueOnce(["shop-1"]);
+    const sales = Array.from({ length: 150 }, (_, o) => ["a", "b", "c"].map((product) => ({ channel: "base", externalProductId: product, externalOrderId: `B-${o}`, quantitySold: 1, occurredAt: new Date() }))).flat();
+    await pollChannelSales("tenant-a", { channel: "base" as const, listRecentSales: vi.fn().mockResolvedValue(sales) } as never, new Date(0), {} as never, "queue-url");
+    const orders = batches.map((b) => new Set(b.map((x) => (x as { sale: { externalOrderId: string } }).sale.externalOrderId)));
+    expect(batches.flat()).toHaveLength(450);
+    expect(batches.length).toBeGreaterThan(1);
+    expect(orders.reduce((n, o) => n + o.size, 0)).toBe(150);
   });
 
   it("does not enqueue a sale whose order is already recorded or queued", async () => {
@@ -73,7 +107,7 @@ describe("pollChannelSales", () => {
     expect(adapter.listRecentSales).not.toHaveBeenCalled();
   });
 
-  it("enqueues one sale_detected message per sale, deduped on channel+order+sku", async () => {
+  it("enqueues one sale_detected message per sale", async () => {
     listConnectedAccountIdsMock.mockResolvedValueOnce(["acct-1"]);
     const adapter = {
       channel: "ebay" as const,
@@ -87,7 +121,6 @@ describe("pollChannelSales", () => {
     expect(enqueueMock).toHaveBeenCalledWith(
       "queue-url",
       { type: "sale_detected", tenantId: "tenant-a", sale: expect.objectContaining({ externalOrderId: "order-1" }) },
-      "tenant-a:ebay:order-1:SKU-1",
     );
   });
 

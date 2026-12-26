@@ -627,6 +627,13 @@ describe("EbayAdapter", () => {
     expect(typeof body.shippedDate).toBe("string");
   });
 
+  it("createShippingFulfillment sends every line of an order that holds one product twice", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 201 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await new EbayAdapter(config).createShippingFulfillment("token", "order-1", "li-1*1,li-2*2", 3, "EN123456789JP", "Japan Post");
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body).lineItems).toEqual([{ lineItemId: "li-1", quantity: 1 }, { lineItemId: "li-2", quantity: 2 }]);
+  });
+
   it("createShippingFulfillment throws eBay's own error when the request is rejected", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce({ ok: false, status: 400, text: async () => '{"errors":[{"message":"Invalid carrier"}]}' });
     vi.stubGlobal("fetch", fetchMock);
@@ -642,6 +649,9 @@ describe("EbayAdapter", () => {
     const adapter = new EbayAdapter(config);
     expect(await adapter.hasShippingFulfillment("token", "order-1", "li-1", "EN 123 456 789 JP")).toBe(true);
     expect(await adapter.hasShippingFulfillment("token", "order-1", "li-2", "EN123456789JP")).toBe(false);
+    // An order whose two lines of one product were added together.
+    expect(await adapter.hasShippingFulfillment("token", "order-1", "li-0*1,li-1*2", "EN123456789JP")).toBe(true);
+    expect(await adapter.hasShippingFulfillment("token", "order-1", "li-0*1,li-11*2", "EN123456789JP")).toBe(false);
     expect(await adapter.hasShippingFulfillment("token", "order-1", "li-1", "EN000000000JP")).toBe(false);
     expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example-ebay.test/sell/fulfillment/v1/order/order-1/shipping_fulfillment");
   });
