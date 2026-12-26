@@ -15,11 +15,11 @@ describe("channelStatusView", () => {
   });
 
   it("says a live eBay listing is still selling when its last change was refused, and why", () => {
-    expect(channelStatusView({ channel: "ebay", status: "published", lastError: "The title is too long." })).toEqual({
+    expect(channelStatusView({ channel: "ebay", status: "published", lastError: "Listing titles are limited to 80 characters." })).toEqual({
       site: "eBay",
       label: "出品中(最後の変更は届いていません)",
       tone: "bad",
-      detail: "The title is too long.",
+      detail: "英語のタイトルが長すぎます(80文字まで)。商品名を短くしてください。\n届いた英語の文: Listing titles are limited to 80 characters.",
     });
     expect(channelStatusView({ channel: "ebay", status: "published", lastError: null })).toMatchObject({ label: "出品中", tone: "ok", detail: null });
   });

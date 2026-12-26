@@ -14,7 +14,7 @@ import { photoEditPlace, ProductPhotoOrder } from "@/components/products/Product
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { ebayConditionLabel, type ConditionCheck } from "@/lib/ai-draft-copy";
-import { DraftChecks, LastRefusal, OtherProduct } from "@/components/products/DraftChecks";
+import { DraftChecks, LastRefusal, OtherProduct, RefusalText } from "@/components/products/DraftChecks";
 import { priceToSendCents } from "@/components/drafts/price-to-send";
 import { TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import { EbayConditionChoice } from "@/components/products/EbayConditionChoice";
@@ -662,7 +662,12 @@ function ProductDetailInner() {
                     {channelStatusList(listings, { hold, hasDraft: draft !== null }).map((v) => (
                       <li key={v.site}>
                         <span className={`badge ${v.tone === "ok" ? "ok" : v.tone === "bad" ? "error" : "warn"}`}>{v.site}</span> {v.label}
-                        {v.detail && <span className="inventory-detail-hint"> — {v.detail}</span>}
+                        {v.detail && (
+                          <span className="inventory-detail-hint">
+                            {" "}
+                            — <RefusalText text={v.detail} />
+                          </span>
+                        )}
                       </li>
                     ))}
                   </ul>

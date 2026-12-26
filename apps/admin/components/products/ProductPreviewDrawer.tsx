@@ -1,5 +1,6 @@
 "use client";
 
+import { RefusalText } from "@/components/products/DraftChecks";
 import { ebayRefusalJa } from "@/lib/ebay-refusal-copy";
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -146,7 +147,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
             {ebayListing && (
               <Badge
                 tone={ebayUpdateRefused(ebayListing) ? "error" : ebayListing.status === "published" ? "ok" : ebayListing.status === "error" ? "error" : "warn"}
-                title={ebayListing.status === "error" || ebayUpdateRefused(ebayListing) ? (ebayListing.lastError ?? undefined) : undefined}
+                title={ebayListing.status === "error" || ebayUpdateRefused(ebayListing) ? (ebayListing.lastError ? ebayRefusalJa(ebayListing.lastError) : undefined) : undefined}
               >
                 eBay: {ebayUpdateRefused(ebayListing) ? "公開中(変更が未反映)" : (CHANNEL_LISTING_LABEL[ebayListing.status] ?? ebayListing.status)}
               </Badge>
@@ -273,7 +274,9 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                 {ebayListing?.lastError && (ebayListing.status === "error" || ebayUpdateRefused(ebayListing)) && (
                   <div>
                     <dt>eBayエラー内容</dt>
-                    <dd style={{ color: "var(--color-error, #d33)", whiteSpace: "pre-wrap" }}>{ebayRefusalJa(ebayListing.lastError)}</dd>
+                    <dd style={{ color: "var(--color-error, #d33)" }}>
+                      <RefusalText text={ebayRefusalJa(ebayListing.lastError)} />
+                    </dd>
                   </div>
                 )}
               </dl>
