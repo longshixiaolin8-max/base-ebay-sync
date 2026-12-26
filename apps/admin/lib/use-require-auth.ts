@@ -36,7 +36,7 @@ interface OAuthStatus {
  * A brand-new, paid-up tenant that hasn't connected BASE/eBay yet is additionally sent to
  * /onboarding instead of whatever protected page it happened to land on -- previously a
  * first-time sign-in went straight to /dashboard, an all-zeros screen with no indication
- * that "導入設定" in the sidebar is the actual next step. Only checked once billing is
+ * that "BASE・eBayの接続" in the sidebar is the actual next step. Only checked once billing is
  * confirmed 'active' (not on a fail-open guess, and not for 'canceled_grace', which is
  * winding down rather than getting started), and only gates BASE/eBay connection itself --
  * the onboarding wizard's later steps (business policies, linking existing listings) are

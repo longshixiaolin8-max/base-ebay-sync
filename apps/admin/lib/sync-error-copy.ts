@@ -1,5 +1,6 @@
 import type { SyncError } from "@ai-ec/core";
 import { DOUBLE_SALE_STEPS } from "@ai-ec/core/double-sale";
+import { ebayReasonJa } from "./ebay-refusal-copy";
 
 /**
  * Human-readable Japanese copy for every errorCode this platform's workers actually emit
@@ -24,7 +25,7 @@ export interface ErrorCodeCopy {
 
 export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
   inventory_drift: {
-    title: "在庫の食い違いを検出",
+    title: "在庫の数が合っていません",
     summary: "サイトに出ている在庫の数が、このサービスの在庫と違っています。",
     cause: "売れた直後で反映の途中か、BASE か eBay の画面で在庫を直接変えた可能性があります。数が合えば、次の確認でこのお知らせは自動で消えます。",
     steps: [
@@ -35,56 +36,56 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     retryable: false,
   },
   inventory_sync_failed: {
-    title: "在庫の同期に失敗",
-    summary: "在庫の更新をBASE/eBayに反映できませんでした。",
-    cause: "連携の認証切れ、またはBASE/eBay側のAPI障害の可能性があります。",
-    steps: ["対象チャネルの接続状態を確認してください。", "認証切れの場合は再接続してください。", "再接続後、再試行してください。"],
+    title: "売れた分の在庫を減らせませんでした",
+    summary: "BASE か eBay で売れましたが、このサービスの在庫にはまだ入っていません。二重に売れるおそれがあります。",
+    cause: "売れた商品がこのサービスに入っていないか、一時的な問題が起きた可能性があります。",
+    steps: ["自動で何度かやり直します。急ぐときは、もう一方のサイトの画面で在庫を減らしてください。", "売れた商品が「商品」の一覧にあるか確かめてください。", "何度も続くときは、サポートにご連絡ください。"],
     retryable: true,
   },
   product_fetch_failed: {
-    title: "BASEからの商品取込に失敗",
-    summary: "BASEの商品情報を取得できませんでした。",
-    cause: "BASE連携の認証切れ、またはBASE側のAPI障害の可能性があります。",
-    steps: ["BASE連携の状態を確認してください。", "認証切れの場合は再接続してください。"],
+    title: "BASE の商品を読み込めませんでした",
+    summary: "BASE に足した商品や直した内容が、まだこのサービスに入っていません。",
+    cause: "BASE とのつながりが切れているか、BASE が一時的に答えなかった可能性があります。",
+    steps: ["「BASE・eBayの接続」で、つながっているか確かめてください。", "「切れています」と出ているときは、つなぎ直してください。", "つながっているときは、待っていれば自動でもう一度読み込みます。読み込めると、このお知らせは消えます。"],
     reconnectChannel: "base",
     retryable: true,
   },
   sales_poll_failed: {
-    title: "販売状況の取得に失敗",
-    summary: "注文・売上情報を取得できませんでした。",
-    cause: "連携の認証切れ、またはチャネル側のAPI障害の可能性があります。",
-    steps: ["対象チャネルの接続状態を確認してください。", "認証切れの場合は再接続してください。"],
+    title: "注文を読み込めませんでした",
+    summary: "新しい注文が入っていても、まだこのサービスに出ていないかもしれません。",
+    cause: "BASE か eBay とのつながりが切れているか、一時的に答えなかった可能性があります。",
+    steps: ["「BASE・eBayの接続」で、つながっているか確かめてください。", "「切れています」と出ているときは、つなぎ直してください。", "急ぐときは、BASE か eBay の画面で注文を見てください。", "つながっているときは、待っていれば自動でもう一度読み込みます。読み込めると、このお知らせは消えます。"],
     retryable: true,
   },
   ai_generate_failed: {
-    title: "AI出品ドラフトの生成に失敗",
-    summary: "AIによる出品ドラフトの作成でエラーが発生しました。",
-    cause: "AIサービスの一時的な不調、または商品情報が生成に適さない可能性があります。",
-    steps: ["時間をおいて再試行してください。", "繰り返し失敗する場合は商品情報(タイトル・説明)を確認してください。"],
+    title: "英語の出品文を作れませんでした",
+    summary: "この商品は、まだ eBay に出せません。",
+    cause: "AI が一時的に使えなかったか、BASE の商品名と説明だけでは文を作れなかった可能性があります。",
+    steps: ["少し時間をおいて「もう一度試す」を押してください。", "それでもだめなときは、BASE の商品名と説明に、何の商品か(リング、バッグなど)を書き足してください。"],
     retryable: true,
   },
   order_record_failed: {
-    title: "注文情報の記録に失敗",
-    summary: "受注情報の内部記録処理でエラーが発生しました。",
-    cause: "システム内部の一時的な処理エラーです。",
-    steps: ["再試行してください。", "繰り返し発生する場合はサポートにご連絡ください。"],
+    title: "注文を記録できませんでした",
+    summary: "BASE か eBay に入った注文が、このサービスの注文の一覧に出ていません。",
+    cause: "このサービスの内部で、一時的な問題が起きました。",
+    steps: ["注文は、BASE か eBay の画面で確かめて発送してください。", "何度も続くときは、サポートにご連絡ください。"],
     retryable: true,
   },
   inventory_diff_check_failed: {
-    title: "在庫整合性チェックに失敗",
-    summary: "在庫の整合性を確認する処理自体が失敗しました。",
-    cause: "システム内部の一時的な処理エラーです。",
-    steps: ["再試行してください。", "繰り返し発生する場合はサポートにご連絡ください。"],
+    title: "在庫の確かめができませんでした",
+    summary: "BASE と eBay の在庫が合っているかを、確かめられませんでした。在庫の数は変えていません。",
+    cause: "BASE か eBay が一時的に答えなかった可能性があります。",
+    steps: ["待っていれば、次の確認で自動でもう一度確かめます。", "何度も続くときは、サポートにご連絡ください。"],
     retryable: true,
   },
   ai_quota_exceeded: {
-    title: "AI生成回数の上限に達しました",
-    summary: "今月のプランのAI生成回数の上限に達しました。",
-    cause: "契約中のプランで利用できるAI生成回数を使い切りました。",
-    steps: ["来月の更新をお待ちいただくか、プランの変更をご検討ください。", "既存商品の同期は引き続き行われます。"],
+    title: "今月の AI の回数を使い切りました",
+    summary: "英語の出品文を、新しく作れません。",
+    cause: "プランで使える、1か月の AI の回数を使い切りました。",
+    steps: ["来月になると、また使えます。すぐに使いたいときは、プランを変えられます。", "すでに出ている商品の在庫や注文は、これまでどおり動きます。"],
     retryable: false,
     actionHref: "/billing",
-    actionLabel: "請求・プランを確認",
+    actionLabel: "プランを見る",
   },
   possible_double_sale: {
     title: "同じ商品が両方で売れました",
@@ -107,31 +108,31 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     retryable: false,
   },
   product_quota_exceeded: {
-    title: "商品登録数の上限に達しました",
-    summary: "契約中のプランの商品登録数の上限に達しました。",
-    cause: "この商品は上限を超えているため新規登録されませんでした。",
-    steps: ["プランの変更をご検討いただくか、既存の商品を整理してください。", "既存商品の同期は引き続き行われます。"],
+    title: "商品の数がプランの上限になりました",
+    summary: "上限を超えた BASE の商品は、このサービスに入っていません。",
+    cause: "プランで扱える商品の数に達しました。",
+    steps: ["プランを変えるか、使っていない商品を減らしてください。", "すでに入っている商品は、これまでどおり動きます。"],
     retryable: false,
     actionHref: "/billing",
-    actionLabel: "請求・プランを確認",
+    actionLabel: "プランを見る",
   },
   ebay_seller_setup_required: {
-    title: "eBay出品者登録が必要です",
-    summary: "eBayの販売者資格(Selling Privilege)が確認できず、出品・更新が拒否されました。",
+    title: "eBay の販売者登録が終わっていません",
+    summary: "eBay に出品を断られました。商品に問題はありません。",
     cause:
-      "eBayアカウントが出品に必要な販売者登録(本人確認・支払い受取方法など)を完了していないか、アカウントに制限がかかっている可能性があります。多くの場合、支払い受取先として連携しているPayoneerの本人確認(KYC)がまだ完了していないことが原因です。接続の認証切れではないため、再接続では解決しません。",
+      "eBay の販売者登録(本人確認や、売上の受け取り口座)が終わっていないか、アカウントに制限がかかっている可能性があります。売上を受け取る Payoneer の本人確認が残っていることもあります。つなぎ直しても直りません。",
     steps: [
-      "eBayアプリ・サイトの「支払い」→「Verification Center」で、Payoneerの本人確認に未完了の項目がないか確認してください。",
-      "すべて完了していても、eBay側への反映には数時間〜数日かかる場合があります。",
-      "eBay Seller Hub(販売者ダッシュボード)でアカウント制限に関する通知が届いていないかも確認してください。",
-      "登録完了後は自動では再送信されません。該当商品の在庫や価格を更新すると、次回の同期で自動的に再送信されます。",
+      "eBay の「Seller Hub」の「Payments」で、本人確認や受け取り口座に残っている項目がないか確かめてください。",
+      "すべて終わっていても、eBay に反映されるまで時間がかかることがあります。",
+      "eBay からのメールに、アカウントの制限のお知らせがないかも確かめてください。",
+      "終わったら、商品のページでもう一度承認してください。すでに出ている商品は、値段か在庫が変わったときに送り直します。",
     ],
     retryable: false,
   },
   base_item_hold: {
     title: "この商品は、今のままでは eBay に出せません",
     summary: "BASE の商品を確かめた結果、eBay への出品を止めました。",
-    cause: "サイズや色などの種類がある商品か、BASE に商品が見つからないか、BASE とのつながりが切れています。どれに当たるかは、下の詳しい内容に書いてあります。",
+    cause: "サイズや色などの種類がある商品か、BASE に商品が見つからないか、BASE とのつながりが切れています。どれに当たるかは、上に書いてあります。",
     steps: [
       "種類がある商品は、eBay に出したい種類だけを BASE で別の商品として登録すると出せます。",
       "BASE とのつながりが切れているときは、つなぎ直してから、もう一度承認してください。",
@@ -149,10 +150,10 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     title: "eBay に出すための設定が終わっていません",
     summary: "eBay に断られる前に、出品を止めました。",
     cause: "eBay は、発送元の住所と、送料・返品・支払いの設定がない出品を受け付けません。eBay のアカウントをつなぎ替えたときも、もう一度選ぶ必要があります。",
-    steps: ["「はじめに」を開いて、「送料・返品・支払いの設定」と「発送元の住所」を決めてください。", "終わったら、商品をもう一度承認してください。"],
+    steps: ["「BASE・eBayの接続」を開いて、「送料・返品・支払いの設定」と「発送元の住所」を決めてください。", "終わったら、商品をもう一度承認してください。"],
     retryable: false,
     actionHref: "/onboarding",
-    actionLabel: "はじめにを開く",
+    actionLabel: "設定を開く",
   },
   ebay_listing_fee_hold: {
     title: "eBay の出品手数料がかかるため、出品を止めました",
@@ -175,7 +176,7 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
   ebay_listing_ended: {
     title: "eBay の出品が終了しています",
     summary: "在庫はありますが、eBay では売られていません。",
-    cause: "eBay の画面で出品を終了したか、eBay が出品を終了させました。どちらかは、下の詳しい内容に書いてあります。このサービスから自動で出し直すことはありません。",
+    cause: "eBay の画面で出品を終了したか、eBay が出品を終了させました。どちらかは、上に書いてあります。このサービスから自動で出し直すことはありません。",
     steps: [
       "もう一度売るときは、商品のページの「eBay にもう一度出す」を押してください。",
       "eBay が終了させたときは、先に eBay からのお知らせで理由を確かめ、直してから出し直してください。",
@@ -234,82 +235,106 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     retryable: false,
   },
   ebay_publish_failed: {
-    title: "eBayへの新規出品に失敗",
-    summary: "eBayへの新規出品リクエストが失敗しました。",
-    cause: "出品内容がeBayの出品規定を満たしていないか、eBay側のAPI障害が発生した可能性があります。",
-    steps: ["商品のAI下書き内容(カテゴリ・商品特性など)を確認してください。", "繰り返し失敗する場合はサポートにご連絡ください。"],
+    title: "eBay に出せませんでした",
+    summary: "この商品は、まだ eBay に出ていません。",
+    cause: "eBay が内容を受け付けなかったか、一時的に答えませんでした。",
+    steps: ["上の理由に書いてあるところを直してください。", "商品のページで、もう一度承認してください。", "何度も続くときは、サポートにご連絡ください。"],
     retryable: false,
   },
   ebay_update_failed: {
-    title: "eBay出品の更新に失敗",
-    summary: "既存のeBay出品への価格・在庫・内容の更新が失敗しました。",
-    cause: "出品内容がeBayの出品規定を満たしていないか、eBay側のAPI障害が発生した可能性があります。",
-    steps: ["商品の最新情報(価格・在庫・内容)を確認してください。", "繰り返し失敗する場合はサポートにご連絡ください。"],
+    title: "eBay の出品を直せませんでした",
+    summary: "eBay には、前の内容のまま出ています。",
+    cause: "eBay が変更を受け付けなかったか、一時的に答えませんでした。",
+    steps: ["上の理由に書いてあるところを直してください。", "値段と在庫が eBay でいくつになっているかも確かめてください。", "何度も続くときは、サポートにご連絡ください。"],
     retryable: false,
   },
   ebay_sync_quota_exceeded: {
-    title: "eBay同期回数の上限に達しました",
-    summary: "今月のプランのeBay同期(出品・更新)回数の上限に達しました。",
-    cause: "契約中のプランで利用できるeBay同期回数を使い切りました。来月になると自動的にリセットされます。",
-    steps: ["来月の更新をお待ちいただくか、プランの変更をご検討ください。", "既に公開済みの出品は引き続き有効です。"],
+    title: "今月の eBay への送信回数を使い切りました",
+    summary: "新しい出品と、値段や説明の変更を eBay に送れません。",
+    cause: "プランで使える、1か月の送信回数を使い切りました。",
+    steps: ["来月になると、また使えます。すぐに使いたいときは、プランを変えられます。", "すでに eBay に出ている商品は、そのまま売られています。"],
     retryable: false,
     actionHref: "/billing",
-    actionLabel: "請求・プランを確認",
+    actionLabel: "プランを見る",
   },
   ebay_tracking_sync_failed: {
-    title: "eBayへの発送追跡番号の送信に失敗",
-    summary: "発送した注文の追跡番号をeBayに送信できませんでした。",
+    title: "追跡番号を eBay に送れませんでした",
+    summary: "eBay では、まだ発送していないことになっています。",
     cause: "追跡番号か運送会社を eBay が受け付けなかったか、eBay が一時的に応答しませんでした。注文自体は発送済みとして記録されています。",
-    steps: ["「注文管理」でこの注文を開き、追跡番号と運送会社を確かめて「eBay に送る」を押してください。", "番号が正しいときは、下の「再試行」でも送り直せます。同じ荷物が二重に登録されることはありません。"],
+    steps: ["「注文」でこの注文を開き、追跡番号と運送会社を確かめて「eBay に送る」を押してください。", "番号が正しいときは、下の「もう一度試す」でも送り直せます。同じ荷物が二重に登録されることはありません。"],
     retryable: true,
   },
   shipping_notice_email_failed: {
-    title: "発送完了メールの送信に失敗",
-    summary: "BASEの購入者への発送完了メールを送信できませんでした。",
-    cause: "メール送信基盤(SES)が未承認・制限中か、一時的な障害が発生した可能性があります。自動の再送信は行われません。",
-    steps: [
-      "購入者へは、BASEの管理画面などから手動で発送完了をご連絡いただくことをおすすめします。",
-      "繰り返し発生する場合はサポートにご連絡ください。",
-    ],
+    title: "発送のお知らせメールを送れませんでした",
+    summary: "BASE の購入者に、発送したことがまだ伝わっていません。",
+    cause: "メールの送り先が受け付けなかったか、一時的に送れませんでした。自動では送り直しません。",
+    steps: ["BASE の管理画面から、購入者に発送したことを伝えてください。", "何度も続くときは、サポートにご連絡ください。"],
     retryable: false,
   },
   product_fetch_dispatch_failed: {
-    title: "商品取込後の同期ジョブ送信に失敗",
-    summary: "BASEから商品情報自体は取り込めましたが、後続のAI出品/eBay同期ジョブの送信でエラーが発生しました。",
-    cause: "システム内部の一時的な処理エラーです。",
-    steps: ["再試行してください。", "繰り返し発生する場合はサポートにご連絡ください。"],
+    title: "BASE の変更を eBay に回せませんでした",
+    summary: "BASE の商品は読み込めましたが、英語の文づくりか eBay への反映が始まっていません。",
+    cause: "このサービスの内部で、一時的な問題が起きました。",
+    steps: ["「もう一度試す」を押してください。", "何度も続くときは、サポートにご連絡ください。"],
     retryable: true,
   },
   channel_inventory_push_failed: {
-    title: "他チャネルへの在庫反映に失敗",
-    summary: "一方の販路での販売を、もう一方の販路の在庫に反映できませんでした。",
-    cause: "連携の認証切れ、またはチャネル側のAPI障害の可能性があります。",
-    steps: ["対象チャネルの接続状態を確認してください。", "認証切れの場合は再接続してください。"],
+    title: "もう一方のサイトの在庫を減らせませんでした",
+    summary: "片方で売れましたが、もう一方のサイトにはまだ在庫が残っています。二重に売れるおそれがあります。",
+    cause: "BASE か eBay とのつながりが切れているか、一時的に受け付けられなかった可能性があります。",
+    steps: ["「もう一度試す」を押してください。", "急ぐときは、もう一方のサイトの画面で在庫を0にしてください。", "「BASE・eBayの接続」で、つながっているか確かめてください。"],
     retryable: true,
   },
   offboarding_delist_failed: {
-    title: "解約手続き中の出品取り下げに失敗",
-    summary: "解約処理の一環で、公開中の出品を取り下げる処理が失敗しました。",
-    cause: "チャネル側のAPI障害、または認証切れの可能性があります。",
-    steps: ["時間をおいて自動的に再試行されます。", "繰り返し発生する場合はサポートにご連絡ください。"],
+    title: "解約の途中で、出品を取り下げられませんでした",
+    summary: "この商品は、まだサイトに出ているかもしれません。",
+    cause: "つながりが切れているか、サイトが一時的に受け付けられなかった可能性があります。",
+    steps: ["サイトの画面で、出品が残っていないか確かめてください。残っているときは、そこで取り下げてください。", "何度も続くときは、サポートにご連絡ください。"],
     retryable: false,
   },
   ebay_account_deletion_failed: {
-    title: "eBayアカウント連携情報の削除に失敗",
-    summary: "eBayからのアカウント削除通知を受けて行う、連携情報の削除処理が失敗しました。",
-    cause: "システム内部の一時的な処理エラーです。",
-    steps: ["時間をおいて自動的に再試行されます。", "繰り返し発生する場合はサポートにご連絡ください。"],
+    title: "eBay のつながりの情報を消せませんでした",
+    summary: "eBay からアカウント削除の知らせが届きましたが、消す処理が途中で止まりました。",
+    cause: "このサービスの内部で、一時的な問題が起きました。",
+    steps: ["待っていれば自動でもう一度行います。", "何度も続くときは、サポートにご連絡ください。"],
     retryable: false,
   },
 };
 
+/** What the list says under the title: this failure's own reason, unless its effect (stock, orders) matters more. */
+export function errorLine(e: Pick<SyncError, "errorCode" | "channel" | "errorMessage">): string {
+  const copy = ERROR_CODE_LABEL[e.errorCode];
+  if (!copy) return "理由の説明がまだありません。押すと詳しく見られます。";
+  return (copy.retryable ? null : errorReason(e)) ?? copy.summary;
+}
+
 export const DOUBLE_SALE = "possible_double_sale";
-const DOUBLE_SALE_CHANNEL_NAME: Record<string, string> = { base: "BASE", ebay: "eBay" };
+const SITE_NAME: Record<string, string> = { base: "BASE", ebay: "eBay", shopify: "Shopify" };
+
+export function siteName(channel: string): string {
+  return SITE_NAME[channel] ?? channel;
+}
+
+/** What the API adds to an error: its product, and how often the same thing happened while open. */
+export type ListedSyncError = SyncError & { productTitle: string | null; times: number; firstAt: string | Date };
+
+const JAPANESE = /[ぁ-んァ-ヴ一-龠]/;
+
+/**
+ * The reason of this one failure, when it says more than the general explanation: this service's
+ * own words (written in Japanese), or eBay's answer when it is one we can put in Japanese.
+ */
+export function errorReason(e: Pick<SyncError, "channel" | "errorMessage">): string | null {
+  // A site's raw answer can carry the listing's own Japanese text, so it is told apart first.
+  if (/API error \d{3}/.test(e.errorMessage)) return e.channel === "ebay" ? ebayReasonJa(e.errorMessage) : null;
+  if (JAPANESE.test(e.errorMessage)) return e.errorMessage;
+  return e.channel === "ebay" ? ebayReasonJa(e.errorMessage) : null;
+}
 
 /** For a double sale, which order came second: the one with no stock left for it. */
 export function laterOrderText(e: Pick<SyncError, "errorCode" | "channel" | "payload">): string | null {
   if (e.errorCode !== DOUBLE_SALE || !e.channel) return null;
   const orderId = typeof e.payload?.externalOrderId === "string" ? e.payload.externalOrderId : null;
-  const name = DOUBLE_SALE_CHANNEL_NAME[e.channel] ?? e.channel;
+  const name = siteName(e.channel);
   return orderId ? `後から入った注文: ${name} の注文 ${orderId}` : `後から入った注文: ${name}`;
 }

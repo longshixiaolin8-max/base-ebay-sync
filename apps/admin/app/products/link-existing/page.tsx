@@ -53,7 +53,7 @@ function LinkExistingListingsInner() {
   const searchParams = useSearchParams();
   const fromOnboarding = searchParams.get("onboarding") === "1";
   const exitHref = fromOnboarding ? "/onboarding" : "/products";
-  const exitLabel = fromOnboarding ? "導入設定へ戻る" : "商品マスターへ戻る";
+  const exitLabel = fromOnboarding ? "BASE・eBayの接続へ戻る" : "商品マスターへ戻る";
   const [listings, setListings] = useState<UnmanagedListing[] | null>(null);
   const [products, setProducts] = useState<ProductMaster[]>([]);
   const [decisions, setDecisions] = useState<Record<string, Decision>>({});
@@ -268,7 +268,7 @@ function LinkExistingListingsInner() {
                 <>
                   <br />
                   <Link href="/onboarding" className="button" style={{ marginTop: "1rem", display: "inline-block" }}>
-                    導入設定へ戻る
+                    BASE・eBayの接続へ戻る
                   </Link>
                 </>
               )}
@@ -278,7 +278,7 @@ function LinkExistingListingsInner() {
           <div className="card card-pad" style={{ textAlign: "center", padding: "2.5rem 1.5rem" }}>
             <p style={{ fontSize: "1.05rem", fontWeight: 700, margin: 0 }}>紐付けが完了しました</p>
             <p style={{ color: "var(--fg-subtle)", marginTop: "0.5rem" }}>
-              見つかった商品は、すべて確認しました。{fromOnboarding ? "続けて導入設定を進めてください。" : "商品マスターから確認できます。"}
+              見つかった商品は、すべて確認しました。{fromOnboarding ? "続けてBASE・eBayの接続を進めてください。" : "商品マスターから確認できます。"}
             </p>
             <Link href={exitHref} className="button" style={{ marginTop: "1.25rem", display: "inline-block" }}>
               {exitLabel}

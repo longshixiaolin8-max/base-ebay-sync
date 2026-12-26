@@ -152,6 +152,9 @@ class OrderStatusConflictErrorFake extends Error {}
 const AP_OFF = { enabled: false, acknowledgedListingFees: false, minPriceJpy: null, maxPriceJpy: null, maxPerDay: 50, allowSellerStatedBrands: false };
 const getAutoPublishPolicyMock = vi.fn().mockResolvedValue(AP_OFF);
 const setAutoPublishPolicyMock = vi.fn().mockResolvedValue(undefined);
+const listSyncErrorsMock = vi.fn().mockResolvedValue([]);
+const getSyncErrorMock = vi.fn().mockResolvedValue(null);
+const closeSyncErrorMock = vi.fn().mockResolvedValue(1);
 const getAutoPublishedTodayMock = vi.fn().mockResolvedValue(0);
 const SERVICE_NORMAL = { serviceMode: "normal", signupsOpen: true, reason: null };
 const getServiceStateMock = vi.fn().mockResolvedValue(SERVICE_NORMAL);
@@ -226,6 +229,9 @@ vi.mock("@ai-ec/db", () => ({
   finalizeOrderProfit: (...args: unknown[]) => finalizeOrderProfitMock(...args),
   findStaleProducts: (...args: unknown[]) => findStaleProductsMock(...args),
   orderStatusCondition: () => undefined,
+  listSyncErrors: (...args: unknown[]) => listSyncErrorsMock(...args),
+  getSyncError: (...args: unknown[]) => getSyncErrorMock(...args),
+  closeSyncError: (...args: unknown[]) => closeSyncErrorMock(...args),
   listCommerceProducts: (...args: unknown[]) => listCommerceProductsMock(...args),
   lastSaleDates: (...args: unknown[]) => lastSaleDatesMock(...args),
   getInventoryBreakdown: (...args: unknown[]) => getInventoryBreakdownMock(...args),
@@ -1294,11 +1300,10 @@ describe("admin-api handler", () => {
   });
 
   it("sync-errors resolve marks the tenant's own unresolved error resolved and records it", async () => {
-    const db = createFakeDb([[{ id: "e1" }]]);
-    fakeDb = db;
+    fakeDb = createFakeDb([]);
     const res = await callHandler(makeEvent("POST", "/admin/sync-errors/e1/resolve"));
     expect(res.statusCode).toBe(200);
-    expect(db.update).toHaveBeenCalledTimes(1);
+    expect(closeSyncErrorMock).toHaveBeenLastCalledWith(fakeDb, TENANT_A, "e1");
     expect(recordAuditLogMock).toHaveBeenCalledWith(
       fakeDb,
       expect.objectContaining({ tenantId: TENANT_A, action: "sync_error_resolved", entityType: "sync_error", entityId: "e1" }),
@@ -1307,7 +1312,8 @@ describe("admin-api handler", () => {
   });
 
   it("sync-errors resolve returns 404 for an error that is not this tenant's, or already resolved", async () => {
-    fakeDb = createFakeDb([[]]);
+    fakeDb = createFakeDb([]);
+    closeSyncErrorMock.mockResolvedValueOnce(0);
     const res = await callHandler(makeEvent("POST", "/admin/sync-errors/other/resolve"));
     expect(res.statusCode).toBe(404);
     expect(recordAuditLogMock).not.toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "sync_error_resolved" }));
@@ -1331,6 +1337,7 @@ describe("admin-api handler", () => {
       { type: "ai_generate", tenantId: TENANT_A, productId: "p1" },
       expect.stringContaining(`${TENANT_A}:retry:e1:`),
     );
+    expect(closeSyncErrorMock).toHaveBeenLastCalledWith(fakeDb, TENANT_A, "e1");
   });
 
   it("POST /admin/products/{id}/draft-item-specifics returns 404 when no draft exists", async () => {
@@ -1594,40 +1601,23 @@ describe("admin-api handler", () => {
     expect(JSON.parse(res2.body!)).toEqual({ productId: "p1", internalNotes: null });
   });
 
-  it("GET /admin/sync-errors filters by productId when provided", async () => {
-    fakeDb = createFakeDb([[{ error: { id: "e1", productId: "p1" }, productTitle: null, productSku: null, jobType: null }]]);
+  it("GET /admin/sync-errors asks for this tenant's open or closed errors, of one product when given", async () => {
+    fakeDb = createFakeDb([]);
+    listSyncErrorsMock.mockResolvedValueOnce([{ id: "e1", productId: "p1", times: 3 }]);
     const res = await callHandler(makeEvent("GET", "/admin/sync-errors", { resolved: "false", productId: "p1" }));
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!)).toEqual({
-      syncErrors: [{ id: "e1", productId: "p1", productTitle: null, productSku: null, jobType: null }],
-    });
+    expect(JSON.parse(res.body!)).toEqual({ syncErrors: [{ id: "e1", productId: "p1", times: 3 }] });
+    expect(listSyncErrorsMock).toHaveBeenLastCalledWith(fakeDb, TENANT_A, { resolved: false, productId: "p1" });
+    await callHandler(makeEvent("GET", "/admin/sync-errors", { resolved: "true" }));
+    expect(listSyncErrorsMock).toHaveBeenLastCalledWith(fakeDb, TENANT_A, { resolved: true, productId: undefined });
   });
 
-  it("GET /admin/sync-errors includes the joined product name/SKU and job type when available", async () => {
-    fakeDb = createFakeDb([
-      [
-        {
-          error: { id: "e1", productId: "p1", jobId: "j1", errorCode: "inventory_sync_failed" },
-          productTitle: "レザートートバッグ",
-          productSku: "TOTE-BK-789",
-          jobType: "ebay_update",
-        },
-      ],
-    ]);
-    const res = await callHandler(makeEvent("GET", "/admin/sync-errors", { resolved: "false" }));
-    expect(JSON.parse(res.body!)).toEqual({
-      syncErrors: [
-        {
-          id: "e1",
-          productId: "p1",
-          jobId: "j1",
-          errorCode: "inventory_sync_failed",
-          productTitle: "レザートートバッグ",
-          productSku: "TOTE-BK-789",
-          jobType: "ebay_update",
-        },
-      ],
-    });
+  it("GET /admin/sync-errors/{id} answers one error, or 404", async () => {
+    fakeDb = createFakeDb([]);
+    getSyncErrorMock.mockResolvedValueOnce({ error: { id: "e1" }, history: [] });
+    const res = await callHandler(makeEvent("GET", "/admin/sync-errors/e1"));
+    expect(JSON.parse(res.body!)).toEqual({ error: { id: "e1" }, history: [] });
+    expect(getSyncErrorMock).toHaveBeenLastCalledWith(fakeDb, TENANT_A, "e1");
+    expect((await callHandler(makeEvent("GET", "/admin/sync-errors/e2"))).statusCode).toBe(404);
   });
 
   const TOKYO = { country: "JP", postalCode: "100-0001" };
@@ -4885,12 +4875,14 @@ describe("admin-api handler", () => {
 
     it("GET /admin/ops/tenants/{id}/sync-errors lists unresolved errors for the chosen tenant, not the caller's own", async () => {
       process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
-      fakeDb = createFakeDb([[{ error: { id: "err-1", tenantId: "tenant-b" }, productTitle: "Widget", productSku: "SKU-1", jobType: "ebay_update" }]]);
+      fakeDb = createFakeDb([]);
+      listSyncErrorsMock.mockResolvedValueOnce([{ id: "err-1", tenantId: "tenant-b" }]);
 
       const res = await callHandler(opsEvent("GET", "/admin/ops/tenants/tenant-b/sync-errors"));
 
       expect(res.statusCode).toBe(200);
-      expect(JSON.parse(res.body!).syncErrors).toEqual([{ id: "err-1", tenantId: "tenant-b", productTitle: "Widget", productSku: "SKU-1", jobType: "ebay_update" }]);
+      expect(JSON.parse(res.body!).syncErrors).toEqual([{ id: "err-1", tenantId: "tenant-b" }]);
+      expect(listSyncErrorsMock).toHaveBeenLastCalledWith(fakeDb, "tenant-b", { resolved: false });
     });
 
     it("POST /admin/ops/tenants/{id}/sync-errors/{id}/retry re-queues the original job and marks the error resolved", async () => {
@@ -4908,6 +4900,7 @@ describe("admin-api handler", () => {
         expect.objectContaining({ type: "ebay_update", tenantId: "tenant-b", productId: "product-1", foo: "bar" }),
         expect.stringContaining("tenant-b:ops-retry:err-1:"),
       );
+      expect(closeSyncErrorMock).toHaveBeenLastCalledWith(fakeDb, "tenant-b", "err-1");
       expect(recordAuditLogMock).toHaveBeenCalledWith(
         fakeDb,
         expect.objectContaining({ tenantId: "tenant-b", actor: `operator:${OPERATOR_EMAIL}`, action: "sync_error_retried", entityId: "err-1" }),

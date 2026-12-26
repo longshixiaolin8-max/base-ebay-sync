@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { ERROR_CODE_LABEL, laterOrderText } from "./sync-error-copy";
+import { NAV_DETAILS, NAV_MAIN, NAV_SETTINGS } from "./nav";
+import { ERROR_CODE_LABEL, errorLine, errorReason, laterOrderText } from "./sync-error-copy";
 
 /**
  * Every errorCode the workers write, read from their source: a hand-kept list let five codes
@@ -41,6 +42,11 @@ describe("ERROR_CODE_LABEL", () => {
     }
   });
 
+  it("uses no engineer's words", () => {
+    const text = Object.entries(ERROR_CODE_LABEL).map(([code, c]) => [code, [c.title, c.summary, c.cause, ...c.steps].join(" ").replaceAll("「同期エラー」", "")] as const); // the menu's name
+    expect(text.filter(([, t]) => /チャネル|ジョブ|キュー|API|認証|ドラフト|同期|基盤|再試行|リクエスト|ステータス/.test(t)).map(([code]) => code)).toEqual([]);
+  });
+
   it("marks the eBay seller-setup-required error as a dead end for the retry button, not a false promise", () => {
     // sync_errors never carries a jobId for an ebay_publish/ebay_update failure (see
     // ebay-sync-worker's recordSyncError call), so the detail page's retry button
@@ -68,5 +74,44 @@ describe("laterOrderText", () => {
 
   it("tells the shop to cancel the BASE order, not the eBay one", () => {
     expect(ERROR_CODE_LABEL.possible_double_sale!.steps.join("")).toContain("BASE の注文を取り消して");
+  });
+});
+
+describe("errorReason", () => {
+  const of = (channel: "base" | "ebay" | null, errorMessage: string) => errorReason({ channel, errorMessage });
+  it("puts eBay's raw answer in Japanese when we know it", () => {
+    expect(of("ebay", 'eBay API error 400: {"errors":[{"errorId":25002,"message":"A user error has occurred. No <Item.Country> exists"}]}')).toContain("発送元の国");
+    expect(of("ebay", 'eBay API error 400: {"errors":[{"message":"The item specific \\"Main Stone\\" is missing."}]}')).toMatch(/必須項目「[^"\\]+」が空です/);
+  });
+  it("says nothing rather than show a raw answer, also one that carries the listing's Japanese", () => {
+    expect(of("ebay", 'eBay API error 400: {"errors":[{"message":"Something new","parameters":[{"value":"見本のリング"}]}]}')).toBeNull();
+    expect(of("base", 'BASE API error 400: {"error_description":"不正なリクエストです"}')).toBeNull();
+    expect(of("base", "connection reset")).toBeNull();
+    expect(of(null, "Tenant has reached its plan's product limit (20)")).toBeNull();
+  });
+  it("keeps this service's own words", () => {
+    expect(of("ebay", "BASE に商品が見つかりません。")).toBe("BASE に商品が見つかりません。");
+  });
+});
+
+describe("errorLine", () => {
+  const raw = 'eBay API error 500: {"errors":[{"message":"A system error has occurred"}]}';
+  it("gives eBay's reason for a listing, but the risk of a double sale for stock that was not sent", () => {
+    expect(errorLine({ errorCode: "ebay_publish_failed", channel: "ebay", errorMessage: raw })).toContain("eBay が一時的に");
+    expect(errorLine({ errorCode: "channel_inventory_push_failed", channel: "ebay", errorMessage: raw })).toContain("二重に売れるおそれ");
+    expect(errorLine({ errorCode: "ebay_publish_failed", channel: "ebay", errorMessage: "x" })).toBe(ERROR_CODE_LABEL.ebay_publish_failed!.summary);
+    expect(errorLine({ errorCode: "something_new", channel: null, errorMessage: "TypeError" })).not.toContain("TypeError");
+  });
+});
+
+describe("the names the explanations use", () => {
+  it("are the menu's", () => {
+    const labels = new Set([...NAV_MAIN, ...NAV_SETTINGS, ...NAV_DETAILS].map((l) => l.label));
+    const text = Object.values(ERROR_CODE_LABEL).flatMap((c) => c.steps).join("");
+    for (const name of ["BASE・eBayの接続", "注文", "商品", "同期エラー"]) {
+      expect(labels.has(name), name).toBe(true);
+      expect(text).toContain(`「${name}」`);
+    }
+    expect(text).not.toMatch(/「(はじめに|注文管理|導入設定)」/);
   });
 });
