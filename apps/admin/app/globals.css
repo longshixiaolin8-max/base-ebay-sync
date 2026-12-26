@@ -3468,6 +3468,60 @@ input.otp-digit {
   color: var(--accent);
   font-size: 0.9rem;
 }
+.review-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+.review-nav .review-back {
+  margin: 0;
+}
+.review-nav-move {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.82rem;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.review-nav-move button {
+  min-height: 44px;
+  padding: 0 0.75rem;
+}
+.photo-strip {
+  display: flex;
+  gap: 0.5rem;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+  -webkit-overflow-scrolling: touch;
+}
+.photo-strip a {
+  flex: 0 0 150px;
+  height: 150px;
+  scroll-snap-align: start;
+  border-radius: var(--radius-md);
+  background: var(--neutral-soft);
+  overflow: hidden;
+}
+.photo-strip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.take-home {
+  display: grid;
+  gap: 0.15rem;
+  margin: 0.75rem 0;
+  font-size: 0.8rem;
+  color: var(--fg-muted);
+}
+.take-home strong {
+  font-size: 1.35rem;
+  color: var(--fg);
+}
 .fold > summary {
   min-height: 48px;
   padding: 0.75rem 1rem;

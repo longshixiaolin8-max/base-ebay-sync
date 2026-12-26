@@ -1,13 +1,18 @@
 "use client";
 
+import { takeHomeAt } from "./take-home";
+
 interface AtPrice {
   priceUsdCents: number;
+  /** After eBay's fees and the shipping the seller pays. */
+  netJpy: number;
   profitJpy: number;
 }
 export type ProfitPreviewData =
   | { ok: false; reasons: string[]; messages: string[] }
   | {
       ok: true;
+      costBasis?: "product_cost" | "base_price" | null;
       floorUsdCents: number;
       targetUsdCents: number;
       atFloor: AtPrice;
@@ -19,6 +24,43 @@ export type ProfitPreviewData =
 
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const yen = (n: number) => `¥${n.toLocaleString()}`;
+/** An estimate, so never more than it may be: down to the hundred. */
+const roughYen = (n: number) => yen(Math.floor(n / 100) * 100);
+
+/** The phone's version: what the sale leaves, in one line, for the price on the screen. */
+export function TakeHomeLine({ preview: p, priceInput }: { preview: ProfitPreviewData | null; priceInput: string }) {
+  if (!p) return null;
+  if (!p.ok) {
+    return (
+      <p className="auth-error" role="status">
+        価格の設定が足りないため、承認しても出品は止まります（{p.messages.join("、")}）。
+      </p>
+    );
+  }
+  const typed = Math.round(Number(priceInput) * 100);
+  if (typed > 0 && typed < p.floorUsdCents) {
+    return (
+      <p className="auth-error" role="status">
+        この価格だと、決めておいた最低の利益を下回ります。送るときに {usd(p.floorUsdCents)} に上げます。
+      </p>
+    );
+  }
+  const left = takeHomeAt(p, priceInput);
+  if (!left) return null;
+  return (
+    <div className="take-home" role="status">
+      <span>売れたら手元に残るお金（目安）</span>
+      <strong>約{roughYen(left.netJpy)}</strong>
+      <span>
+        {p.costBasis === "base_price"
+          ? `手数料と送料を引いた額です。BASE で売るより約${roughYen(left.profitJpy)}多く残ります。`
+          : p.costBasis === "product_cost"
+            ? `手数料と送料を引いた額です。仕入れ値も引くと約${roughYen(left.profitJpy)}です。`
+            : "手数料と送料を引いた額です。"}
+      </span>
+    </div>
+  );
+}
 
 /**
  * V15: the same floor/target the publish path enforces, for this product with today's FX.

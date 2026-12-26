@@ -36,7 +36,7 @@ export function DraftListPanel({ drafts, selectedProductId, onSelect }: DraftLis
                 <Badge tone={confidenceTone(d.confidenceScore)}>{d.confidenceScore}%</Badge>
                 <Badge tone="neutral">{d.generationSource === "rules" ? "ルール作成" : d.generationSource === "translation" ? "ルール作成＋AI翻訳" : "AI作成"}</Badge>
                 {d.needsHumanReview && <Badge tone="warn">要確認</Badge>}
-                {d.sourceMismatch && <Badge tone="error">ソース内容不一致</Badge>}
+                {d.sourceMismatch && <Badge tone="error">BASEの内容が変わりました</Badge>}
               </div>
               {d.categoryLabel && <div className="draft-list-category">{d.categoryLabel}</div>}
               <div className="draft-list-time">{dateFormatter.format(new Date(d.createdAt))}</div>

@@ -1464,6 +1464,8 @@ describe("admin-api handler", () => {
       const res = await callHandler(makeEvent("GET", "/admin/products/p1/profit-preview"));
       const out = JSON.parse(res.body!);
       expect(out.ok).toBe(true);
+      expect(out.costBasis).toBe("product_cost");
+      expect(out.atFloor.netJpy - out.atFloor.profitJpy).toBe(5000);
       expect(out.atFloor.profitJpy).toBeGreaterThanOrEqual(1000);
       expect(out.atTarget.profitJpy).toBeGreaterThanOrEqual(1500);
       expect(out.floorUsdCents).toBeLessThan(out.targetUsdCents);

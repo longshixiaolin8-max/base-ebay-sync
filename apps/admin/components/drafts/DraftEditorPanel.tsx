@@ -2,9 +2,12 @@ import { EBAY_ITEM_CONDITIONS, ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import type { AiListingDraftRow, DynamicPrice, PreflightCheck, ProductDetailRow } from "./types";
 import { Badge } from "@/components/ui/Badge";
-import { ProfitPreview, type ProfitPreviewData } from "./ProfitPreview";
+import { ProfitPreview, TakeHomeLine, type ProfitPreviewData } from "./ProfitPreview";
 import { MarketPrices } from "@/components/products/MarketPrices";
+import { FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
+import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { Fold } from "./Fold";
+import { PhotoStrip } from "./PhotoStrip";
 import { useState, type ReactNode } from "react";
 
 interface DraftEditorPanelProps {
@@ -101,7 +104,7 @@ export function DraftEditorPanel({
       <div className="specifics-grid">
         {specificKeys.map((key) => (
           <label key={key} className="specifics-field">
-            <span>{key}</span>
+            <span>{aspectLabel(key)}</span>
             <input
               type="text"
               value={itemSpecifics[key] ?? ""}
@@ -134,6 +137,20 @@ export function DraftEditorPanel({
       <MarketPrices productId={product.id} />
     </>
   );
+  const phonePrice = (
+    <>
+      <label className="draft-price-field">
+        <span>eBay で売る値段（ドル）</span>
+        <input type="number" inputMode="decimal" step="0.01" min="0" value={priceInput} onChange={(e) => onPriceChange(e.target.value)} />
+      </label>
+      <TakeHomeLine preview={profitPreview} priceInput={priceInput} />
+      <MarketPrices productId={product.id} />
+    </>
+  );
+  // Authenticity is never confirmed by software, so naming it here would say nothing.
+  const unknownFacts = Object.entries(draft.confidenceFlags)
+    .filter(([field, level]) => field !== "authenticity" && level !== "confirmed")
+    .map(([field]) => FIELD_LABEL_JA[field] ?? field);
   const conditionChoice = (
     <>
       {conditionCheck?.status === "not_allowed" && (
@@ -158,8 +175,9 @@ export function DraftEditorPanel({
 
   return (
     <div className="draft-editor-panel">
+      {phone && <PhotoStrip images={product.images} title={product.title} />}
       <div className="draft-editor-header">
-        {product.images[0] ? (
+        {phone ? null : product.images[0] ? (
           <img src={product.images[0]} alt="" className="draft-editor-thumb" />
         ) : (
           <div className="draft-editor-thumb draft-editor-thumb-empty" aria-hidden="true" />
@@ -172,13 +190,13 @@ export function DraftEditorPanel({
         </div>
       </div>
 
-      {(missingAspectsCount > 0 || conditionBlocked || draft.freshness !== "current" || draft.needsHumanReview) && (
+      {(missingAspectsCount > 0 || conditionBlocked || draft.freshness !== "current" || (!phone && draft.needsHumanReview)) && (
         <div className="draft-editor-warnings">
-          {missingAspectsCount > 0 && <Badge tone="error">必須項目不足({phone ? preflight!.missingAspects.join("、") : `${missingAspectsCount}件`})</Badge>}
+          {missingAspectsCount > 0 && <Badge tone="error">{phone ? `入力が必要: ${preflight!.missingAspects.map(aspectWord).join("、")}` : `必須項目不足(${missingAspectsCount}件)`}</Badge>}
           {conditionBlocked && <Badge tone="error">商品の状態を選び直してください</Badge>}
-          {draft.freshness === "stale" && <Badge tone="error">ソース内容不一致</Badge>}
+          {draft.freshness === "stale" && <Badge tone="error">BASEの内容が変わり、出品文が古くなっています</Badge>}
           {draft.freshness === "price_changed" && <Badge tone="warn">BASEの価格変更あり(eBay価格は自動で再計算)</Badge>}
-          {draft.needsHumanReview && <Badge tone="warn">要確認</Badge>}
+          {!phone && draft.needsHumanReview && <Badge tone="warn">要確認</Badge>}
         </div>
       )}
 
@@ -190,8 +208,8 @@ export function DraftEditorPanel({
             </Fold>
           )}
           <section className="card card-pad">
-            <div className="section-eyebrow">価格設定</div>
-            {price}
+            <div className="section-eyebrow">価格</div>
+            {phonePrice}
           </section>
           <section className="card card-pad">
             <div className="section-eyebrow">商品の状態</div>
@@ -200,6 +218,11 @@ export function DraftEditorPanel({
           <section className="card card-pad">
             <div className="section-eyebrow">英語のタイトル</div>
             <h3>{draft.titleEn}</h3>
+            {unknownFacts.length > 0 && (
+              <p className="draft-editor-readonly-note">
+                BASE の説明からは分からず、英語の文に書いていないこと: {unknownFacts.join("、")}
+              </p>
+            )}
           </section>
           <Fold title="英語の説明">{description}</Fold>
           {!specificsFirst && <Fold title="商品の詳細項目">{specifics}</Fold>}

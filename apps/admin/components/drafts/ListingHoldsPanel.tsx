@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { apiGet, apiPatch, apiPost } from "@/lib/api-client";
+import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { Card } from "@/components/ui/Card";
 
 /** One product the V14.4 rule engine could not list and AI did not complete. */
@@ -173,7 +174,7 @@ function HoldBody({ hold: h, state }: { hold: ListingHold; state: ListingHolds }
         {h.gapLabels.map((label, i) => (
           <li key={h.gaps[i] ?? label}>
             {label}
-            {h.gaps[i] === "missing_required_aspects" && h.missingAspects.length > 0 ? `: ${h.missingAspects.join(", ")}` : ""}
+            {h.gaps[i] === "missing_required_aspects" && h.missingAspects.length > 0 ? `: ${h.missingAspects.map(aspectWord).join("、")}` : ""}
           </li>
         ))}
       </ul>
@@ -235,7 +236,7 @@ function AspectForm({ hold, busy, onSave }: { hold: ListingHold; busy: boolean; 
         const listId = `${id}-list`;
         return (
           <label key={o.name} htmlFor={id} style={{ display: "grid", gridTemplateColumns: "9rem 1fr", gap: "0.5rem", alignItems: "center" }}>
-            <span>{o.name}</span>
+            <span>{aspectLabel(o.name)}</span>
             {o.selectionOnly && o.values.length > 0 ? (
               <select id={id} value={values[o.name] ?? ""} onChange={(e) => setValues({ ...values, [o.name]: e.target.value })}>
                 <option value="">選択してください</option>
