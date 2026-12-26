@@ -17,6 +17,7 @@ import { addProductToBase, addProductToEbay, CrossListError } from "./cross-list
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { orderRestockState, restockOrder } from "./order-restock.js";
+import { refusedAspectsJa } from "./aspect-refusal.js";
 import { pushTrackingToEbay } from "./order-tracking.js";
 import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
 import { ebaySiteListings } from "./ebay-site-listings.js";
@@ -82,6 +83,9 @@ import {
   otherProductNames,
   toEbayCarrierCode,
   toEbayTrackingNumber,
+  aspectCorrections,
+  oldValuesInText,
+  withCorrectedAspectLines,
   withoutKeywordLinesHtml,
   getPlanLimits,
   autoPublishLimit,
@@ -1637,7 +1641,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         listings,
         inventory,
         // The text as it goes to eBay (ebay-sync-worker leaves the search words out too).
-        draft: draft ? { ...draft, descriptionHtmlEn: withoutKeywordLinesHtml(draft.descriptionHtmlEn), freshness: draftFreshness(draft, product) } : null,
+        // Item specifics likewise: the seller's own entries win over the draft's.
+        draft: draft ? { ...draft, itemSpecifics: mergeMerchantAspects(draft.itemSpecifics, product.merchantAspects), descriptionHtmlEn: withoutKeywordLinesHtml(draft.descriptionHtmlEn), freshness: draftFreshness(draft, product) } : null,
         hold: hold
           ? {
               reasons: hold.gaps.map((g) => RULE_GAP_LABELS[g as RuleGap] ?? g),
@@ -2215,8 +2220,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // guardrail in packages/ai correctly refuses to invent a value it has no real source
     // for -- see applyStandardAspectFallbacks's own doc comment on why only Brand gets an
     // automatic "Unbranded" fallback). Mirrors draft-condition's shape; only ever adds or
-    // corrects entries the human explicitly provides, never removes ones it doesn't
-    // mention, and never touches the generated title/description text.
+    // corrects entries the human explicitly provides, never removes ones it doesn't mention.
+    // The seller's word is final: it is kept with the product (productMaster.merchantAspects),
+    // which is what publishing sends over the draft's and what a regenerated draft starts
+    // from. The description's own "Brand: X" line follows; other sentences that still name
+    // the old value are reported back (oldValuesInText), never rewritten.
     if (method === "POST" && /^\/admin\/products\/[^/]+\/draft-item-specifics$/.test(path)) {
       const id = path.split("/")[3]!;
       const body = JSON.parse(event.body ?? "{}") as { itemSpecifics?: Record<string, string | null> };
@@ -2232,8 +2240,27 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!draft) return json(404, { error: "no_draft_for_product" });
 
-      const merged = { ...draft.itemSpecifics, ...body.itemSpecifics };
-      await db.update(aiListingDraft).set({ itemSpecifics: merged }).where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
+      const [owner] = await db
+        .select({ merchantAspects: productMaster.merchantAspects })
+        .from(productMaster)
+        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
+        .limit(1);
+      const before = mergeMerchantAspects(draft.itemSpecifics, owner?.merchantAspects);
+      const typed = Object.fromEntries(Object.entries(body.itemSpecifics).map(([k, v]) => [k, typeof v === "string" ? v : null]));
+      const changed = aspectCorrections(before, typed);
+      const categoryId = draft.categoryCandidates?.[0]?.ebayCategoryId;
+      const specs = changed.length > 0 && categoryId ? ((await readTaxonomyCache<ItemAspectSpec[]>(db, aspectSpecsCacheKey(categoryId))) ?? null) : null;
+      const check = validateMerchantAspects(Object.fromEntries(changed.map((c) => [c.name, c.after ?? ""])), specs);
+      if (!check.ok) return json(400, { error: "invalid_aspects", details: check.errors, message: refusedAspectsJa(changed, specs) });
+
+      const corrections = aspectCorrections(before, check.aspects);
+      if (corrections.length > 0) await setMerchantAspects(db, tenantId, id, check.aspects);
+      const merged = { ...before, ...Object.fromEntries(corrections.map((c) => [c.name, c.after])) };
+      const descriptionHtmlEn = withCorrectedAspectLines(draft.descriptionHtmlEn ?? "", corrections);
+      await db
+        .update(aiListingDraft)
+        .set({ itemSpecifics: merged, ...(descriptionHtmlEn !== draft.descriptionHtmlEn && descriptionHtmlEn ? { descriptionHtmlEn } : {}) })
+        .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
 
       await recordAuditLog(db, {
         tenantId,
@@ -2245,7 +2272,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         after: { itemSpecifics: merged },
       });
 
-      return json(200, { productId: id, itemSpecifics: merged });
+      return json(200, { productId: id, itemSpecifics: merged, stillInText: oldValuesInText(draft.titleEn ?? "", descriptionHtmlEn, corrections) });
     }
 
     // --- AI出品下書き画面: the review queue's own list + KPI row. Scoped to products still

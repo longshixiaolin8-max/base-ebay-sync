@@ -10,6 +10,7 @@ import { LastRefusal, OtherProduct } from "@/components/products/DraftChecks";
 import { Fold } from "./Fold";
 import { guessedAspects } from "./guessed-aspects";
 import { PhotoStrip } from "./PhotoStrip";
+import Link from "next/link";
 import { useState, type ReactNode } from "react";
 
 interface DraftEditorPanelProps {
@@ -75,17 +76,30 @@ export function DraftEditorPanel({
   const specificKeys = [...new Set([...(preflight?.missingAspects ?? []), ...Object.keys(itemSpecifics)])];
   const guesses = guessedAspects(draft.reviewNotes, itemSpecifics);
   const specificsFirst = missingAspectsCount > 0 || guesses.length > 0;
+  const englishEditLink = (
+    <p className="draft-editor-readonly-note">
+      英語のタイトルと説明は、
+      <Link
+        href={`/products/detail/?id=${product.id}`}
+        onClick={(e) => {
+          if (dirty && !window.confirm("保存していない変更があります。このまま移ると消えます。よろしいですか？")) e.preventDefault();
+        }}
+      >
+        商品のページの「商品を編集」
+      </Link>
+      で直せます。
+    </p>
+  );
   const title = (
     <>
-      <p className="draft-editor-readonly-note">
-        タイトル・説明文は現時点では編集できません。内容に誤りがある場合はBASE側の商品情報を修正し、再生成をお待ちください。
-      </p>
       <h3>{draft.titleEn}</h3>
+      {englishEditLink}
     </>
   );
   const description = (
     <>
       <div className="ai-description-preview" dangerouslySetInnerHTML={{ __html: sanitizeDraftHtml(draft.descriptionHtmlEn) }} />
+      {phone && englishEditLink}
     </>
   );
   const category = (
@@ -243,6 +257,7 @@ export function DraftEditorPanel({
           <section className="card card-pad">
             <div className="section-eyebrow">英語のタイトル</div>
             <h3>{draft.titleEn}</h3>
+            {englishEditLink}
             {unknownFacts.length > 0 && (
               <p className="draft-editor-readonly-note">
                 BASE の説明からは分からず、英語の文に書いていないこと: {unknownFacts.join("、")}
@@ -281,7 +296,7 @@ export function DraftEditorPanel({
             {conditionChoice}
           </section>
           <p className="draft-editor-readonly-note">
-            差し戻し・AI再生成は現在未提供です。内容を修正する場合はBASE側の商品情報を編集し、保存してください。
+            日本語の内容を BASE で直すと、英語の文も新しく作り直します。
           </p>
         </>
       )}

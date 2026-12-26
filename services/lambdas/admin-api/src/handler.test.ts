@@ -1334,16 +1334,55 @@ describe("admin-api handler", () => {
   });
 
   it("POST /admin/products/{id}/draft-item-specifics merges the human-provided values into the existing draft", async () => {
-    fakeDb = createFakeDb([[{ id: "draft-1", itemSpecifics: { Brand: null, Type: "Bracelet" } }]]);
+    fakeDb = createFakeDb([[{ id: "draft-1", itemSpecifics: { Brand: null, Type: "Bracelet" } }], [{ merchantAspects: {} }]]);
     const res = await callHandler(
       makeEvent("POST", "/admin/products/p1/draft-item-specifics", {}, { itemSpecifics: { Brand: "Tiffany" } }),
     );
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!)).toEqual({ productId: "p1", itemSpecifics: { Brand: "Tiffany", Type: "Bracelet" } });
+    expect(JSON.parse(res.body!)).toEqual({ productId: "p1", itemSpecifics: { Brand: "Tiffany", Type: "Bracelet" }, stillInText: [] });
     expect(recordAuditLogMock).toHaveBeenCalledWith(
       fakeDb,
       expect.objectContaining({ action: "ai_draft_item_specifics_corrected", entityId: "draft-1" }),
     );
+  });
+
+  describe("a detail corrected in the review screen", () => {
+    const html = "<ul><li>Brand: Adorable Charms</li><li>Color: Black</li></ul>";
+    const draft = { id: "draft-1", titleEn: "Black Opal Bracelet", descriptionHtmlEn: html, itemSpecifics: { Brand: "Adorable Charms", "Main Stone": "Glass", Type: "Bracelet" } };
+    const save = (itemSpecifics: unknown) => callHandler(makeEvent("POST", "/admin/products/p1/draft-item-specifics", {}, { itemSpecifics }));
+
+    it("replaces the value entered earlier, which is what publishing sends, and corrects the description's line", async () => {
+      const set = vi.fn(() => ({ where: async () => undefined }));
+      fakeDb = { ...createFakeDb([[draft], [{ merchantAspects: { "Main Stone": "Black Opal" } }]]), update: () => ({ set }) };
+      const res = await save({ Brand: "Unbranded", "Main Stone": "No Stone", Type: "Bracelet" });
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body!)).toEqual({
+        productId: "p1",
+        itemSpecifics: { Brand: "Unbranded", "Main Stone": "No Stone", Type: "Bracelet" },
+        stillInText: ["Black Opal"],
+      });
+      expect(setMerchantAspectsMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "p1", { Brand: "Unbranded", "Main Stone": "No Stone" });
+      expect(set).toHaveBeenCalledWith({
+        itemSpecifics: { Brand: "Unbranded", "Main Stone": "No Stone", Type: "Bracelet" },
+        descriptionHtmlEn: html.replace("Adorable Charms", "Unbranded"),
+      });
+    });
+
+    it("keeps nothing as the seller's own when nothing changed", async () => {
+      setMerchantAspectsMock.mockClear();
+      fakeDb = createFakeDb([[draft], [{ merchantAspects: {} }]]);
+      expect(JSON.parse((await save({ ...draft.itemSpecifics })).body!).stillInText).toEqual([]);
+      expect(setMerchantAspectsMock).not.toHaveBeenCalled();
+    });
+
+    it("says in Japanese why a value cannot be saved", async () => {
+      setMerchantAspectsMock.mockClear();
+      fakeDb = createFakeDb([[draft], [{ merchantAspects: {} }]]);
+      const res = await save({ Brand: "x".repeat(200) });
+      expect(res.statusCode).toBe(400);
+      expect(JSON.parse(res.body!).message).toContain("Brand");
+      expect(setMerchantAspectsMock).not.toHaveBeenCalled();
+    });
   });
 
   it("POST /admin/products/{id}/draft-price returns 400 for a non-positive or non-numeric price", async () => {

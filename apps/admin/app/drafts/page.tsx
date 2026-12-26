@@ -14,6 +14,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { Card } from "@/components/ui/Card";
 import { Select } from "@/components/ui/Select";
 import { DraftListPanel } from "@/components/drafts/DraftListPanel";
+import { stillInTextJa } from "@/components/drafts/still-in-text";
 import { DraftEditorPanel } from "@/components/drafts/DraftEditorPanel";
 import { DraftComparisonPanel } from "@/components/drafts/DraftComparisonPanel";
 import { DraftHistoryPanel } from "@/components/drafts/DraftHistoryPanel";
@@ -215,39 +216,43 @@ export default function DraftsPage() {
     return specDirty || conditionDirty || priceDirty || seoDirty || notesDirty;
   }, [detail, itemSpecifics, condition, priceInput, initialPriceInput, seoKeywords, internalNotes]);
 
-  async function saveEdits(): Promise<boolean> {
-    if (!detail || !selectedProductId) return false;
+  /** Null when saving failed; otherwise the corrected values the English text still names. */
+  async function saveEdits(): Promise<string[] | null> {
+    if (!detail || !selectedProductId) return null;
     setSaving(true);
     try {
-      const calls: Promise<unknown>[] = [];
+      // One after another: the item specifics and the condition both correct lines of the English.
+      let stillInText: string[] = [];
       if (JSON.stringify(itemSpecifics) !== JSON.stringify(detail.draft.itemSpecifics)) {
-        calls.push(apiPost(`/admin/products/${selectedProductId}/draft-item-specifics`, { itemSpecifics }));
+        const saved = await apiPost<{ stillInText?: string[] }>(`/admin/products/${selectedProductId}/draft-item-specifics`, { itemSpecifics });
+        stillInText = saved.stillInText ?? [];
       }
       if (condition !== detail.draft.condition) {
-        calls.push(apiPost(`/admin/products/${selectedProductId}/draft-condition`, { condition }));
+        await apiPost(`/admin/products/${selectedProductId}/draft-condition`, { condition });
       }
       if (priceInput !== initialPriceInput && priceInput.trim() !== "") {
-        calls.push(apiPost(`/admin/products/${selectedProductId}/draft-price`, { suggestedPriceUsd: Number(priceInput) }));
+        await apiPost(`/admin/products/${selectedProductId}/draft-price`, { suggestedPriceUsd: Number(priceInput) });
       }
       if (JSON.stringify(seoKeywords) !== JSON.stringify(detail.draft.seoKeywords)) {
-        calls.push(apiPost(`/admin/products/${selectedProductId}/draft-seo-keywords`, { seoKeywords }));
+        await apiPost(`/admin/products/${selectedProductId}/draft-seo-keywords`, { seoKeywords });
       }
       if (internalNotes !== (detail.draft.internalNotes ?? "")) {
-        calls.push(apiPost(`/admin/products/${selectedProductId}/draft-notes`, { internalNotes: internalNotes || null }));
+        await apiPost(`/admin/products/${selectedProductId}/draft-notes`, { internalNotes: internalNotes || null });
       }
-      await Promise.all(calls);
-      return true;
+      return stillInText;
     } catch (err) {
-      notify(`保存に失敗しました: ${(err as Error).message}`);
-      return false;
+      notify(`保存に失敗しました: ${apiErrorText(err)}`);
+      return null;
     } finally {
       setSaving(false);
     }
   }
 
   async function handleSave() {
-    if (!selectedProductId || !(await saveEdits())) return;
-    notify("保存しました。");
+    if (!selectedProductId) return;
+    const left = await saveEdits();
+    if (!left) return;
+    notify(left.length > 0 ? `保存しました。${stillInTextJa(left)}` : "保存しました。");
     void loadDetail(selectedProductId);
     void loadDrafts();
   }
@@ -258,7 +263,13 @@ export default function DraftsPage() {
     try {
       // What is on the screen is what goes to eBay: unsaved edits are saved first.
       const edited = dirty;
-      if (edited && !(await saveEdits())) return;
+      const left = edited ? await saveEdits() : [];
+      if (!left) return;
+      if (left.length > 0) {
+        void loadDetail(selectedProductId);
+        notify(`保存しましたが、まだ出品していません。${stillInTextJa(left)}よければ、もう一度承認してください。`);
+        return;
+      }
       // eBay's own requirements, for what was just saved. Unanswered blocks nothing: publishing
       // checks them again.
       const check = await apiGet<PreflightCheck>(`/admin/products/${selectedProductId}/preflight-check`).catch(() => null);
