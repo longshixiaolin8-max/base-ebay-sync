@@ -42,11 +42,17 @@ if [ "${1:-}" != "--check-only" ]; then
   [ $# = 2 ] || { echo "usage: ship.sh <PR number> <head sha> | --check-only"; exit 2; }
   PR=$1; HEAD_SHA=$2
   [ "$(git rev-parse HEAD)" = "$HEAD_SHA" ] && [ -z "$(git status --porcelain)" ] || { echo "the working tree is not exactly $HEAD_SHA"; exit 1; }
-  INFO=$(gh api "$R/pulls/$PR" --jq '[.state,.base.ref,.head.sha,.head.ref]|join(" ")') || exit 1
-  read -r state base sha ref <<<"$INFO"
+  # Right after a push, GitHub can still show the previous commit.
+  for _ in 1 2 3 4 5; do
+    INFO=$(gh api "$R/pulls/$PR" --jq '[.state,.base.ref,.head.sha,.head.ref]|join(" ")') || exit 1
+    read -r state base sha ref <<<"$INFO"
+    [ "$sha" = "$HEAD_SHA" ] && break; sleep 6
+  done
   [ "$state $base $sha" = "open main $HEAD_SHA" ] || { echo "PR $PR is not open on main at this commit: $INFO"; exit 1; }
   case "$ref" in claude/*) ;; *) echo "not a claude/ branch: $ref"; exit 1 ;; esac
   git fetch -q origin main || exit 1
+  # Checks run only on the PR, so what they checked must be what main becomes.
+  git merge-base --is-ancestor origin/main "$HEAD_SHA" || { echo "main has moved: merge origin/main into the branch first"; exit 1; }
   if hit=$(git diff --name-only "origin/main...$HEAD_SHA" | grep -iE "$GUARDED") && [ "${ALLOW_GUARDED:-}" != 1 ]; then
     echo "guarded files, ask the user first:"; echo "$hit"; exit 1
   fi
@@ -70,12 +76,12 @@ echo "local checks ok"
 
 wait_for "$HEAD_SHA" build-test || exit 1
 last_deploy_ok || { echo "the previous deploy did not succeed; not merging on top of it"; exit 1; }
+git fetch -q origin main && git merge-base --is-ancestor origin/main "$HEAD_SHA" || { echo "main moved during the checks; not merging"; exit 1; }
+CHANGED=$(git diff --name-only "origin/main...$HEAD_SHA")
 gh api -X POST "$R/pulls/$PR/ccr/ready_for_review" >/dev/null 2>&1
 M=$(gh api -X PUT "$R/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD_SHA" --jq .sha) || { echo "merge refused: $M"; exit 1; }
 echo "merged $M"
-if git diff --name-only "origin/main...$HEAD_SHA" | grep -qE "$DEPLOYS"; then wait_for "$M" deploy & d=$!
-else echo "no deploy: nothing in this change runs in production"; true & d=$!; fi
-wait_for "$M" build-test & b=$!
-wait $d; dr=$?; wait $b; br=$?
-[ $dr = 0 ] && [ $br = 0 ] || { echo "MERGED BUT NOT VERIFIED: open a revert PR if the deploy failed"; exit 1; }
+# The checks ran on the pull request; main only deploys (.github/workflows/ci.yml).
+grep -qE "$DEPLOYS" <<<"$CHANGED" || { echo "no deploy: nothing in this change runs in production"; exit 0; }
+wait_for "$M" deploy || { echo "MERGED BUT NOT VERIFIED: open a revert PR if the deploy failed"; exit 1; }
 echo "live and verified"
