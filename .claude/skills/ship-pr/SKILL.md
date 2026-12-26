@@ -13,7 +13,7 @@ main に入ると本番に自動で反映される。**マージしてよいの�
    bash .claude/skills/ship-pr/scripts/ship.sh <PR番号> <HEADのSHA>
    ```
 3. `local checks ok` が出るまで、作業ツリーとブランチを変えない。出たあとは次の作業を始めてよい。
-4. 最後に `deploy completed:success` と `build-test completed:success` が、**マージ後のコミット**について出たことを見てから「本番に反映した」と報告する。
+4. 最後に **マージ後のコミット**の `deploy completed:success` と `live and verified` が出たことを見てから「本番に反映した」と報告する。
 
 スクリプトは次のとき、マージせずに終わる:
 - DB の構造変更、料金・Stripe、依存関係、CI や Workers の設定が差分に入っている(`guarded files`)。利用者がその変更を名指しで認めたときだけ `ALLOW_GUARDED=1` を付ける

@@ -32,6 +32,8 @@ if [ "${1:-}" != "--check-only" ]; then
   [ "$state $base $sha" = "open main $HEAD_SHA" ] || { echo "PR $PR is not open on main at this commit: $INFO"; exit 1; }
   case "$ref" in claude/*) ;; *) echo "not a claude/ branch: $ref"; exit 1 ;; esac
   git fetch -q origin main || exit 1
+  # Checks run only on the PR, so what they checked must be what main becomes.
+  git merge-base --is-ancestor origin/main "$HEAD_SHA" || { echo "main has moved: merge origin/main into the branch first"; exit 1; }
   if hit=$(git diff --name-only "origin/main...$HEAD_SHA" | grep -iE "$GUARDED") && [ "${ALLOW_GUARDED:-}" != 1 ]; then
     echo "guarded files, ask the user first:"; echo "$hit"; exit 1
   fi
@@ -55,10 +57,10 @@ echo "local checks ok"
 
 wait_for "$HEAD_SHA" build-test || exit 1
 wait_for "$(gh api "$R/commits/main" --jq .sha)" deploy || { echo "the previous deploy did not succeed; not merging on top of it"; exit 1; }
+git fetch -q origin main && git merge-base --is-ancestor origin/main "$HEAD_SHA" || { echo "main moved during the checks; not merging"; exit 1; }
 gh api -X POST "$R/pulls/$PR/ccr/ready_for_review" >/dev/null 2>&1
 M=$(gh api -X PUT "$R/pulls/$PR/merge" -f merge_method=squash -f sha="$HEAD_SHA" --jq .sha) || { echo "merge refused: $M"; exit 1; }
 echo "merged $M"
-wait_for "$M" deploy & d=$!; wait_for "$M" build-test & b=$!
-wait $d; dr=$?; wait $b; br=$?
-[ $dr = 0 ] && [ $br = 0 ] || { echo "MERGED BUT NOT VERIFIED: open a revert PR if the deploy failed"; exit 1; }
+# The checks ran on the pull request; main only deploys (.github/workflows/ci.yml).
+wait_for "$M" deploy || { echo "MERGED BUT NOT VERIFIED: open a revert PR if the deploy failed"; exit 1; }
 echo "live and verified"

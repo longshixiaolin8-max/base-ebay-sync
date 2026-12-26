@@ -1,9 +1,10 @@
 name: CI
 
 on:
+  # Not on pushes to main: a private repository has 2,000 free minutes a month, and the same
+  # change was already checked on its pull request. Without minutes the deploy stops too.
   pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
