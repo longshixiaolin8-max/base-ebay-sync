@@ -796,6 +796,11 @@ describe("EbayAdapter", () => {
     expect(await state([{ offerId: "o", sku: "SKU-1", status: "UNPUBLISHED" }])).toBe("ended_by_seller");
     expect(await state([offer("EBAY_ENDED")])).toBe("ended_by_ebay");
     expect(await state([offer("INACTIVE")])).toBe("unknown");
+    const held = (listingStatus: string, listingOnHold: boolean) => ({ ...offer(listingStatus), listing: { listingId: "1", listingStatus, listingOnHold } });
+    expect(await state([held("ACTIVE", true)])).toBe("on_hold");
+    expect(await state([held("INACTIVE", true)])).toBe("on_hold");
+    expect(await state([held("ACTIVE", false)])).toBe("live");
+    expect(await state([held("EBAY_ENDED", true)])).toBe("ended_by_ebay");
     expect(await state([offer()])).toBe("unknown");
     expect(await state([offer("ENDED"), offer("ACTIVE")])).toBe("live");
     expect(await state([])).toBe("unknown");

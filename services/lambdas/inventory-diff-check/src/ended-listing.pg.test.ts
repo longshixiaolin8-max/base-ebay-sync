@@ -97,6 +97,46 @@ describe.skipIf(!DATABASE_URL)("listings ended on eBay (real Postgres)", () => {
     expect(getInventory).toHaveBeenCalledTimes(2);
   });
 
+  it("reports a listing eBay put on hold once per hold, and still checks its stock", async () => {
+    const holds = async () => (await errors()).map((e) => ({ code: e.errorCode, resolved: e.resolved }));
+    const open = { code: "ebay_listing_on_hold", resolved: false };
+    const closed = { code: "ebay_listing_on_hold", resolved: true };
+    state = "on_hold";
+    await check();
+    await check();
+    expect(await holds()).toEqual([open]);
+    expect((await errors())[0]!.errorMessage).toContain("一時的に止めています");
+    expect(await listing()).toMatchObject({ status: "published", externalId: "base-1" });
+    expect(getInventory).toHaveBeenCalledTimes(2);
+
+    // The seller closed the report and waits for eBay: not repeated, nor on an unclear answer.
+    await db.update(syncErrors).set({ resolved: true }).where(eq(syncErrors.tenantId, tenantId));
+    await check();
+    state = "unknown";
+    await check();
+    state = "on_hold";
+    await check();
+    expect(await holds()).toEqual([closed]);
+
+    // Back on sale, then held again: a new report, closed by itself once it is over.
+    state = "live";
+    await check();
+    state = "on_hold";
+    await check();
+    expect(await holds()).toEqual(expect.arrayContaining([closed, open]));
+    state = "live";
+    await check();
+    expect(await holds()).toEqual([closed, closed]);
+  });
+
+  it("closes the hold's report when eBay ends the listing", async () => {
+    state = "on_hold";
+    await check();
+    state = "ended_by_ebay";
+    await check();
+    expect((await errors()).filter((e) => !e.resolved).map((e) => e.errorCode)).toEqual(["ebay_listing_ended"]);
+  });
+
   it("does not ask about a sold-out product: its listing ending is not news", async () => {
     await db.execute(sql`UPDATE inventory_master SET quantity = 0 WHERE product_id = ${productId}`);
     getInventory.mockResolvedValueOnce(0);

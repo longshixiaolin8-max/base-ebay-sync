@@ -75,7 +75,8 @@ export interface ChannelAdapter {
 }
 
 /** "unknown": the channel's answer does not say, so nothing may be concluded from it. */
-export type ChannelListingState = "live" | "ended_by_seller" | "ended_by_ebay" | "unknown";
+/** "on_hold": still a listing, but the channel hides it and lets nobody buy it until the seller fixes it. */
+export type ChannelListingState = "live" | "on_hold" | "ended_by_seller" | "ended_by_ebay" | "unknown";
 
 /**
  * Lets the caller spare per-order calls. A channel whose order list lacks line items (BASE)

@@ -138,6 +138,17 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     ],
     retryable: false,
   },
+  ebay_listing_on_hold: {
+    title: "eBay が出品を一時的に止めています",
+    summary: "買い手から見えず、買うこともできません。",
+    cause: "eBay が、規約に合わないところがあると判断しました。直さないままにすると、eBay が出品を終了させます。",
+    steps: [
+      "eBay のメッセージかセラーハブで、止められた理由と直し方を確かめてください。",
+      "英語のタイトル・説明や写真は、このサービスの商品のページから直せます。",
+      "eBay が出品を元に戻すと、このお知らせは1日以内に自動で消えます。",
+    ],
+    retryable: false,
+  },
   ebay_listing_ended: {
     title: "eBay の出品が終了しています",
     summary: "在庫はありますが、eBay では売られていません。",

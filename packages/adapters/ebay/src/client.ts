@@ -39,7 +39,7 @@ interface EbayOffer {
   offerId: string;
   sku: string;
   status?: string;
-  listing?: { listingId?: string; listingStatus?: string };
+  listing?: { listingId?: string; listingStatus?: string; listingOnHold?: boolean };
   format?: string;
   /** The offer's own limit on the quantity: a listing shows the smaller of it and the inventory item's. */
   availableQuantity?: number;
@@ -767,19 +767,22 @@ export class EbayAdapter implements ChannelAdapter {
    * status UNPUBLISHED is not a listing, and a published offer's listingStatus is ENDED ("has
    * ended") or EBAY_ENDED ("eBay customer service has administratively ended" it). OUT_OF_STOCK
    * is "still active". INACTIVE, any other value and a SKU without an offer are "unknown".
+   * listingOnHold ("on hold due to an eBay policy violation") is returned only while it is true.
    */
   async getListingState(accessToken: string, sku: string): Promise<ChannelListingState> {
     const offers = await this.findOffers(accessToken, sku);
     const states = offers.map((o): ChannelListingState => {
       if (o.status === "UNPUBLISHED") return "ended_by_seller";
       const status = o.listing?.listingStatus;
-      if (status === "ACTIVE" || status === "OUT_OF_STOCK") return "live";
       if (status === "ENDED") return "ended_by_seller";
       if (status === "EBAY_ENDED") return "ended_by_ebay";
+      if (o.listing?.listingOnHold === true) return "on_hold";
+      if (status === "ACTIVE" || status === "OUT_OF_STOCK") return "live";
       return "unknown";
     });
     // An auction and a fixed-price offer can share a SKU: ended only when every one has.
-    return states.find((s) => s === "live") ?? states.find((s) => s === "unknown") ?? states.find((s) => s === "ended_by_ebay") ?? states[0] ?? "unknown";
+    const order: ChannelListingState[] = ["on_hold", "live", "unknown", "ended_by_ebay", "ended_by_seller"];
+    return order.find((s) => states.includes(s)) ?? "unknown";
   }
 
   /** Raw inventory_item payload (aspects included) — useful for debugging category-required-aspect errors. */
