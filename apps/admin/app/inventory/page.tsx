@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
+import { bulkRebuildConfirm, bulkRebuildNothing, type StockRebuild } from "@/lib/stock-rebuild-copy";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
@@ -44,9 +45,6 @@ export default function InventoryPage() {
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [possibleDoubleSaleErrorId, setPossibleDoubleSaleErrorId] = useState<string | null>(null);
 
-  const [reconstructPreview, setReconstructPreview] = useState<{ currentQuantity: number; reconstructedQuantity: number; drifted: boolean } | null>(null);
-  const [checkingReconstruct, setCheckingReconstruct] = useState(false);
-  const [applyingReconstruct, setApplyingReconstruct] = useState(false);
 
   const loadProducts = useCallback(async () => {
     setListLoading(true);
@@ -76,7 +74,6 @@ export default function InventoryPage() {
 
   const loadDetail = useCallback(async (productId: string) => {
     setDetailLoading(true);
-    setReconstructPreview(null);
     try {
       const [d, errors] = await Promise.all([
         apiGet<ProductDetail>(`/admin/products/${productId}`),
@@ -139,53 +136,34 @@ export default function InventoryPage() {
     setSelectedIds((prev) => (prev.size === products.length ? new Set() : new Set(products.map((p) => p.id))));
   }
 
+  /** Reads every selected product's numbers, asks once with the list, then changes only those. */
   async function handleBulkReconstruct() {
     setBulkReconstructing(true);
     try {
-      const ids = [...selectedIds];
-      const results = await Promise.all(
-        ids.map((id) => apiPost<{ applied: boolean }>(`/admin/products/${id}/reconstruct-inventory`).catch(() => null)),
+      const chosen = products.filter((p) => selectedIds.has(p.id));
+      const checked = await Promise.all(
+        chosen.map(async (p) => ({ id: p.id, title: p.title, preview: await apiGet<StockRebuild>(`/admin/products/${p.id}/reconstruct-inventory`).catch(() => null) })),
       );
-      const appliedCount = results.filter((r) => r?.applied).length;
-      notify(`${ids.length}件を確認し、${appliedCount}件の在庫を再構築しました。`, "success");
+      const seen = checked.filter((c): c is typeof c & { preview: StockRebuild } => c.preview !== null);
+      const failed = checked.length - seen.length;
+      const wrong = seen.filter((c) => c.preview.drifted);
+      if (wrong.length === 0) {
+        notify(bulkRebuildNothing(seen.map((c) => c.preview), failed), failed > 0 ? undefined : "success");
+        return;
+      }
+      if (!window.confirm(bulkRebuildConfirm(wrong))) return;
+      const results = await Promise.all(
+        wrong.map((c) => apiPost<{ applied: boolean }>(`/admin/products/${c.id}/reconstruct-inventory`, {}).catch(() => null)),
+      );
+      const applied = results.filter((r) => r?.applied).length;
+      const notDone = results.filter((r) => r === null).length + failed;
+      notify(`${applied}件の在庫を直しました。${notDone > 0 ? `${notDone}件はできませんでした。もう一度お試しください。` : ""}`, notDone > 0 ? undefined : "success");
       setSelectedIds(new Set());
       await loadProducts();
     } catch (err) {
-      notify(`一括再構築に失敗しました: ${(err as Error).message}`);
+      notify(`在庫を直せませんでした: ${apiErrorText(err)}`);
     } finally {
       setBulkReconstructing(false);
-    }
-  }
-
-  async function handleCheckReconstruct() {
-    if (!selectedProductId) return;
-    setCheckingReconstruct(true);
-    try {
-      const preview = await apiGet<{ currentQuantity: number; reconstructedQuantity: number; drifted: boolean }>(
-        `/admin/products/${selectedProductId}/reconstruct-inventory`,
-      );
-      setReconstructPreview(preview);
-    } catch (err) {
-      notify(`在庫の再構築チェックに失敗しました: ${(err as Error).message}`);
-    } finally {
-      setCheckingReconstruct(false);
-    }
-  }
-
-  async function handleApplyReconstruct() {
-    if (!selectedProductId) return;
-    setApplyingReconstruct(true);
-    try {
-      const result = await apiPost<{ currentQuantity: number; reconstructedQuantity: number; drifted: boolean; applied: boolean }>(
-        `/admin/products/${selectedProductId}/reconstruct-inventory`,
-      );
-      setReconstructPreview(result);
-      notify(result.applied ? "在庫を再構築しました。" : "差分がなかったため、変更はありませんでした。", "success");
-      await Promise.all([loadProducts(), loadDetail(selectedProductId)]);
-    } catch (err) {
-      notify(`在庫の再構築に失敗しました: ${(err as Error).message}`);
-    } finally {
-      setApplyingReconstruct(false);
     }
   }
 
@@ -208,7 +186,7 @@ export default function InventoryPage() {
           <KpiCard icon={AlertIcon} color="orange" value={inventoryKpi?.diffCount ?? "..."} label="在庫差分" />
           <KpiCard icon={ShieldIcon} color="green" value={inventoryKpi?.safetyStockAppliedCount ?? "..."} label="safety stock適用数" />
           <KpiCard icon={AlertIcon} color="red" value={inventoryKpi?.possibleDoubleSaleCount ?? "..."} label="possible_double_sale" />
-          <KpiCard icon={RefreshIcon} color="orange" value={inventoryKpi?.reconstructPendingCount ?? "..."} label="再構築待ち" />
+          <KpiCard icon={RefreshIcon} color="orange" value={inventoryKpi?.reconstructPendingCount ?? "..."} label="在庫の食い違い" />
           <KpiCard icon={TrendUpIcon} color="green" value={inventoryKpi ? `${inventoryKpi.syncedRate}%` : "..."} label="同期済み率" />
         </div>
 
@@ -283,11 +261,10 @@ export default function InventoryPage() {
                 syncTraceLoading={syncTraceLoading}
                 onExpandHistory={handleExpandHistory}
                 historyExpanded={historyExpanded}
-                reconstructPreview={reconstructPreview}
-                checkingReconstruct={checkingReconstruct}
-                applyingReconstruct={applyingReconstruct}
-                onCheckReconstruct={handleCheckReconstruct}
-                onApplyReconstruct={handleApplyReconstruct}
+                onNotify={notify}
+                onStockChanged={async () => {
+                  await Promise.all([loadProducts(), loadDetail(selectedRow.id)]);
+                }}
                 possibleDoubleSaleErrorId={possibleDoubleSaleErrorId}
                 onClose={() => setSelectedProductId(null)}
               />

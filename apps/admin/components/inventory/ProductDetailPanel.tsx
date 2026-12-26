@@ -2,13 +2,8 @@ import Link from "next/link";
 import { Tabs } from "@/components/ui/Tabs";
 import { LinkIcon } from "@/components/icons";
 import { EventTimeline } from "./EventTimeline";
+import { StockRebuildBox } from "./StockRebuildBox";
 import type { InventoryProductRow, ProductDetail, SyncTraceEntry } from "./types";
-
-interface ReconstructPreview {
-  currentQuantity: number;
-  reconstructedQuantity: number;
-  drifted: boolean;
-}
 
 interface ProductDetailPanelProps {
   row: InventoryProductRow;
@@ -20,11 +15,8 @@ interface ProductDetailPanelProps {
   syncTraceLoading: boolean;
   onExpandHistory: () => void;
   historyExpanded: boolean;
-  reconstructPreview: ReconstructPreview | null;
-  checkingReconstruct: boolean;
-  applyingReconstruct: boolean;
-  onCheckReconstruct: () => void;
-  onApplyReconstruct: () => void;
+  onNotify: (message: string, kind?: "success") => void;
+  onStockChanged: () => Promise<void>;
   possibleDoubleSaleErrorId: string | null;
   onClose: () => void;
 }
@@ -39,11 +31,8 @@ export function ProductDetailPanel({
   syncTraceLoading,
   onExpandHistory,
   historyExpanded,
-  reconstructPreview,
-  checkingReconstruct,
-  applyingReconstruct,
-  onCheckReconstruct,
-  onApplyReconstruct,
+  onNotify,
+  onStockChanged,
   possibleDoubleSaleErrorId,
   onClose,
 }: ProductDetailPanelProps) {
@@ -99,25 +88,9 @@ export function ProductDetailPanel({
             </dl>
 
             <div className="section-eyebrow" style={{ marginTop: "1rem" }}>
-              在庫の再構築
+              在庫を記録と照らし合わせる
             </div>
-            <p className="inventory-detail-hint">イベント履歴から在庫数を再計算し、現在値とのズレがないか確認します。書き込みは「適用」を押すまで行われません。</p>
-            {reconstructPreview && (
-              <p className="inventory-detail-reconstruct-result">
-                現在値 {reconstructPreview.currentQuantity} / 再計算値 {reconstructPreview.reconstructedQuantity}
-                {reconstructPreview.drifted ? <span className="badge warn">ズレあり</span> : <span className="badge ok">一致</span>}
-              </p>
-            )}
-            <div className="inventory-detail-actions">
-              <button type="button" className="secondary" onClick={onCheckReconstruct} disabled={checkingReconstruct}>
-                {checkingReconstruct ? "確認中..." : "差分を確認"}
-              </button>
-              {reconstructPreview?.drifted && (
-                <button type="button" onClick={onApplyReconstruct} disabled={applyingReconstruct}>
-                  {applyingReconstruct ? "適用中..." : "在庫再構築"}
-                </button>
-              )}
-            </div>
+            <StockRebuildBox productId={row.id} onNotify={onNotify} onApplied={onStockChanged} />
 
             {possibleDoubleSaleErrorId && (
               <Link href={`/sync-errors/detail?id=${possibleDoubleSaleErrorId}`} className="inventory-detail-alert-link">

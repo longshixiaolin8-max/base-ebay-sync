@@ -115,7 +115,7 @@ export default function SystemHealthPage() {
                   {data.inventoryInconsistencyCount}
                 </div>
                 <div className="kpi-label">在庫不整合(検知件数)</div>
-                <div className="kpi-sub">商品詳細の「在庫を再構築」で解消できます</div>
+                <div className="kpi-sub">「同期エラー」から1件ずつ確かめられます</div>
               </div>
               <div className="kpi-card">
                 <div className="kpi-value">

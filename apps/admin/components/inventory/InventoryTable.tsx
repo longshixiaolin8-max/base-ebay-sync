@@ -78,7 +78,7 @@ export function InventoryTable({
         <div className="inventory-bulk-bar">
           <Checkbox checked={allSelected} onChange={onToggleSelectAll} label="すべて選択" />
           <button type="button" className="secondary" onClick={onBulkReconstruct} disabled={bulkReconstructing}>
-            {bulkReconstructing ? "再構築中..." : `選択した商品を一括再構築(${selectedIds.size})`}
+            {bulkReconstructing ? "確かめています..." : `選んだ ${selectedIds.size} 件を記録と照らし合わせる`}
           </button>
         </div>
       )}

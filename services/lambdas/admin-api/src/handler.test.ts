@@ -2524,6 +2524,7 @@ describe("admin-api handler", () => {
       eventsReplayed: 2,
       applied: true,
     });
+    fakeDb = createFakeDb([[]]); // no eBay listing
     const res = await callHandler(makeEvent("POST", "/admin/products/product-1/reconstruct-inventory", {}, {}));
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body!)).toMatchObject({ applied: true, reconstructedQuantity: 3 });
@@ -2531,6 +2532,21 @@ describe("admin-api handler", () => {
       fakeDb,
       expect.objectContaining({ action: "inventory_reconstructed", entityId: "product-1" }),
     );
+  });
+
+  it("POST /admin/products/{id}/reconstruct-inventory tells a live eBay listing the new number, and only a live one", async () => {
+    const applied = { known: true, reconstructedQuantity: 3, currentQuantity: 10, drifted: true, eventsReplayed: 2, applied: true };
+    const sent = () => enqueueMock.mock.calls.filter(([, message]) => (message as { type?: string }).type === "ebay_update");
+    applyReconstructedInventoryMock.mockResolvedValueOnce(applied);
+    fakeDb = createFakeDb([[{ status: "ended", externalId: "1" }]]);
+    await callHandler(makeEvent("POST", "/admin/products/product-1/reconstruct-inventory", {}, {}));
+    expect(sent()).toHaveLength(0);
+
+    applyReconstructedInventoryMock.mockResolvedValueOnce(applied);
+    fakeDb = createFakeDb([[{ status: "published", externalId: "1" }]]);
+    await callHandler(makeEvent("POST", "/admin/products/product-1/reconstruct-inventory", {}, {}));
+    expect(sent()).toHaveLength(1);
+    expect(sent()[0]![1]).toMatchObject({ type: "ebay_update", productId: "product-1" });
   });
 
   it("POST /admin/products/{id}/reconstruct-inventory records no audit log when there was no drift to apply", async () => {
@@ -2555,7 +2571,7 @@ describe("admin-api handler", () => {
       applied: true,
     });
     const updateMock = vi.fn(() => ({ set: () => ({ where: async () => undefined }) }));
-    fakeDb = { ...createFakeDb([]), update: updateMock };
+    fakeDb = { ...createFakeDb([[]]), update: updateMock };
     await callHandler(makeEvent("POST", "/admin/products/product-1/reconstruct-inventory", {}, {}));
     expect(updateMock).toHaveBeenCalled();
   });

@@ -28,6 +28,7 @@ import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { ChevronIcon } from "@/components/icons";
 import { ReplenishmentPlanner } from "@/components/inventory/ReplenishmentPlanner";
+import { StockRebuildBox } from "@/components/inventory/StockRebuildBox";
 
 interface ProductMasterRow {
   id: string;
@@ -58,13 +59,6 @@ interface SyncTraceEntry {
   source: "inventory_event" | "audit_log" | "sync_error";
   occurredAt: string;
   summary: string;
-}
-
-interface ReconstructPreview {
-  reconstructedQuantity: number;
-  currentQuantity: number;
-  drifted: boolean;
-  eventsReplayed: number;
 }
 
 interface OrderSummary {
@@ -177,9 +171,6 @@ function ProductDetailInner() {
   const [hold, setHold] = useState<{ reasons: string[] } | null>(null);
   const [safetyStock, setSafetyStock] = useState<SafetyStockRecommendation | null>(null);
   const [syncTrace, setSyncTrace] = useState<SyncTraceEntry[] | null>(null);
-  const [reconstructPreview, setReconstructPreview] = useState<ReconstructPreview | null>(null);
-  const [checkingReconstruct, setCheckingReconstruct] = useState(false);
-  const [applyingReconstruct, setApplyingReconstruct] = useState(false);
 
   /** An edit just saved is having the English written again. */
   const [redrafting, setRedrafting] = useState(false);
@@ -316,34 +307,6 @@ function ProductDetailInner() {
     ]);
     setSafetyStock(safety);
     setSyncTrace(trace?.entries ?? null);
-  }
-
-  async function checkReconstruct() {
-    if (!id) return;
-    setCheckingReconstruct(true);
-    try {
-      const preview = await apiGet<ReconstructPreview>(`/admin/products/${id}/reconstruct-inventory`);
-      setReconstructPreview(preview);
-    } catch (err) {
-      notify(`在庫の再構築チェックに失敗しました: ${(err as Error).message}`);
-    } finally {
-      setCheckingReconstruct(false);
-    }
-  }
-
-  async function applyReconstruct() {
-    if (!id) return;
-    setApplyingReconstruct(true);
-    try {
-      const result = await apiPost<ReconstructPreview & { applied: boolean }>(`/admin/products/${id}/reconstruct-inventory`);
-      setReconstructPreview(result);
-      notify(result.applied ? "在庫を再構築しました。" : "差分がなかったため、変更はありませんでした。", "success");
-      await load();
-    } catch (err) {
-      notify(`在庫の再構築に失敗しました: ${(err as Error).message}`);
-    } finally {
-      setApplyingReconstruct(false);
-    }
   }
 
   async function reviewBeforeApproval() {
@@ -721,30 +684,8 @@ function ProductDetailInner() {
                             </div>
                           </div>
 
-                          <div className="section-eyebrow" style={{ marginTop: "1rem" }}>在庫の再構築</div>
-                          <p style={{ fontSize: "0.78rem", color: "var(--fg-subtle)", marginTop: "0.2rem" }}>
-                            イベント履歴から在庫数を再計算し、現在値とのズレがないか確認します。書き込みは「適用」を押すまで行われません。
-                          </p>
-                          {reconstructPreview && (
-                            <p style={{ fontSize: "0.85rem", marginTop: "0.4rem" }}>
-                              現在値 {reconstructPreview.currentQuantity} / 再計算値 {reconstructPreview.reconstructedQuantity}
-                              {reconstructPreview.drifted ? (
-                                <span className="badge warn" style={{ marginLeft: "0.5rem" }}>ズレあり</span>
-                              ) : (
-                                <span className="badge ok" style={{ marginLeft: "0.5rem" }}>一致</span>
-                              )}
-                            </p>
-                          )}
-                          <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem" }}>
-                            <button type="button" className="secondary" onClick={() => void checkReconstruct()} disabled={checkingReconstruct}>
-                              {checkingReconstruct ? "確認中..." : "差分を確認"}
-                            </button>
-                            {reconstructPreview?.drifted && (
-                              <button type="button" onClick={() => void applyReconstruct()} disabled={applyingReconstruct}>
-                                {applyingReconstruct ? "適用中..." : "再構築した値を適用"}
-                              </button>
-                            )}
-                          </div>
+                          <div className="section-eyebrow" style={{ marginTop: "1rem" }}>在庫を記録と照らし合わせる</div>
+                          <StockRebuildBox productId={id} onNotify={notify} onApplied={load} />
 
                           <div className="section-eyebrow" style={{ marginTop: "1rem" }}>同期履歴(直近{syncTrace?.length ?? 0}件)</div>
                           {!syncTrace || syncTrace.length === 0 ? (

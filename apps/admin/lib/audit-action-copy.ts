@@ -24,7 +24,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   sync_error_retried: "同期エラーを再試行しました",
   sync_error_resolved: "同期エラーを解決済みにしました",
   sync_job_retried: "同期ジョブを再試行しました",
-  inventory_reconstructed: "在庫を再構築しました",
+  inventory_reconstructed: "在庫を記録に合わせて直しました",
   auto_rollback_applied: "自動ロールバックを適用しました",
   anomaly_detected_sync_paused: "異常検知により同期を一時停止しました",
   other_channel_isolated_skip: "相手のサイトが応答しないため、在庫の連絡を待っています(自動で送り直します)",
