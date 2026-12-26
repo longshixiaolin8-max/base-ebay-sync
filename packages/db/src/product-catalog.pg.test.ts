@@ -79,6 +79,16 @@ describe.skipIf(!DATABASE_URL)("listCatalogProducts (real Postgres)", () => {
     await db.$client.end();
   });
 
+  it("counts and finds a live listing whose last update eBay refused among those that need attention", async () => {
+    const set = (lastError: string | null) =>
+      db.update(channelListings).set({ lastError }).where(sql`product_id = ${ids.listed!} AND channel = 'ebay'`);
+    await set("The title is too long.");
+    const found = await listCatalogProducts(db, tenantId, { ebaySyncStatus: "error", limit: 10, offset: 0 });
+    await set(null);
+    expect(found.products.map((p) => p.sku)).toEqual(["pc-listed", "pc-error"]);
+    expect(found.kpi).toMatchObject({ published: 1, needsAttention: 2 });
+  });
+
   it("returns the tenant's rows newest first, with the same inventory and KPIs as the general list", async () => {
     const page = await listCatalogProducts(db, tenantId, { limit: 10, offset: 0 });
     expect(page.products.map((p) => p.sku)).toEqual(["pc-listed", "pc-error", "pc-noinv", "pc-soldout"]);

@@ -38,7 +38,15 @@ const STATUS: Record<string, { label: string; tone: ChannelTone }> = {
   delisted: { label: "出品は終了しています", tone: "wait" },
 };
 
+/** On eBay and selling, but the last change did not get there. */
+export function ebayUpdateRefused(l: { status: string | null; lastError?: string | null }): boolean {
+  return l.status === "published" && Boolean(l.lastError?.trim());
+}
+
 export function channelStatusView(l: ChannelListingLike): ChannelStatusView {
+  if (l.channel === "ebay" && ebayUpdateRefused(l)) {
+    return { site: SITE.ebay!, label: "出品中(最後の変更は届いていません)", tone: "bad", detail: ebayRefusalJa(l.lastError!.trim()) };
+  }
   const known = STATUS[l.status];
   return {
     site: SITE[l.channel] ?? l.channel.toUpperCase(),

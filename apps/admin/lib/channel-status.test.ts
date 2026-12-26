@@ -14,6 +14,16 @@ describe("channelStatusView", () => {
     expect(channelStatusView({ channel: "ebay", status: "something_new" })).toMatchObject({ label: "something_new", tone: "wait" });
   });
 
+  it("says a live eBay listing is still selling when its last change was refused, and why", () => {
+    expect(channelStatusView({ channel: "ebay", status: "published", lastError: "The title is too long." })).toEqual({
+      site: "eBay",
+      label: "出品中(最後の変更は届いていません)",
+      tone: "bad",
+      detail: "The title is too long.",
+    });
+    expect(channelStatusView({ channel: "ebay", status: "published", lastError: null })).toMatchObject({ label: "出品中", tone: "ok", detail: null });
+  });
+
   it("lists BASE before eBay", () => {
     expect(channelStatusList([{ channel: "ebay", status: "published" }, { channel: "base", status: "published" }]).map((v) => v.site)).toEqual(["BASE", "eBay"]);
   });

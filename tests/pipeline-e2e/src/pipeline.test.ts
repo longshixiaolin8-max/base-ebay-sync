@@ -18,6 +18,7 @@
  * bigger N and prints per-stage throughput. Skipped without DATABASE_URL.
  */
 import { aiSettledMilliJpy, computePriceBands, GEMINI_FREE_POOL, DEFAULT_REPRICING_POLICY, type ExternalProduct, getPlanLimits, ProfitPolicy } from "@ai-ec/core";
+import { EbayApiError } from "@ai-ec/adapter-ebay";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -88,6 +89,9 @@ vi.mock("@ai-ec/ai", async (importOriginal) => {
 const created: string[] = [];
 const updated: string[] = [];
 const updatedPrices = new Map<string, number>();
+/** Titles eBay refuses, and the stock it was sent on its own. */
+let refusedTitle: string | null = null;
+const stockAlone: Array<[string, number]> = [];
 const fakeEbay = {
   getApplicationAccessToken: async () => "app-token",
   getRequiredItemAspects: async () => ["Brand"],
@@ -101,7 +105,11 @@ const fakeEbay = {
     created.push(input.sku);
     return { externalId: input.sku };
   },
+  setInventory: async (_token: string, externalId: string, quantity: number) => {
+    stockAlone.push([externalId, quantity]);
+  },
   updateListing: async (_token: string, externalId: string, input: { priceUsd?: number }) => {
+    if (refusedTitle === externalId) throw new EbayApiError(400, JSON.stringify({ errors: [{ errorId: 25002, message: "The title is not allowed." }] }));
     updated.push(externalId);
     if (input.priceUsd !== undefined) updatedPrices.set(externalId, input.priceUsd);
   },
@@ -127,7 +135,7 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => {
 });
 
 const { enqueue, getDb, getQueueUrls } = await import("@ai-ec/lambda-shared");
-const { setAutoPublishPolicy, setProfitPolicy, writeFxQuote } = await import("@ai-ec/db");
+const { applySaleWithOutbox, setAutoPublishPolicy, setProfitPolicy, writeFxQuote } = await import("@ai-ec/db");
 
 // V15: auto-publish needs a proven-profitable price. Example settings only (not eBay's real fees).
 const PROFIT_POLICY = ProfitPolicy.parse({
@@ -510,6 +518,40 @@ describe.skipIf(!DATABASE_URL)(`BASE -> rules/AI -> eBay pipeline, ${N} products
       SELECT cl.status, cl.last_synced_price_jpy FROM channel_listings cl JOIN product_master pm ON pm.id = cl.product_id
       WHERE pm.tenant_id = ${tenantId} AND pm.sku = ${live!.sku} AND cl.channel = 'ebay'`);
     expect(row).toEqual({ status: "published", last_synced_price_jpy: newPrice });
+  }, 5 * 60_000);
+
+  it("an update eBay refuses leaves the listing live and its stock right: a later sale on BASE still reaches it", async () => {
+    const [live] = await db.execute<{ sku: string; product_id: string }>(sql`
+      SELECT pm.sku, pm.id AS product_id FROM channel_listings cl JOIN product_master pm ON pm.id = cl.product_id
+      WHERE cl.tenant_id = ${tenantId} AND cl.channel = 'ebay' AND cl.status = 'published' AND pm.sku <> 'base-e2e-900000'
+        AND cl.last_synced_price_jpy = pm.price_jpy ORDER BY pm.sku DESC LIMIT 1`);
+    const { sku, product_id: productId } = live!;
+    const listing = async () =>
+      (await db.execute<{ status: string; last_error: string | null }>(sql`
+        SELECT status, last_error FROM channel_listings WHERE product_id = ${productId} AND channel = 'ebay'`))[0];
+    refusedTitle = sku;
+    stockAlone.length = 0;
+    // The safety buffer is worked out from past sales when the stock is sent.
+    await db.execute(sql`UPDATE inventory_master SET quantity = 4, version = version + 1 WHERE product_id = ${productId}`);
+    await enqueue(getQueueUrls().ebaySync, { type: "ebay_update", tenantId, productId });
+    expect(await drain(ebayWorker.handler)).toEqual({ processed: 0, failed: 1 });
+    expect(await listing()).toEqual({ status: "published", last_error: "The title is not allowed." });
+    const [inv] = await db.execute<{ safety_stock_buffer: number }>(sql`SELECT safety_stock_buffer FROM inventory_master WHERE product_id = ${productId}`);
+    expect(stockAlone).toEqual([[sku, Math.max(0, 4 - Number(inv!.safety_stock_buffer))]]);
+
+    // Before, the listing was marked "error" here and this sale was never sent to eBay.
+    const { outboxJobs } = await applySaleWithOutbox(db, tenantId, productId, 1, {
+      channel: "base",
+      externalEventId: "e2e-sale-after-refusal",
+      otherChannels: ["ebay"],
+    });
+    expect(outboxJobs.map((j) => j.channel)).toEqual(["ebay"]);
+
+    // The next update that goes through clears the reason.
+    refusedTitle = null;
+    await db.execute(sql`UPDATE jobs SET available_at = now() WHERE status = 'pending' AND payload->>'productId' = ${productId}`);
+    expect(await drain(ebayWorker.handler)).toEqual({ processed: 1, failed: 0 });
+    expect(await listing()).toEqual({ status: "published", last_error: null });
   }, 5 * 60_000);
 });
 

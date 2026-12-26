@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { productOriginLabel } from "@/lib/channel-status";
+import { ebayUpdateRefused, productOriginLabel } from "@/lib/channel-status";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
@@ -77,6 +77,9 @@ const EBAY_STATUS_TONE: Record<string, "neutral" | "ok" | "warn" | "error"> = {
   error: "error",
   delisted: "neutral",
 };
+
+const updateRefused = (r: { ebayListingStatus: string | null; ebayListingError: string | null }) =>
+  ebayUpdateRefused({ status: r.ebayListingStatus, lastError: r.ebayListingError });
 
 function formatJpy(value: number): string {
   return `¥${value.toLocaleString()}`;
@@ -394,10 +397,10 @@ function ProductsPageInner() {
                           <td>
                             {r.ebayListingStatus ? (
                               <Badge
-                                tone={EBAY_STATUS_TONE[r.ebayListingStatus] ?? "neutral"}
-                                title={r.ebayListingStatus === "error" ? (r.ebayListingError ?? undefined) : undefined}
+                                tone={updateRefused(r) ? "error" : (EBAY_STATUS_TONE[r.ebayListingStatus] ?? "neutral")}
+                                title={r.ebayListingStatus === "error" || updateRefused(r) ? (r.ebayListingError ?? undefined) : undefined}
                               >
-                                {EBAY_STATUS_LABEL[r.ebayListingStatus] ?? r.ebayListingStatus}
+                                {updateRefused(r) ? "公開中(変更が未反映)" : (EBAY_STATUS_LABEL[r.ebayListingStatus] ?? r.ebayListingStatus)}
                               </Badge>
                             ) : (
                               <Badge tone="neutral">未出品</Badge>
