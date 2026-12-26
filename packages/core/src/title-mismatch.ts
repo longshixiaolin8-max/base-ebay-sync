@@ -37,8 +37,8 @@ function sharesPart(phrase: string, text: string): boolean {
  * word of the title is in it, and it names something of its own (title "ストリートファイター",
  * description "SEKIRO ps4"). Empty when they agree or when nothing can be told.
  *
- * A hint for the seller to look at, never a reason to hold a listing: the same thing can be
- * written two ways ("Nike" and "ナイキ") that no dictionary here connects.
+ * A hint for the seller to look at, never a refusal: the same thing can be written two ways
+ * ("Nike" and "ナイキ") that no dictionary here connects.
  */
 export function otherProductNames(title: string, descriptionJa: string): string[] {
   const description = withoutKeywordLines(descriptionJa).replace(NOT_TEXT, " ").normalize("NFKC");
@@ -51,4 +51,14 @@ export function otherProductNames(title: string, descriptionJa: string): string[
   const latin = (description.match(/[A-Za-z][A-Za-z0-9'-]{3,}/g) ?? []).filter((w) => !GENERIC.has(w.toLowerCase()));
   const katakana = d.unknown.flatMap((p) => p.match(/[ァ-ヴー]{4,}/gu) ?? []);
   return [...new Set([...latin, ...katakana])].slice(0, 3);
+}
+
+/**
+ * Sure enough to keep auto-publish from listing it unseen: the title is nothing but a name, so
+ * the description alone says what the item is, and it names something else. A title that says
+ * what kind of thing it is ("花柄ワンピース") is not held for a maker named only in the
+ * description ("ZARA Lサイズ").
+ */
+export function describesAnotherProduct(title: string, descriptionJa: string): boolean {
+  return translateJa(title.replace(NOT_TEXT, " ")).words.length === 0 && otherProductNames(title, descriptionJa).length > 0;
 }

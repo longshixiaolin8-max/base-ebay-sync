@@ -76,6 +76,7 @@ vi.mock("@ai-ec/db", () => ({
   releaseMonthlyEbaySyncReservation: (...args: unknown[]) => releaseMonthlyEbaySyncReservationMock(...args),
   getOrderById: (...args: unknown[]) => getOrderByIdMock(...args),
   approvedContentKey: (...args: unknown[]) => approvedContentKeyMock(...args),
+  CHANGED_AFTER_APPROVAL: "承認したあとに出品内容が変わったため、まだ eBay に出していません。今の内容を確かめてください。",
   resolveTrackingErrors: (...args: unknown[]) => resolveTrackingErrorsMock(...args),
   getSyncJobByIdempotencyKey: (...args: unknown[]) => getSyncJobByIdempotencyKeyMock(...args),
   markEbayTrackingSynced: (...args: unknown[]) => markEbayTrackingSyncedMock(...args),

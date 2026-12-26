@@ -16,6 +16,7 @@ import {
   type ChannelType,
   autoPublishLimit,
   evaluateAutoPublish,
+  describesAnotherProduct,
   guardPrice,
   draftChannels,
   RULE_ENGINE_VERSION,
@@ -39,6 +40,7 @@ import {
   nextAiAdmissionTime,
   productMaster,
   readTaxonomyCache,
+  sellerMustConfirm,
   tryReserveAutoPublishSlot,
   writeTaxonomyCache,
   upsertListingHold,
@@ -121,11 +123,17 @@ async function autoPublishIfApproved(
   tenantId: string,
   product: { id: string; priceJpy: number; title: string; descriptionJa: string; brand: string | null },
   listing: AIGeneratedListing,
+  confirmFirst: boolean,
 ): Promise<void> {
   try {
     const policy = await getAutoPublishPolicy(db, tenantId);
     if (!policy.enabled) return; // the default: no audit noise for merchants who never opted in
-    const decision = evaluateAutoPublish(policy, { product, draft: listing });
+    const decision = evaluateAutoPublish(policy, {
+      product,
+      draft: listing,
+      anotherProduct: describesAnotherProduct(product.title, product.descriptionJa),
+      confirmFirst,
+    });
     if (!decision.publish) {
       await recordAuditLog(db, {
         tenantId,
@@ -199,9 +207,9 @@ async function profitGuardHold(db: Db, tenantId: string, productId: string): Pro
   return guarded.ok ? null : guarded.reasons;
 }
 
-async function onEbay(db: Db, productId: string): Promise<"live" | "ended" | "no"> {
+async function onEbay(db: Db, productId: string): Promise<"live" | "ended" | "confirm_first" | "no"> {
   const [row] = await db
-    .select({ status: channelListings.status, externalId: channelListings.externalId })
+    .select({ status: channelListings.status, externalId: channelListings.externalId, lastError: channelListings.lastError })
     .from(channelListings)
     .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
     .limit(1);
@@ -209,7 +217,8 @@ async function onEbay(db: Db, productId: string): Promise<"live" | "ended" | "no
   // marks the row "error" but the listing is still on eBay. "delisted" is set by offboarding
   // and when a listing is found to have ended on eBay itself (inventory-diff-check).
   if (row?.status === "delisted") return "ended";
-  return row?.externalId ? "live" : "no";
+  if (row?.externalId) return "live";
+  return sellerMustConfirm(row) ? "confirm_first" : "no";
 }
 
 type ProductRow = typeof productMaster.$inferSelect;
@@ -308,8 +317,8 @@ async function afterDraft(db: Db, message: AiGenerateMessage, product: ProductRo
       `${tenantId}:ebay-update:${product.id}:${product.contentHash}`,
     );
     // One that ended goes back on eBay only when the seller says so, never by auto-publish.
-  } else if (ebay === "no" && !message.reviewFirst) {
-    await autoPublishIfApproved(db, tenantId, product, listing);
+  } else if (ebay !== "ended" && !message.reviewFirst) {
+    await autoPublishIfApproved(db, tenantId, product, listing, ebay === "confirm_first");
   }
 }
 

@@ -60,6 +60,7 @@ const getFxQuoteMock = vi.fn();
 
 vi.mock("@ai-ec/db", async (importOriginal) => ({
   approvedContentKey: async () => "approved-1",
+  sellerMustConfirm: (await importOriginal<typeof import("@ai-ec/db")>()).sellerMustConfirm,
   // The real rule for keeping the merchant's English through a regeneration.
   keptHumanEnglish: (await importOriginal<typeof import("@ai-ec/db")>()).keptHumanEnglish,
   readTaxonomyCache: async (_db: unknown, key: string) => translationCache.get(key),
@@ -460,6 +461,39 @@ describe("ai-generate-worker handler", () => {
       expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "ai_listing_generated" }));
       expect(tryReserveAutoPublishSlotMock).not.toHaveBeenCalled();
       expect(enqueueMock).not.toHaveBeenCalled();
+    });
+
+    it("waits for the seller where they were asked to look first, and goes on by itself where only a fact was missing", async () => {
+      const { CHANGED_AFTER_APPROVAL, EBAY_ACCOUNT_SWITCH_NOTE } = await vi.importActual<typeof import("@ai-ec/db")>("@ai-ec/db");
+      getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+      buildRuleDraftMock.mockResolvedValue({ ok: true, listing: RULE_LISTING });
+      const again = async (row: Record<string, unknown>) => {
+        enqueueMock.mockClear();
+        fakeDb.select = sequencedSelect([[PRODUCT], [{ id: "old-draft" }], [{ externalId: null, ...row }], [PRODUCT]]) as never;
+        await handler();
+        return enqueueMock.mock.calls.length;
+      };
+      expect(await again({ status: "error", lastError: "eBay refused it" })).toBe(0);
+      expect(await again({ status: "pending_approval", lastError: EBAY_ACCOUNT_SWITCH_NOTE })).toBe(0);
+      expect(await again({ status: "pending_approval", lastError: CHANGED_AFTER_APPROVAL })).toBe(0);
+      expect(recordAuditLogMock).toHaveBeenCalledWith(
+        fakeDb,
+        expect.objectContaining({ action: "ebay_auto_publish_held", after: expect.objectContaining({ reasons: ["confirm_first"] }) }),
+      );
+      expect(await again({ status: "pending_approval", lastError: null })).toBe(1);
+      expect(await again({ status: "pending_approval", lastError: "必須項目が足りません" })).toBe(1);
+    });
+
+    it("holds a product whose description is about another one", async () => {
+      getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+      buildRuleDraftMock.mockResolvedValue({ ok: true, listing: RULE_LISTING });
+      fakeDb = createFakeDb({ ...PRODUCT, title: "ストリートファイター", descriptionJa: "SEKIRO ps4\n【商品の状態】目立った傷や汚れなし" });
+      await handler();
+      expect(enqueueMock).not.toHaveBeenCalled();
+      expect(recordAuditLogMock).toHaveBeenCalledWith(
+        fakeDb,
+        expect.objectContaining({ after: expect.objectContaining({ reasons: ["other_product_in_description"] }) }),
+      );
     });
 
     it("keeps the merchant's own English through a regeneration until the Japanese it was written for changes", async () => {
