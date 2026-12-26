@@ -75,6 +75,7 @@ vi.mock("@ai-ec/db", () => ({
   tryReserveMonthlyEbaySync: (...args: unknown[]) => tryReserveMonthlyEbaySyncMock(...args),
   releaseMonthlyEbaySyncReservation: (...args: unknown[]) => releaseMonthlyEbaySyncReservationMock(...args),
   getOrderById: (...args: unknown[]) => getOrderByIdMock(...args),
+  resolveTrackingErrors: (...args: unknown[]) => resolveTrackingErrorsMock(...args),
   getSyncJobByIdempotencyKey: (...args: unknown[]) => getSyncJobByIdempotencyKeyMock(...args),
   markEbayTrackingSynced: (...args: unknown[]) => markEbayTrackingSyncedMock(...args),
   markSyncJobCompleted: (...args: unknown[]) => markSyncJobCompletedMock(...args),
@@ -91,6 +92,7 @@ const getEbayListingSetupMock = vi.fn(async (..._args: unknown[]): Promise<typeo
 
 const listListingTemplatesMock = vi.fn().mockResolvedValue([]);
 
+const resolveTrackingErrorsMock = vi.fn().mockResolvedValue(undefined);
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const settleChangeTargetMock = vi.fn().mockResolvedValue(true);
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
@@ -112,7 +114,7 @@ let handlerFakeDb: ReturnType<typeof createFakeDb>;
 const getDbMock = vi.fn(() => handlerFakeDb);
 const trackingFulfillmentMock = vi.fn().mockResolvedValue(undefined);
 const createEbayAdapterMock = vi.fn(
-  (..._args: unknown[]) => ({ createShippingFulfillment: trackingFulfillmentMock }) as unknown as EbayAdapter,
+  (..._args: unknown[]) => ({ createShippingFulfillment: trackingFulfillmentMock, hasShippingFulfillment: async () => false }) as unknown as EbayAdapter,
 );
 const deferJobMock = vi.fn();
 const checkBaseItemMock = vi.fn().mockResolvedValue("ok");
@@ -1475,7 +1477,7 @@ describe("processTrackingUploadRetry", () => {
   const idempotencyKey = `${TENANT_ID}:ebay-tracking-upload:o1`;
 
   function fakeAdapter(overrides: Partial<Record<string, unknown>> = {}) {
-    return { createShippingFulfillment: vi.fn().mockResolvedValue(undefined), ...overrides } as unknown as EbayAdapter;
+    return { createShippingFulfillment: vi.fn().mockResolvedValue(undefined), hasShippingFulfillment: vi.fn().mockResolvedValue(false), ...overrides } as unknown as EbayAdapter;
   }
 
   beforeEach(() => {
@@ -1487,6 +1489,7 @@ describe("processTrackingUploadRetry", () => {
     listConnectedAccountIdsMock.mockClear().mockResolvedValue(["acct-1"]);
     getValidAccessTokenMock.mockClear().mockResolvedValue("token");
     recordSyncErrorMock.mockClear();
+    resolveTrackingErrorsMock.mockClear();
   });
 
   it("succeeds and marks both the order and its outbox job as synced", async () => {
@@ -1515,6 +1518,30 @@ describe("processTrackingUploadRetry", () => {
     expect(result).toEqual({ retryable: false });
     expect(createShippingFulfillment).not.toHaveBeenCalled();
     expect(markSyncJobCompletedMock).toHaveBeenCalledWith({}, "job-1");
+  });
+
+  it("does not register the parcel again when the lost attempt had reached eBay, and clears its error", async () => {
+    getOrderByIdMock.mockResolvedValue(order);
+    getSyncJobByIdempotencyKeyMock.mockResolvedValue({ id: "job-1", attempts: 1 });
+    const hasShippingFulfillment = vi.fn().mockResolvedValue(true);
+    const adapter = fakeAdapter({ hasShippingFulfillment });
+
+    expect(await processTrackingUploadRetry({} as never, adapter, message, "msg-1")).toEqual({ retryable: false });
+    expect(hasShippingFulfillment).toHaveBeenCalledWith("token", "ext-order-1", "li-1", "1234567890");
+    expect(adapter.createShippingFulfillment).not.toHaveBeenCalled();
+    expect(markEbayTrackingSyncedMock).toHaveBeenCalledWith({}, TENANT_ID, "o1");
+    expect(resolveTrackingErrorsMock).toHaveBeenCalledWith({}, TENANT_ID, "job-1");
+  });
+
+  it("does not send a refused number again, but tries again when eBay is down", async () => {
+    getOrderByIdMock.mockResolvedValue(order);
+    getSyncJobByIdempotencyKeyMock.mockResolvedValue({ id: "job-1", attempts: 1 });
+    const run = (status: number) =>
+      processTrackingUploadRetry({} as never, fakeAdapter({ createShippingFulfillment: vi.fn().mockRejectedValue(new EbayApiError(status, "x")) }), message, "msg-1");
+    expect(await run(400)).toEqual({ retryable: false });
+    expect(await run(503)).toEqual({ retryable: true });
+    expect(recordSyncErrorMock).toHaveBeenCalledTimes(2);
+    expect(resolveTrackingErrorsMock).not.toHaveBeenCalled();
   });
 
   it("records a retryable failure with the job's id when the eBay call itself fails", async () => {

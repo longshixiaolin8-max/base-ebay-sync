@@ -9,7 +9,7 @@ import type {
   SaleEvent,
   UpdateListingInput,
 } from "@ai-ec/core";
-import { fetchWithRetry, type ItemAspectSpec, type MarketListing } from "@ai-ec/core";
+import { fetchWithRetry, type ItemAspectSpec, type MarketListing, toEbayCarrierCode, toEbayTrackingNumber } from "@ai-ec/core";
 import {
   EBAY_API_DEFAULT_HOST,
   EBAY_API_SANDBOX_HOST,
@@ -315,6 +315,11 @@ export class EbayApiError extends Error {
     const detail = parseEbayErrorDetail(body);
     this.userMessage = detail?.userMessage;
     this.actionUrl = detail?.actionUrl;
+  }
+
+  /** eBay looked at the request and said no: sending the same again changes nothing. Not a login problem, a rate limit or a fault on eBay's side. */
+  get isRefusal(): boolean {
+    return this.status >= 400 && this.status < 500 && ![401, 403, 429].includes(this.status);
   }
 }
 
@@ -1447,10 +1452,22 @@ export class EbayAdapter implements ChannelAdapter {
       body: JSON.stringify({
         lineItems: [{ lineItemId, quantity }],
         shippedDate: new Date().toISOString(),
-        shippingCarrierCode,
-        trackingNumber,
+        shippingCarrierCode: toEbayCarrierCode(shippingCarrierCode),
+        trackingNumber: toEbayTrackingNumber(trackingNumber),
       }),
     });
+  }
+
+  /** Whether eBay already has this parcel for the order's line item (one GET). */
+  async hasShippingFulfillment(accessToken: string, orderId: string, lineItemId: string, trackingNumber: string): Promise<boolean> {
+    const res = await this.authedFetch(accessToken, `/sell/fulfillment/v1/order/${orderId}/shipping_fulfillment`);
+    const { fulfillments = [] } = (await res.json()) as {
+      fulfillments?: Array<{ shipmentTrackingNumber?: string; lineItems?: Array<{ lineItemId?: string }> }>;
+    };
+    const number = toEbayTrackingNumber(trackingNumber);
+    return fulfillments.some(
+      (f) => toEbayTrackingNumber(f.shipmentTrackingNumber ?? "") === number && (f.lineItems ?? []).some((l) => l.lineItemId === lineItemId),
+    );
   }
 
   /**

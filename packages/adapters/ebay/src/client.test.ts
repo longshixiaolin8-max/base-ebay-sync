@@ -558,7 +558,7 @@ describe("EbayAdapter", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const adapter = new EbayAdapter(config);
-    await adapter.createShippingFulfillment("token", "order-1", "li-1", 2, "1234567890", "Japan Post");
+    await adapter.createShippingFulfillment("token", "order-1", "li-1", 2, "1234-5678 90", "Japan Post");
 
     expect(fetchMock).toHaveBeenCalledWith(
       "https://api.example-ebay.test/sell/fulfillment/v1/order/order-1/shipping_fulfillment",
@@ -567,7 +567,7 @@ describe("EbayAdapter", () => {
     const body = JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body);
     expect(body.lineItems).toEqual([{ lineItemId: "li-1", quantity: 2 }]);
     expect(body.trackingNumber).toBe("1234567890");
-    expect(body.shippingCarrierCode).toBe("Japan Post");
+    expect(body.shippingCarrierCode).toBe("JapanPost");
     expect(typeof body.shippedDate).toBe("string");
   });
 
@@ -576,7 +576,30 @@ describe("EbayAdapter", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const adapter = new EbayAdapter(config);
-    await expect(adapter.createShippingFulfillment("token", "order-1", "li-1", 1, "123", "Bogus Carrier")).rejects.toThrow();
+    await expect(adapter.createShippingFulfillment("token", "order-1", "li-1", 1, "123", "Bogus Carrier")).rejects.toMatchObject({ isRefusal: true });
+  });
+
+  it("hasShippingFulfillment finds the same number on the same line item only", async () => {
+    const answer = { total: 1, fulfillments: [{ fulfillmentId: "EN123456789JP", shipmentTrackingNumber: "EN123456789JP", lineItems: [{ lineItemId: "li-1", quantity: 1 }] }] };
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(answer));
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = new EbayAdapter(config);
+    expect(await adapter.hasShippingFulfillment("token", "order-1", "li-1", "EN 123 456 789 JP")).toBe(true);
+    expect(await adapter.hasShippingFulfillment("token", "order-1", "li-2", "EN123456789JP")).toBe(false);
+    expect(await adapter.hasShippingFulfillment("token", "order-1", "li-1", "EN000000000JP")).toBe(false);
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example-ebay.test/sell/fulfillment/v1/order/order-1/shipping_fulfillment");
+  });
+
+  it.each([
+    [400, true],
+    [404, true],
+    [401, false],
+    [403, false],
+    [429, false],
+    [500, false],
+    [503, false],
+  ])("an answer %i is a refusal: %s", (status, refusal) => {
+    expect(new EbayApiError(status, "x").isRefusal).toBe(refusal);
   });
 
   it("creates a payment policy and returns its id", async () => {

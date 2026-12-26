@@ -1,5 +1,6 @@
 "use client";
 
+import { trackingResultText, type TrackingSyncStatus } from "@/lib/order-tracking";
 import type { OrderStatus } from "@ai-ec/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPost } from "@/lib/api-client";
@@ -192,7 +193,7 @@ export default function OrdersPage() {
     setBusy(true);
     try {
       const res = await apiPost<{
-        ebayTrackingSyncStatus?: "synced" | "skipped" | "failed";
+        ebayTrackingSyncStatus?: TrackingSyncStatus;
         shippingNoticeEmailStatus?: "sent" | "skipped" | "failed";
       }>(`/admin/orders/${selectedOrderId}/status`, {
         status: nextStatus,
@@ -203,8 +204,9 @@ export default function OrdersPage() {
       });
       if (res.ebayTrackingSyncStatus === "synced") {
         notify(`注文を「${ORDER_STATUS_LABEL[nextStatus]}」に更新し、追跡番号をeBayに連携しました。`, "success");
-      } else if (res.ebayTrackingSyncStatus === "failed") {
-        notify(`注文は「${ORDER_STATUS_LABEL[nextStatus]}」に更新しましたが、eBayへの追跡番号連携に失敗しました。同期エラー一覧をご確認ください。`);
+      } else if (res.ebayTrackingSyncStatus === "failed" || res.ebayTrackingSyncStatus === "retrying") {
+        const result = trackingResultText(res.ebayTrackingSyncStatus);
+        notify(`注文を「${ORDER_STATUS_LABEL[nextStatus]}」に更新しました。${result.text}`, result.ok ? "success" : undefined);
       } else if (res.shippingNoticeEmailStatus === "sent") {
         notify(`注文を「${ORDER_STATUS_LABEL[nextStatus]}」に更新し、購入者に発送通知メールを送信しました。`, "success");
       } else if (res.shippingNoticeEmailStatus === "failed") {
@@ -358,6 +360,7 @@ export default function OrdersPage() {
                 onDdpConfirmedChange={setDdpConfirmed}
                 onSubmitStatusChange={handleSubmitStatusChange}
                 onFinalizeProfit={handleFinalizeProfit}
+                onTrackingSent={() => void loadOrders()}
                 busy={busy}
                 onClose={() => setSelectedOrderId(null)}
               />

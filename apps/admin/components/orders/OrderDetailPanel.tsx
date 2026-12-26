@@ -6,6 +6,9 @@ import { isOrderStatusTerminal, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, validNex
 import { OrderRestockBox } from "./OrderRestockBox";
 import { OrderShipTo } from "./OrderShipTo";
 import { OrderTimeline } from "./OrderTimeline";
+import { EbayTrackingFields, OrderTrackingBox, TrackingHint } from "./OrderTracking";
+import { ebayCarrierLabel } from "@ai-ec/core/ebay-tracking";
+import { canSendTracking, trackingProblem } from "@/lib/order-tracking";
 import { showsRestockBox } from "@/lib/order-restock";
 import type { OrderRow } from "./types";
 import type { OrderStatus } from "@ai-ec/core";
@@ -35,6 +38,7 @@ interface OrderDetailPanelProps {
   onDdpConfirmedChange: (confirmed: boolean) => void;
   onSubmitStatusChange: () => void;
   onFinalizeProfit: () => void;
+  onTrackingSent: () => void;
   busy: boolean;
   onClose: () => void;
 }
@@ -61,6 +65,7 @@ export function OrderDetailPanel({
   onDdpConfirmedChange,
   onSubmitStatusChange,
   onFinalizeProfit,
+  onTrackingSent,
   busy,
   onClose,
 }: OrderDetailPanelProps) {
@@ -69,6 +74,7 @@ export function OrderDetailPanel({
   const feesJpy = usdPerJpy ? Math.round(((order.ebayFeeUsdCents ?? 0) + (order.paymentFeeUsdCents ?? 0)) / 100 / usdPerJpy) : null;
   const netProfitJpy = usdPerJpy ? Math.round(order.profit.netProfitUsdCents / 100 / usdPerJpy) : null;
   const ddpUnconfirmed = order.ddp.status === "required" && !order.ddpConfirmedAt;
+  const trackingBlocked = nextStatus === "SHIPPED" && order.channel === "ebay" && trackingProblem(extra.trackingNumber, extra.shippingCarrierCode) !== null;
   const ddpUnknown = order.ddp.status === "unknown";
 
   return (
@@ -151,7 +157,7 @@ export function OrderDetailPanel({
               <div>
                 <dt>追跡番号</dt>
                 <dd>
-                  {order.trackingNumber}({order.shippingCarrierCode ?? "—"})
+                  {order.trackingNumber}({ebayCarrierLabel(order.shippingCarrierCode)})
                   {order.channel === "ebay" &&
                     (order.ebayTrackingSyncedAt ? (
                       <span className="badge ok" style={{ marginLeft: "0.4rem" }}>
@@ -170,6 +176,15 @@ export function OrderDetailPanel({
             <OrderShipTo key={order.id} orderId={order.id} />
           ) : (
             <p className="inventory-detail-hint">支払い方法と発送先は、BASE の管理画面で確認してください。</p>
+          )}
+
+          {canSendTracking(order) && (
+            <OrderTrackingBox
+              key={`tracking-${order.id}`}
+              orderId={order.id}
+              current={{ trackingNumber: order.trackingNumber, carrier: order.shippingCarrierCode }}
+              onSent={onTrackingSent}
+            />
           )}
 
           {showsRestockBox(order.status) && <OrderRestockBox orderId={order.id} status={order.status} />}
@@ -194,33 +209,14 @@ export function OrderDetailPanel({
               {nextStatus && (
                 <div style={{ marginTop: "0.75rem" }}>
                   <div className="specifics-grid">
-                    <label className="specifics-field">
-                      <span>送料(JPY)</span>
-                      <input type="text" inputMode="numeric" value={extra.shippingCostJpy} onChange={(e) => onExtraChange({ ...extra, shippingCostJpy: e.target.value })} />
-                    </label>
-                    <label className="specifics-field">
-                      <span>eBay手数料(USD)</span>
-                      <input type="text" inputMode="decimal" value={extra.ebayFeeUsdCents} onChange={(e) => onExtraChange({ ...extra, ebayFeeUsdCents: e.target.value })} />
-                    </label>
-                    <label className="specifics-field">
-                      <span>決済手数料(USD)</span>
-                      <input type="text" inputMode="decimal" value={extra.paymentFeeUsdCents} onChange={(e) => onExtraChange({ ...extra, paymentFeeUsdCents: e.target.value })} />
-                    </label>
-                    <label className="specifics-field">
-                      <span>広告費(USD)</span>
-                      <input type="text" inputMode="decimal" value={extra.adSpendUsdCents} onChange={(e) => onExtraChange({ ...extra, adSpendUsdCents: e.target.value })} />
-                    </label>
-                    <label className="specifics-field">
-                      <span>為替コスト(USD)</span>
-                      <input type="text" inputMode="decimal" value={extra.fxCostUsdCents} onChange={(e) => onExtraChange({ ...extra, fxCostUsdCents: e.target.value })} />
-                    </label>
-                    {(nextStatus === "RETURNED" || order.status === "RETURN_REQUESTED") && (
-                      <label className="specifics-field">
-                        <span>返金額(USD)</span>
-                        <input type="text" inputMode="decimal" value={extra.returnAmountUsdCents} onChange={(e) => onExtraChange({ ...extra, returnAmountUsdCents: e.target.value })} />
-                      </label>
+                    {nextStatus === "SHIPPED" && order.channel === "ebay" && (
+                      <EbayTrackingFields
+                        trackingNumber={extra.trackingNumber}
+                        carrier={extra.shippingCarrierCode}
+                        onChange={(next) => onExtraChange({ ...extra, trackingNumber: next.trackingNumber, shippingCarrierCode: next.carrier })}
+                      />
                     )}
-                    {nextStatus === "SHIPPED" && (
+                    {nextStatus === "SHIPPED" && order.channel !== "ebay" && (
                       <>
                         <label className="specifics-field">
                           <span>追跡番号</span>
@@ -228,14 +224,48 @@ export function OrderDetailPanel({
                         </label>
                         <label className="specifics-field">
                           <span>運送会社</span>
-                          <input type="text" placeholder="例: Japan Post" value={extra.shippingCarrierCode} onChange={(e) => onExtraChange({ ...extra, shippingCarrierCode: e.target.value })} />
+                          <input type="text" placeholder="例: ヤマト運輸" value={extra.shippingCarrierCode} onChange={(e) => onExtraChange({ ...extra, shippingCarrierCode: e.target.value })} />
                         </label>
                       </>
                     )}
+                    {(nextStatus === "RETURNED" || order.status === "RETURN_REQUESTED") && (
+                      <label className="specifics-field">
+                        <span>返金額(USD)</span>
+                        <input type="text" inputMode="decimal" value={extra.returnAmountUsdCents} onChange={(e) => onExtraChange({ ...extra, returnAmountUsdCents: e.target.value })} />
+                      </label>
+                    )}
+                    <label className="specifics-field">
+                      <span>送料(JPY)</span>
+                      <input type="text" inputMode="numeric" value={extra.shippingCostJpy} onChange={(e) => onExtraChange({ ...extra, shippingCostJpy: e.target.value })} />
+                    </label>
                   </div>
                   {nextStatus === "SHIPPED" && order.channel === "ebay" && (
-                    <p className="inventory-detail-hint">追跡番号と運送会社の両方を入力すると、eBayに自動連携されます。空欄のままでも発送処理自体は完了します。</p>
+                    <>
+                      <TrackingHint trackingNumber={extra.trackingNumber} carrier={extra.shippingCarrierCode} />
+                      <p className="inventory-detail-hint">追跡番号は eBay にも自動で送ります。まだ無いときは空欄のまま進めて、あとからこの画面で送れます。</p>
+                    </>
                   )}
+                  <details className="order-costs">
+                    <summary>ほかの費用も入れる(任意・利益の計算に使います)</summary>
+                    <div className="specifics-grid">
+                      <label className="specifics-field">
+                        <span>eBay手数料(USD)</span>
+                        <input type="text" inputMode="decimal" value={extra.ebayFeeUsdCents} onChange={(e) => onExtraChange({ ...extra, ebayFeeUsdCents: e.target.value })} />
+                      </label>
+                      <label className="specifics-field">
+                        <span>決済手数料(USD)</span>
+                        <input type="text" inputMode="decimal" value={extra.paymentFeeUsdCents} onChange={(e) => onExtraChange({ ...extra, paymentFeeUsdCents: e.target.value })} />
+                      </label>
+                      <label className="specifics-field">
+                        <span>広告費(USD)</span>
+                        <input type="text" inputMode="decimal" value={extra.adSpendUsdCents} onChange={(e) => onExtraChange({ ...extra, adSpendUsdCents: e.target.value })} />
+                      </label>
+                      <label className="specifics-field">
+                        <span>為替コスト(USD)</span>
+                        <input type="text" inputMode="decimal" value={extra.fxCostUsdCents} onChange={(e) => onExtraChange({ ...extra, fxCostUsdCents: e.target.value })} />
+                      </label>
+                    </div>
+                  </details>
                   {nextStatus === "SHIPPED" && ddpUnconfirmed && (
                     <label className="specifics-field" style={{ marginTop: "0.75rem", flexDirection: "row", alignItems: "center", gap: "0.5rem" }}>
                       <input type="checkbox" checked={ddpConfirmed} onChange={(e) => onDdpConfirmedChange(e.target.checked)} />
@@ -246,7 +276,7 @@ export function OrderDetailPanel({
                     type="button"
                     style={{ marginTop: "0.75rem" }}
                     onClick={onSubmitStatusChange}
-                    disabled={busy || (nextStatus === "SHIPPED" && ddpUnconfirmed && !ddpConfirmed)}
+                    disabled={busy || trackingBlocked || (nextStatus === "SHIPPED" && ddpUnconfirmed && !ddpConfirmed)}
                   >
                     {busy ? "更新中..." : `「${ORDER_STATUS_LABEL[nextStatus]}」に更新`}
                   </button>

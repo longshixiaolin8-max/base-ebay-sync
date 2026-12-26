@@ -17,6 +17,7 @@ import { addProductToBase, addProductToEbay, CrossListError } from "./cross-list
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { orderRestockState, restockOrder } from "./order-restock.js";
+import { pushTrackingToEbay } from "./order-tracking.js";
 import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
 import { ebaySiteListings } from "./ebay-site-listings.js";
 import { sendWatcherOffer, WATCHER_OFFER_STATUS, WatcherOfferError, type WatcherOfferPort, watcherOfferState } from "./watcher-offer.js";
@@ -79,6 +80,8 @@ import {
   findMissingRequiredAspects,
   withConditionLine,
   otherProductNames,
+  toEbayCarrierCode,
+  toEbayTrackingNumber,
   withoutKeywordLinesHtml,
   getPlanLimits,
   autoPublishLimit,
@@ -162,14 +165,11 @@ import {
   getTenantBillingStatus,
   getTenantMarginHistory,
   InvalidOrderTransitionError,
-  insertSyncJob,
+  setEbayOrderTracking,
   inventoryMaster,
   listOrdersForProduct,
   listTenantsOpsSummary,
-  markEbayTrackingSynced,
   markSnsStatus,
-  markSyncJobCompleted,
-  markSyncJobFailed,
   oauthConnections,
   orders,
   OrderStatusConflictError,
@@ -4257,6 +4257,19 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(200, { finalized: false, ...getLiveOrderProfit(order, usdPerJpy) });
     }
 
+    // The tracking number of a shipped eBay order, added later or corrected after eBay refused it.
+    if (method === "POST" && /^\/admin\/orders\/[^/]+\/tracking$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const body = JSON.parse(event.body ?? "{}") as { trackingNumber?: unknown; shippingCarrierCode?: unknown };
+      const trackingNumber = typeof body.trackingNumber === "string" ? body.trackingNumber.trim().slice(0, 100) : "";
+      const carrier = typeof body.shippingCarrierCode === "string" ? body.shippingCarrierCode.trim().slice(0, 100) : "";
+      if (!toEbayTrackingNumber(trackingNumber) || !carrier) return json(400, { error: "invalid_tracking", message: "追跡番号と運送会社の両方を入れてください。" });
+      const order = await setEbayOrderTracking(db, tenantId, id, { trackingNumber, shippingCarrierCode: toEbayCarrierCode(carrier) });
+      if (!order) return json(409, { error: "tracking_not_editable", message: "発送済みで、まだ eBay に送っていない注文だけ変えられます。" });
+      await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "order_tracking_changed", entityType: "order", entityId: id, after: { trackingNumber, shippingCarrierCode: order.shippingCarrierCode } });
+      return json(200, { ebayTrackingSyncStatus: await pushTrackingToEbay(db, tenantId, order) });
+    }
+
     if (method === "POST" && /^\/admin\/orders\/[^/]+\/status$/.test(path)) {
       // Every order status change is human-triggered here -- never automatic (matches this
       // platform's existing rule that AI never changes price/listing state without approval).
@@ -4307,69 +4320,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           after: { status: parsedStatus.data },
         });
 
-        // eBay's own Fulfillment API push: best-effort, never blocks the status transition
-        // itself (the merchant's own record of "this shipped" is the important fact; the
-        // eBay sync is a secondary, retryable concern surfaced via sync_errors on failure,
-        // same pattern as every other outbound eBay call in this codebase). Unlike the other
-        // outbound eBay calls though, a failure here used to have no jobId to attach to its
-        // sync_errors row, which meant POST /admin/sync-errors/{id}/retry (it requires one)
-        // could never pick it back up -- a tracking number that failed to upload once could
-        // never be retried through the app at all. Creating the outbox job up front (see
-        // insertSyncJob) fixes that: a failure below always has a job to record against, and
-        // ebay-sync-worker's own ebay_tracking_upload branch is what the existing retry route
-        // re-enqueues it to.
-        let ebayTrackingSyncStatus: "synced" | "skipped" | "failed" = "skipped";
-        if (
-          parsedStatus.data === "SHIPPED" &&
-          updated.channel === "ebay" &&
-          updated.ebayLineItemId &&
-          updated.trackingNumber &&
-          updated.shippingCarrierCode
-        ) {
-          if (updated.ebayTrackingSyncedAt) {
-            // Already pushed by an earlier attempt on this same order -- never call eBay's
-            // Fulfillment API a second time for one shipment, which registers a new
-            // fulfillment record rather than updating the existing one.
-            ebayTrackingSyncStatus = "synced";
-          } else {
-            const job = await insertSyncJob(db, {
-              tenantId,
-              type: "ebay_tracking_upload",
-              idempotencyKey: `${tenantId}:ebay-tracking-upload:${id}`,
-              productId: updated.productId,
-              payload: { type: "ebay_tracking_upload", tenantId, orderId: id },
-            });
-            try {
-              const creds = await getAppCredentials<EbayAppCredentials>("ebay");
-              const adapter = createEbayAdapter(creds);
-              const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
-              if (!accountId) throw new Error("no eBay account connected");
-              const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
-              await adapter.createShippingFulfillment(
-                accessToken,
-                updated.externalOrderId,
-                updated.ebayLineItemId,
-                updated.quantity,
-                updated.trackingNumber,
-                updated.shippingCarrierCode,
-              );
-              await markEbayTrackingSynced(db, tenantId, id);
-              await markSyncJobCompleted(db, job.id);
-              ebayTrackingSyncStatus = "synced";
-            } catch (err) {
-              ebayTrackingSyncStatus = "failed";
-              await markSyncJobFailed(db, job.id, job.attempts);
-              await recordSyncError(db, {
-                tenantId,
-                jobId: job.id,
-                channel: "ebay",
-                productId: updated.productId,
-                errorCode: "ebay_tracking_sync_failed",
-                errorMessage: (err as Error).message,
-              });
-            }
-          }
-        }
+        // Best-effort: never blocks the status change itself. See order-tracking.ts.
+        const ebayTrackingSyncStatus = parsedStatus.data === "SHIPPED" ? await pushTrackingToEbay(db, tenantId, updated) : "skipped";
 
         // BASE has no webhook/notification feature of its own (confirmed against BASE's own
         // help center), and this platform never writes order status back to BASE -- so unlike
