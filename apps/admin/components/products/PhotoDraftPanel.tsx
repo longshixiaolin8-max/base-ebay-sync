@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { apiPost } from "@/lib/api-client";
-import { answerLines, appendAnswers, type PhotoDraft, PHOTO_DRAFT_MAX_PHOTOS, PHOTO_DRAFT_NOTES_MAX, serverMessage } from "@/lib/new-listing";
+import { apiErrorText, apiPost } from "@/lib/api-client";
+import { answerLines, appendAnswers, type PhotoDraft, PHOTO_DRAFT_MAX_PHOTOS, PHOTO_DRAFT_NOTES_MAX } from "@/lib/new-listing";
 
 /**
  * 写真から下書き on /products/new. The AI is asked only when the seller presses the button, once
@@ -63,7 +63,7 @@ export function PhotoDraftPanel(props: {
       }
       props.onFillEmpty(made);
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
     } finally {
       setWorking(false);
     }

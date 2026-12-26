@@ -249,18 +249,6 @@ export function publishProgressText(r: PublishResult | null, photoCount: number,
     : `BASE に出品しました(写真 ${photoCount} 枚)。`;
 }
 
-/** The server's own Japanese message in an API error, when it has one. */
-export function serverMessage(err: unknown): string {
-  const message = (err as Error)?.message ?? String(err);
-  try {
-    const parsed = JSON.parse(message) as { message?: unknown };
-    if (typeof parsed.message === "string") return parsed.message;
-  } catch {
-    // not JSON
-  }
-  return message;
-}
-
 /**
  * 写真から下書き: what /admin/new-listings/{id}/photo-draft answers. Words only: the condition
  * and the price are never in it, and a brand or model number the AI only guessed from the look

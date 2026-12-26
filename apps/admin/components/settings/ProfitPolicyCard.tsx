@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { EBAY_FEE_PRESET_CHECKED_ON } from "@ai-ec/core/ebay-fee-preset";
-import { apiGet, apiPatch } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { presetFeeRows } from "@/lib/auto-publish-setup";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
@@ -43,7 +43,7 @@ export function ProfitPolicyCard() {
         setData(res);
         if (res.policy) setForm(policyToForm(res.policy));
       })
-      .catch((err) => notify(`利益保護設定の取得に失敗しました: ${(err as Error).message}`));
+      .catch((err) => notify(`利益保護設定を読み込めませんでした: ${apiErrorText(err)}`));
   }, []);
 
   const set = <K extends keyof ProfitPolicyForm>(key: K, value: ProfitPolicyForm[K]) => {
@@ -74,7 +74,7 @@ export function ProfitPolicyCard() {
       setData((d) => (d ? { ...d, policy: res.policy } : d));
       notify("利益保護設定を保存しました。次回の出品・更新から適用されます。", "success");
     } catch (err) {
-      setError(`保存できませんでした: ${(err as Error).message}`);
+      setError(`保存できませんでした: ${apiErrorText(err)}`);
     } finally {
       setSaving(false);
     }
@@ -89,7 +89,7 @@ export function ProfitPolicyCard() {
       setForm({ ...EMPTY_PROFIT_POLICY_FORM });
       notify("利益保護設定を削除しました。", "success");
     } catch (err) {
-      setError(`削除できませんでした: ${(err as Error).message}`);
+      setError(`削除できませんでした: ${apiErrorText(err)}`);
     } finally {
       setSaving(false);
     }

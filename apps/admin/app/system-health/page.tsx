@@ -2,7 +2,7 @@
 
 import type { AuditLogEntry } from "@ai-ec/core";
 import { useEffect, useState } from "react";
-import { apiGet } from "@/lib/api-client";
+import { apiErrorText, apiGet } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { AUDIT_ACTION_LABEL } from "@/lib/audit-action-copy";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -54,7 +54,7 @@ export default function SystemHealthPage() {
       const res = await apiGet<SloSummary>(`/admin/slo?windowHours=${windowHours}`);
       setData(res);
     } catch (err) {
-      notify(`システム状態の取得に失敗しました: ${(err as Error).message}`);
+      notify(`システム状態を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setLoading(false);
     }

@@ -4,7 +4,7 @@ import { channelStateText } from "@/lib/channel-state-copy";
 import type { AuditLogEntry } from "@ai-ec/core";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { PriceReview } from "@/components/products/PriceReview";
 import { COMMERCE_TABS, centsToYen, commerceCsv, marginText, overallMargin, stockCost, yenText, type CommerceRow, type CommerceTab } from "@/lib/commerce-copy";
 import { useRequireAuth } from "@/lib/use-require-auth";
@@ -56,7 +56,7 @@ export default function CommercePage() {
       setData(await apiGet<CommerceResponse>("/admin/commerce-dashboard"));
     } catch (err) {
       setLoadError(true); // not the same as having no products
-      notify(`商品を読み込めませんでした: ${(err as Error).message}`);
+      notify(`商品を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setLoading(false);
     }
@@ -86,7 +86,7 @@ export default function CommercePage() {
         [productId]: [res.suggestion, ...res.suggestedActions.map((a) => `・${a}`)].join("\n"),
       }));
     } catch (err) {
-      notify(`AIの案を作れませんでした: ${(err as Error).message}`);
+      notify(`AIの案を作れませんでした: ${apiErrorText(err)}`);
     } finally {
       setBusyId(null);
     }
@@ -99,7 +99,7 @@ export default function CommercePage() {
       notify("動画の台本を作りました。", "success");
       await load();
     } catch (err) {
-      notify(`動画の台本を作れませんでした: ${(err as Error).message}`);
+      notify(`動画の台本を作れませんでした: ${apiErrorText(err)}`);
     } finally {
       setBusyId(null);
     }

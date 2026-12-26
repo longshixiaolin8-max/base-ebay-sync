@@ -2,7 +2,7 @@
 
 import type { AuditLogEntry, ProductMaster } from "@ai-ec/core";
 import { useEffect, useMemo, useState } from "react";
-import { apiGet } from "@/lib/api-client";
+import { apiErrorText, apiGet } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { AUDIT_ACTION_LABEL } from "@/lib/audit-action-copy";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -84,7 +84,7 @@ export default function AuditLogPage() {
         setEntries(logRes.auditLog);
         setProductTitleById(Object.fromEntries(productsRes.products.map((p) => [p.id, p.title])));
       })
-      .catch((err) => notify(`監査ログの取得に失敗しました: ${(err as Error).message}`))
+      .catch((err) => notify(`操作の記録を読み込めませんでした: ${apiErrorText(err)}`))
       .finally(() => setLoading(false));
   }, [ready, notify]);
 

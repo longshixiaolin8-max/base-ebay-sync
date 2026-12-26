@@ -111,7 +111,7 @@ export default function OrdersPage() {
       const res = await apiGet<OrdersSummary>(`/admin/orders/summary?days=${days}`);
       setSummary(res);
     } catch (err) {
-      notify(`注文サマリーの取得に失敗しました: ${(err as Error).message}`);
+      notify(`注文サマリーを読み込めませんでした: ${apiErrorText(err)}`);
     }
   }, [from, to, notify]);
 
@@ -138,7 +138,7 @@ export default function OrdersPage() {
       setAvgProfitMarginBasisPoints(res.avgProfitMarginBasisPoints);
       setUsdPerJpy(res.usdPerJpy);
     } catch (err) {
-      notify(`注文一覧の取得に失敗しました: ${(err as Error).message}`);
+      notify(`注文一覧を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       if (seq === loadSeq.current) setListLoading(false);
     }
@@ -306,7 +306,7 @@ export default function OrdersPage() {
       setSelectedIds(new Set(failed));
       await Promise.all([loadOrders(), loadSummary()]);
     } catch (err) {
-      notify(`一括確定に失敗しました: ${(err as Error).message}`);
+      notify(`一括確定に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setBulkFinalizing(false);
     }

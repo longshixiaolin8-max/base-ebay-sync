@@ -3,7 +3,7 @@
 import type { AuditLogEntry, ChannelSyncState, Readiness } from "@ai-ec/core";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiGet } from "@/lib/api-client";
+import { apiErrorText, apiGet } from "@/lib/api-client";
 import { PlanUsageCard } from "@/components/dashboard/PlanUsageCard";
 import { EbaySandboxNotice } from "@/components/EbaySandboxNotice";
 import { homeStatus, homeTodo, ordersByShopText, yenFromUsdCents, type HomeTodo } from "@/lib/home";
@@ -58,7 +58,7 @@ export default function HomePage() {
       .then(setSummary)
       .catch((err) => {
         setLoadError(true);
-        notify(`ホームの読み込みに失敗しました: ${(err as Error).message}`);
+        notify(`ホームの読み込みに失敗しました: ${apiErrorText(err)}`);
       });
     apiGet<ReadinessResponse>("/admin/auto-publish/readiness").then(setReadiness).catch(() => {});
     Promise.all([
@@ -81,7 +81,7 @@ export default function HomePage() {
         notify(`ポップアップがブロックされました。次のURLを開いて接続してください: ${res.url}`);
       }
     } catch (err) {
-      notify(`接続の開始に失敗しました: ${(err as Error).message}`);
+      notify(`接続の開始に失敗しました: ${apiErrorText(err)}`);
     }
   }
 

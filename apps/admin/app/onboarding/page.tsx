@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { getCurrentUser } from "@/lib/supabase-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EbaySandboxNotice } from "@/components/EbaySandboxNotice";
@@ -50,7 +50,7 @@ export default function OnboardingPage() {
       const res = await apiGet<OAuthStatus>("/admin/oauth/status");
       setStatus(res);
     } catch (err) {
-      notify(`接続状況の確認に失敗しました: ${(err as Error).message}`);
+      notify(`接続状況の確認に失敗しました: ${apiErrorText(err)}`);
     }
   }, [notify]);
 
@@ -133,7 +133,7 @@ export default function OnboardingPage() {
         notify(`ポップアップがブロックされました。次のURLを手動で開いて${channelLabel}と連携してください: ${res.url}`);
       }
     } catch (err) {
-      notify(`連携の開始に失敗しました: ${(err as Error).message}`);
+      notify(`連携の開始に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setBusy(null);
     }

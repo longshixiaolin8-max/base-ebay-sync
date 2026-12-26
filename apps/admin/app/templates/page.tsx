@@ -1,12 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { apiDelete, apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiDelete, apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { type ListingTemplate, serverMessage } from "@/lib/new-listing";
+import { type ListingTemplate } from "@/lib/new-listing";
 import { EbayLearnButton, WritingStyleSection } from "@/components/templates/WritingStyleSection";
 import { blankHint } from "@/lib/seller-blank";
 
@@ -124,7 +124,7 @@ export default function TemplatesPage() {
 
   useEffect(() => {
     if (!ready) return;
-    load().catch((err) => setError(serverMessage(err)));
+    load().catch((err) => setError(apiErrorText(err)));
   }, [ready, load]);
 
   async function save(channel: "base" | "ebay", ebayCategoryId: string, body: string) {
@@ -142,7 +142,7 @@ export default function TemplatesPage() {
       });
       if (ebayCategoryId === newCategory) setNewCategory("");
     } catch (err) {
-      setSaveError({ key: `${channel}:${ebayCategoryId}`, message: serverMessage(err) });
+      setSaveError({ key: `${channel}:${ebayCategoryId}`, message: apiErrorText(err) });
     } finally {
       setSaving(false);
     }
@@ -158,7 +158,7 @@ export default function TemplatesPage() {
       await load();
       setNotice("削除しました。");
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
     } finally {
       setSaving(false);
     }
@@ -170,7 +170,7 @@ export default function TemplatesPage() {
     try {
       setSuggestion(await apiGet<Suggestion>("/admin/templates/suggestion"));
     } catch (err) {
-      setError(serverMessage(err));
+      setError(apiErrorText(err));
     } finally {
       setSuggesting(false);
     }

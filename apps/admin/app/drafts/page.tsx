@@ -100,7 +100,7 @@ export default function DraftsPage() {
         return window.matchMedia(PHONE_QUERY).matches ? null : (res.drafts[0]?.productId ?? null);
       });
     } catch (err) {
-      notify(`下書き一覧の取得に失敗しました: ${(err as Error).message}`);
+      notify(`下書き一覧を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setListLoading(false);
     }
@@ -186,7 +186,7 @@ export default function DraftsPage() {
         setInventory(inv);
         setPreflight(pre);
       } catch (err) {
-        notify(`下書きの取得に失敗しました: ${(err as Error).message}`);
+        notify(`下書きを読み込めませんでした: ${apiErrorText(err)}`);
       } finally {
         setDetailLoading(false);
       }

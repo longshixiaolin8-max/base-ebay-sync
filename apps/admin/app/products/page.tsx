@@ -127,7 +127,7 @@ function ProductsPageInner() {
       setData(res);
     } catch (err) {
       setLoadError(true);
-      notify(`商品一覧の取得に失敗しました: ${(err as Error).message}`);
+      notify(`商品一覧を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setLoading(false);
     }
@@ -234,7 +234,7 @@ function ProductsPageInner() {
         } while (res.status === "continuing" && rounds < 20);
         counts[res.status] = (counts[res.status] ?? 0) + 1;
       } catch (err) {
-        failures.push(`${t.title}: ${(err as Error).message}`);
+        failures.push(`${t.title}: ${apiErrorText(err)}`);
       }
     }
     setBulkRunning(false);

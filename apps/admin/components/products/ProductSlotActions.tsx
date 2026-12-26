@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { apiPost, ApiError } from "@/lib/api-client";
+import { apiErrorText, apiPost, ApiError } from "@/lib/api-client";
 
 const UNIMPORT_ERRORS: Record<string, string> = {
   listed_elsewhere: "eBayなどに出品済み（または出品処理中）のため外せません。売り切れ後にアーカイブしてください。",
@@ -53,7 +53,7 @@ export function ProductSlotActions({
       const code = err instanceof ApiError ? errorCode(err.message) : undefined;
       setError(
         (code && UNIMPORT_ERRORS[code]) ??
-          (code === "product_still_for_sale" ? "在庫が残っているためアーカイブできません。" : `実行できませんでした: ${(err as Error).message}`),
+          (code === "product_still_for_sale" ? "在庫が残っているためアーカイブできません。" : `実行できませんでした: ${apiErrorText(err)}`),
       );
     } finally {
       setBusy(false);

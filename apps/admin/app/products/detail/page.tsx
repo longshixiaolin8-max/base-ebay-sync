@@ -198,7 +198,7 @@ function ProductDetailInner() {
         detail.product.targetMarginBasisPoints !== null ? (detail.product.targetMarginBasisPoints / 100).toString() : "",
       );
     } catch (err) {
-      setLoadError((err as Error).message);
+      setLoadError(apiErrorText(err));
     } finally {
       setLoading(false);
     }
@@ -250,7 +250,7 @@ function ProductDetailInner() {
       setEdits({});
       notify("下書きを保存しました。", "success");
     } catch (err) {
-      notify(`下書きの保存に失敗しました: ${(err as Error).message}`);
+      notify(`下書きの保存に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setSavingDraft(false);
     }
@@ -269,7 +269,7 @@ function ProductDetailInner() {
       notify("仕入原価を保存しました。", "success");
       setProduct((p) => (p ? { ...p, costJpy } : p));
     } catch (err) {
-      notify(`仕入原価の保存に失敗しました: ${(err as Error).message}`);
+      notify(`仕入原価の保存に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setSavingCost(false);
     }
@@ -293,7 +293,7 @@ function ProductDetailInner() {
       const price = await apiGet<DynamicPrice>(`/admin/products/${id}/dynamic-price`).catch(() => null);
       if (price) setDynamicPrice(price);
     } catch (err) {
-      notify(`価格設定の保存に失敗しました: ${(err as Error).message}`);
+      notify(`価格設定の保存に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setSavingPricing(false);
     }
@@ -322,7 +322,7 @@ function ProductDetailInner() {
       setConditionCheck(res.condition ?? null);
       setConfirming(true);
     } catch (err) {
-      notify(`確認に失敗しました: ${(err as Error).message}`);
+      notify(`確認に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setCheckingPreflight(false);
     }

@@ -2,7 +2,7 @@ import { NEW_LISTING_CONDITIONS, NEW_LISTING_MAX_PHOTOS, NEW_LISTING_TARGETS } f
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./supabase-client", () => ({ getSupabaseClient: () => ({}) }));
-const { partialLines, answerLines, appendAnswers, CONDITIONS, CONDITION_PHRASES, conditionInDescription, withCondition, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, serverMessage, TARGETS } = await import(
+const { partialLines, answerLines, appendAnswers, CONDITIONS, CONDITION_PHRASES, conditionInDescription, withCondition, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, TARGETS } = await import(
   "./new-listing"
 );
 
@@ -35,15 +35,13 @@ describe("new listing screen helpers", () => {
     expect(seen.sort()).toEqual([1, 2, 3, 4, 5, 6, 7]);
   });
 
-  it("says where publishing got to, and shows the server's own message", () => {
+  it("says where publishing got to", () => {
     expect(publishProgressText({ status: "continuing", imagesAdded: 2, photoCount: 5 }, 5)).toContain("2 / 5");
     expect(publishProgressText({ status: "published", productId: "p", ebay: "drafting" }, 3)).toContain("確認待ち");
     expect(publishProgressText({ status: "published", productId: "p", ebay: "not_requested" }, 3)).toContain("写真 3 枚");
     expect(publishProgressText({ status: "continuing", imagesAdded: 1, photoCount: 4 }, 4, "ebay")).toBe("写真を eBay に送っています(1 / 4 枚)…");
     expect(publishProgressText({ status: "published", productId: "p", ebay: "drafting" }, 4, "ebay")).not.toContain("BASE");
     expect(publishProgressText(null, 4, "ebay")).not.toContain("BASE");
-    expect(serverMessage(new Error(JSON.stringify({ error: "invalid", message: "商品名を入力してください。" })))).toBe("商品名を入力してください。");
-    expect(serverMessage(new Error("plain"))).toBe("plain");
   });
 
   it("fills only the fields the seller left empty with the photo draft", () => {

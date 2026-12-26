@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { apiGet, apiPatch } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import type { PricingDefaults } from "./types";
@@ -35,7 +35,7 @@ export default function PricingTab() {
         setDefaults(res);
         setForm(toFormState(res));
       })
-      .catch((err) => notify(`価格設定の取得に失敗しました: ${(err as Error).message}`))
+      .catch((err) => notify(`価格設定を読み込めませんでした: ${apiErrorText(err)}`))
       .finally(() => setLoading(false));
   }, []);
 
@@ -68,7 +68,7 @@ export default function PricingTab() {
       setForm(toFormState(updated));
       notify("価格設定のデフォルト値を更新しました。", "success");
     } catch (err) {
-      notify(`価格設定の更新に失敗しました: ${(err as Error).message}`);
+      notify(`価格設定の更新に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setSaving(false);
     }

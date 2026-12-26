@@ -10,7 +10,7 @@ import {
   EBAY_INSERTION_FEE_NOTICE,
   EBAY_STANDARD_FEES_JP,
 } from "@ai-ec/core/ebay-fee-preset";
-import { apiGet, apiPatch } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { buildSetupRequests, initialAutoPublishChoice, isAgreed, NEW_SETUP_FORM, setAgreement, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EMPTY_FEE_ROW, policyToForm, type ProfitPolicyBody, type ProfitPolicyForm } from "@/components/settings/profit-policy-form";
@@ -58,7 +58,7 @@ export default function AutoPublishSetupPage() {
     try {
       setReadiness(await apiGet<ReadinessResponse>("/admin/auto-publish/readiness"));
     } catch (err) {
-      notify(`準備状況を取得できませんでした: ${(err as Error).message}`);
+      notify(`準備状況を取得できませんでした: ${apiErrorText(err)}`);
     }
   }
 
@@ -86,7 +86,7 @@ export default function AutoPublishSetupPage() {
         // Fees the merchant typed are shown open, so they see what is saved.
         if (profit.policy && !isStandardPreset(profit.policy)) setShowDetails(true);
       })
-      .catch((err) => notify(`設定を取得できませんでした: ${(err as Error).message}`));
+      .catch((err) => notify(`設定を取得できませんでした: ${apiErrorText(err)}`));
   }, [authReady]);
 
   if (!form) {
@@ -140,7 +140,7 @@ export default function AutoPublishSetupPage() {
       await loadReadiness();
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (err) {
-      setError(`保存できませんでした: ${(err as Error).message}`);
+      setError(`保存できませんでした: ${apiErrorText(err)}`);
     } finally {
       setSaving(false);
     }
