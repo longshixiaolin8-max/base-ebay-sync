@@ -81,11 +81,11 @@ describe("new listing rules", () => {
   });
 
   it("makes a BASE item code without spaces, unique per listing", () => {
-    expect(newListingIdentifier("0580e20b-57cc-4236-8e08-1d7230be53e7")).toBe("NL0580E20B57CC4236");
-    expect(newListingIdentifier("0580e20b-57cc-4236-8e08-1d7230be53e7")).not.toMatch(/\s/);
+    expect(newListingIdentifier("11111111-2222-4333-8444-555555555555")).toBe("NL1111111122224333");
+    expect(newListingIdentifier("11111111-2222-4333-8444-555555555555")).not.toMatch(/\s/);
     // eBay alone: a SKU that is never a BASE one and fits eBay's 50 characters.
-    const sku = newListingAppSku("0580e20b-57cc-4236-8e08-1d7230be53e7");
-    expect(sku).toBe("app-NL0580E20B57CC4236");
+    const sku = newListingAppSku("11111111-2222-4333-8444-555555555555");
+    expect(sku).toBe("app-NL1111111122224333");
     expect(sku.startsWith("base-")).toBe(false);
     expect(sku.length).toBeLessThanOrEqual(50);
     expect(newListingChannels("ebay")).toEqual(["ebay"]);

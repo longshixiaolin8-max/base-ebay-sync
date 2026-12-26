@@ -51,14 +51,14 @@ describe.skipIf(!DATABASE_URL)("putting a cancelled or returned order's stock ba
     }
     const images = ["https://base-ec2.akamaized.net/images/item/origin/a.jpg"];
     // Sold out: the one piece sold on eBay, and BASE was set to 0.
-    remote = { externalId: "155939715", title: "ブレスレット", descriptionHtml: "d", priceJpy: 56000, quantity: 0, images, updatedAt: new Date("2026-12-20T00:00:00Z") };
+    remote = { externalId: "100000001", title: "ブレスレット", descriptionHtml: "d", priceJpy: 56000, quantity: 0, images, updatedAt: new Date("2026-12-20T00:00:00Z") };
     const [p] = await db
       .insert(productMaster)
-      .values({ tenantId, sku: "base-155939715", sourceChannel: "base", title: remote.title, descriptionJa: "d", priceJpy: 56000, images, contentHash: contentHash({ title: remote.title, descriptionHtml: "d", priceJpy: 56000, images }) })
+      .values({ tenantId, sku: "base-100000001", sourceChannel: "base", title: remote.title, descriptionJa: "d", priceJpy: 56000, images, contentHash: contentHash({ title: remote.title, descriptionHtml: "d", priceJpy: 56000, images }) })
       .returning({ id: productMaster.id });
     productId = p!.id;
     await db.insert(inventoryMaster).values({ tenantId, productId, quantity: 0, soldOut: true, lastBaseSeq: new Date("2026-12-19T00:00:00Z") });
-    await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "base-155939715" });
+    await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "base-100000001" });
     setStock.mockReset().mockResolvedValue(undefined);
     enqueueEbayUpdate.mockReset().mockResolvedValue(undefined);
   });

@@ -331,14 +331,14 @@ describe("BaseAdapter", () => {
     const fetchMock = mockFetchOnce({ item: {} });
     vi.stubGlobal("fetch", fetchMock);
     const adapter = new BaseAdapter(config);
-    await adapter.editItem("at", "160273554", { title: "ストリートファイター6", price: 3500 });
+    await adapter.editItem("at", "100000002", { title: "ストリートファイター6", price: 3500 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://api.example-base.test/1/items/edit");
     expect(init.method).toBe("POST");
     expect(init.headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
-    expect(form(init)).toEqual({ item_id: "160273554", title: "ストリートファイター6", price: "3500" });
-    await adapter.editItem("at", "160273554", {});
+    expect(form(init)).toEqual({ item_id: "100000002", title: "ストリートファイター6", price: "3500" });
+    await adapter.editItem("at", "100000002", {});
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -346,22 +346,22 @@ describe("BaseAdapter", () => {
     const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ item: {} }), text: async () => "{}" });
     vi.stubGlobal("fetch", fetchMock);
     const adapter = new BaseAdapter(config);
-    await adapter.setInventory("at", "160273554", 0);
-    await adapter.delistProduct("at", "160273554");
+    await adapter.setInventory("at", "100000002", 0);
+    await adapter.delistProduct("at", "100000002");
     for (const [url, init] of fetchMock.mock.calls) {
       expect(url).toBe("https://api.example-base.test/1/items/edit");
       expect(init.headers["Content-Type"]).toBe("application/x-www-form-urlencoded");
       expect(init.headers.Authorization).toBe("Bearer at");
     }
-    expect(form(fetchMock.mock.calls[0]![1])).toEqual({ item_id: "160273554", stock: "0" });
-    expect(form(fetchMock.mock.calls[1]![1])).toEqual({ item_id: "160273554", visible: "0" });
+    expect(form(fetchMock.mock.calls[0]![1])).toEqual({ item_id: "100000002", stock: "0" });
+    expect(form(fetchMock.mock.calls[1]![1])).toEqual({ item_id: "100000002", visible: "0" });
   });
 
   it("addItem creates the item once (a POST is never replayed) and returns its id", async () => {
     const fetchMock = mockFetchOnce({ item: { item_id: 98765, title: "PS4" } });
     vi.stubGlobal("fetch", fetchMock);
     const adapter = new BaseAdapter(config);
-    const fields = { title: "PS4 ストリートファイター6", detail: "【商品の状態】未使用", price: 3500, stock: 1, identifier: "NL0580E20B57CC4236", visible: 1 as const };
+    const fields = { title: "PS4 ストリートファイター6", detail: "【商品の状態】未使用", price: 3500, stock: 1, identifier: "NL1111111122224333", visible: 1 as const };
     expect(await adapter.addItem("at", fields)).toBe("98765");
     const [url, init] = fetchMock.mock.calls[0]!;
     expect(url).toBe("https://api.example-base.test/1/items/add");

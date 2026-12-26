@@ -102,7 +102,7 @@ describe.skipIf(!DATABASE_URL)("同時に売れたときの知らせ (real Postg
   });
 
   it("links to the app only when its address is known", () => {
-    const base = { shopName: "kkkk", productTitle: "t", sku: "s", channel: "base", externalOrderId: "x" };
+    const base = { shopName: "テスト店", productTitle: "t", sku: "s", channel: "base", externalOrderId: "x" };
     expect(doubleSaleEmail({ ...base, appUrl: "https://app.example" }).bodyText).toContain("https://app.example/sync-errors/");
     expect(doubleSaleEmail({ ...base, appUrl: null }).bodyText).not.toContain("管理画面: ");
     expect(doubleSaleEmail({ ...base, appUrl: null }).bodyText).toContain("後から入った注文: BASE の注文 x");

@@ -10,7 +10,7 @@ const NAME = "order-cancellations-test";
 
 describe("which shop is checked when", () => {
   it("each shop once every 15 minutes, at its own minute", () => {
-    const due = Array.from({ length: 60 }, (_, m) => m).filter((m) => cancelCheckDue("0580e20b-57cc-4236-8e08-1d7230be53e7", m));
+    const due = Array.from({ length: 60 }, (_, m) => m).filter((m) => cancelCheckDue("11111111-2222-4333-8444-555555555555", m));
     expect(due).toHaveLength(60 / CANCEL_CHECK_INTERVAL_MINUTES);
     expect(due[1]! - due[0]!).toBe(CANCEL_CHECK_INTERVAL_MINUTES);
   });

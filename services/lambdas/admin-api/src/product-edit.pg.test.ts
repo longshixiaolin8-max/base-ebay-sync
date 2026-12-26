@@ -77,12 +77,12 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
     await db.execute(sql`DELETE FROM listing_holds WHERE tenant_id = ${tenantId}`);
     await db.execute(sql`DELETE FROM ai_listing_draft WHERE tenant_id = ${tenantId}`);
     await db.execute(sql`DELETE FROM product_master WHERE tenant_id = ${tenantId}`);
-    remote = { externalId: "160273554", title: "SEKIRO", descriptionHtml: "SEKIRO ps4", priceJpy: 3000, quantity: 1, images, updatedAt: new Date() };
+    remote = { externalId: "100000002", title: "SEKIRO", descriptionHtml: "SEKIRO ps4", priceJpy: 3000, quantity: 1, images, updatedAt: new Date() };
     const [p] = await db
       .insert(productMaster)
       .values({
         tenantId,
-        sku: "base-160273554",
+        sku: "base-100000002",
         sourceChannel: "base",
         title: remote.title,
         descriptionJa: remote.descriptionHtml,
@@ -103,7 +103,7 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
       condition: "USED_EXCELLENT",
       confidenceFlags: {},
     });
-    await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "base-160273554" });
+    await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "base-100000002" });
     editItem.mockReset().mockResolvedValue(undefined);
     enqueueEbayUpdate.mockReset().mockResolvedValue(undefined);
   });
