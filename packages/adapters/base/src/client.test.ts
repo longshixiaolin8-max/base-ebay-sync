@@ -521,4 +521,15 @@ describe("BaseAdapter.getOrderCancelState", () => {
     expect((await state("dispatched", ["dispatched"], 1396509935)).shippedAt).toEqual(new Date(1396509935000));
     expect(await state("ordered", ["ordered", "dispatched"])).toMatchObject({ shipped: false, shippedItemIds: ["2"] });
   });
+
+  it("calls an item cancelled or sent only when all its lines in the order are", async () => {
+    const adapter = new BaseAdapter(config);
+    const state = async (lines: Array<[number, string]>) => {
+      vi.stubGlobal("fetch", mockFetchOnce({ order: { unique_key: "K1", ordered: 1, dispatch_status: "ordered", order_items: lines.map(([item_id, status]) => ({ item_id, amount: 1, total: 100, status })) } }));
+      return adapter.getOrderCancelState("at", "K1");
+    };
+    expect(await state([[1, "cancelled"], [1, "ordered"], [2, "ordered"]])).toMatchObject({ cancelled: false, cancelledItemIds: [], shippedItemIds: [] });
+    expect(await state([[1, "dispatched"], [1, "ordered"], [2, "ordered"]])).toMatchObject({ shippedItemIds: [] });
+    expect(await state([[1, "cancelled"], [1, "dispatched"], [2, "cancelled"], [2, "cancelled"], [3, "ordered"]])).toMatchObject({ cancelledItemIds: ["2"], shippedItemIds: ["1"] });
+  });
 });

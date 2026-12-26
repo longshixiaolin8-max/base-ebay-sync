@@ -408,9 +408,13 @@ export class BaseAdapter implements ChannelAdapter {
     const res = await this.authedFetch(accessToken, `/1/orders/detail/${encodeURIComponent(uniqueKey)}`);
     const { order } = (await res.json()) as BaseOrderDetailResponse;
     const cancelled = order.dispatch_status === "cancelled";
-    const cancelledItemIds = cancelled ? [] : order.order_items.filter((i) => i.status === "cancelled").map((i) => String(i.item_id));
+    // The same item can be on several lines (engraved differently, or in two sizes) and is one
+    // order here: it is cancelled, or sent, only once all of its lines are.
+    const items = [...new Set(order.order_items.map((i) => String(i.item_id)))];
+    const linesOf = (id: string) => order.order_items.filter((i) => String(i.item_id) === id);
+    const cancelledItemIds = cancelled ? [] : items.filter((id) => linesOf(id).every((i) => i.status === "cancelled"));
     const shipped = order.dispatch_status === "dispatched" || order.dispatch_status === "shipping";
-    const shippedItemIds = cancelled ? [] : order.order_items.filter((i) => i.status === "dispatched").map((i) => String(i.item_id));
+    const shippedItemIds = cancelled ? [] : items.filter((id) => !cancelledItemIds.includes(id) && linesOf(id).every((i) => i.status === "dispatched" || i.status === "cancelled"));
     return { cancelled, cancelledItemIds, shipped, shippedItemIds, ...(order.dispatched ? { shippedAt: new Date(order.dispatched * 1000) } : {}) };
   }
 

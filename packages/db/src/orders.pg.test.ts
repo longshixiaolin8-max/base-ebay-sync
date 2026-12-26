@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
 import { and, eq } from "drizzle-orm";
+import { enqueueJobs } from "./jobs.js";
 import { findHandledSaleOrderIds, orderStatusCondition } from "./orders.js";
 import { orders } from "./schema.js";
 
@@ -53,6 +54,18 @@ describe.skipIf(!DATABASE_URL)("findHandledSaleOrderIds (real Postgres)", () => 
     expect(await list("SHIPPED")).toEqual(["SHIPPED"]);
     expect(await list("nonsense")).toHaveLength(6);
     expect(await list()).toHaveLength(6);
+  });
+
+  it("queues all products of an order, or none: a half queued order would count as handled", async () => {
+    const payload = (order: string, product: unknown) => ({ type: "sale_detected", tenantId, sale: { channel: "base", externalOrderId: order, externalProductId: product } });
+    await enqueueJobs(db, "inventory_sync", []);
+    // Postgres cannot keep a NUL character in jsonb: the second product fails.
+    await expect(enqueueJobs(db, "inventory_sync", [payload("two-products", "1"), payload("two-products", "\u0000")])).rejects.toThrow();
+    expect(await findHandledSaleOrderIds(db, tenantId, "base", ["two-products"])).toEqual(new Set());
+    await enqueueJobs(db, "inventory_sync", [payload("two-products", "1"), payload("two-products", "2")]);
+    expect(await findHandledSaleOrderIds(db, tenantId, "base", ["two-products"])).toEqual(new Set(["two-products"]));
+    const [row] = await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n FROM jobs WHERE payload -> 'sale' ->> 'externalOrderId' = 'two-products' AND payload ->> 'tenantId' = ${tenantId}`);
+    expect(row!.n).toBe(2);
   });
 
   it("finds recorded orders and queued, running or just finished sale jobs, of this tenant and channel only", async () => {
