@@ -47,6 +47,10 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   resolveRecoveredSyncErrors: (...args: unknown[]) => resolveRecoveredSyncErrorsMock(...args),
 }));
 
+// The notice itself is tested on Postgres (limit-notice.pg.test.ts).
+const reportLeftOutMock = vi.fn(async (..._args: unknown[]) => undefined);
+vi.mock("./limit-notice.js", () => ({ closeLeftOut: async () => undefined, reportLeftOut: (...args: unknown[]) => reportLeftOutMock(...args) }));
+
 const { upsertProduct, dispatchPendingOutboxJobs } = await import("./handler.js");
 
 const queues = {
@@ -550,7 +554,7 @@ describe("upsertProduct", () => {
     expect((db as unknown as { getProductRow: () => FakeProductRow | null }).getProductRow()).toMatchObject({ contentHash: "stale-hash" }); // update rolled back
   });
 
-  it("skips creating a new product and records a sync error once the tenant is at its plan's product limit", async () => {
+  it("skips creating a new product and says so once the tenant is at its plan's product limit", async () => {
     countManagedProductsMock.mockResolvedValue(1500); // Standard's limit
     const jobsStore: FakeJobRow[] = [];
     const db = createFakeDb({ existingProduct: null, jobsStore });
@@ -558,10 +562,7 @@ describe("upsertProduct", () => {
     await upsertProduct(db, TENANT_ID, item, true);
 
     expect(jobsStore).toHaveLength(0);
-    expect(recordSyncErrorMock).toHaveBeenCalledWith(
-      db,
-      expect.objectContaining({ tenantId: TENANT_ID, errorCode: "product_quota_exceeded" }),
-    );
+    expect(reportLeftOutMock).toHaveBeenCalledWith(db, TENANT_ID, { skus: ["base-item-1"], currentCount: 1500, limit: 1500 });
   });
 
   it("V17 selection mode: a product the merchant did not pick is kept as a candidate, not imported, and is not an error", async () => {

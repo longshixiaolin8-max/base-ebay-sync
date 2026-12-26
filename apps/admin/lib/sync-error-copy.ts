@@ -118,11 +118,15 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
   },
   product_quota_exceeded: {
     title: "商品の数がプランの上限になりました",
-    summary: "上限を超えた BASE の商品は、このサービスに入っていません。",
+    summary: "上限を超えた BASE の商品は、このサービスに入っていません。すでに入っている商品は、これまでどおり動きます。",
     cause: "プランで扱える商品の数に達しました。",
-    steps: ["プランを変えるか、使っていない商品を減らしてください。", "すでに入っている商品は、これまでどおり動きます。"],
-    actionHref: "/billing",
-    actionLabel: "プランを見る",
+    steps: [
+      "「取り込む商品を選ぶ」で、入っていない商品を確かめて、先に入れたいものを選んでください。",
+      "売り切れた商品をアーカイブすると枠が空き、次の確認(15分ごと)で入ります。扱える数を増やすときは「プラン・各種設定」で確かめてください。",
+      "枠が空くか、入っていない商品が全部入ると、このお知らせは自動で消えます。",
+    ],
+    actionHref: "/products/select/",
+    actionLabel: "取り込む商品を選ぶ",
   },
   ebay_seller_setup_required: {
     title: "eBay の販売者登録が終わっていません",
