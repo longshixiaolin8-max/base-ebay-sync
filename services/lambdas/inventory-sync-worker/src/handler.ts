@@ -18,6 +18,7 @@ import {
   baseQuotaScope,
   claimJobs,
   completeJob,
+  deferJob,
   failJob,
   getDb,
   getIdempotencyStore,
@@ -65,6 +66,21 @@ class PhaseBDispatchError extends Error {
   }
 }
 
+/** How long a sale waits before looking again whether the other site answers. */
+export const PAUSED_RECHECK_MS = 5 * 60_000;
+
+/**
+ * The other site is failing or refusing our login, so it is left alone for a while
+ * (isChannelIsolated). The sale still has to reach it: the job waits, spending no attempt.
+ * It used to count as done here, and the item stayed for sale there.
+ */
+export class ChannelPausedError extends Error {
+  constructor(channel: ChannelType, reasons: string[]) {
+    super(`${channel} is paused (${reasons.join("; ")}); this sale's stock is sent when it answers again`);
+    this.name = "ChannelPausedError";
+  }
+}
+
 export async function handler(): Promise<{ processed: number; failed: number }> {
   const db = getDb();
 
@@ -73,8 +89,9 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
 
   let processed = 0;
   let failed = 0;
+  let waiting = 0;
 
-  while (processed + failed < MAX_SALES_PER_RUN && hasSubrequestBudget(FETCHES_PER_SALE) && Date.now() - startedAt < RUN_TIME_LIMIT_MS) {
+  while (processed + failed + waiting < MAX_SALES_PER_RUN && hasSubrequestBudget(FETCHES_PER_SALE) && Date.now() - startedAt < RUN_TIME_LIMIT_MS) {
     const [job] = await claimJobs<SaleDetectedMessage>("inventory_sync", 1);
     if (!job) break;
     const message = job.payload;
@@ -127,6 +144,11 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       processed++;
     } catch (err) {
       const error = err as Error;
+      if (error instanceof ChannelPausedError) {
+        await deferJob(db, job.id, new Date(Date.now() + PAUSED_RECHECK_MS), error.message);
+        waiting++;
+        continue;
+      }
       if (error.name !== "IdempotencyInProgressError" && error.name !== "PhaseBDispatchError") {
         await recordSyncError(db, {
           tenantId,
@@ -283,6 +305,7 @@ export async function dispatchPhaseB(
   if (outboxJobs.length === 0) return; // no other channel published — nothing to dispatch
 
   let firstError: Error | null = null;
+  let paused: ChannelPausedError | null = null;
   for (const { channel: otherChannel, jobId } of outboxJobs) {
     try {
       await dispatchToChannel(db, tenantId, adapters, productId, sale, phaseA, otherChannel, jobId);
@@ -290,10 +313,12 @@ export async function dispatchPhaseB(
       // Keep going -- a 2nd/3rd channel's push must still be attempted even if an earlier
       // one in this same loop just failed. Each dispatchToChannel call has already recorded
       // its own sync_error and marked its own job "failed" before this catch runs.
-      firstError ??= err as Error;
+      if (err instanceof ChannelPausedError) paused ??= err;
+      else firstError ??= err as Error;
     }
   }
   if (firstError) throw new PhaseBDispatchError(firstError);
+  if (paused) throw paused;
 }
 
 async function dispatchToChannel(
@@ -335,7 +360,7 @@ async function dispatchToChannel(
         entityId: productId,
         after: { isolatedChannel: otherChannel, reasons: isolation.reasons },
       });
-      return;
+      throw new ChannelPausedError(otherChannel, isolation.reasons);
     }
 
     const [accountId] = await listConnectedAccountIds(db, tenantId, otherChannel);
@@ -374,20 +399,26 @@ async function dispatchToChannel(
         writeBaseStock: (quantity) => pushStock(db, "base", accountId, () => adapter.setInventory(accessToken, itemId, quantity)),
       });
       pushedQuantity = written.written;
-    } else if (phaseA.sale.soldOut || otherListing.pausedReason) {
+    } else if (otherListing.pausedReason) {
       // V15: a listing paused by the profit guard (selling would be a loss) is held at 0
       // until price-guard restores it -- never re-opened by an unrelated stock push.
       pushedQuantity = 0;
     } else {
       const [product] = await db.select().from(productMaster).where(eq(productMaster.id, productId)).limit(1);
       const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, productId)).limit(1);
-      if (!product || !inventory) return; // nothing to push without both rows
-      pushedQuantity = calculateChannelAvailableQuantity(
-        inventory.quantity,
-        inventory.safetyStockBuffer,
-        otherChannel,
-        product.sourceChannel,
-      );
+      if (product && inventory) {
+        // Also for a sale that sold the item out: it may have been restocked while this waited.
+        pushedQuantity = calculateChannelAvailableQuantity(
+          inventory.quantity,
+          inventory.safetyStockBuffer,
+          otherChannel,
+          product.sourceChannel,
+        );
+      } else if (phaseA.sale.soldOut) {
+        pushedQuantity = 0;
+      } else {
+        return; // nothing to push without both rows
+      }
     }
     if (!relativeToBase && pushedQuantity !== null) {
       const quantity = pushedQuantity;
@@ -403,12 +434,13 @@ async function dispatchToChannel(
     await recordAuditLog(db, {
       tenantId,
       actor: "system:inventory-sync-worker",
-      action: phaseA.sale.soldOut ? "inventory_zeroed_due_to_sale" : "inventory_immediate_sync_after_sale",
+      action: phaseA.sale.soldOut && !pushedQuantity ? "inventory_zeroed_due_to_sale" : "inventory_immediate_sync_after_sale",
       entityType: "product",
       entityId: productId,
       after: { soldOnChannel: sale.channel, orderId: sale.externalOrderId, syncedChannel: otherChannel, pushedQuantity },
     });
   } catch (err) {
+    if (err instanceof ChannelPausedError) throw err;
     const error = err as Error;
     await db
       .update(syncJobs)
@@ -416,7 +448,9 @@ async function dispatchToChannel(
       .where(eq(syncJobs.id, job.id));
     await recordSyncError(db, {
       tenantId,
-      channel: sale.channel,
+      // The site that did not take the stock, not the one that sold: these errors decide which
+      // site is left alone, and an eBay outage was pausing the check for BASE sales instead.
+      channel: otherChannel,
       productId,
       jobId: job.id,
       errorCode: "channel_inventory_push_failed",
