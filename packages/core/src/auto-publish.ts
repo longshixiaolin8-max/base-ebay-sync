@@ -77,7 +77,8 @@ export type AutoPublishHoldReason =
   | "restricted_keyword"
   | "no_category"
   | "other_product_in_description"
-  | "confirm_first";
+  | "confirm_first"
+  | "category_from_shop";
 
 export interface AutoPublishInput {
   product: { priceJpy: number; title: string; descriptionJa: string; brand: string | null };
@@ -92,6 +93,8 @@ export interface AutoPublishInput {
   anotherProduct?: boolean;
   /** The seller was told to look at this product before it is listed (sellerMustConfirm in @ai-ec/db). */
   confirmFirst?: boolean;
+  /** The kind of item was read from the shop's category on BASE (shop-category.ts). */
+  categoryFromShop?: boolean;
 }
 
 export type AutoPublishDecision = { publish: true } | { publish: false; reasons: AutoPublishHoldReason[]; matchedKeywords: string[] };
@@ -161,6 +164,7 @@ export function evaluateAutoPublish(policy: AutoPublishPolicy, input: AutoPublis
   if (matchedKeywords.length > 0) reasons.add("restricted_keyword");
   if (input.anotherProduct) reasons.add("other_product_in_description");
   if (input.confirmFirst) reasons.add("confirm_first");
+  if (input.categoryFromShop) reasons.add("category_from_shop");
 
   return reasons.size === 0 ? { publish: true } : { publish: false, reasons: [...reasons], matchedKeywords };
 }
@@ -191,4 +195,5 @@ export const AUTO_PUBLISH_HOLD_LABELS: Record<AutoPublishHoldReason, string> = {
   no_category: "eBayカテゴリが決まっていません",
   other_product_in_description: "商品名と説明が別の商品のように見えます",
   confirm_first: "前に確認をお願いした商品です。内容を見て承認してください",
+  category_from_shop: "商品の種類を BASE のカテゴリから決めました。合っているか見て承認してください",
 };

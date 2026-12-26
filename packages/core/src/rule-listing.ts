@@ -5,6 +5,7 @@ import type { AIGeneratedListing, ItemCondition } from "./ai.js";
 import { applyStandardAspectFallbacks, findMissingRequiredAspects } from "./ai.js";
 import { estimateAspects, fillAspectsFromText, type ItemAspectSpec, mergeMerchantAspects } from "./aspect-fill.js";
 import { BUILTIN_GLOSSARY, TITLE_SEPARATORS } from "./listing-glossary.js";
+import { categoryFromShop, type ShopCategories } from "./shop-category.js";
 
 /**
  * V14.4 "AI非依存型・自動出品エンジン": builds an eBay listing draft from a BASE product with
@@ -38,6 +39,8 @@ export interface RuleSourceProduct {
   estimateAspects?: boolean;
   /** What an AI read off the photos for those aspects (null: looked, cannot tell). */
   photoAspects?: Readonly<Record<string, string | null>> | null;
+  /** The categories the seller put the item in on BASE; read when the name does not say what it is. */
+  shopCategories?: ShopCategories | null;
 }
 
 /** Game consoles as sellers write them, with the names eBay's Platform list uses. */
@@ -92,7 +95,7 @@ export const RULE_GAP_LABELS: Record<RuleGap, string> = {
   untranslated_brand: "ブランド名を英語表記にできません（BASEのブランド欄を英字にしてください）",
   condition_not_stated: "商品の状態（新品・中古など）が商品説明に書かれていません",
   ambiguous_condition: "商品の状態の記載が矛盾しています（新品と中古の両方など）",
-  no_category_rule: "商品の種類（ブレスレット・Tシャツなど）を商品名から判定できません",
+  no_category_rule: "商品の種類（ブレスレット・Tシャツなど）を判定できません。商品名に種類を入れるか、BASE でその商品に「リング」などのカテゴリを付けてください",
   ambiguous_category: "商品名に複数の種類が含まれ、eBayカテゴリを1つに決められません",
   category_unverified: "eBayのカテゴリ候補に該当する種類がありません",
   missing_required_aspects: "eBayカテゴリの必須項目が商品情報から埋まりません",
@@ -212,11 +215,11 @@ function dedupeAdjacent(words: string[]): string[] {
 const TITLE_MAX = 80;
 
 /** Joins words into an eBay title of at most 80 characters, cutting only between words. */
-export function buildTitle(words: string[]): string {
+export function buildTitle(words: string[], max = TITLE_MAX): string {
   let title = "";
   for (const w of words) {
     const next = title ? `${title} ${w}` : w;
-    if (next.length > TITLE_MAX) break;
+    if (next.length > max) break;
     title = next;
   }
   return title;
@@ -483,6 +486,8 @@ export interface RuleAnalysis {
   untranslatedTitle: string[];
   condition: ConditionResult;
   category: CategoryMatch | null;
+  /** The kind of item came from the shop's category on BASE, not from the product's name. */
+  categoryFromShop: boolean;
   specs: SpecFacts;
   hallmark: StatedHallmark | null;
   /** What the seller disclosed about its state, in English (sellerDisclosures). */
@@ -531,7 +536,13 @@ export function analyzeProduct(source: RuleSourceProduct, glossary: Readonly<Rec
   const condition = detectCondition(p.titleJa, p.descriptionJa);
   if (condition.condition === null) gaps.push(condition.gap);
 
-  const category = titleEn ? matchCategory(titleEn) : null;
+  let category = titleEn ? matchCategory(titleEn) : null;
+  const fromShop = titleEn && category && !category.ok && p.shopCategories ? categoryFromShop(titleEn, category, p.shopCategories, glossary) : null;
+  if (fromShop) {
+    titleEn = fromShop.titleEn;
+    category = fromShop.match;
+    notes.push(`Item type from the shop's BASE category: ${p.shopCategories!.own.join(", ")}.`);
+  }
   if (category && !category.ok) gaps.push(category.gap);
 
   const { facts: specs, skipped } = extractSpecs(p.descriptionJa, glossary);
@@ -582,6 +593,7 @@ export function analyzeProduct(source: RuleSourceProduct, glossary: Readonly<Rec
     untranslatedTitle: title.untranslated,
     condition,
     category: matched,
+    categoryFromShop: fromShop !== null,
     specs,
     hallmark,
     disclosures: sellerDisclosures(p.titleJa, p.descriptionJa),

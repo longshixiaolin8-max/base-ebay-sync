@@ -94,7 +94,9 @@ function fakeIdempotencyStore(): IdempotencyStore {
   };
 }
 
+const readBaseItemCategoriesMock = vi.fn();
 vi.mock("@ai-ec/lambda-shared", () => ({
+  readBaseItemCategories: (...args: unknown[]) => readBaseItemCategoriesMock(...args),
   TRANSLATION_CACHE_MAX_AGE_MS: 365 * 86_400_000,
   translationKey: (tenantId: string, phrase: string) => `tr:v1:${tenantId}:${phrase}`,
   getDb: vi.fn(() => fakeDb),
@@ -453,6 +455,43 @@ describe("ai-generate-worker handler", () => {
       buildRuleDraftMock.mockResolvedValue({ ok: true, listing: RULE_LISTING });
       await handler();
       expect(enqueueMock).toHaveBeenCalledWith("ebay_sync", { type: "ebay_publish", tenantId: "tenant-a", productId: "product-1", approvedContent: "approved-1" }, "tenant-a:ebay-publish:product-1");
+    });
+
+    describe("the kind of item from the shop's category on BASE", () => {
+      const UNCLEAR = { ok: false, gaps: ["no_category_rule"], missingAspects: [], analysis: { categoryFromShop: false } };
+      const FROM_SHOP = { ok: true, listing: RULE_LISTING, analysis: { categoryFromShop: true } };
+      const RING = { own: ["リング"], above: [] };
+      beforeEach(() => readBaseItemCategoriesMock.mockReset().mockResolvedValue(RING));
+
+      it("drafts with it, calls no AI, and leaves the publish to the seller", async () => {
+        getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+        buildRuleDraftMock.mockResolvedValueOnce(UNCLEAR).mockResolvedValueOnce(FROM_SHOP);
+        expect(await handler()).toMatchObject({ outcomes: { rules: 1, ai: 0, held: 0 } });
+        expect(readBaseItemCategoriesMock).toHaveBeenCalledTimes(1);
+        expect(buildRuleDraftMock).toHaveBeenLastCalledWith(fakeDb, "tenant-a", expect.objectContaining({ shopCategories: RING }), expect.anything(), undefined);
+        expect(generateEbayListingMock).not.toHaveBeenCalled();
+        expect(enqueueMock).not.toHaveBeenCalled();
+        expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "ebay_auto_publish_held", after: expect.objectContaining({ reasons: ["category_from_shop"] }) }));
+      });
+
+      it("goes on as before when BASE has none or cannot be asked, and asks once", async () => {
+        for (const answer of [null, { own: [], above: [] }]) {
+          readBaseItemCategoriesMock.mockReset().mockResolvedValue(answer);
+          generateEbayListingMock.mockClear();
+          buildRuleDraftMock.mockReset().mockResolvedValue(UNCLEAR);
+          expect(await handler()).toMatchObject({ outcomes: { ai: 1 } });
+          expect(readBaseItemCategoriesMock).toHaveBeenCalledTimes(1);
+          expect(buildRuleDraftMock).toHaveBeenCalledTimes(1);
+        }
+      });
+
+      it("does not ask BASE when the name says what it is", async () => {
+        buildRuleDraftMock.mockResolvedValueOnce({ ok: true, listing: RULE_LISTING });
+        await handler();
+        buildRuleDraftMock.mockResolvedValueOnce({ ok: false, gaps: ["condition_not_stated"], missingAspects: [] });
+        await handler();
+        expect(readBaseItemCategoriesMock).not.toHaveBeenCalled();
+      });
     });
 
     it("holds for the merchant, without asking AI, when a fact only they can give is missing", async () => {

@@ -2,6 +2,7 @@ import { AiCapacityError, type AIModelClient, generateEbayListing, meterModelCli
 import {
   type AIGeneratedListing,
   AI_RESOLVABLE_GAPS,
+  analyzeProduct,
   BUILTIN_GLOSSARY,
   buildIdempotencyKey,
   contentHash,
@@ -10,6 +11,7 @@ import {
   isTranslationOnly,
   mergeMerchantAspects,
   rulesCompleteOnceTranslated,
+  type RuleListingResult,
   type RuleSourceProduct,
   withPendingPhrases,
   translateJa,
@@ -63,6 +65,7 @@ import {
   getFxQuote,
   getQueueUrls,
   getIdempotencyStore,
+  readBaseItemCategories,
   recordAuditLog,
   recordSyncError,
   releaseAiProcessing,
@@ -126,7 +129,7 @@ async function autoPublishIfApproved(
   tenantId: string,
   product: { id: string; priceJpy: number; title: string; descriptionJa: string; brand: string | null },
   listing: AIGeneratedListing,
-  confirmFirst: boolean,
+  ask: { confirmFirst: boolean; categoryFromShop: boolean },
 ): Promise<void> {
   try {
     const policy = await getAutoPublishPolicy(db, tenantId);
@@ -135,7 +138,7 @@ async function autoPublishIfApproved(
       product,
       draft: listing,
       anotherProduct: describesAnotherProduct(product.title, product.descriptionJa),
-      confirmFirst,
+      ...ask,
     });
     if (!decision.publish) {
       await recordAuditLog(db, {
@@ -292,7 +295,7 @@ async function saveDraftAndAdvance(db: Db, tenantId: string, product: ProductRow
 }
 
 /** Publishes or updates on eBay after a draft is saved (see autoPublishIfApproved). */
-async function afterDraft(db: Db, message: AiGenerateMessage, product: ProductRow, listing: AIGeneratedListing, firstDraft: boolean): Promise<void> {
+async function afterDraft(db: Db, message: AiGenerateMessage, product: ProductRow, listing: AIGeneratedListing, firstDraft: boolean, categoryFromShop = false): Promise<void> {
   const { tenantId } = message;
   if (!draftChannels(product.sourceChannel as ChannelType).includes("ebay")) return;
   const ebay = await onEbay(db, product.id);
@@ -321,7 +324,7 @@ async function afterDraft(db: Db, message: AiGenerateMessage, product: ProductRo
     );
     // One that ended goes back on eBay only when the seller says so, never by auto-publish.
   } else if (ebay !== "ended" && !message.reviewFirst) {
-    await autoPublishIfApproved(db, tenantId, product, listing, ebay === "confirm_first");
+    await autoPublishIfApproved(db, tenantId, product, listing, { confirmFirst: ebay === "confirm_first", categoryFromShop });
   }
 }
 
@@ -466,6 +469,16 @@ async function readPhotoAspects(
   }
 }
 
+const ITEM_TYPE_GAPS: ReadonlySet<RuleGap> = new Set<RuleGap>(["no_category_rule", "ambiguous_category"]);
+
+/** The product's name does not say what kind of item it is, as far as its known words go. */
+function itemTypeUnclear(source: RuleSourceProduct, gaps: readonly RuleGap[]): boolean {
+  if (gaps.some((g) => ITEM_TYPE_GAPS.has(g))) return true;
+  if (!gaps.includes("untranslated_title")) return false;
+  const pending = translationPhrases(translateJa(source.titleJa).untranslated);
+  return pending !== null && analyzeProduct(source, withPendingPhrases(pending)).gaps.some((g) => ITEM_TYPE_GAPS.has(g));
+}
+
 /**
  * V14.4: one product, rules first.
  *  1. The rule engine builds the draft from the merchant's own data (no AI call).
@@ -503,15 +516,21 @@ async function generateOne(
   const deps = { taxonomy: await ctx.taxonomy(), learned: ctx.learned, stats: ctx.stats };
   /** The rule draft, with the photos asked about what the BASE text leaves open. */
   const draftByRules = async (glossary?: Readonly<Record<string, string>>) => {
-    const draft = await buildRuleDraft(db, message.tenantId, source, deps, glossary);
+    let draft = await buildRuleDraft(db, message.tenantId, source, deps, glossary);
+    // What the item is, from the category the seller put it in on BASE. Asked once per run.
+    if (!draft.ok && source.shopCategories === undefined && itemTypeUnclear(source, draft.gaps)) {
+      source.shopCategories = await readBaseItemCategories(db, message.tenantId, product.sku);
+      if (source.shopCategories?.own.length) draft = await buildRuleDraft(db, message.tenantId, source, deps, glossary);
+    }
     if (source.photoAspects) return draft;
     source.photoAspects = await readPhotoAspects(db, message.tenantId, product, draft.openAspects ?? [], ctx);
     return source.photoAspects ? buildRuleDraft(db, message.tenantId, source, deps, glossary) : draft;
   };
+  const fromShop = (r: RuleListingResult) => !!source.shopCategories && r.analysis.categoryFromShop;
   let rules = await draftByRules();
   if (rules.ok) {
     const { firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, rules.listing, "rules");
-    await afterDraft(db, message, product, rules.listing, firstDraft);
+    await afterDraft(db, message, product, rules.listing, firstDraft, fromShop(rules));
     return "rules";
   }
 
@@ -529,7 +548,7 @@ async function generateOne(
           reviewNotes: [...again.listing.reviewNotes, `Title words translated by AI (validated): ${t.phrases.join(", ")}`],
         };
         const { firstDraft } = await saveDraftAndAdvance(db, message.tenantId, product, listing, "translation");
-        await afterDraft(db, message, product, listing, firstDraft);
+        await afterDraft(db, message, product, listing, firstDraft, fromShop(again));
         return "translation";
       }
       rules = again;

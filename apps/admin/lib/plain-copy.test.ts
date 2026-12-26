@@ -20,6 +20,9 @@ describe("the hallmark note", () => {
   it("says it follows BASE", () => {
     expect(reviewNotesJa(["Hallmark written as stated on BASE: 925, STERLING."])).toEqual(["刻印「925, STERLING」は、BASE の説明のとおりに書きました。"]);
     expect(reviewNotesJa(["Hallmark written as stated on BASE: Not confirmed."])).toEqual(["刻印は、BASE の説明のとおり「未確認」と英語で書きました。"]);
+    expect(reviewNotesJa(["Item type from the shop's BASE category: リング, 新作."])).toEqual([
+      "商品名に種類が書かれていないため、BASE のカテゴリ「リング, 新作」から商品の種類を決めました。合っているか確かめてください。",
+    ]);
   });
 });
 

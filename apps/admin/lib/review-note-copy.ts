@@ -16,6 +16,8 @@ export function reviewNotesJa(notes: readonly string[]): string[] {
     else if (hallmark === "Yes") out.push("刻印があることを、BASE の説明のとおり英語で書きました。");
     else if (hallmark) out.push(`刻印「${hallmark}」は、BASE の説明のとおりに書きました。`);
     if (note.startsWith("Search-word lines left out")) out.push("BASE の説明にある検索用の言葉の並びは、eBay には送りません。商品と関係のない言葉は、eBay のルールで使えないためです。");
+    const shop = /^Item type from the shop's BASE category: (.*)\.$/.exec(note)?.[1];
+    if (shop) out.push(`商品名に種類が書かれていないため、BASE のカテゴリ「${shop}」から商品の種類を決めました。合っているか確かめてください。`);
     const words = /^Title words translated by AI \(validated\): (.*)$/.exec(note)?.[1];
     if (words) out.push(`商品名のうち、AI が訳した言葉: ${words}`);
   }

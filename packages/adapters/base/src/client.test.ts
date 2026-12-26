@@ -168,6 +168,34 @@ describe("BaseAdapter", () => {
     expect(result?.images[5]).toBe("https://img.example/6.jpg");
   });
 
+  it("reads an item's own categories and the ones above them", async () => {
+    // Shapes from docs.thebase.in/api/item_categories/detail and /api/categories.
+    const CATEGORIES = {
+      categories: [
+        { category_id: 1234, name: "メンズ", list_order: 1, number: 1, parent_number: 0, code: "0001" },
+        { category_id: 1235, name: "トップス", list_order: 1, number: 2, parent_number: 1, code: "0001-0002" },
+        { category_id: 1236, name: "Tシャツ", list_order: 1, number: 3, parent_number: 2, code: "0001-0002-0003" },
+        { category_id: 1237, name: "レディーズ", list_order: 2, number: 4, parent_number: 0, code: "0004" },
+      ],
+    };
+    const inCategories = (...ids: number[]) => ({ item_categories: ids.map((category_id, i) => ({ item_category_id: i, item_id: 1000, category_id })) });
+    const adapter = new BaseAdapter(config);
+    const fetchMock = mockFetchSequence([inCategories(1236), CATEGORIES]);
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await adapter.getItemCategories("token", "1000")).toEqual({ own: ["Tシャツ"], above: ["トップス", "メンズ"] });
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(["https://api.example-base.test/1/item_categories/detail/1000", "https://api.example-base.test/1/categories"]);
+
+    // In a category and in the one above it: only the most specific one is its own.
+    vi.stubGlobal("fetch", mockFetchSequence([inCategories(1234, 1235, 1237), CATEGORIES]));
+    expect(await adapter.getItemCategories("token", "1000")).toEqual({ own: ["トップス", "レディーズ"], above: ["メンズ"] });
+
+    // In none: the shop's list is not asked for.
+    const none = mockFetchSequence([{ item_categories: [] }]);
+    vi.stubGlobal("fetch", none);
+    expect(await adapter.getItemCategories("token", "1000")).toEqual({ own: [], above: [] });
+    expect(none).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses createListing since BASE is always the source, not a sync target", async () => {
     const adapter = new BaseAdapter(config);
     await expect(adapter.createListing("token", {} as never)).rejects.toThrow(/not supported/);
