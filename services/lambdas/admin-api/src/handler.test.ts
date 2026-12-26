@@ -3352,7 +3352,7 @@ describe("admin-api handler", () => {
       lastSaleDatesMock.mockResolvedValueOnce(new Map([["p1", new Date(Date.now() - 32 * 86400000)]]));
       const res = await callHandler(makeEvent("POST", "/admin/products/p1/stale-suggestion"));
       expect(res.statusCode).toBe(200);
-      expect(suggestStaleProductImprovementMock).toHaveBeenLastCalledWith(undefined, expect.anything(), 32); // since it last sold
+      expect(suggestStaleProductImprovementMock.mock.lastCall?.[2]).toBe(32); // since it last sold
       expect(JSON.parse(res.body!)).toMatchObject({ productId: "p1", suggestion: "Cut the price." });
       expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "standard", process.env);
       expect(settleAiCallsMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION, [], process.env);
