@@ -552,6 +552,56 @@ describe("handler (end-to-end idempotency, using a real in-memory IdempotencySto
     expect(applySaleWithOutboxMock).toHaveBeenCalledTimes(1);
   });
 
+  describe("a stock notice sent again from the screen", () => {
+    const record = { id: "out-1", tenantId: TENANT_ID, type: "channel_inventory_push", idempotencyKey: "channel_inventory_push:base:order-1:product-1:ebay", productId: "product-1", status: "pending", attempts: 5, payload: { soldChannel: "base", otherChannel: "ebay", soldOut: true } };
+    const again = (payload: object = {}) => ({ id: "queued-1", type: "inventory_sync", payload: { ...record.payload, type: "channel_inventory_push", tenantId: TENANT_ID, productId: "product-1", jobId: "out-1", ...payload }, attempts: 0, maxAttempts: 5 });
+
+    it("reaches the other site without counting the sale a second time", async () => {
+      const setInventory = vi.fn().mockResolvedValue(undefined);
+      loadImplementedChannelAdaptersMock.mockResolvedValue({ base: {}, ebay: { setInventory } });
+      claimJobsMock.mockResolvedValueOnce([again()]);
+      getDbMock.mockReturnValue(createFakeDb([[record], [record], [{ status: "published", externalId: "ebay-sku-1" }], [{ sourceChannel: "base" }], [{ quantity: 0, safetyStockBuffer: 0 }]]));
+      expect(await handler()).toEqual({ processed: 1, failed: 0 });
+      expect(setInventory).toHaveBeenCalledWith("token-123", "ebay-sku-1", 0);
+      expect(applySaleWithOutboxMock).not.toHaveBeenCalled();
+      expect(upsertOrderReceivedMock).not.toHaveBeenCalled();
+      expect(completeJobMock).toHaveBeenCalledWith(expect.anything(), "queued-1");
+    });
+
+    it("says so again when the site still refuses, naming the order it came from", async () => {
+      loadImplementedChannelAdaptersMock.mockResolvedValue({ base: {}, ebay: { setInventory: vi.fn().mockRejectedValue(new Error("503")) } });
+      claimJobsMock.mockResolvedValueOnce([again()]);
+      getDbMock.mockReturnValue(createFakeDb([[record], [record], [{ status: "published", externalId: "ebay-sku-1" }], [{ sourceChannel: "base" }], [{ quantity: 0, safetyStockBuffer: 0 }]]));
+      expect(await handler()).toEqual({ processed: 0, failed: 1 });
+      expect(recordSyncErrorMock).toHaveBeenCalledTimes(1);
+      expect(recordSyncErrorMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ errorCode: "channel_inventory_push_failed", channel: "ebay", jobId: "out-1", payload: { externalOrderId: "order-1" } }));
+      expect(failJobMock).toHaveBeenCalledWith(expect.anything(), "queued-1", "503");
+    });
+
+    it("is not dropped in silence when the site is no longer connected", async () => {
+      listConnectedAccountIdsMock.mockResolvedValue([]);
+      claimJobsMock.mockResolvedValueOnce([again()]);
+      const notSoldOut = { ...record, payload: { ...record.payload, soldOut: false } };
+      getDbMock.mockReturnValue(createFakeDb([[notSoldOut], [notSoldOut], [{ status: "published", externalId: "ebay-sku-1" }]]));
+      expect(await handler()).toEqual({ processed: 0, failed: 1 });
+      expect(recordSyncErrorMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("a message that is no sale at all never stops the sales behind it", async () => {
+      const setInventory = vi.fn().mockResolvedValue(undefined);
+      loadImplementedChannelAdaptersMock.mockResolvedValue({ base: {}, ebay: { setInventory } });
+      applySaleWithOutboxMock.mockImplementation(createStockTracker(1).apply);
+      getIdempotencyStoreMock.mockReturnValue(createInMemoryIdempotencyStore());
+      // As the button used to send it: no jobId, so there is nothing to look up.
+      claimJobsMock.mockResolvedValueOnce([again({ jobId: undefined })]).mockResolvedValueOnce([job(sale)]);
+      getDbMock.mockReturnValue(
+        createFakeDb([[{ productId: "product-1" }], [{ costJpy: null }], [{ id: "job-1", status: "pending", attempts: 0 }], [{ status: "published", externalId: "ebay-sku-1" }], [{ sourceChannel: "base" }], [{ quantity: 0, safetyStockBuffer: 0 }]]),
+      );
+      expect(await handler()).toEqual({ processed: 2, failed: 0 });
+      expect(setInventory).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("records the order of a sale that found no stock left", async () => {
     applySaleWithOutboxMock.mockResolvedValue({ sale: { quantity: 0, soldOut: true, alreadyZero: true }, outboxJobs: [] });
     getIdempotencyStoreMock.mockReturnValue(createInMemoryIdempotencyStore());

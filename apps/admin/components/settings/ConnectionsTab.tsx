@@ -4,21 +4,14 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { describeConnectError, describeConnectionsLoadError, fetchConnectUrl, oauthResultMessage } from "@/lib/channel-connect";
+import { connectionText } from "@/lib/connection-copy";
 import { relativeTime } from "@/lib/format";
 import { CHANNEL_META, DISPLAYED_CHANNELS, type DisplayedChannel } from "@/lib/channel-meta";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
-import { StatusBadge, Badge } from "@/components/ui/Badge";
+import { Badge } from "@/components/ui/Badge";
 import { PlugIcon } from "@/components/icons";
 import type { ConnectionDetailLite, ConnectionsResponseLite } from "./types";
-
-function expiresAtLabel(expiresAt: string | null): string {
-  if (!expiresAt) return "未接続";
-  const days = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / (24 * 60 * 60 * 1000));
-  const absolute = new Date(expiresAt).toLocaleString("ja-JP");
-  if (days < 0) return `期限切れ(${absolute})`;
-  return `${absolute}(あと${days}日)`;
-}
 
 function ConnectionRow({
   channel,
@@ -46,6 +39,7 @@ function ConnectionRow({
   const meta = CHANNEL_META[channel];
   const Icon = meta.icon;
   const connected = detail?.connected ?? false;
+  const now = detail && connectionText(meta.title, detail);
   // Shopify's consent URL is per store, so it needs the store's domain first -- asked inline
   // in the card instead of a window.prompt (which some browsers suppress and which gives no
   // room to explain the expected format).
@@ -71,23 +65,17 @@ function ConnectionRow({
             <span className="connection-card-subtitle">{meta.subtitle}</span>
           </div>
         </div>
-        {detail && <StatusBadge state={detail.state} />}
+        {now && <Badge tone={now.tone}>{now.label}</Badge>}
       </div>
 
       {loading ? (
         <div className="connection-card-loading">確認中...</div>
       ) : !detail ? (
         <div className="connection-card-loading" role="alert">
-          {loadError ?? "接続状況を取得できませんでした。"}
+          {loadError ?? "つながりの様子を読み込めませんでした。"}
         </div>
       ) : (
         <dl className="connection-card-rows">
-          <div>
-            <dt>OAuth認証</dt>
-            <dd>
-              <Badge tone={connected ? "ok" : "error"}>{connected ? "有効" : "未接続"}</Badge>
-            </dd>
-          </div>
           {connected && detail.externalAccountId && (
             <div>
               <dt>接続先</dt>
@@ -95,15 +83,13 @@ function ConnectionRow({
             </div>
           )}
           <div>
-            <dt>トークン有効期限</dt>
-            <dd>{expiresAtLabel(detail.expiresAt)}</dd>
-          </div>
-          <div>
-            <dt>最終同期時刻</dt>
-            <dd>{detail.lastSyncedAt ? relativeTime(detail.lastSyncedAt) : "同期履歴なし"}</dd>
+            <dt>最後に商品をやりとり</dt>
+            <dd>{detail.lastSyncedAt ? relativeTime(detail.lastSyncedAt) : "まだありません"}</dd>
           </div>
         </dl>
       )}
+
+      {!loading && connected && now && now.tone !== "ok" && <p className="connection-card-hint">{now.text}</p>}
 
       {!loading && detail && !connected && !askingShop && (
         <p className="connection-card-hint">
