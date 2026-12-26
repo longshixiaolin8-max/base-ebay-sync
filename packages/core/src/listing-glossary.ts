@@ -87,6 +87,7 @@ export const BUILTIN_GLOSSARY: Readonly<Record<string, string>> = {
   ビーズ: "Bead",
   フープ: "Hoop",
   ボール: "Ball",
+  十字架: "Cross",
   クロス: "Cross",
   ハート: "Heart",
   スター: "Star",
@@ -198,6 +199,9 @@ export const BUILTIN_GLOSSARY: Readonly<Record<string, string>> = {
   // --- clothing ---
   メンズ: "Men's",
   レディース: "Women's",
+  レディーズ: "Women's",
+  ウィメンズ: "Women's",
+  ウイメンズ: "Women's",
   キッズ: "Kids'",
   Tシャツ: "T-Shirt",
   シャツ: "Shirt",
