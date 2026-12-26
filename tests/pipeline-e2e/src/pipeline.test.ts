@@ -104,6 +104,8 @@ const fakeEbay = {
   },
   createShippingFulfillment: async () => ({ fulfillmentId: "f-1" }),
 };
+/** BASE items with variations: what the fake BASE answers when asked before a first listing. */
+const withVariations = new Set<string>();
 vi.mock("@ai-ec/lambda-shared", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@ai-ec/lambda-shared")>();
   return {
@@ -117,6 +119,7 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => {
     }),
     listConnectedAccountIds: async () => ["ebay-account-1"],
     getValidAccessToken: async () => "user-token",
+    checkBaseItemForEbay: async (_db: unknown, _tenantId: string, sku: string) => (withVariations.has(sku) ? "variations" : "ok"),
   };
 });
 
@@ -390,6 +393,20 @@ describe.skipIf(!DATABASE_URL)(`BASE -> rules/AI -> eBay pipeline, ${N} products
     const usage = await db.execute<{ n: string }>(sql`
       SELECT coalesce(sum("count"), 0)::text AS n FROM usage_counters WHERE tenant_id = ${tenantId} AND metric = 'ai_generation_daily'`);
     expect(Number(usage[0]!.n)).toBe(before.ai);
+  }, 5 * 60_000);
+
+  it("an item with variations is never listed: it waits for the seller with the reason (decision 108)", async () => {
+    const createdBefore = created.length;
+    withVariations.add("base-e2e-900001");
+    await upsertProduct(db, tenantId, { ...baseItem(900_001, "有田焼 小皿"), descriptionHtml: "<p>未使用品です。</p>" }, true);
+    await dispatchPendingOutboxJobs(db, getQueueUrls(), tenantId);
+    expect(await drain(aiWorker.handler)).toEqual({ processed: 1, failed: 0 });
+    expect(await drain(ebayWorker.handler)).toEqual({ processed: 1, failed: 0 });
+    expect(created.length).toBe(createdBefore);
+    const [listing] = await db.execute<{ status: string; external_id: string | null; last_error: string }>(sql`
+      SELECT cl.status, cl.external_id, cl.last_error FROM channel_listings cl JOIN product_master pm ON pm.id = cl.product_id
+      WHERE pm.tenant_id = ${tenantId} AND pm.sku = 'base-e2e-900001' AND cl.channel = 'ebay'`);
+    expect(listing).toEqual({ status: "pending_approval", external_id: null, last_error: expect.stringContaining("サイズや色") });
   }, 5 * 60_000);
 
   it("an edit on BASE to an already-published product reaches eBay as an update, never a second listing", async () => {
