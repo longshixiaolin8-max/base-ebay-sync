@@ -37,7 +37,8 @@
 | A2 | ウォッチしている人に値下げオファーを送る(赤字の下限より下げない) | Negotiation API findEligibleItems / sendOfferToInterestedBuyers(sell.inventory) | お店が押したときだけ eBay に送る | 決定 101 |
 | A3 | バリエーション(サイズ・色)のある BASE 商品を eBay に出す | Inventory API inventory_item_group、BASE items/edit_stock(variation_stock) | 出品時 | 準備: 対応するまで eBay に出さない(決定 108)。本体は種類ごとの在庫を持つ DB の変更が必要 |
 | A4 | eBay 注文の発送先を、その場で eBay から読んで見せる(保存しない) | Fulfillment getOrder(sell.fulfillment) | なし | 決定 107 |
-| A5 | 在庫・価格の更新をまとめて送る(呼び出し回数を減らす) | Inventory bulkUpdatePriceQuantity(25件ずつ) | 今と同じ | |
+| A5 | 在庫の変更を、商品情報と出品の両方に1回で送る(まとめて送る使い方は、止めるのが遅くなるのでしない) | Inventory bulkUpdatePriceQuantity | 今と同じ | 決定 112 |
+| A5b | eBay が規約違反の疑いで止めている出品(listingOnHold)を知らせる。直さないと終了させられる | Inventory getOffers(決定 111 の1日1回の読み取り) | なし | |
 | A6 | カテゴリごとの出品ルール確認(状態・返品・安全表示の要件) | Metadata getItemConditionPolicies / getReturnPolicies / getProductSafetyLabels / getRegulatoryPolicies | なし | |
 | A7 | BASE のショップカテゴリから eBay カテゴリを推定 | BASE categories / item_categories(read_items) | なし | |
 | A8 | 出品前の出品手数料の見積もり | Inventory offer/get_listing_fees | なし | |

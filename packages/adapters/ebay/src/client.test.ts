@@ -613,32 +613,6 @@ describe("EbayAdapter", () => {
     expect(body.merchantLocationStatus).toBe("ENABLED");
   });
 
-  it("updateListing pushes a quantity-only change even when no other field changed", async () => {
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse({
-          sku: "SKU-1",
-          product: { title: "Existing Title", description: "<p>existing</p>", imageUrls: [] },
-          availability: { shipToLocationAvailability: { quantity: 9 } },
-        }),
-      ) // GET current (to merge unspecified fields)
-      .mockResolvedValueOnce(jsonResponse({})); // PUT inventory_item
-    vi.stubGlobal("fetch", fetchMock);
-
-    const adapter = new EbayAdapter(config);
-    await adapter.updateListing("token", "SKU-1", { quantity: 4 });
-
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      "https://api.example-ebay.test/sell/inventory/v1/inventory_item/SKU-1",
-      expect.objectContaining({ method: "PUT" }),
-    );
-    const body = JSON.parse((fetchMock.mock.calls[1]?.[1] as RequestInit).body as string);
-    expect(body.availability.shipToLocationAvailability.quantity).toBe(4);
-    expect(body.product.title).toBe("Existing Title"); // unspecified fields merged from current
-  });
-
   it("updateListing sends an explicit condition instead of hardcoding NEW", async () => {
     const fetchMock = vi
       .fn()
@@ -675,7 +649,7 @@ describe("EbayAdapter", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const adapter = new EbayAdapter(config);
-    await adapter.updateListing("token", "SKU-1", { quantity: 4 });
+    await adapter.updateListing("token", "SKU-1", { titleEn: "New Title" });
 
     const body = JSON.parse((fetchMock.mock.calls[1]?.[1] as RequestInit).body as string);
     expect(body.condition).toBe("USED_GOOD");
@@ -704,7 +678,7 @@ describe("EbayAdapter", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const adapter = new EbayAdapter(config);
-    await adapter.updateListing("token", "SKU-1", { quantity: 4 });
+    await adapter.updateListing("token", "SKU-1", { titleEn: "New Title" });
 
     const body = JSON.parse((fetchMock.mock.calls[1]?.[1] as RequestInit).body as string);
     expect(body.product.aspects).toEqual({ Type: ["Bracelet"], Brand: ["Unbranded"] });
@@ -768,6 +742,36 @@ describe("EbayAdapter", () => {
       expect(offer.pricingSummary).toEqual(LIVE_OFFER.pricingSummary);
     });
 
+    it("a quantity sent with other changes also moves the offer's own limit, which would otherwise hold the listing at the old number", async () => {
+      const send = async (availableQuantity: number | undefined) => {
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValueOnce(jsonResponse(itemOnEbay))
+          .mockResolvedValueOnce(jsonResponse({}))
+          .mockResolvedValueOnce(jsonResponse({ offers: [{ ...LIVE_OFFER, availableQuantity }] }))
+          .mockResolvedValueOnce(jsonResponse({}));
+        vi.stubGlobal("fetch", fetchMock);
+        await new EbayAdapter(config).updateListing("token", "SKU-1", { titleEn: "T", quantity: 3, priceUsd: 10 });
+        return fetchMock.mock.calls[3];
+      };
+      expect(bodyOf((await send(1))!)).toMatchObject({ availableQuantity: 3, categoryId: "261988", listingDescription: "<p>old</p>" });
+      expect(await send(3)).toBeUndefined();
+      expect(await send(undefined)).toBeUndefined(); // no limit of its own: the item's quantity counts
+    });
+
+    it("putting the content back after a failed price change keeps the new quantity: the item may have just sold", async () => {
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(jsonResponse(itemOnEbay))
+        .mockResolvedValueOnce(jsonResponse({}))
+        .mockResolvedValueOnce(jsonResponse({ offers: [LIVE_OFFER] }))
+        .mockResolvedValueOnce(jsonResponse({}, 500))
+        .mockResolvedValueOnce(jsonResponse({}));
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(new EbayAdapter(config).updateListing("token", "SKU-1", { titleEn: "New", quantity: 0, priceUsd: 12 })).rejects.toThrow(/rolled back/);
+      expect(bodyOf(fetchMock.mock.calls[4]!)).toMatchObject({ product: { title: "T" }, availability: { shipToLocationAvailability: { quantity: 0 } } });
+    });
+
     it("does not send the offer again when eBay already has this price and description", async () => {
       const fetchMock = vi
         .fn()
@@ -815,8 +819,8 @@ describe("EbayAdapter", () => {
       await new EbayAdapter(config).updateListing("token", "SKU-1", input);
       return JSON.parse((fetchMock.mock.calls[1]![1] as RequestInit).body as string);
     };
-    expect(await put({ quantity: 4 })).toEqual({
-      availability: { shipToLocationAvailability: { quantity: 4 } },
+    expect(await put({ titleEn: "T" })).toEqual({
+      availability: { shipToLocationAvailability: { quantity: 9 } },
       condition: "USED_GOOD",
       conditionDescription: "Light scratches on the back",
       packageWeightAndSize: { weight: { value: 200, unit: "GRAM" } },
@@ -891,51 +895,78 @@ describe("EbayAdapter", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("sets inventory quantity via a fetch-then-full-replace PUT, never PATCH", async () => {
-    // eBay's Inventory API has no PATCH on inventory_item -- only GET, PUT
-    // (createOrReplaceInventoryItem), and DELETE. A bare PATCH here would be rejected by
-    // the real API; setInventory must fetch the current item and PUT it back with only
-    // quantity changed, same as updateListing already does for its own content fields.
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        jsonResponse({
-          sku: "SKU-1",
-          condition: "USED_GOOD",
-          product: {
-            title: "Existing Title",
-            description: "<p>existing</p>",
-            imageUrls: ["https://img.example/1.jpg"],
-            aspects: { Type: ["Bracelet"] },
-          },
-          availability: { shipToLocationAvailability: { quantity: 9 } },
-        }),
-      )
-      .mockResolvedValueOnce(jsonResponse({}));
-    vi.stubGlobal("fetch", fetchMock);
+  describe("setInventory", () => {
+    const API = "https://api.example-ebay.test/sell/inventory/v1";
+    const offer = (offerId: string, over: object = {}) => ({ offerId, sku: "SKU-1", status: "PUBLISHED", format: "FIXED_PRICE", ...over });
+    const item = {
+      sku: "SKU-1",
+      condition: "USED_GOOD",
+      product: { title: "Existing Title", description: "<p>existing</p>", imageUrls: ["https://img.example/1.jpg"], aspects: { Type: ["Bracelet"] } },
+      availability: { shipToLocationAvailability: { quantity: 9 } },
+    };
+    const bodyOf = (call: unknown[]) => JSON.parse((call[1] as RequestInit).body as string);
+    /** Every request made while setting the quantity to 0, answered in turn. */
+    const run = async (...answers: unknown[]) => {
+      const fetchMock = vi.fn();
+      for (const a of answers) fetchMock.mockResolvedValueOnce(a);
+      vi.stubGlobal("fetch", fetchMock);
+      const done = await new EbayAdapter(config).setInventory("token", "SKU-1", 0).then(
+        () => null,
+        (err: Error) => err,
+      );
+      return { done, calls: fetchMock.mock.calls };
+    };
 
-    const adapter = new EbayAdapter(config);
-    await adapter.setInventory("token", "SKU-1", 0);
+    it("changes the item and its live offers in one request, touching nothing else", async () => {
+      const { done, calls } = await run(
+        jsonResponse({ offers: [offer("o-1"), offer("o-draft", { status: "UNPUBLISHED" }), offer("o-auction", { format: "AUCTION" })] }),
+        jsonResponse({ responses: [{ sku: "SKU-1", offerId: "o-1", statusCode: 200 }] }),
+      );
+      expect(done).toBeNull();
+      expect(calls.map((c) => c[0])).toEqual([`${API}/offer?sku=SKU-1`, `${API}/bulk_update_price_quantity`]);
+      expect(bodyOf(calls[1]!)).toEqual({
+        requests: [{ sku: "SKU-1", shipToLocationAvailability: { quantity: 0 }, offers: [{ offerId: "o-1", availableQuantity: 0 }] }],
+      });
+    });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0]?.[0]).toBe("https://api.example-ebay.test/sell/inventory/v1/inventory_item/SKU-1");
-    expect((fetchMock.mock.calls[0]?.[1] as RequestInit | undefined)?.method).toBeUndefined(); // GET
-    expect(fetchMock).toHaveBeenNthCalledWith(
-      2,
-      "https://api.example-ebay.test/sell/inventory/v1/inventory_item/SKU-1",
-      expect.objectContaining({ method: "PUT" }),
-    );
+    it("changes only the item when it has no offer", async () => {
+      const { done, calls } = await run(jsonResponse({ errors: [{ errorId: 25713 }] }, 404), jsonResponse({ responses: [{ sku: "SKU-1", statusCode: 200 }] }));
+      expect(done).toBeNull();
+      expect(bodyOf(calls[1]!)).toEqual({ requests: [{ sku: "SKU-1", shipToLocationAvailability: { quantity: 0 } }] });
+    });
 
-    const body = JSON.parse((fetchMock.mock.calls[1]?.[1] as RequestInit).body as string);
-    // The one field actually being changed.
-    expect(body.availability.shipToLocationAvailability.quantity).toBe(0);
-    // Everything else preserved exactly as fetched -- title/description/images/aspects/
-    // condition would otherwise be silently wiped by eBay's full-replace PUT semantics.
-    expect(body.condition).toBe("USED_GOOD");
-    expect(body.product.title).toBe("Existing Title");
-    expect(body.product.description).toBe("<p>existing</p>");
-    expect(body.product.imageUrls).toEqual(["https://img.example/1.jpg"]);
-    expect(body.product.aspects).toEqual({ Type: ["Bracelet"] });
+    it.each([
+      ["inside an accepted request", jsonResponse({ responses: [{ sku: "SKU-1", statusCode: 400, errors: [{ message: "no" }] }] }, 207)],
+      ["as a whole", jsonResponse({ errors: [{ message: "no" }] }, 400)],
+    ])("still stops the sale through the item when eBay refuses the request %s", async (_name, refusal) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      const { done, calls } = await run(jsonResponse({ offers: [offer("o-1")] }), refusal, jsonResponse(item), jsonResponse({}));
+      warn.mockRestore();
+      expect(done).toBeNull();
+      expect(calls[3]![0]).toBe(`${API}/inventory_item/SKU-1`);
+      // eBay's Inventory API has no PATCH on inventory_item, and its PUT clears what is not sent.
+      expect((calls[3]![1] as RequestInit).method).toBe("PUT");
+      expect(bodyOf(calls[3]!)).toMatchObject({
+        availability: { shipToLocationAvailability: { quantity: 0 } },
+        condition: "USED_GOOD",
+        product: item.product,
+      });
+    });
+
+    it("reports a failure when eBay is down, so that the job is tried again", async () => {
+      for (const answer of [jsonResponse({}, 500), jsonResponse({ responses: [{ sku: "SKU-1", statusCode: 500, errors: [{}] }] }, 207), jsonResponse({}, 401)]) {
+        const { done, calls } = await run(jsonResponse({ offers: [offer("o-1")] }), answer);
+        expect(done).toMatchObject({ name: "EbayApiError" });
+        expect(calls).toHaveLength(2);
+      }
+    });
+
+    it("is how updateListing sends a quantity on its own", async () => {
+      const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse({ offers: [offer("o-1")] })).mockResolvedValueOnce(jsonResponse({ responses: [] }));
+      vi.stubGlobal("fetch", fetchMock);
+      await new EbayAdapter(config).updateListing("token", "SKU-1", { quantity: 4, titleEn: undefined });
+      expect(bodyOf(fetchMock.mock.calls[1]!).requests[0]).toMatchObject({ shipToLocationAvailability: { quantity: 4 }, offers: [{ offerId: "o-1", availableQuantity: 4 }] });
+    });
   });
 
   it("listRecentSales captures the line item's USD total as salePriceUsdCents, and its lineItemId for later fulfillment", async () => {
