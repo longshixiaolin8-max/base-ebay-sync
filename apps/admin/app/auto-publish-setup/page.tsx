@@ -11,7 +11,7 @@ import {
   EBAY_STANDARD_FEES_JP,
 } from "@ai-ec/core/ebay-fee-preset";
 import { apiGet, apiPatch } from "@/lib/api-client";
-import { buildSetupRequests, isAgreed, NEW_SETUP_FORM, setAgreement, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
+import { buildSetupRequests, initialAutoPublishChoice, isAgreed, NEW_SETUP_FORM, setAgreement, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EMPTY_FEE_ROW, policyToForm, type ProfitPolicyBody, type ProfitPolicyForm } from "@/components/settings/profit-policy-form";
 import type { PricingDefaults } from "@/components/settings/types";
@@ -78,7 +78,7 @@ export default function AutoPublishSetupPage() {
           // A saved schedule is kept as it is (custom); a first setup starts from eBay's standard fees.
           feeMode: profit.policy && !isStandardPreset(profit.policy) ? "custom" : "ebay_standard",
           profit: profit.policy ? policyToForm(profit.policy) : NEW_SETUP_FORM.profit,
-          enableAutoPublish: auto.policy.enabled || NEW_SETUP_FORM.enableAutoPublish,
+          enableAutoPublish: initialAutoPublishChoice(auto.policy, profit.policy !== null),
           acknowledgedListingFees: auto.policy.acknowledgedListingFees,
           minPriceJpy: auto.policy.minPriceJpy?.toString() ?? "",
           maxPriceJpy: auto.policy.maxPriceJpy?.toString() ?? "",
@@ -127,7 +127,7 @@ export default function AutoPublishSetupPage() {
     if (!built.ok) {
       setError(built.error);
       // A problem in a changeable value: show those fields.
-      if (!/海外送料|同意します/.test(built.error)) setShowDetails(true);
+      if (!/海外送料|出品のしかた|同意します/.test(built.error)) setShowDetails(true);
       return;
     }
     setSaving(true);
@@ -153,21 +153,21 @@ export default function AutoPublishSetupPage() {
       <div className="page">
         <div className="page-header">
           <div>
-            <h1>自動出品をはじめる</h1>
+            <h1>自動出品の設定</h1>
             <p className="page-lead">
-              海外送料を1つ入れて、同意にチェックして保存するだけです。手数料・利益・1日の上限には、おすすめの値が入っています（あとから変更できます）。
+              海外送料を入れて、出品のしかたを選び、同意にチェックして保存します。手数料・利益には、おすすめの値が入っています（あとから変更できます）。
               分からない値は推測しません。情報が足りない商品は出品せず「確認待ち」に回します。
             </p>
           </div>
         </div>
 
-        <div style={{ maxWidth: "720px", display: "grid", gap: "1rem" }}>
+        <div style={{ maxWidth: "720px", display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "1rem" }}>
           {readiness && (
             <div className="card card-pad" role="status">
               <h2 style={{ fontSize: "1rem", margin: "0 0 0.5rem" }}>
                 {readiness.ready
                   ? `自動出品は動いています（本日 ${readiness.autoPublish.publishedToday} 件。プランの上限 ${readiness.autoPublish.maxPerDay.toLocaleString()} 件まで）`
-                  : `あと${readiness.steps.filter((s) => !s.ok).length}つで自動出品が始まります`}
+                  : `自動出品はまだ動いていません（残り${readiness.steps.filter((s) => !s.ok).length}つ）`}
               </h2>
               <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: "0.35rem" }}>
                 {readiness.steps.map((s) => (
@@ -190,7 +190,7 @@ export default function AutoPublishSetupPage() {
           )}
 
           <section className="card card-pad">
-            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>① 海外送料（入力が必要なのはここだけです）</h2>
+            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>① 海外送料</h2>
             <p className="inventory-detail-hint">
               海外へ1商品を送るのにかかる、だいたいの送料です（日本郵便などの料金表で、よく送る大きさ・重さの料金）。
               BASEの商品データには重さがないため、自動では計算できません。商品ごとの送料をBASE側で決めている商品は、そちらを使います。
@@ -198,8 +198,33 @@ export default function AutoPublishSetupPage() {
             {field("海外送料（1商品あたり・円）", form.intlShippingJpy, (v) => set("intlShippingJpy", v), "例: 2500")}
           </section>
 
+          <section className="card card-pad" role="radiogroup" aria-labelledby="publish-mode">
+            <h2 id="publish-mode" style={{ fontSize: "1rem", margin: "0 0 0.5rem" }}>② 出品のしかた</h2>
+            <div style={{ display: "grid", gap: "0.75rem" }}>
+              <label className="ui-checkbox">
+                <input type="radio" name="publishMode" checked={form.enableAutoPublish === false} onChange={() => set("enableAutoPublish", false)} />
+                <span>
+                  <strong>自分で確認してから出品する</strong>（はじめての方におすすめ）
+                  <span className="inventory-detail-hint" style={{ display: "block" }}>
+                    英語の文と価格を見て「承認」を押すまで、eBayには出ません。
+                  </span>
+                </span>
+              </label>
+              <label className="ui-checkbox">
+                <input type="radio" name="publishMode" checked={form.enableAutoPublish === true} onChange={() => set("enableAutoPublish", true)} />
+                <span>
+                  <strong>自動で出品する</strong>
+                  <span className="inventory-detail-hint" style={{ display: "block" }}>
+                    条件を満たす商品は、確認なしでそのままeBayに出ます。件数は、ご利用のプランの上限までです(サービスが自動で止めます)。
+                  </span>
+                </span>
+              </label>
+            </div>
+            {form.enableAutoPublish && planCanExceedFree && <p className="inventory-detail-hint ebay-fee-notice">{EBAY_INSERTION_FEE_NOTICE}</p>}
+          </section>
+
           <section className="card card-pad">
-            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>② おすすめの設定（このままで大丈夫です）</h2>
+            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>③ おすすめの設定（このままで大丈夫です）</h2>
             <ul style={{ margin: "0 0 0.5rem 1rem", padding: 0, display: "grid", gap: "0.2rem" }}>
               <li>eBayの手数料: {form.feeMode === "ebay_standard" ? "eBay公式の標準手数料（入力不要・赤字にならない側で計算）" : "自分で入力した手数料"}</li>
               <li>
@@ -207,11 +232,10 @@ export default function AutoPublishSetupPage() {
                 {p.costBasis === "base_price" ? "（BASEで売った場合の手取りより、少なくともこれだけ多く残る価格にします）" : "（仕入価格に対して）"}
               </li>
               <li>通常の上乗せ: {p.targetMarkupPercent || "未入力"}%（最低利益より大きい場合はこちらで価格を決めます）</li>
-              <li>{form.enableAutoPublish ? "自動出品: オン（件数はご利用のプランの上限まで）" : "自動出品: オフ（保存のみ）"}</li>
             </ul>
             <details open={showDetails} onToggle={(e) => setShowDetails((e.target as HTMLDetailsElement).open)}>
               <summary style={{ cursor: "pointer" }}>設定を変更する</summary>
-              <div style={{ display: "grid", gap: "0.5rem", marginTop: "0.75rem" }}>
+              <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "0.5rem", marginTop: "0.75rem" }}>
             <label className="ui-checkbox">
               <input type="radio" name="feeMode" checked={form.feeMode === "ebay_standard"}
                 onChange={() => setForm({ ...form, feeMode: "ebay_standard", feesConfirmed: false })} />
@@ -278,7 +302,7 @@ export default function AutoPublishSetupPage() {
 
             <label className="settings-field">
               利益の基準
-              <select value={p.costBasis} onChange={(e) => setProfit("costBasis", e.target.value as ProfitPolicyForm["costBasis"])}>
+              <select style={{ width: "100%", minWidth: 0 }} value={p.costBasis} onChange={(e) => setProfit("costBasis", e.target.value as ProfitPolicyForm["costBasis"])}>
                 <option value="base_price">BASEの価格で利益が出ている（BASEで売った場合の手取り以上で売る）</option>
                 <option value="product_cost">商品ごとの仕入価格から計算する（仕入価格がない商品は保留）</option>
               </select>
@@ -295,15 +319,9 @@ export default function AutoPublishSetupPage() {
             <p className="inventory-detail-hint">為替・送料の変化に合わせた自動の価格見直しは、あとから「請求・設定 &gt; 価格設定」でオンにできます。</p>
             {p.costBasis === "base_price" &&
               field("国内送料（BASEで売る場合の1商品あたり・円・任意）", form.domesticShippingJpy, (v) => set("domesticShippingJpy", v), "なければ空欄", "BASEで売った場合の手取りを計算するために使います。")}
-            <label className="ui-checkbox">
-              <input type="checkbox" checked={form.enableAutoPublish} onChange={(e) => set("enableAutoPublish", e.target.checked)} />
-              条件を満たす商品を、承認なしでeBayに出品する
-            </label>
-            <p className="inventory-detail-hint">自動で出品する件数は、ご利用のプランの上限までです(サービスが自動で止めます)。今の利用状況は「プラン・各種設定」で見られます。</p>
-            {planCanExceedFree && <p className="inventory-detail-hint ebay-fee-notice">{EBAY_INSERTION_FEE_NOTICE}</p>}
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-              <div style={{ flex: "1 1 10rem" }}>{field("対象の最低価格(円・任意)", form.minPriceJpy, (v) => set("minPriceJpy", v), "制限なし")}</div>
-              <div style={{ flex: "1 1 10rem" }}>{field("対象の最高価格(円・任意)", form.maxPriceJpy, (v) => set("maxPriceJpy", v), "制限なし")}</div>
+              <div style={{ flex: "1 1 10rem" }}>{field("自動出品の最低価格(円・任意)", form.minPriceJpy, (v) => set("minPriceJpy", v), "制限なし")}</div>
+              <div style={{ flex: "1 1 10rem" }}>{field("自動出品の最高価格(円・任意)", form.maxPriceJpy, (v) => set("maxPriceJpy", v), "制限なし")}</div>
             </div>
               </div>
             </details>
