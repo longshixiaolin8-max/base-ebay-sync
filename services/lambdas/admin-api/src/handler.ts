@@ -221,6 +221,7 @@ import {
   isUndefinedTable,
   upsertSnsScript,
   replaceAppProductImages,
+  withConditionChoice,
 } from "@ai-ec/db";
 import {
   baseQuotaScope,
@@ -1717,7 +1718,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         // The text as it goes to eBay (ebay-sync-worker leaves the search words out too).
         // Item specifics likewise: the seller's own entries win over the draft's. The price is
         // the one the worker sends: moved with BASE's, when that changed since.
-        draft: draft ? { ...draft, suggestedPriceUsd: draftPriceCents(draft, product), itemSpecifics: mergeMerchantAspects(draft.itemSpecifics, product.merchantAspects), descriptionHtmlEn: withoutKeywordLinesHtml(draft.descriptionHtmlEn), freshness: draftFreshness(draft, product) } : null,
+        draft: draft ? { ...draft, suggestedPriceUsd: product.priceJpy > 0 && draft.sourcePriceJpy !== 0 ? draftPriceCents(draft, product) : draft.suggestedPriceUsd, itemSpecifics: mergeMerchantAspects(draft.itemSpecifics, product.merchantAspects), descriptionHtmlEn: withoutKeywordLinesHtml(draft.descriptionHtmlEn), freshness: draftFreshness(draft, product) } : null,
         hold: hold
           ? {
               reasons: hold.gaps.map((g) => RULE_GAP_LABELS[g as RuleGap] ?? g),
@@ -2296,7 +2297,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!draft) return json(404, { error: "no_draft_for_product" });
 
-      await db.update(aiListingDraft).set({ condition: parsed.data, descriptionHtmlEn: withConditionLine(draft.descriptionHtmlEn, parsed.data) }).where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
+      await db.update(aiListingDraft).set({
+          condition: parsed.data,
+          descriptionHtmlEn: withConditionLine(draft.descriptionHtmlEn, parsed.data),
+          // Kept when the English is written again (keptSellerChoices).
+          humanCorrectedFields: withConditionChoice(draft.humanCorrectedFields, draft.condition, parsed.data),
+        }).where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
 
       await recordAuditLog(db, {
         tenantId,

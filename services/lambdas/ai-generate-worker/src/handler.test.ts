@@ -64,6 +64,7 @@ vi.mock("@ai-ec/db", async (importOriginal) => ({
   sellerMustConfirm: (await importOriginal<typeof import("@ai-ec/db")>()).sellerMustConfirm,
   // The real rule for keeping the merchant's English through a regeneration.
   keptHumanEnglish: (await importOriginal<typeof import("@ai-ec/db")>()).keptHumanEnglish,
+  keptSellerChoices: (await importOriginal<typeof import("@ai-ec/db")>()).keptSellerChoices,
   readTaxonomyCache: async (_db: unknown, key: string) => translationCache.get(key),
   writeTaxonomyCache: async (_db: unknown, key: string, value: string) => void translationCache.set(key, value),
   getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
@@ -620,6 +621,41 @@ describe("ai-generate-worker handler", () => {
       fakeDb.select = sequencedSelect([[{ ...PRODUCT, title: "New title" }], [{ id: "old-draft", human }], [{ status: "published", externalId: "base-1" }]]) as never;
       await handler();
       expect(insertValuesMock.mock.calls[0]![0]).toMatchObject({ titleEn: RULE_LISTING.titleEn, humanCorrectedFields: null });
+    });
+
+    describe("what the seller decided on the draft that is written again", () => {
+      const listing = { ...RULE_LISTING, descriptionHtmlEn: "<ul><li>Condition: Used - Very Good (minor signs of age)</li></ul>" };
+      /** The draft saved for a product whose text on BASE changed, after `previous`. */
+      async function redraft(previous: Record<string, unknown>, product: Record<string, unknown> = {}, written: Record<string, unknown> = {}) {
+        buildRuleDraftMock.mockResolvedValue({ ok: true, listing: { ...listing, ...written } });
+        const values = vi.fn((_v: Record<string, unknown>) => ({ onConflictDoNothing: async () => undefined }));
+        fakeDb.insert = vi.fn(() => ({ values })) as never;
+        fakeDb.select = sequencedSelect([[{ ...PRODUCT, ...product }], [{ id: "old-draft", human: null, ...previous }], [{ status: "pending_approval", externalId: null, lastError: null }]]) as never;
+        await handler();
+        return values.mock.calls[0]![0];
+      }
+
+      it("keeps the price typed, moved with BASE's", async () => {
+        const typed = { priceUsdCents: 11000, priceSetBy: "merchant", priceJpy: 3000 };
+        expect(await redraft(typed)).toMatchObject({ suggestedPriceUsd: 11000, priceSetBy: "merchant", sourcePriceJpy: 3000 });
+        claimJobsMock.mockResolvedValueOnce([job("tenant-a", "product-1", "job-2")]);
+        expect(await redraft(typed, { priceJpy: 6000 })).toMatchObject({ suggestedPriceUsd: 22000, priceSetBy: "merchant", sourcePriceJpy: 6000 });
+      });
+
+      it("does not take a price nobody typed for the seller's", async () => {
+        expect(await redraft({ priceUsdCents: 11000, priceSetBy: null, priceJpy: 3000 })).toMatchObject({ suggestedPriceUsd: null, priceSetBy: null });
+      });
+
+      it("keeps the condition chosen, in the text too, and the note", async () => {
+        const saved = await redraft({ human: { condition: { chosen: "USED_GOOD", instead: "USED_VERY_GOOD" } }, notes: "箱あり" });
+        expect(saved).toMatchObject({ condition: "USED_GOOD", internalNotes: "箱あり", humanCorrectedFields: { condition: { chosen: "USED_GOOD", instead: "USED_VERY_GOOD" } } });
+        expect(saved.descriptionHtmlEn).toContain("Used - Good (visible");
+      });
+
+      it("takes the new condition once BASE states another one", async () => {
+        const saved = await redraft({ human: { condition: { chosen: "USED_GOOD", instead: "USED_VERY_GOOD" } } }, {}, { condition: "NEW" });
+        expect(saved).toMatchObject({ condition: "NEW", humanCorrectedFields: null });
+      });
     });
 
     it("retries an eBay outage instead of parking the product", async () => {
