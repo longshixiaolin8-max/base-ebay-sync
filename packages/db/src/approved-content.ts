@@ -9,6 +9,10 @@ import { aiListingDraft, productMaster } from "./schema.js";
 export const CHANGED_AFTER_APPROVAL =
   "承認したあとに出品内容が変わったため、まだ eBay に出していません。今の内容を確かめてください。";
 
+/** On an approved listing whose English is being written again: the waiting publish compares it with what was approved. */
+export const REWRITING_AFTER_APPROVAL =
+  "承認したあとに商品の内容が変わったため、eBay の英語の文を作り直しています。英語の文が変わったときは、もう一度確認をお願いします。変わらなければ、自動で出品します。";
+
 /**
  * This eBay listing is not out yet and the seller was asked to look at it first: eBay did not
  * take it, its content changed after the approval, it costs a fee to list, or the eBay account changed. A draft made
@@ -17,7 +21,8 @@ export const CHANGED_AFTER_APPROVAL =
  */
 export function sellerMustConfirm(listing: { status: string; lastError: string | null } | undefined): boolean {
   if (!listing) return false;
-  return listing.status === "error" || listing.lastError === EBAY_ACCOUNT_SWITCH_NOTE || listing.lastError === CHANGED_AFTER_APPROVAL || listingFeeAskedAbout(listing.lastError) !== null;
+  const { status, lastError } = listing;
+  return status === "error" || [EBAY_ACCOUNT_SWITCH_NOTE, CHANGED_AFTER_APPROVAL, REWRITING_AFTER_APPROVAL].includes(lastError ?? "") || listingFeeAskedAbout(lastError) !== null;
 }
 
 /**

@@ -57,7 +57,9 @@ export async function handler(): Promise<void> {
   const db = getDb();
 
   for (const type of WHOLESALE_REDRIVE_TYPES) {
-    const result = await redriveFailedJobs(type);
+    // Stock has to arrive, however long it takes. An English text that keeps failing is tried ever
+    // more rarely, then left to the seller, who has a notice with a button for it.
+    const result = await redriveFailedJobs(type, undefined, { easeOff: type === "ai_generate" });
     if (result.redriven > 0) {
       await recordAuditLog(db, {
         // Platform-level, not any one tenant's action -- a redrive moves whatever's dead

@@ -1,6 +1,7 @@
 import { categoryKey, matchCategory, type RuleGap } from "@ai-ec/core";
 import { and, desc, eq, isNotNull, not, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { EASE_OFF_DAYS } from "./jobs.js";
 import { aiListingDraft, channelListings, ebayTaxonomyCache, listingHolds, productMaster } from "./schema.js";
 
 type Db = Database;
@@ -96,23 +97,34 @@ export async function upsertListingHold(
 }
 
 /**
- * Where the writing of a product's English stands: a job for it is waiting ("queued"), or it was
- * tried on this very content and waits for the seller ("held"). Null: nobody is on it. A job
- * being run now is not counted: it may have read the product before its latest change.
+ * Where the writing of a product's English stands: a job for it is waiting, or failed and will be
+ * tried again ("queued"); or it was tried on this very content and waits for the seller, or failed
+ * until it was given up ("held"). Null: nobody is on it. A job being run now is not counted: it may
+ * have read the product before its latest change.
  */
 export async function englishRewriteState(db: Db, tenantId: string, productId: string, contentHash: string): Promise<"queued" | "held" | null> {
-  const queued = await db.execute(sql`
-    SELECT 1 FROM jobs
-    WHERE type = 'ai_generate' AND status = 'pending' AND coalesce(payload ->> 'tenantId', '') = ${tenantId} AND payload ->> 'productId' = ${productId}
-    LIMIT 1
+  const [job] = await db.execute<{ coming: boolean | null }>(sql`
+    SELECT bool_or(status = 'pending' OR created_at > now() - make_interval(days => ${EASE_OFF_DAYS})) AS coming FROM jobs
+    WHERE type = 'ai_generate' AND status IN ('pending', 'dead') AND coalesce(payload ->> 'tenantId', '') = ${tenantId} AND payload ->> 'productId' = ${productId}
   `);
-  if (queued.length > 0) return "queued";
+  if (typeof job?.coming === "boolean") return job.coming ? "queued" : "held";
   const [hold] = await db
     .select({ contentHash: listingHolds.contentHash })
     .from(listingHolds)
     .where(and(eq(listingHolds.tenantId, tenantId), eq(listingHolds.productId, productId)))
     .limit(1);
   return hold?.contentHash === contentHash ? "held" : null;
+}
+
+/**
+ * This product's English was just worked out: earlier tries that failed are over. Tried again
+ * later, one would write another text over the one the seller has seen or approved.
+ */
+export async function closeFailedRewrites(db: Db, tenantId: string, productId: string): Promise<void> {
+  await db.execute(sql`
+    UPDATE jobs SET status = 'completed', updated_at = now()
+    WHERE type = 'ai_generate' AND status = 'dead' AND coalesce(payload ->> 'tenantId', '') = ${tenantId} AND payload ->> 'productId' = ${productId}
+  `);
 }
 
 export async function clearListingHold(db: Db, productId: string): Promise<void> {

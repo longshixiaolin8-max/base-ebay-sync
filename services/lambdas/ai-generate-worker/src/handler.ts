@@ -50,6 +50,7 @@ import {
   sellerMustConfirm,
   tryReserveAutoPublishSlot,
   writeTaxonomyCache,
+  closeFailedRewrites,
   upsertListingHold,
 } from "@ai-ec/db";
 import {
@@ -69,6 +70,7 @@ import {
   getIdempotencyStore,
   readBaseItemCategories,
   recordAuditLog,
+  recordRepeatedSyncError,
   recordSyncError,
   resolveProductSyncErrors,
   releaseAiProcessing,
@@ -670,6 +672,7 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
       const key = buildIdempotencyKey(message.tenantId, ["ai_generate", product.id, product.contentHash, ...(message.retry ? [message.retry] : [])]);
       const outcome = await withIdempotency(idempotencyStore, key, () => generateOne(db, message, product, { aiAllowed, model, photoModel, taxonomy, learned, stats }));
       if (outcome === "rules" || outcome === "translation" || outcome === "ai" || outcome === "held") outcomes[outcome]++;
+      await closeFailedRewrites(db, message.tenantId, product.id);
       // This product's text has been worked out now: "could not" and "waiting for AI" are over.
       await resolveProductSyncErrors(db, { tenantId: message.tenantId, productId: product.id, channel: "ebay", errorCodes: RESOLVED_BY_DRAFT }).catch((err: unknown) => {
         console.error("draft errors", (err as Error).message); // a leftover notice is no reason to draft again
@@ -684,7 +687,7 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
         // tenant's backlog is NOT deferred with it: most of it lists by rules, with no AI.
         const resumeAt = nextAiAdmissionTime(error.reason, new Date());
         await deferJob(db, job.id, resumeAt, `ai ${error.reason}`);
-        await recordSyncError(db, {
+        await recordRepeatedSyncError(db, {
           tenantId: message.tenantId,
           channel: "ebay",
           productId: message.productId,
@@ -699,7 +702,7 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
         // plan, or a paying plan with no paid key yet): wait, without spending an attempt.
         await deferJob(db, job.id, error.retryAt, `ai ${error.reason}`);
         if (error.reason === "free_pool_spent") {
-          await recordSyncError(db, {
+          await recordRepeatedSyncError(db, {
             tenantId: message.tenantId,
             channel: "ebay",
             productId: message.productId,
@@ -715,7 +718,7 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
         continue;
       }
       if (error.name !== "IdempotencyInProgressError") {
-        await recordSyncError(db, {
+        await recordRepeatedSyncError(db, {
           tenantId: message.tenantId,
           channel: "ebay",
           productId: message.productId,

@@ -61,6 +61,6 @@ describe("redriveFailedJobs", () => {
   it("delegates to redriveDeadJobs", async () => {
     const isRetryable = vi.fn();
     await redriveFailedJobs("ebay_sync", isRetryable);
-    expect(redriveDeadJobsMock).toHaveBeenCalledWith(dbMock, "ebay_sync", isRetryable);
+    expect(redriveDeadJobsMock).toHaveBeenCalledWith(dbMock, "ebay_sync", isRetryable, {});
   });
 });

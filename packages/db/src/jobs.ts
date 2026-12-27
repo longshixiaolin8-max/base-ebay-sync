@@ -357,22 +357,32 @@ export async function countJobs(db: Database, type: string, status: "pending" | 
   return row?.count ?? 0;
 }
 
+/** With `easeOff`, a job that keeps failing is given up this long after it was asked for. */
+export const EASE_OFF_DAYS = 3;
+
 /**
  * Resets 'dead' jobs of this type back to 'pending' for another attempt -- the "operator
  * decided the outage is over, try again" action dlq-redrive used to perform through SQS's
  * StartMessageMoveTask. `isRetryable`, when given, lets a caller skip jobs that can never
  * succeed (mirrors the old redriveDlqSelectively's per-message classifier, e.g. an eBay
- * seller-privilege block that no retry can fix).
+ * seller-privilege block that no retry can fix). With `easeOff`, a job waits as long as it has
+ * been failing so far before each new round, and is left alone after EASE_OFF_DAYS: one that can
+ * never succeed would otherwise be tried for good, spending the free AI allowance.
  */
 export async function redriveDeadJobs<T = unknown>(
   db: Database,
   type: string,
   isRetryable?: (payload: T) => Promise<boolean>,
+  opts: { easeOff?: boolean } = {},
 ): Promise<{ redriven: number; skipped: number }> {
+  // updated_at is when the job died.
+  const due = opts.easeOff
+    ? sql`now() - ${jobs.updatedAt} >= ${jobs.updatedAt} - ${jobs.createdAt} AND ${jobs.createdAt} > now() - make_interval(days => ${EASE_OFF_DAYS})`
+    : undefined;
   const deadJobs = await db
     .select({ id: jobs.id, payload: jobs.payload })
     .from(jobs)
-    .where(and(eq(jobs.type, type), eq(jobs.status, "dead")));
+    .where(and(eq(jobs.type, type), eq(jobs.status, "dead"), due));
 
   let redriven = 0;
   let skipped = 0;
