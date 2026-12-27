@@ -21,6 +21,8 @@ const verifyBearerTokenMock = vi.fn(async (authHeader?: string) => {
   return { userId: "auth-user-1", email: claims.email ?? "", tenantId: claims["custom:tenant_id"] };
 });
 
+const getShopHealthMock = vi.fn();
+const listShopAuditLogMock = vi.fn();
 const computeSyncConfidenceMock = vi.fn().mockResolvedValue({
   channel: "ebay",
   score: 100,
@@ -220,6 +222,8 @@ vi.mock("@ai-ec/db", () => ({
   aiListingDraft: { createdAt: "createdAt" },
   oauthConnections: { updatedAt: "updatedAt" },
   getLatestSyncedAt: (...args: unknown[]) => getLatestSyncedAtMock(...args),
+  listShopAuditLog: (...args: unknown[]) => listShopAuditLogMock(...args),
+  getShopHealth: (...args: unknown[]) => getShopHealthMock(...args),
   computeSyncConfidence: (...args: unknown[]) => computeSyncConfidenceMock(...args),
   computeDynamicSafetyStock: (...args: unknown[]) => computeDynamicSafetyStockMock(...args),
   reconstructInventory: (...args: unknown[]) => reconstructInventoryMock(...args),
@@ -422,7 +426,7 @@ const getProfitPolicyMock = vi.fn().mockResolvedValue(null);
 const setProfitPolicyMock = vi.fn().mockResolvedValue(undefined);
 const getFxQuoteMock = vi.fn().mockResolvedValue(null);
 const fetchFxRateMock = vi.fn().mockResolvedValue({ fxRateUsdPerJpy: 0.0067, source: "test", fetchedAt: new Date() });
-const getDeadJobCountMock = vi.fn().mockResolvedValue(0);
+const isEmailReadyMock = vi.fn(() => false);
 const signStateMock = vi.fn().mockReturnValue("signed-state");
 const signWebhookDestinationTokenMock = vi.fn().mockReturnValue("webhook-token");
 const requireEnvMock = vi.fn().mockReturnValue("https://api.example/oauth/base/callback");
@@ -471,7 +475,7 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
   normalizeShopDomain: (...args: [string]) => normalizeShopDomainMock(...args),
   fetchFxRate: (...args: unknown[]) => fetchFxRateMock(...args),
   getFxQuote: (...args: unknown[]) => getFxQuoteMock(...args),
-  getDeadJobCount: (...args: unknown[]) => getDeadJobCountMock(...args),
+  isEmailReady: () => isEmailReadyMock(),
   signState: (...args: unknown[]) => signStateMock(...args),
   signWebhookDestinationToken: (...args: unknown[]) => signWebhookDestinationTokenMock(...args),
   requireCloudFrontOrigin: (event: unknown) => requireCloudFrontOriginMock(event),
@@ -3592,28 +3596,27 @@ describe("admin-api handler", () => {
       });
     });
 
-    it("GET /admin/slo aggregates sync confidence, drift count, AI failure rate, and recent auto-recovery events", async () => {
-      fakeDb = createFakeDb([
-        [{ id: "e1" }], // inventory_drift errors
-        [{ id: "e2" }], // ai_generate_failed errors
-        [], // ai_listing_draft rows in window
-        [{ id: "a1", action: "dlq_redrive_started" }], // recent auto-recovery events
-      ]);
-      const res = await callHandler(makeEvent("GET", "/admin/slo"));
-      expect(res.statusCode).toBe(200);
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.inventoryInconsistencyCount).toBe(1);
-      expect(parsed.aiFailureRate).toEqual({ failureCount: 1, attemptCount: 1, rate: 1 });
-      expect(parsed.recentAutoRecoveryEvents).toEqual([{ id: "a1", action: "dlq_redrive_started" }]);
-      expect(parsed.dlqDepths).toEqual({ aiGenerate: 0, ebaySync: 0, inventorySync: 0 });
+    // What is left out is checked in packages/db/src/shop-audit-log.pg.test.ts.
+    it("GET /admin/audit-log answers with this shop's records", async () => {
+      listShopAuditLogMock.mockResolvedValueOnce([{ id: "a1", action: "ebay_listing_published" }]);
+      const res = await callHandler(makeEvent("GET", "/admin/audit-log"));
+      expect(JSON.parse(res.body!)).toEqual({ auditLog: [{ id: "a1", action: "ebay_listing_published" }] });
+      expect(listShopAuditLogMock).toHaveBeenCalledWith(fakeDb, TENANT_A);
     });
 
-    it("GET /admin/slo omits dlqDepths (rather than failing the whole endpoint) when the dead-job count lookup itself fails", async () => {
-      fakeDb = createFakeDb([[{ id: "e1" }], [{ id: "e2" }], [], [{ id: "a1", action: "dlq_redrive_started" }]]);
-      getDeadJobCountMock.mockRejectedValueOnce(new Error("connection reset"));
-      const res = await callHandler(makeEvent("GET", "/admin/slo"));
-      expect(res.statusCode).toBe(200);
-      expect(JSON.parse(res.body!).dlqDepths).toBeNull();
+    // The figures themselves are checked in packages/db/src/shop-health.pg.test.ts.
+    it("GET /admin/slo answers with this shop's own figures, for a period of a day unless a sensible one is asked for", async () => {
+      const shop = { stock: { found: 1, open: 0 }, english: { made: 2, open: 1 }, stopped: [{ type: "ebay_sync", count: 1 }] };
+      getShopHealthMock.mockResolvedValue(shop);
+      for (const [asked, hours] of [["", 24], ["168", 168], ["abc", 24], ["-5", 24], ["99999", 24]] as const) {
+        getShopHealthMock.mockClear();
+        const res = await callHandler(makeEvent("GET", "/admin/slo", asked ? { windowHours: asked } : {}));
+        expect(res.statusCode).toBe(200);
+        expect(JSON.parse(res.body!)).toMatchObject({ windowHours: hours, ...shop });
+        const [, tenant, since] = getShopHealthMock.mock.calls[0]! as [unknown, string, Date];
+        expect(tenant).toBe(TENANT_A);
+        expect(Math.round((Date.now() - since.getTime()) / 3_600_000)).toBe(hours);
+      }
     });
 
     // The figures themselves are checked in packages/db/src/commerce.pg.test.ts.
@@ -4103,7 +4106,7 @@ describe("admin-api handler", () => {
     });
 
     it("GET /admin/tenant/notification-preferences defaults every toggle to true when nothing has been saved yet", async () => {
-      fakeDb = createFakeDb([[{ notificationPreferences: null }]]);
+      fakeDb = createFakeDb([[{ notificationPreferences: null, contactEmail: "shop@example.com" }]]);
       const res = await callHandler(makeEvent("GET", "/admin/tenant/notification-preferences"));
       expect(res.statusCode).toBe(200);
       expect(JSON.parse(res.body!)).toEqual({
@@ -4112,6 +4115,9 @@ describe("admin-api handler", () => {
         billingNotice: true,
         oauthExpiryNotice: true,
         importantNotice: true,
+        // Whether a notice can reach the seller at all.
+        emailReady: false,
+        emailTo: "shop@example.com",
       });
     });
 

@@ -17,6 +17,11 @@ function getClient(): Resend {
   return client;
 }
 
+/** Whether this deployment can send mail at all; without it a notice is only shown on the screens. */
+export function isEmailReady(): boolean {
+  return Boolean(process.env.RESEND_API_KEY && process.env.EMAIL_FROM_ADDRESS);
+}
+
 /**
  * Sends a plain-text transactional email via Resend, replacing SES as part of the move off
  * AWS. EMAIL_FROM_ADDRESS must be a domain verified in the Resend dashboard (same "the
