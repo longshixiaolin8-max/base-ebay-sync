@@ -20,8 +20,8 @@ const SERVER = [
   ...sources("services/lambdas"),
 ];
 
-/** Quoted words that are not names on our screens: eBay's own words, and examples of the seller's text. */
-const NOT_OURS = new Set(["Below Standard", "Payments", "Unknown(不明)", "【商品の状態】…", "サイズ：", "留め具は問題なく閉まります", "取引の不備", "有料化済み"]);
+/** Quoted words that are not names on our screens: eBay's own words, and examples of the seller's text; 対応開始前 is BASE's. */
+const NOT_OURS = new Set(["Below Standard", "Payments", "Unknown(不明)", "【商品の状態】…", "サイズ：", "留め具は問題なく閉まります", "取引の不備", "有料化済み", "対応開始前"]);
 
 export const quotedButNowhere = (shown: string, texts: string[]) => {
   const outside = shown.replace(/「[^「」\n]*」/g, "");

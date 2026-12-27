@@ -3,10 +3,11 @@
 import { useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
 import { type OrderShipToData, shipToNotices } from "@/lib/order-ship-to";
-import { ShipToAddress } from "./ShipToAddress";
+import { BuyerWishes, ShipToAddress } from "./ShipToAddress";
 
-/** Where to send an eBay order: read from eBay when pressed, and gone when the panel closes. */
-export function OrderShipTo({ orderId }: { orderId: string }) {
+/** Where to send an order: read from its site when pressed, and gone when the panel closes. */
+export function OrderShipTo({ orderId, channel }: { orderId: string; channel: string }) {
+  const site = channel === "ebay" ? "eBay" : "BASE";
   const [shipTo, setShipTo] = useState<OrderShipToData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -34,6 +35,7 @@ export function OrderShipTo({ orderId }: { orderId: string }) {
             </p>
           ))}
           <ShipToAddress shipTo={shipTo} />
+          {shipTo.base && <BuyerWishes base={shipTo.base} />}
         </div>
       )}
       {error && (
@@ -44,9 +46,9 @@ export function OrderShipTo({ orderId }: { orderId: string }) {
       {!shipTo && (
         <>
           <button type="button" className="secondary" onClick={() => void read()} disabled={busy}>
-            {busy ? "eBay から読んでいます..." : "発送先を見る"}
+            {busy ? `${site} から読んでいます...` : "発送先を見る"}
           </button>
-          <p className="inventory-detail-hint">買い手の名前と住所を eBay から読みます。このサービスには保存しません。</p>
+          <p className="inventory-detail-hint">{site === "eBay" ? "買い手の名前と住所" : "お届け先・備考・希望の日時"}を {site} から読みます。このサービスには保存しません。</p>
         </>
       )}
     </section>

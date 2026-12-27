@@ -35,6 +35,14 @@ describe("the shipping list", () => {
     expect(dueText(parcels[1]!, Date.parse("2026-12-27T08:00:00Z")).tone).toBe("error");
   });
 
+  it("puts a BASE order last once BASE says it was already sent", () => {
+    const orders = [order("a", "1", { channel: "base", placedAt: "2026-12-01T00:00:00Z" }), order("b", "2")];
+    const sent = { address: null, referenceId: null, viaEbayPartner: false, cancelled: false, cancelRequested: false, unpaid: false, base: { sent: true, notStarted: false, codTotalJpy: null, remark: null, deliveryDate: null, deliveryTimeZone: null, shippingMethods: [], items: [] } };
+    expect(parcelsOf(orders, {}).map((p) => p.externalOrderId)).toEqual(["1", "2"]);
+    const parcels = parcelsOf(orders, {}, { "1": sent, "2": sent }); // "2" is an eBay order: BASE's answer is not about it
+    expect(parcels.map((p) => [p.externalOrderId, p.stops.length])).toEqual([["2", 0], ["1", 1]]);
+  });
+
   it("does not say the address is missing when it was not asked for", () => {
     expect(parcelsOf([order("a", "1")], { "1": ebay() })[0]!.stops).toEqual([]);
   });

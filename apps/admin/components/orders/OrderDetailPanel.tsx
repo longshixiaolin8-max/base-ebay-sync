@@ -183,11 +183,7 @@ export function OrderDetailPanel({
               </div>
             )}
           </dl>
-          {order.channel === "ebay" ? (
-            <OrderShipTo key={order.id} orderId={order.id} />
-          ) : (
-            <p className="inventory-detail-hint">支払い方法と発送先は、BASE の管理画面で確認してください。</p>
-          )}
+          <OrderShipTo key={order.id} orderId={order.id} channel={order.channel} />
 
           {canSendTracking(order) && (
             <OrderTrackingBox
@@ -319,7 +315,7 @@ export function OrderDetailPanel({
           ) : (
             <EmptyState>購入者情報がまだ記録されていません(この注文がこの機能の追加前に同期された可能性があります)。</EmptyState>
           )}
-          {order.channel === "base" && <p className="inventory-detail-hint">発送先は、BASE の管理画面で確認してください。</p>}
+          {order.channel === "base" && <p className="inventory-detail-hint">発送先は「発送・状態」の「発送先を見る」で確認できます。</p>}
         </div>
       )}
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { type OrderShipToData, shipToCountryJa, shipToLines } from "@/lib/order-ship-to";
+import { deliveryWish, type OrderShipToData, shipToCountryJa, shipToLines } from "@/lib/order-ship-to";
 
 /** The label's lines, ready to copy. */
 export function ShipToAddress({ shipTo }: { shipTo: OrderShipToData }) {
@@ -34,5 +34,28 @@ export function ShipToAddress({ shipTo }: { shipTo: OrderShipToData }) {
       </button>
       {copied === "no" && <p className="auth-error">コピーできませんでした。住所を選んでコピーしてください。</p>}
     </>
+  );
+}
+
+/** What the buyer of a BASE order asked for: overlooked, it comes back. */
+export function BuyerWishes({ base }: { base: NonNullable<OrderShipToData["base"]> }) {
+  const wish = deliveryWish(base.deliveryDate, base.deliveryTimeZone);
+  const chosen = base.items.filter((i) => i.variation || i.options.length > 0);
+  const rows: Array<[string, string]> = [
+    ...(base.remark ? [["備考", base.remark] as [string, string]] : []),
+    ...(wish ? [["届ける希望", wish] as [string, string]] : []),
+    ...(base.shippingMethods.length > 0 ? [["配送方法", base.shippingMethods.join("、")] as [string, string]] : []),
+    ...chosen.map((i): [string, string] => [`${i.title} ×${i.quantity}`, [i.variation, ...i.options.map((o) => `${o.name}: ${o.value}`)].filter(Boolean).join(" / ")]),
+  ];
+  if (rows.length === 0) return null;
+  return (
+    <dl className="buyer-wishes">
+      {rows.map(([name, value], i) => (
+        <div key={i}>
+          <dt>{name}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }

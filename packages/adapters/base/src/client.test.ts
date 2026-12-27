@@ -492,6 +492,54 @@ describe("BaseAdapter", () => {
   });
 });
 
+describe("BaseAdapter.getOrderShipTo", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+  const buyer = { first_name: "太郎", last_name: "見本", zip_code: "100-0001", prefecture: "東京都", address: "千代田区1-1", address2: "101", tel: "03-0000-0000", country_code: "JP" };
+  const read = async (order: Record<string, unknown>) => {
+    const fetchMock = mockFetchOnce({ order: { unique_key: "K1", dispatch_status: "ordered", payment: "creditcard", total: 8800, ...buyer, order_items: [], ...order } });
+    vi.stubGlobal("fetch", fetchMock);
+    const out = await new BaseAdapter(config).getOrderShipTo("at", "K1");
+    expect(fetchMock.mock.calls[0]![0]).toBe("https://api.example-base.test/1/orders/detail/K1");
+    return out;
+  };
+
+  it("goes to the receiver, and to the buyer only when there is no receiver at all", async () => {
+    const receiver = { ...buyer, first_name: "花子", zip_code: "150-0001", address: "渋谷区2-2", address2: "" };
+    expect((await read({ order_receiver: receiver })).address).toEqual({
+      name: "見本 花子", company: null, line1: "渋谷区2-2", line2: null, city: null, stateOrProvince: "東京都", postalCode: "150-0001", countryCode: "JP", phone: "03-0000-0000",
+    });
+    for (const none of [null, undefined, { first_name: "", address: null }]) expect((await read({ order_receiver: none })).address).toMatchObject({ name: "見本 太郎", line1: "千代田区1-1" });
+    expect((await read({ order_receiver: { first_name: "花子", address: "" } })).address).toBeNull();
+  });
+
+  it("gives what the buyer asked for, without lines cancelled or already sent", async () => {
+    const out = await read({
+      remark: " 午前中に \n",
+      delivery_date: "2026-12-30",
+      delivery_time_zone: "0812",
+      shipping_method: null,
+      shipping_lines: [{ shipping_method: "宅急便" }],
+      order_items: [
+        { title: "指輪", variation: "サイズ11", amount: 2, status: "ordered", shipping_method: "宅急便", options: [{ option_name: "文字入れ", option_value: "T&H" }, { option_name: "包装", option_value: "" }] },
+        { title: "取り消し", amount: 1, status: "cancelled", options: [] },
+        { title: "送った分", amount: 1, status: "dispatched", options: null },
+      ],
+    });
+    expect(out.base).toEqual({
+      sent: false, notStarted: false, codTotalJpy: null, remark: "午前中に", deliveryDate: "2026-12-30", deliveryTimeZone: "0812", shippingMethods: ["宅急便"],
+      items: [{ title: "指輪", variation: "サイズ11", quantity: 2, options: [{ name: "文字入れ", value: "T&H" }] }],
+    });
+  });
+
+  it("says when the order must not go yet, and what to collect on delivery", async () => {
+    expect(await read({ dispatch_status: "unpaid" })).toMatchObject({ unpaid: true, cancelled: false, base: { sent: false, notStarted: false } });
+    expect(await read({ dispatch_status: "unshippable" })).toMatchObject({ unpaid: false, base: { notStarted: true } });
+    expect(await read({ dispatch_status: "cancelled" })).toMatchObject({ cancelled: true });
+    for (const sent of ["dispatched", "shipping"]) expect((await read({ dispatch_status: sent })).base.sent).toBe(true);
+    expect((await read({ payment: "cod" })).base.codTotalJpy).toBe(8800);
+  });
+});
+
 describe("BaseAdapter.getOrderCancelState", () => {
   beforeEach(() => vi.unstubAllGlobals());
 

@@ -12,6 +12,8 @@ export interface Parcel {
   externalOrderId: string;
   lines: OrderRow[];
   ebay: EbayToShip | null;
+  /** A BASE order, once its address was asked for. */
+  base: OrderShipToData | null;
   /** Reasons not to send it yet. */
   stops: string[];
   dueAt: number;
@@ -22,7 +24,7 @@ const HOUR = 60 * 60 * 1000;
 const USUAL_MS = 3 * 24 * HOUR;
 
 /** The parcels still to be sent, the most urgent first and those to look into last. */
-export function parcelsOf(orders: OrderRow[], ebay: Record<string, EbayToShip>): Parcel[] {
+export function parcelsOf(orders: OrderRow[], ebay: Record<string, EbayToShip>, base: Record<string, OrderShipToData> = {}): Parcel[] {
   const byKey = new Map<string, Parcel>();
   for (const o of orders) {
     const key = `${o.channel}:${o.externalOrderId}`;
@@ -32,8 +34,10 @@ export function parcelsOf(orders: OrderRow[], ebay: Record<string, EbayToShip>):
       continue;
     }
     const e = (o.channel === "ebay" && ebay[o.externalOrderId]) || null;
-    const stops = e ? shipToNotices({ address: null, referenceId: null, ...e }).filter((n) => n.stop).map((n) => n.text) : [];
-    byKey.set(key, { key, channel: o.channel, externalOrderId: o.externalOrderId, lines: [o], ebay: e, stops, dueAt: 0 });
+    const b = (o.channel === "base" && base[o.externalOrderId]) || null;
+    const known = e ? { address: null, referenceId: null, ...e } : b;
+    const stops = known ? shipToNotices(known).filter((n) => n.stop).map((n) => n.text) : [];
+    byKey.set(key, { key, channel: o.channel, externalOrderId: o.externalOrderId, lines: [o], ebay: e, base: b, stops, dueAt: 0 });
   }
   const parcels = [...byKey.values()];
   for (const p of parcels) {

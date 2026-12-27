@@ -9,7 +9,7 @@ import { shipToNotices } from "@/lib/order-ship-to";
 import { trackingProblem, trackingResultText, type TrackingSyncStatus } from "@/lib/order-tracking";
 import { dueText, type Parcel } from "@/lib/shipping-list";
 import { EbayTrackingFields, TrackingHint } from "./OrderTracking";
-import { ShipToAddress } from "./ShipToAddress";
+import { BuyerWishes, ShipToAddress } from "./ShipToAddress";
 
 /** One parcel: what goes in, where, by when, and "sent" with its tracking number. */
 export function ParcelCard({ parcel, now, onSent }: { parcel: Parcel; now: number; onSent: () => Promise<void> }) {
@@ -28,7 +28,7 @@ export function ParcelCard({ parcel, now, onSent }: { parcel: Parcel; now: numbe
   const due = dueText(parcel, now);
   const duty = parcel.lines.find((l) => l.ddp.status === "required" && !l.ddpConfirmedAt);
   const dutyUnknown = !duty && parcel.lines.some((l) => l.ddp.status === "unknown");
-  const address = parcel.ebay?.address === undefined ? null : { referenceId: null, ...parcel.ebay, address: parcel.ebay.address };
+  const address = parcel.base ?? (parcel.ebay?.address === undefined ? null : { referenceId: null, ...parcel.ebay, address: parcel.ebay.address });
   const costOk = /^\d*$/.test(shippingJpy.trim());
   const blocked = (isEbay && trackingProblem(tracking.trackingNumber, tracking.carrier) !== null) || (Boolean(duty) && !ddpConfirmed) || !costOk;
 
@@ -95,13 +95,10 @@ export function ParcelCard({ parcel, now, onSent }: { parcel: Parcel; now: numbe
               <p key={n.text}>{n.text}</p>
             ))}
           <ShipToAddress shipTo={address} />
+          {address.base && <BuyerWishes base={address.base} />}
         </>
       ) : (
-        !isEbay && (
-          <p className="inventory-detail-hint">
-            {first.buyerName ? `${first.buyerName} 様。` : ""}発送先は、BASE の管理画面で確認してください。
-          </p>
-        )
+        first.buyerName && <p className="inventory-detail-hint">購入者: {first.buyerName} 様</p>
       )}
 
       <div className="no-print parcel-actions">
