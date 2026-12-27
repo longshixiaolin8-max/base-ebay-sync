@@ -155,8 +155,6 @@ const {
   handler,
   publish,
   update,
-  buildEbayUpdateIdempotencyKey,
-  listingPriceState,
   PriceGuardHoldError,
   processTrackingUploadRetry,
   resolveEbayImages,
@@ -214,6 +212,7 @@ const product = {
   targetMarginBasisPoints: null,
 };
 const draft = {
+  id: "draft-1",
   titleEn: "Item",
   descriptionHtmlEn: "<p>d</p>",
   suggestedPriceUsd: null,
@@ -225,32 +224,6 @@ const draft = {
 // The channel_listings row read for the anomaly-detection price baseline. null
 // lastSyncedPriceJpy (never synced before) is always non-anomalous.
 const listing = { lastSyncedPriceJpy: null };
-
-describe("buildEbayUpdateIdempotencyKey", () => {
-  it("produces a different key for a stock-only change (same contentHash, new inventory version)", () => {
-    const first = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1);
-    const second = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 2);
-
-    // If these collided, withIdempotency would replay the first update's cached "completed"
-    // result for the second restock instead of actually re-syncing the new quantity to eBay
-    // -- and never retry, since a completed idempotency record is never reclaimed by TTL.
-    expect(first).not.toBe(second);
-  });
-
-  it("produces the same key for a genuinely identical redelivery (same contentHash, same version)", () => {
-    const first = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1);
-    const second = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1);
-
-    expect(first).toBe(second);
-  });
-
-  it("still varies by contentHash, independent of inventory version", () => {
-    const first = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1);
-    const second = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-2", 1);
-
-    expect(first).not.toBe(second);
-  });
-});
 
 describe("publish", () => {
   beforeEach(() => {
@@ -651,7 +624,7 @@ describe("publish", () => {
     expect(adapter.createListing).not.toHaveBeenCalled();
     expect(enqueueMock).toHaveBeenCalledWith(
       "ai-generate-url",
-      { type: "ai_generate", tenantId: TENANT_ID, productId: "p1" },
+      { type: "ai_generate", tenantId: TENANT_ID, productId: "p1", retry: "stale:draft-1" },
       `${TENANT_ID}:ai-generate:p1:hash-1`,
     );
     expect(recordAuditLogMock).toHaveBeenCalledWith(
@@ -1125,7 +1098,7 @@ describe("update", () => {
     expect(updateListing).not.toHaveBeenCalled();
     expect(enqueueMock).toHaveBeenCalledWith(
       "ai-generate-url",
-      { type: "ai_generate", tenantId: TENANT_ID, productId: "p1" },
+      { type: "ai_generate", tenantId: TENANT_ID, productId: "p1", retry: "stale:draft-1" },
       `${TENANT_ID}:ai-generate:p1:hash-1`,
     );
     expect(recordAuditLogMock).toHaveBeenCalledWith(
@@ -1471,18 +1444,6 @@ describe("V15 profit guard in publish/update", () => {
     expect(RESOLVED_BY_UPDATE).not.toContain("price_guard_hold");
     expect(RESOLVED_BY_PUBLISH).not.toContain("ebay_tracking_sync_failed");
   });
-
-  it("a reprice or a pause changes the update's idempotency key", () => {
-    // V2: an admin edit of the English text changes neither content nor stock, so its id is part of the key.
-    const edit = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, undefined, "chg-1");
-    expect(edit).not.toBe(buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1));
-    expect(edit).not.toBe(buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, undefined, "chg-2"));
-    const base = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: null, pausedReason: null }));
-    expect(base).toBe(buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1));
-    const repriced = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: new Date(1), pausedReason: null }));
-    const paused = buildEbayUpdateIdempotencyKey(TENANT_ID, "p1", "hash-1", 1, listingPriceState({ repricedAt: new Date(1), pausedReason: "loss_risk" }));
-    expect(new Set([base, repriced, paused]).size).toBe(3);
-  });
 });
 
 describe("resolveEbayImages", () => {
@@ -1664,6 +1625,59 @@ describe("while eBay is not answering", () => {
     expect(deferJobMock).toHaveBeenCalledWith(handlerFakeDb, "job-w", expect.any(Date), expect.stringContaining("isolated"));
     expect(handlerFakeDb.setMock.mock.calls).toEqual([[{ lastError: expect.stringContaining("自動で送ります"), updatedAt: expect.any(Date) }]]);
     for (const m of [recordSyncErrorMock, failJobMock, settleChangeTargetMock]) expect(m).not.toHaveBeenCalled();
+  });
+});
+
+describe("an update of a live listing", () => {
+  // As the real store does: what is finished once is never done again under the same key.
+  const finished = new Set<string>();
+  const store = { tryClaim: async (key: string) => (finished.has(key) ? { key, status: "completed", result: undefined } : null), complete: async (key: string) => void finished.add(key), fail: async () => undefined };
+  const updateListing = vi.fn().mockResolvedValue(undefined);
+  const live = { externalId: "ext-1", status: "published", lastSyncedPriceJpy: 10000, lastSyncedPriceUsdCents: 9000, repricedAt: null, repricedUsdCents: null, pausedReason: null as string | null };
+  const state = { listing: live, draft: { ...draft, suggestedPriceUsd: 10000 as number | null } };
+  let n = 0;
+  const send = async (id = `job-u${++n}`) => {
+    claimJobsMock.mockResolvedValueOnce([{ id, type: "ebay_sync", payload: { type: "ebay_update", tenantId: TENANT_ID, productId: "p1" }, attempts: 0, maxAttempts: 5 }]);
+    expect(await handler()).toEqual({ processed: 1, failed: 0 });
+  };
+
+  beforeEach(async () => {
+    const tables = await import("@ai-ec/db");
+    const rows = (table: unknown) =>
+      table === tables.productMaster ? [product] : table === tables.aiListingDraft ? [state.draft] : table === tables.channelListings ? [state.listing] : table === tables.inventoryMaster ? [{ quantity: 5, version: 1 }] : [];
+    handlerFakeDb = { ...createFakeDb([]), select: () => ({ from: (table: unknown) => chain(rows(table)) }) };
+    finished.clear();
+    updateListing.mockClear();
+    listConnectedAccountIdsMock.mockReset().mockResolvedValue(["acct-1"]);
+    getIdempotencyStoreMock.mockReturnValue(store as never);
+    createEbayAdapterMock.mockReturnValue({ updateListing, getApplicationAccessToken: async () => "app", getRequiredItemAspects: async () => [] } as unknown as EbayAdapter);
+    state.listing = live;
+  });
+  afterEach(() => {
+    getIdempotencyStoreMock.mockReset().mockReturnValue({ tryClaim: async () => null, complete: async () => undefined, fail: async () => undefined });
+    createEbayAdapterMock.mockReset().mockReturnValue({ createShippingFulfillment: trackingFulfillmentMock, hasShippingFulfillment: async () => false } as unknown as EbayAdapter);
+  });
+
+  it("sends each new price the seller chose, one they had before included", async () => {
+    for (const cents of [10000, 11000, 10000]) {
+      state.draft = { ...draft, suggestedPriceUsd: cents };
+      await send();
+    }
+    expect(updateListing.mock.calls.map((c) => c[2].priceUsd)).toEqual([100, 110, 100]);
+  });
+
+  it("puts a listing paused for a loss back on sale, and pauses it again", async () => {
+    for (const pausedReason of [null, "loss_risk", null, "loss_risk"]) {
+      state.listing = { ...live, pausedReason };
+      await send();
+    }
+    expect(updateListing.mock.calls.map((c) => c[2].quantity)).toEqual([5, 0, 5, 0]);
+  });
+
+  it("does not send the same job twice", async () => {
+    await send("job-same");
+    await send("job-same");
+    expect(updateListing).toHaveBeenCalledTimes(1);
   });
 });
 
