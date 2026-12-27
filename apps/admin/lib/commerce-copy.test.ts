@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COMMERCE_TABS, commerceCsv, costMissingText, overallMargin, stockCost, yenText, type CommerceRow } from "./commerce-copy";
+import { COMMERCE_TABS, commerceCsv, commerceTabRows, costMissingText, overallMargin, stockCost, yenText, type CommerceRow } from "./commerce-copy";
 
 const row = (over: Partial<CommerceRow> = {}): CommerceRow => ({
   productId: "1", sku: "base-100000001", title: "見本のリング", images: [], channelStatus: { base: "published" },
@@ -24,6 +24,12 @@ describe("commerce page figures", () => {
     expect(inTab("lowmargin", row({ profitMarginBasisPoints: -200 }))).toBe(true);
     expect(inTab("lowmargin", row({ profitMarginBasisPoints: 1500 }))).toBe(false);
     expect(inTab("lowstock", row({ inventory: null }))).toBe(false);
+  });
+
+  it("puts the longest unsold first in its tab, and leaves the others in their order", () => {
+    const rows = [row({ sku: "a", daysUnsold: 40, staleLevel: "stale_30" }), row({ sku: "b" }), row({ sku: "c", daysUnsold: 95, staleLevel: "stale_90" })];
+    expect(commerceTabRows(rows, "unsold").map((r) => r.sku)).toEqual(["c", "a"]);
+    expect(commerceTabRows(rows, "all").map((r) => r.sku)).toEqual(["a", "b", "c"]);
   });
 
   it("writes yen, plain words and safe cells into the CSV", () => {
