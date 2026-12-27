@@ -90,7 +90,7 @@ describe("auditDetails", () => {
   it("puts statuses, reasons and conditions in words", () => {
     expect(shown({ action: "order_status_changed", entityType: "order", after: { status: "SHIPPED" } })).toEqual(["状態: 発送済み"]);
     expect(shown({ action: "ai_draft_condition_corrected", before: { condition: "NEW" }, after: { condition: "FOR_PARTS_OR_NOT_WORKING" } })[0]).toMatch(/^商品の状態: 新品.* → ジャンク・部品取り$/);
-    expect(shown({ action: "ebay_auto_publish_held", after: { reasons: ["no_category", "cost_unknown", "something_new"], matchedKeywords: [] } })).toEqual(["理由: eBayカテゴリが決まっていません、仕入価格が未入力です"]);
+    expect(shown({ action: "ebay_auto_publish_held", after: { reasons: ["no_category", "cost_unknown", "something_new"], matchedKeywords: [] } })).toEqual(["理由: eBayカテゴリが決まっていません、仕入れ値が未入力です"]);
     expect(shown({ action: "anomaly_detected_sync_paused", after: { reasons: ["price would change 80% versus the last price synced to eBay (¥1000 -> ¥1800, threshold 50%)"] } })).toEqual(["理由: 価格が急に大きく変わりました"]);
     expect(shown({ action: "auto_publish_policy_updated", before: { enabled: false, maxPerDay: 2 }, after: { enabled: true, maxPerDay: 10000 } })).toEqual(["使うかどうか: オフ → オン", "1日に出す数: 2件 → 10,000件"]);
   });

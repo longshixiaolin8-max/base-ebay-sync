@@ -28,14 +28,14 @@ export function baseSaleView(s: BaseSale | undefined | null): BaseSaleView | nul
       headline: "BASEで売れたときの利益はまだ出せません",
       detail: `${s.messages.join("、")}。`,
       loss: false,
-      // A missing 仕入価格 is entered right here on the product page.
+      // A missing 仕入れ値 is entered right here on the product page.
       fixHref: settings ? "/billing/?tab=pricing" : null,
     };
   }
   const pct = (s.marginBps / 100).toFixed(1);
   return {
     headline: `BASEで1個売れると 利益 ${yen(s.profitJpy)}（${pct}%）`,
-    detail: `価格 ${yen(s.priceJpy)} − 仕入 ${yen(s.costJpy)} − BASE手数料 ${yen(s.feesJpy)} − 国内送料 ${yen(s.shippingJpy)}`,
+    detail: `価格 ${yen(s.priceJpy)} − 仕入れ値 ${yen(s.costJpy)} − BASE手数料 ${yen(s.feesJpy)} − 国内送料 ${yen(s.shippingJpy)}`,
     loss: s.profitJpy < 0,
     fixHref: null,
   };

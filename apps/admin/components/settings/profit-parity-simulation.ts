@@ -69,7 +69,7 @@ export function simulateProfitParity(form: ParityForm) {
     payoutJpyPerUsdMicros: values.fx,
     ebayFees: [{ rateBps: values.feeRate, fixedUsdCents: values.feeFixed, additionalFeeBaseUsdCents: values.extraFeeBase }],
   };
-  const acquisitionCost = form.acquisitionCost.trim() === "" ? null : scaledInteger(form.acquisitionCost, 0, "共通仕入原価");
+  const acquisitionCost = form.acquisitionCost.trim() === "" ? null : scaledInteger(form.acquisitionCost, 0, "仕入れ値");
   const result = computeProfitParityPrice(input);
   return {
     ...result,

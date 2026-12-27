@@ -254,17 +254,17 @@ function ProductDetailInner() {
     if (!id) return;
     const costJpy = typedNumber(costJpyInput);
     if (costJpy === "invalid") {
-      notify("仕入原価は、0以上の数字で入れてください。");
+      notify("仕入れ値は、0以上の数字で入れてください。");
       return;
     }
     setSavingCost(true);
     try {
       await apiPost(`/admin/products/${id}/purchase-info`, { costJpy });
-      notify(costJpy === null ? "仕入原価を未入力に戻しました。" : "仕入原価を保存しました。", "success");
+      notify(costJpy === null ? "仕入れ値を未入力に戻しました。" : "仕入れ値を保存しました。", "success");
       setProduct((p) => (p ? { ...p, costJpy } : p));
       loadPrice();
     } catch (err) {
-      notify(`仕入原価の保存に失敗しました: ${apiErrorText(err)}`);
+      notify(`仕入れ値の保存に失敗しました: ${apiErrorText(err)}`);
     } finally {
       setSavingCost(false);
     }
@@ -450,15 +450,15 @@ function ProductDetailInner() {
               }}
             />
 
-            {/* 仕入原価・価格設定(利益計算のもとになる値) */}
+            {/* 仕入れ値・価格設定(利益計算のもとになる値) */}
             <section className="card card-pad">
-              <div className="section-eyebrow">仕入原価と送料</div>
+              <div className="section-eyebrow">仕入れ値と送料</div>
               <p style={{ fontSize: "0.78rem", color: "var(--fg-subtle)", marginTop: "0.2rem" }}>
-                「利益と売れ行き」と「注文」での利益の計算に使われます。仕入原価を入れないと、注文の利益は仕入れの分を引かずに出ます(もう売れた注文には、「注文」の画面で入れてください)。送料が空のときは、「価格設定」に入れた送料を使います。
+                「利益と売れ行き」と「注文」での利益の計算に使われます。仕入れ値を入れないと、注文の利益は仕入れの分を引かずに出ます(もう売れた注文には、「注文」の画面で入れてください)。送料が空のときは、「価格設定」に入れた送料を使います。
               </p>
               <div className="specifics-grid" style={{ marginTop: "0.6rem" }}>
                 <label className="specifics-field">
-                  <span>仕入原価(円)</span>
+                  <span>仕入れ値(円)</span>
                   <input type="text" inputMode="numeric" value={costJpyInput} onChange={(e) => setCostJpyInput(e.target.value)} />
                 </label>
                 <label className="specifics-field">
@@ -480,7 +480,7 @@ function ProductDetailInner() {
               )}
               <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.6rem" }}>
                 <button type="button" className="secondary" onClick={() => void savePurchaseCost()} disabled={savingCost}>
-                  {savingCost ? "保存中..." : "仕入原価を保存"}
+                  {savingCost ? "保存中..." : "仕入れ値を保存"}
                 </button>
                 <button type="button" className="secondary" onClick={() => void savePricingConfig()} disabled={savingPricing}>
                   {savingPricing ? "保存中..." : noPriceSettings ? "送料と割合を保存" : "送料を保存"}
@@ -604,7 +604,7 @@ function ProductDetailInner() {
                       <TakeHomeLine preview={profit} priceInput="" />
                       {noPriceSettings && dynamicPrice && (
                         <p className="inventory-detail-hint">
-                          仕入原価・手数料・送料から計算した目安は ${dynamicPrice.recommendedPriceUsd.toFixed(2)} です。
+                          仕入れ値・手数料・送料から計算した目安は ${dynamicPrice.recommendedPriceUsd.toFixed(2)} です。
                           {product.status === "ai_generated" && <Link href={`/drafts/?id=${product.id}`}>値段を入れる（確認待ち）</Link>}
                         </p>
                       )}

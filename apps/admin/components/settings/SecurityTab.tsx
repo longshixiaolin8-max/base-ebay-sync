@@ -104,12 +104,12 @@ export default function SecurityTab() {
       <Card>
         <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
           <ShieldIcon width={18} height={18} />
-          <h2 style={{ fontSize: "0.95rem", margin: 0 }}>多要素認証(MFA)</h2>
+          <h2 style={{ fontSize: "0.95rem", margin: 0 }}>2段階認証</h2>
         </div>
         <div className="settings-row" style={{ marginTop: "0.5rem" }}>
           <div className="settings-row-text">
-            <strong>認証アプリ(TOTP)</strong>
-            <span>初回サインイン時に設定が必須です。</span>
+            <strong>認証アプリの6桁のコード</strong>
+            <span>はじめてのログインで、必ず設定します。</span>
           </div>
           <Badge tone={mfaError ? "error" : mfaEnabled === null ? "neutral" : mfaEnabled ? "ok" : "error"}>
             {mfaError ? "取得失敗" : mfaEnabled === null ? "確認中..." : mfaEnabled ? "有効" : "未設定"}
@@ -124,24 +124,8 @@ export default function SecurityTab() {
           </p>
         )}
         <p className="settings-disabled-note">
-          認証アプリの再設定・無効化はセルフサービスでは行えません。認証アプリやデバイスを紛失した場合は、管理者による本人確認のうえでの復旧対応が必要です。
+          認証アプリの入れ直しや取り消しは、この画面ではできません。スマホをなくしたときや機種変更でコードが出なくなったときは、お問い合わせください。ご本人と確かめてから、つなぎ直します。
         </p>
-      </Card>
-
-      <Card>
-        <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.5rem" }}>APIキー</h2>
-        <p className="settings-disabled-note">
-          テナント向けのAPIキー発行機能は現在ご提供していません。外部システムとの連携が必要な場合はサポートまでお問い合わせください。
-        </p>
-        <button
-          type="button"
-          className="secondary"
-          disabled
-          title="テナント向けのAPIキー発行機能は現在ご提供していません"
-          style={{ marginTop: "0.5rem" }}
-        >
-          APIキーを発行(未提供)
-        </button>
       </Card>
 
       <Card>

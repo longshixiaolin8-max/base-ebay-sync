@@ -2,9 +2,9 @@ import { AUTO_PUBLISH_HOLD_LABELS } from "@ai-ec/core/auto-publish";
 
 /** PRICE_HOLD_LABELS of packages/core/src/profit-guard.ts, which a page cannot import; the test compares them. */
 const PRICE_HOLD: Record<string, string> = {
-  profit_policy_missing: "利益設定(eBay手数料・為替手数料・原価の考え方)が未設定です",
+  profit_policy_missing: "利益設定(eBay手数料・為替手数料・何をもとに利益を出すか)が未設定です",
   fx_unavailable: "最新の為替レートを取得できませんでした",
-  cost_unknown: "仕入価格が未入力です",
+  cost_unknown: "仕入れ値が未入力です",
   shipping_unknown: "海外送料が未入力です",
   base_net_not_positive: "BASEの手数料・送料を引くと手取りが0円以下です",
   price_out_of_range: "価格を計算できませんでした(入力値の範囲外)",

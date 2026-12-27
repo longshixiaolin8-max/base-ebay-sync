@@ -230,7 +230,7 @@ export const productMaster = pgTable(
   /** Basis points, e.g. 3000 = 30.00%. */
   targetMarginBasisPoints: integer("target_margin_basis_points"),
   /**
-   * 仕入価格 (item #3, "売上・利益管理"). Nullable -- a product synced from BASE before this
+   * 仕入れ値 (item #3, "売上・利益管理"). Nullable -- a product synced from BASE before this
    * existed, or one whose cost simply hasn't been entered yet, has no cost data at all
    * rather than a misleading 0. `orders.cost_jpy` snapshots this at sale time so a later
    * edit here never retroactively changes an already-computed order's profit.

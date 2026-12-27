@@ -38,23 +38,23 @@ const FEATURES = [
   {
     icon: SyncIcon,
     title: "BASE / eBay 在庫自動同期",
-    body: "中央在庫マスターを介して販売状況を自動確認し、もう一方の在庫へ反映。冪等性・楽観ロック・安全在庫で売り違いリスクを抑えます。",
+    body: "片方で売れたら、もう片方の在庫も自動で減らします。同じ商品が両方で売れてしまう心配を小さくします。",
   },
   {
     icon: CoinIcon,
     title: "価格・利益管理",
-    body: "為替、送料、仕入れ、手数料、目標利益率から販売判断を支援。売上と利益を同じ管理画面で確認できます。",
+    body: "手数料・送料・為替を入れて、BASEで売ったときと同じ利益が残るeBayの価格を計算します。売上と利益も同じ画面で見られます。",
   },
   {
     icon: TrendUpIcon,
-    title: "運用ダッシュボード",
-    body: "注文、同期状態、エラー、監査ログ、分析を一元管理。同期失敗は再試行キューとDLQで追跡できます。",
+    title: "注文と発送をまとめて",
+    body: "BASEとeBayの注文を1つの画面に並べ、期限の近い順に発送できます。うまくいかなかったことは、理由と直し方を日本語でお知らせします。",
   },
 ];
 
 const STEPS = [
   "無料アカウントを作成し、メールアドレスを確認",
-  "Stripeでお支払い方法を登録し、BASE / eBayをOAuth接続",
+  "お支払い方法を登録し（カード番号はStripeが扱います）、BASEとeBayにログインしてつなぐ",
   "出品内容を確認してeBayへ出品（慣れたら自動出品も可能）。在庫・注文は自動で同期",
 ];
 
@@ -121,7 +121,7 @@ export default function LandingPage() {
           <a href="#how-it-works" className="landing-cta-secondary">使い方を見る</a>
         </div>
         <p className="landing-hero-note">
-          メール確認・MFA対応。{pricing ? `${pricing.trialDays}日間無料 / いつでも解約可能` : "料金は登録前に確認できます"}
+          メール確認・2段階認証に対応。{pricing ? `${pricing.trialDays}日間無料 / いつでも解約可能` : "料金は登録前に確認できます"}
         </p>
 
         <div className="card landing-example-card">

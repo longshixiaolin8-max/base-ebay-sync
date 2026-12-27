@@ -6,7 +6,7 @@ describe("baseSaleView (V2 9章)", () => {
     const v = baseSaleView({ ok: true, priceJpy: 9800, costJpy: 5000, feesJpy: 687, shippingJpy: 600, profitJpy: 3513, marginBps: 3584 });
     expect(v).toEqual({
       headline: "BASEで1個売れると 利益 ¥3,513（35.8%）",
-      detail: "価格 ¥9,800 − 仕入 ¥5,000 − BASE手数料 ¥687 − 国内送料 ¥600",
+      detail: "価格 ¥9,800 − 仕入れ値 ¥5,000 − BASE手数料 ¥687 − 国内送料 ¥600",
       loss: false,
       fixHref: null,
     });
@@ -21,8 +21,8 @@ describe("baseSaleView (V2 9章)", () => {
   it("names what is missing and links to the settings only when the fix is there", () => {
     const fees = baseSaleView({ ok: false, reasons: ["base_fees_unknown"], messages: ["BASEの手数料が未入力です"] });
     expect(fees).toMatchObject({ detail: "BASEの手数料が未入力です。", fixHref: "/billing/?tab=pricing" });
-    // A missing 仕入価格 is typed on the product page itself.
-    expect(baseSaleView({ ok: false, reasons: ["cost_unknown"], messages: ["仕入価格が未入力です"] })?.fixHref).toBeNull();
+    // A missing 仕入れ値 is typed on the product page itself.
+    expect(baseSaleView({ ok: false, reasons: ["cost_unknown"], messages: ["仕入れ値が未入力です"] })?.fixHref).toBeNull();
   });
 
   it("shows nothing when the API predates the field", () => {

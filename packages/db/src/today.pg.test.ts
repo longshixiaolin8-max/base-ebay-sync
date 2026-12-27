@@ -41,7 +41,7 @@ describe.skipIf(!DATABASE_URL)("getTodaySummary (real Postgres)", () => {
     await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status, paused_reason)
       VALUES (${tenantId}, ${p1}, 'ebay', 'e1', 'published', 'loss_risk')`);
     await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, status, last_error)
-      VALUES (${tenantId}, ${p2}, 'ebay', 'pending_approval', '赤字防止のため出品を保留しました: 仕入価格が未入力')`);
+      VALUES (${tenantId}, ${p2}, 'ebay', 'pending_approval', '赤字防止のため出品を保留しました: 仕入れ値が未入力')`);
     await db.execute(sql`INSERT INTO listing_holds (product_id, tenant_id, content_hash, gaps, missing_aspects, reason)
       VALUES (${p3}, ${tenantId}, 'h', '["no_category_rule"]'::jsonb, '[]'::jsonb, 'needs_merchant')`);
     await db.execute(sql`INSERT INTO sync_errors (tenant_id, channel, product_id, error_code, error_message) VALUES
