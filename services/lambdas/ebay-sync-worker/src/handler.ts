@@ -7,6 +7,7 @@ import {
   DEFAULT_SHIPPING_USD,
   type DraftFreshness,
   draftFreshness,
+  draftPriceCents,
   DEFAULT_TARGET_MARGIN_RATIO,
   EBAY_MIN_IMAGE_LONG_SIDE_PX,
   ebayImagePlan,
@@ -23,7 +24,6 @@ import {
   PRICE_HOLD_LABELS,
   PRICE_HOLD_MESSAGE_PREFIX,
   type PriceHoldReason,
-  repriceUsdForBaseChange,
   withIdempotency,
   withoutKeywordLinesHtml,
   appendEbayTemplate,
@@ -337,12 +337,12 @@ async function resolvePriceUsd(
   const policy = await getProfitPolicy(db, tenantId);
   if (!policy) {
     if (mode === "publish") {
-      const fromDraft = draft && freshness !== "stale" ? draftPriceUsd(draft, freshness, product.priceJpy) : null;
-      return { priceUsd: fromDraft ?? (await computeFallbackPriceUsd(db, tenantId, product)), guarded: false };
+      const fromDraft = draft && freshness !== "stale" ? draftPriceCents(draft, product) : null;
+      return { priceUsd: fromDraft !== null ? fromDraft / 100 : (await computeFallbackPriceUsd(db, tenantId, product)), guarded: false };
     }
     const priceMoved = listing?.lastSyncedPriceJpy != null && listing.lastSyncedPriceJpy !== product.priceJpy;
-    const fromDraft = draft && freshness !== "stale" ? draftPriceUsd(draft, freshness, product.priceJpy) : null;
-    return { priceUsd: fromDraft ?? (priceMoved ? await computeFallbackPriceUsd(db, tenantId, product) : undefined), guarded: false };
+    const fromDraft = draft && freshness !== "stale" ? draftPriceCents(draft, product) : null;
+    return { priceUsd: fromDraft !== null ? fromDraft / 100 : (priceMoved ? await computeFallbackPriceUsd(db, tenantId, product) : undefined), guarded: false };
   }
 
   const priceMoved = listing?.lastSyncedPriceJpy != null && listing.lastSyncedPriceJpy !== product.priceJpy;
@@ -350,8 +350,7 @@ async function resolvePriceUsd(
   if (listing?.repricedUsdCents != null && listing.repricedForPriceJpy === product.priceJpy) {
     candidateCents = listing.repricedUsdCents;
   } else if (draft?.priceSetBy === "merchant" && draft.suggestedPriceUsd && freshness !== "stale") {
-    const usd = draftPriceUsd(draft, freshness, product.priceJpy);
-    candidateCents = usd === null ? null : Math.round(usd * 100);
+    candidateCents = draftPriceCents(draft, product);
   } else if (mode === "update" && !priceMoved) {
     // Nothing decided a new price: keep eBay's (the guard still lifts it to the floor).
     if (listing?.lastSyncedPriceUsdCents == null) return { priceUsd: undefined, guarded: true };
@@ -545,7 +544,7 @@ async function enforceContentConsistency(
   draft: { sourceContentHash: string; sourcePriceJpy: number | null } | undefined,
 ): Promise<Exclude<DraftFreshness, "stale">> {
   // A price-only change keeps the draft (its English text still describes the product) and
-  // is repriced on the way out -- see draftFreshness and draftPriceUsd.
+  // is repriced on the way out -- see draftFreshness and draftPriceCents.
   const freshness = draft ? draftFreshness(draft, product) : "stale";
   if (freshness !== "stale") return freshness;
 
@@ -583,23 +582,6 @@ export class StaleDraftError extends Error {
     );
     this.name = "StaleDraftError";
   }
-}
-
-/**
- * The eBay price the draft implies for the product's current BASE price: the draft's own USD
- * price (AI-suggested or merchant-set), moved in proportion when only the BASE price changed
- * since the draft was written. Null when the draft carries no USD price.
- */
-function draftPriceUsd(
-  draft: { suggestedPriceUsd: number | null; sourcePriceJpy: number | null },
-  freshness: Exclude<DraftFreshness, "stale">,
-  currentPriceJpy: number,
-): number | null {
-  if (!draft.suggestedPriceUsd) return null;
-  const usd = draft.suggestedPriceUsd / 100;
-  return freshness === "price_changed" && draft.sourcePriceJpy !== null
-    ? repriceUsdForBaseChange(usd, draft.sourcePriceJpy, currentPriceJpy)
-    : usd;
 }
 
 /** How long a publish waits before checking again for the regenerated draft. */

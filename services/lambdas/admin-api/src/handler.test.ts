@@ -1121,11 +1121,12 @@ describe("admin-api handler", () => {
       itemSpecifics: { Brand: "Unbranded" },
       sourceContentHash: contentHash({ ...facts, priceJpy: 3000 }),
       sourcePriceJpy: 3000,
+      suggestedPriceUsd: 6000,
     };
     fakeDb = createFakeDb([[product], [{ channel: "ebay" }], [{ quantity: 3 }], [draft], []]);
     const res = await callHandler(makeEvent("GET", "/admin/products/p1"));
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!).draft).toEqual({ ...draft, descriptionHtmlEn: section("純銀です。"), freshness: "price_changed" });
+    expect(JSON.parse(res.body!).draft).toEqual({ ...draft, suggestedPriceUsd: 7000, descriptionHtmlEn: section("純銀です。"), freshness: "price_changed" });
   });
 
   it("lists the V14.4 review queue with each gap explained in Japanese", async () => {
@@ -1593,7 +1594,7 @@ describe("admin-api handler", () => {
   });
 
   it("POST /admin/products/{id}/draft-price stores the price in cents and records an audit log entry", async () => {
-    fakeDb = createFakeDb([[{ id: "draft-1", suggestedPriceUsd: 1999 }]]);
+    fakeDb = createFakeDb([[{ id: "draft-1", suggestedPriceUsd: 1999, sourceContentHash: "h", sourcePriceJpy: 3000 }], [{ id: "p1", priceJpy: 3000, contentHash: "h" }]]);
     const res = await callHandler(makeEvent("POST", "/admin/products/p1/draft-price", {}, { suggestedPriceUsd: 24.99 }));
     expect(res.statusCode).toBe(200);
     expect(JSON.parse(res.body!)).toEqual({ productId: "p1", suggestedPriceUsdCents: 2499 });

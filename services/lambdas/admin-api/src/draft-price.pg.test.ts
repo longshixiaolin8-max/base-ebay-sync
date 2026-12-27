@@ -1,0 +1,102 @@
+import { contentHash, draftPriceCents } from "@ai-ec/core";
+import { createDbClient, type Database } from "@ai-ec/db";
+import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from "aws-lambda";
+import { sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+/** The dollar price a seller sees and sets, when the BASE price moved after the English was written (decision 174). */
+const DATABASE_URL = process.env.DATABASE_URL;
+const NAME = "draft-price-test";
+let db: Database;
+
+const enqueue = vi.fn(async () => undefined);
+vi.mock("@ai-ec/lambda-shared", async (original) => ({
+  ...(await original<typeof import("@ai-ec/lambda-shared")>()),
+  getDb: () => db,
+  getQueueUrls: () => ({ ebaySync: "ebay-sync" }),
+  enqueue: (...args: unknown[]) => enqueue(...(args as [])),
+  requireCloudFrontOrigin: () => undefined,
+  emitSecurityDenialMetric: () => undefined,
+  verifyBearerToken: async (header?: string) => ({ userId: "u", email: "seller@example.com", tenantId: header!.slice("Bearer ".length) }),
+}));
+const { handler } = await import("./handler.js");
+
+const text = { title: "見本の腕輪", descriptionHtml: "見本です。", images: [] as string[] };
+const hashAt = (priceJpy: number) => contentHash({ ...text, priceJpy });
+
+describe.skipIf(!DATABASE_URL)("the eBay price after a BASE price change (real Postgres)", () => {
+  let tenant: string;
+  let product: string;
+  const one = async <T extends Record<string, unknown>>(query: ReturnType<typeof sql>) => (await db.execute<T>(query))[0]!;
+  const clear = async () => {
+    for (const t of ["channel_listings", "ai_listing_draft", "audit_log", "product_master"]) await db.execute(sql`DELETE FROM ${sql.identifier(t)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
+    await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
+  };
+  async function call(method: "GET" | "POST", path: string, body?: unknown) {
+    const event = { version: "2.0", rawPath: path, rawQueryString: "", queryStringParameters: {}, headers: { authorization: `Bearer ${tenant}` }, body: body === undefined ? undefined : JSON.stringify(body), requestContext: { http: { method, path, sourceIp: "0.0.0.0" } } };
+    const res = (await handler(event as unknown as APIGatewayProxyEventV2)) as APIGatewayProxyStructuredResultV2;
+    return { status: res.statusCode, body: JSON.parse(res.body ?? "{}") };
+  }
+  const shown = async () => (await call("GET", `/admin/products/${product}`)).body.draft.suggestedPriceUsd as number;
+  /** What the publish worker makes of the saved draft, in cents. */
+  async function sent() {
+    const d = await one<{ price: number; hash: string; yen: number }>(sql`SELECT suggested_price_usd_cents AS price, source_content_hash AS hash, source_price_jpy AS yen FROM ai_listing_draft WHERE product_id = ${product}`);
+    const p = await one<{ yen: number; hash: string }>(sql`SELECT price_jpy AS yen, content_hash AS hash FROM product_master WHERE id = ${product}`);
+    const draft = { sourceContentHash: d.hash, sourcePriceJpy: d.yen, suggestedPriceUsd: d.price };
+    return draftPriceCents(draft, { title: text.title, descriptionJa: text.descriptionHtml, images: text.images, priceJpy: p.yen, contentHash: p.hash });
+  }
+  const baseChanges = (yen: number, title = text.title) =>
+    db.execute(sql`UPDATE product_master SET price_jpy = ${yen}, title = ${title}, content_hash = ${contentHash({ ...text, title, priceJpy: yen })} WHERE id = ${product}`);
+
+  beforeAll(async () => {
+    db = createDbClient({ connectionString: DATABASE_URL! });
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ rates: { USD: 0.0065 }, date: "2026-12-25", amount: 1, base: "JPY" })));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  });
+  beforeEach(async () => {
+    await clear();
+    tenant = (await one<{ id: string }>(sql`INSERT INTO tenants (name, plan, status) VALUES (${NAME}, 'pro', 'active') RETURNING id`)).id;
+    product = (await one<{ id: string }>(sql`INSERT INTO product_master (tenant_id, sku, source_channel, title, description_ja, price_jpy, cost_jpy, content_hash, status) VALUES (${tenant}, 'base-100000001', 'base', ${text.title}, ${text.descriptionHtml}, 10000, 5000, ${hashAt(10000)}, 'ai_generated') RETURNING id`)).id;
+    await db.execute(sql`INSERT INTO ai_listing_draft (tenant_id, product_id, source_content_hash, source_price_jpy, suggested_price_usd_cents, price_set_by, title_en, description_html_en, category_candidates, item_specifics, confidence_flags, condition)
+      VALUES (${tenant}, ${product}, ${hashAt(10000)}, 10000, 10000, 'merchant', 'Sample Bracelet', '<p>x</p>', '[]', '{}', '{}', 'NEW')`);
+  });
+  afterAll(async () => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    if (!db) return;
+    await clear();
+    await db.$client.end();
+  });
+
+  it("is on the screen as it will be sent", async () => {
+    expect([await shown(), await sent()]).toEqual([10000, 10000]);
+    await baseChanges(12000);
+    expect(await sent()).toBe(12000);
+    expect(await shown()).toBe(12000);
+  });
+
+  it("is the one the seller typed after the change, not raised once more", async () => {
+    await baseChanges(12000);
+    expect((await call("POST", `/admin/products/${product}/draft-price`, { suggestedPriceUsd: 110 })).status).toBe(200);
+    expect(await sent()).toBe(11000);
+    expect(await shown()).toBe(11000);
+    await baseChanges(6000); // and follows BASE from there
+    expect(await sent()).toBe(5500);
+  });
+
+  it("is the calculated one the seller agreed to on a live listing", async () => {
+    await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status) VALUES (${tenant}, ${product}, 'ebay', 'base-100000001', 'published')`);
+    await baseChanges(12000);
+    const res = await call("POST", `/admin/products/${product}/apply-dynamic-price`, {});
+    expect(res.status).toBe(202);
+    expect(await sent()).toBe(Math.round(res.body.priceUsd * 100));
+  });
+
+  it("does not make an English text current that was written for another title", async () => {
+    await baseChanges(12000, "見本の指輪");
+    await call("POST", `/admin/products/${product}/draft-price`, { suggestedPriceUsd: 110 });
+    expect((await call("GET", `/admin/products/${product}`)).body.draft.freshness).toBe("stale");
+    expect(await shown()).toBe(11000);
+  });
+});

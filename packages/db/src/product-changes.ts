@@ -6,7 +6,7 @@
  * pending -> applied | failed | conflict. "applied" is final: an edit already on a channel is
  * never sent there again, so retrying a half-failed edit only redoes the channel that failed.
  */
-import { contentHash } from "@ai-ec/core";
+import { contentHash, repriceUsdForBaseChange } from "@ai-ec/core";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { v2TableReady } from "./v2-tables.js";
@@ -402,7 +402,7 @@ export async function applyEnglishEdit(
   japanese?: { title: string; descriptionJa: string },
 ): Promise<void> {
   const [draft] = await db
-    .select({ human: aiListingDraft.humanCorrectedFields })
+    .select({ human: aiListingDraft.humanCorrectedFields, priceUsdCents: aiListingDraft.suggestedPriceUsd, priceJpy: aiListingDraft.sourcePriceJpy })
     .from(aiListingDraft)
     .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draftId)))
     .limit(1);
@@ -410,6 +410,8 @@ export async function applyEnglishEdit(
   const corrected = { ...(draft.human ?? {}) };
   if (edit.titleEn !== undefined) corrected.titleEn = edit.titleEn;
   if (edit.descriptionHtmlEn !== undefined) corrected.descriptionHtmlEn = edit.descriptionHtmlEn;
+  // Marked with another yen price, the dollar price has to come along: nothing moves it later.
+  const moved = describes && draft.priceUsdCents && draft.priceJpy && draft.priceJpy !== describes.priceJpy;
   if (japanese) corrected.basisJa = japaneseBasis(japanese);
   await db
     .update(aiListingDraft)
@@ -418,6 +420,7 @@ export async function applyEnglishEdit(
       ...(edit.descriptionHtmlEn !== undefined ? { descriptionHtmlEn: edit.descriptionHtmlEn } : {}),
       humanCorrectedFields: corrected,
       ...(describes ? { sourceContentHash: describes.contentHash, sourcePriceJpy: describes.priceJpy } : {}),
+      ...(moved ? { suggestedPriceUsd: Math.round(repriceUsdForBaseChange(draft.priceUsdCents! / 100, draft.priceJpy!, describes.priceJpy) * 100) } : {}),
     })
     .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draftId)));
 }

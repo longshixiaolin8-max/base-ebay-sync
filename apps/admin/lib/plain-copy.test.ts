@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { priceToSendCents } from "../components/drafts/price-to-send";
+import { priceFollowedNote, priceToSendCents } from "../components/drafts/price-to-send";
 import type { ProfitPreviewData } from "../components/drafts/ProfitPreview";
 import { lastEbayRefusal } from "./channel-status";
 import { listingFeeHoldMessage } from "@ai-ec/core/ebay-fee-preset";
@@ -37,6 +37,23 @@ describe("why an approved product is not on eBay", () => {
     // A fee to accept is shown as written: the seller approves that amount.
     const fee = listingFeeHoldMessage(2000);
     expect(lastEbayRefusal([{ ...ebay, status: "pending_approval", lastError: fee }])).toBe(fee);
+  });
+});
+
+describe("a dollar price that moved with BASE's", () => {
+  const draft = { priceSetBy: "merchant", suggestedPriceUsd: 12_000, sourcePriceJpy: 10_000, freshness: "price_changed" };
+  const none: ProfitPreviewData = { ok: false, reasons: ["profit_policy_missing"], messages: [] };
+  const other: ProfitPreviewData = { ok: false, reasons: ["shipping_unknown"], messages: [] };
+  it("says why it is not the one typed", () => {
+    expect(priceFollowedNote(draft, 12_000, null)).toBe("BASE の値段が ¥10,000 から ¥12,000 に変わったので、同じ割合で直した値段です。");
+    expect(priceFollowedNote({ ...draft, priceSetBy: null }, 12_000, none)).toContain("¥12,000");
+  });
+  it("says nothing when it did not move, or the settings decide it", () => {
+    expect(priceFollowedNote({ ...draft, freshness: "current" }, 12_000, none)).toBeNull();
+    expect(priceFollowedNote({ ...draft, freshness: "stale" }, 12_000, none)).toBeNull();
+    expect(priceFollowedNote({ ...draft, suggestedPriceUsd: null }, 12_000, none)).toBeNull();
+    expect(priceFollowedNote({ ...draft, priceSetBy: null }, 12_000, other)).toBeNull();
+    expect(priceFollowedNote({ ...draft, priceSetBy: null }, 12_000, null)).toBeNull();
   });
 });
 
