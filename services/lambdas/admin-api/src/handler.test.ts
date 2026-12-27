@@ -1584,6 +1584,9 @@ describe("admin-api handler", () => {
       expect(out.atDouble.netJpy).toBeGreaterThan(out.atTarget.netJpy);
       expect(out.floorUsdCents).toBeLessThan(out.targetUsdCents);
       expect(out.current.priceUsdCents).toBe(7000);
+      expect(out.rates.jpyPerUsd).toBeCloseTo(150, 5);
+      expect(out.rates.payoutJpyPerUsd).toBeLessThanOrEqual(150);
+      expect(out.rates.shippingJpy).toBeGreaterThan(0);
       // BASE fees were never entered in product_cost mode: no BASE profit is shown, never a guessed fee.
       expect(out.baseSale).toEqual({ ok: false, reasons: ["base_fees_unknown"], messages: ["BASEの手数料が未入力です"] });
     });

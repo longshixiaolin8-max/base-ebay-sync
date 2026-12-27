@@ -3765,6 +3765,35 @@ input.otp-digit {
   font-size: 1.35rem;
   color: var(--fg);
 }
+.price-breakdown {
+  font-size: 0.8rem;
+  color: var(--fg-muted);
+}
+.price-breakdown > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--accent);
+  cursor: pointer;
+}
+.price-breakdown dl {
+  margin: 0;
+}
+.price-breakdown dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.35rem 0;
+}
+.price-breakdown dd {
+  margin: 0;
+  white-space: nowrap;
+}
+.price-breakdown .total {
+  border-top: 1px solid var(--border);
+  font-weight: 700;
+  color: var(--fg);
+}
 .fold + .fold {
   margin-top: 0.75rem;
 }

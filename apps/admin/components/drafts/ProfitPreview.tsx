@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { priceBreakdown } from "./price-breakdown";
 import { takeHomeAt } from "./take-home";
 
 interface AtPrice {
@@ -31,12 +32,52 @@ export type ProfitPreviewData =
       autoRepricing?: boolean;
       fxRateDate: string | null;
       priceWaiting?: PriceWaiting | null;
+      /** What the price is worked out from: the purchase cost, or what a sale on BASE leaves. */
+      basisJpy?: number;
+      rates?: { jpyPerUsd: number; payoutJpyPerUsd: number; shippingJpy: number };
+      baseSale?: { ok: boolean; reasons?: string[] };
     };
 
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
 const yen = (n: number) => `¥${n.toLocaleString()}`;
 /** An estimate, so never more than it may be: down to the hundred. */
 const roughYen = (n: number) => yen(Math.floor(n / 100) * 100);
+
+/** What is taken off the price, opened when the seller wants to see it. */
+export function PriceBreakdownFold({ preview, priceInput }: { preview: ProfitPreviewData | null; priceInput: string }) {
+  const b = priceBreakdown(preview, priceInput);
+  if (!b) return null;
+  return (
+    <details className="price-breakdown">
+      <summary>値段の内訳を見る</summary>
+      <dl>
+        {b.rows.map((r) => (
+          <div key={r.label}>
+            <dt>{r.label}</dt>
+            <dd>{r.jpy < 0 ? `−${yen(-r.jpy)}` : yen(r.jpy)}</dd>
+          </div>
+        ))}
+        <div className="total">
+          <dt>手元に残るお金</dt>
+          <dd>{yen(b.netJpy)}</dd>
+        </div>
+        {b.baseNetJpy !== null && (
+          <div>
+            <dt>BASE で売れたときに残るお金</dt>
+            <dd>{yen(b.baseNetJpy)}</dd>
+          </div>
+        )}
+      </dl>
+      <p>1ドル＝約{b.jpyPerUsd.toFixed(1)}円で計算した目安です。アメリカへ送るときに先に払う関税は、まだ入っていません。</p>
+      {b.baseFeesMissing && (
+        <p className="auth-error">
+          BASE の手数料が入っていないので、0円として計算しています。そのぶん eBay の値段が高くなっています。
+          <Link href="/billing/?tab=pricing">「プラン・各種設定」の「価格設定」</Link>で入れてください。
+        </p>
+      )}
+    </details>
+  );
+}
 
 /** What the sale leaves, in one line, for the price on the screen. */
 export function TakeHomeLine({ preview: p, priceInput }: { preview: ProfitPreviewData | null; priceInput: string }) {
@@ -81,6 +122,7 @@ export function TakeHomeLine({ preview: p, priceInput }: { preview: ProfitPrevie
             ? `手数料と送料を引いた額です。仕入れ値も引くと約${roughYen(left.profitJpy)}です。`
             : "手数料と送料を引いた額です。"}
       </span>
+      <PriceBreakdownFold preview={p} priceInput={priceInput} />
     </div>
   );
 }
