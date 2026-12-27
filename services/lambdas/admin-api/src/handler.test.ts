@@ -1580,6 +1580,8 @@ describe("admin-api handler", () => {
       expect(out.atFloor.netJpy - out.atFloor.profitJpy).toBe(5000);
       expect(out.atFloor.profitJpy).toBeGreaterThanOrEqual(1000);
       expect(out.atTarget.profitJpy).toBeGreaterThanOrEqual(1500);
+      expect(out.atDouble.priceUsdCents).toBe(out.targetUsdCents * 2);
+      expect(out.atDouble.netJpy).toBeGreaterThan(out.atTarget.netJpy);
       expect(out.floorUsdCents).toBeLessThan(out.targetUsdCents);
       expect(out.current.priceUsdCents).toBe(7000);
       // BASE fees were never entered in product_cost mode: no BASE profit is shown, never a guessed fee.

@@ -6,6 +6,7 @@ import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { presetFeeRows } from "@/lib/auto-publish-setup";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
+import { SameProfitChoice } from "./SameProfitChoice";
 import {
   EMPTY_FEE_ROW,
   EMPTY_PROFIT_POLICY_FORM,
@@ -162,7 +163,8 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
       </fieldset>
 
       <fieldset style={{ margin: "1rem 0", minWidth: 0 }}>
-        <legend>利益の基準</legend>
+        <legend>eBay の価格の決め方</legend>
+        <SameProfitChoice form={form} onChange={(f) => { setForm(f); setConfirmed(false); setError(null); }}>
         <label className="settings-field">
           下限価格の基準
           <select value={form.costBasis} onChange={(e) => set("costBasis", e.target.value as ProfitPolicyForm["costBasis"])}>
@@ -186,6 +188,7 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
         )}
         {text("minimumProfitJpy", "最低利益額(円)：これを下回る価格では売りません")}
         {text("targetMarkupPercent", "通常価格の上乗せ率(%)")}
+        </SameProfitChoice>
       </fieldset>
 
       <fieldset style={{ margin: "1rem 0", minWidth: 0 }}>

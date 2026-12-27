@@ -39,6 +39,10 @@ describe.skipIf(!DATABASE_URL)("computeSyncConfidence (real Postgres)", () => {
     db = createDbClient({ connectionString: DATABASE_URL! });
   });
   afterAll(async () => {
+    // Left behind, these shops add up: other tests go through every shop there is.
+    const mine = sql`(SELECT id FROM tenants WHERE name IN ('sync-confidence', 'sync-confidence-other'))`;
+    for (const t of ["sync_errors", "inventory_events", "channel_listings", "product_master"]) await db.execute(sql`DELETE FROM ${sql.identifier(t)} WHERE tenant_id IN ${mine}`);
+    await db.execute(sql`DELETE FROM tenants WHERE name IN ('sync-confidence', 'sync-confidence-other')`);
     await db.$client.end();
   });
 

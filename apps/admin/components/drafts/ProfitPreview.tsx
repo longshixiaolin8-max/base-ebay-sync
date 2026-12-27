@@ -23,6 +23,8 @@ export type ProfitPreviewData =
       targetUsdCents: number;
       atFloor: AtPrice;
       atTarget: AtPrice;
+      /** At twice the target: the lowest and the normal price are one when both leave what BASE leaves. */
+      atDouble?: AtPrice;
       current: AtPrice | null;
       pausedReason: string | null;
       /** Prices on eBay are moved automatically with the exchange rate and costs. */
@@ -74,7 +76,7 @@ export function TakeHomeLine({ preview: p, priceInput }: { preview: ProfitPrevie
       <strong>約{roughYen(left.netJpy)}</strong>
       <span>
         {p.costBasis === "base_price"
-          ? `手数料と送料を引いた額です。BASE で売るより約${roughYen(left.profitJpy)}多く残ります。`
+          ? `手数料と送料を引いた額です。${left.profitJpy < 100 ? "BASE で売れたときとほぼ同じです。" : `BASE で売るより約${roughYen(left.profitJpy)}多く残ります。`}`
           : p.costBasis === "product_cost"
             ? `手数料と送料を引いた額です。仕入れ値も引くと約${roughYen(left.profitJpy)}です。`
             : "手数料と送料を引いた額です。"}

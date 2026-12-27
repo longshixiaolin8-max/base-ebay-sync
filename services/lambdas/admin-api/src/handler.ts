@@ -1442,6 +1442,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         basisJpy: r.bands.basisJpy,
         atFloor: profitAtPrice(r.bands, r.bands.floorUsdCents),
         atTarget: profitAtPrice(r.bands, r.bands.targetUsdCents),
+        // A second price for the screen's estimate of any other: floor and target may be one.
+        atDouble: profitAtPrice(r.bands, r.bands.targetUsdCents * 2),
         current: current === null ? null : profitAtPrice(r.bands, current),
         pausedReason: listing?.pausedReason ?? null,
         // A price of the seller's own is moved later as well while this is on.

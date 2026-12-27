@@ -1,11 +1,12 @@
 import { EBAY_STANDARD_FEES_JP } from "@ai-ec/core/ebay-fee-preset";
+import { isSameProfit, toSameProfit } from "../components/settings/same-profit";
 import { EMPTY_PROFIT_POLICY_FORM, formToPolicy, type FeeRow, type ProfitPolicyBody, type ProfitPolicyForm } from "../components/settings/profit-policy-form";
 
 /**
  * 自動出品をはじめる: the one-page setup's form -> the three existing settings requests
  * (pricing defaults, profit policy, auto-publish policy), checked before anything is sent.
  * A first setup starts from shown, changeable starting values (eBay's published standard fees,
- * a small minimum profit and markup), so the merchant types only the shipping cost, picks
+ * a price that leaves what BASE leaves), so the merchant types only the shipping cost, picks
  * whether each product waits for their approval, and agrees once. Nothing is saved until they do.
  */
 export interface AutoPublishSetupForm {
@@ -39,20 +40,11 @@ export function presetFeeRows(): { fees: FeeRow[]; payoutSpreadPercent: string }
  */
 export const AUTO_PUBLISH_POLICY_MAX_PER_DAY = 10_000;
 
-/** Starting values for a first setup, shown on the page and changeable there. */
-export const RECOMMENDED_MINIMUM_PROFIT_JPY = "500";
-export const RECOMMENDED_MARKUP_PERCENT = "10";
-
 export const NEW_SETUP_FORM: AutoPublishSetupForm = {
   feeMode: "ebay_standard",
   intlShippingJpy: "",
   domesticShippingJpy: "",
-  profit: {
-    ...EMPTY_PROFIT_POLICY_FORM,
-    costBasis: "base_price",
-    minimumProfitJpy: RECOMMENDED_MINIMUM_PROFIT_JPY,
-    targetMarkupPercent: RECOMMENDED_MARKUP_PERCENT,
-  },
+  profit: toSameProfit(EMPTY_PROFIT_POLICY_FORM),
   feesConfirmed: false,
   enableAutoPublish: null,
   acknowledgedListingFees: false,
@@ -103,7 +95,9 @@ export function buildSetupRequests(f: AutoPublishSetupForm): { ok: true; request
 
   if (f.enableAutoPublish === null) return { ok: false, error: CHOICE_ERROR };
 
-  // A blank BASE fee counts as 0: that only raises the eBay floor (the BASE take-home looks
+  // 「BASE と同じ利益」 without BASE's fees would be a price above it.
+  if (isSameProfit(f.profit) && !(Number(f.profit.baseFeePercent) > 0)) return { ok: false, error: "BASEの手数料率を入力してください。" };
+  // Otherwise a blank BASE fee counts as 0: that only raises the eBay floor (the BASE take-home looks
   // larger), so leaving it out can make a price a little high but never a loss.
   const profitForm: ProfitPolicyForm = {
     ...f.profit,

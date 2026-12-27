@@ -9,6 +9,7 @@ BASE の商品を英語にして eBay に出し、在庫と注文をそろえる
 - 1つの試験: `cd packages/core && pnpm exec vitest run src/<名前>.test.ts`
 - packages や worker を直したら、使う側を試す前に `pnpm --filter @ai-ec/<名前> run build`(使う側は `dist` を読む)
 - 実際の Postgres の試験は `DATABASE_URL` があるときだけ動く。無いと飛ばされるので「成功」と数えない。作業の途中でも止まることがあり、そのときも「飛ばされた」と出る。`pg_isready` で見て、止まっていたら `service postgresql start`
+- 実際の Postgres の試験は、作った仮のお店を最後に消す。残ると、全部のお店を回る試験が遅くなって時間切れで落ちる
 - 全体の確認と取り込みは `ship-pr`、画面は `ui-preview`、出品文は `listing-text-check` のスキルを使う
 - 直す前に、問題を再現する試験か実行を先に作る。直したあと同じものが変わったことを見せる
 - 出す前に自分の差分を読み直し、「この条件を間違って通る入力」を3つ挙げて試験に足す(日本語の否定「〜ではありません」、仮定「〜の場合」、別の意味の同じ言葉)

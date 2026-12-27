@@ -14,7 +14,7 @@ export function takeHomeAt(p: ProfitPreviewData | null, priceInput: string): Tak
   if (!p?.ok) return null;
   const cents = Math.round(Number(priceInput) * 100);
   if (!Number.isFinite(cents) || cents <= 0) return null;
-  const known = [p.atFloor, p.atTarget, ...(p.current ? [p.current] : [])];
+  const known = [p.atFloor, p.atTarget, ...(p.current ? [p.current] : []), ...(p.atDouble ? [p.atDouble] : [])];
   const exact = known.find((k) => k.priceUsdCents === cents);
   if (exact) return { netJpy: exact.netJpy, profitJpy: exact.profitJpy };
   const [a] = known;
