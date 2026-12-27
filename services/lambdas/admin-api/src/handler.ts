@@ -115,7 +115,9 @@ import {
   ProfitPolicy,
   DAY_MS,
   jstDate,
+  matchesSearch,
   parseJstDate,
+  searchWords,
   startOfJstDay,
   startOfJstMonth,
 } from "@ai-ec/core";
@@ -171,6 +173,7 @@ import {
   isMalformedId,
   NotFoundError,
   listShopAuditLog,
+  searchCondition,
   getSyncError,
   listCommerceProducts,
   listSyncErrors,
@@ -266,7 +269,7 @@ import {
   memoizedLearned,
   newRuleRunStats,
 } from "@ai-ec/lambda-shared";
-import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 
 const USD_PER_JPY_FALLBACK = 0.0067;
@@ -2449,7 +2452,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const sortAsc = event.queryStringParameters?.sort === "created_asc";
       const from = parseJstDate(event.queryStringParameters?.from);
       const to = parseJstDate(event.queryStringParameters?.to);
-      const q = event.queryStringParameters?.q?.trim().toLowerCase();
+      const words = searchWords(event.queryStringParameters?.q);
 
       // Bounded the same way /admin/products is (limit 200, no pagination) -- a review
       // queue of pending AI drafts is expected to stay small; this is the size a normal
@@ -2484,7 +2487,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (needsReviewOnly) rows = rows.filter((r) => r.draft.needsHumanReview);
       if (from) rows = rows.filter((r) => r.draft.createdAt >= from);
       if (to) rows = rows.filter((r) => r.draft.createdAt.getTime() < to.getTime() + DAY_MS);
-      if (q) rows = rows.filter((r) => r.product.title.toLowerCase().includes(q) || r.product.sku.toLowerCase().includes(q));
+      if (words.length > 0) rows = rows.filter((r) => matchesSearch([r.product.title, r.product.sku, r.draft.titleEn], words));
       rows.sort((a, b) => (sortAsc ? 1 : -1) * (a.draft.createdAt.getTime() - b.draft.createdAt.getTime()));
 
       // KPI row: independent of the filters above, same "stays constant while the list
@@ -3594,7 +3597,6 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const channelFilter = channelRaw === "base" || channelRaw === "ebay" ? channelRaw : undefined;
       const from = parseJstDate(event.queryStringParameters?.from);
       const to = parseJstDate(event.queryStringParameters?.to);
-      const q = event.queryStringParameters?.q?.trim();
       const limit = Math.min(200, Math.max(1, Number(event.queryStringParameters?.limit) || 50));
       const offset = Math.max(0, Number(event.queryStringParameters?.offset) || 0);
       const profitStatusRaw = event.queryStringParameters?.profitStatus;
@@ -3612,10 +3614,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (profitStatus === "finalized") conditions.push(isNotNull(orders.profitFinalizedAt));
       else if (profitStatus === "unfinalized") conditions.push(isNull(orders.profitFinalizedAt));
       else if (profitStatus === "cost_missing") conditions.push(isNull(orders.costJpy), ne(orders.status, "CANCELLED")); // isCostMissing
-      if (q) {
-        const searchCondition = or(ilike(productMaster.title, `%${q}%`), ilike(productMaster.sku, `%${q}%`), ilike(orders.externalOrderId, `%${q}%`));
-        if (searchCondition) conditions.push(searchCondition);
-      }
+      const typed = searchCondition([productMaster.title, productMaster.sku, orders.externalOrderId], event.queryStringParameters?.q);
+      if (typed) conditions.push(typed);
       const whereClause = and(...conditions);
 
       const [usdPerJpy, recentOrdersForBaseline, unresolvedDoubleSale] = await Promise.all([

@@ -12,6 +12,7 @@ export * from "./sync-trace.js";
 export * from "./orders.js";
 export * from "./inventory-breakdown.js";
 export * from "./product-catalog.js";
+export * from "./search.js";
 export * from "./stale-products.js";
 export * from "./commerce.js";
 export * from "./sns-content.js";

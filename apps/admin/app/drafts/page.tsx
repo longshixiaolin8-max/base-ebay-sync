@@ -351,7 +351,7 @@ export default function DraftsPage() {
   );
   const filters = (
     <div className="drafts-list-filters">
-      <input type="text" placeholder="検索..." value={query} onChange={(e) => setQuery(e.target.value)} />
+      <input type="text" placeholder="商品名・商品番号で検索" aria-label="商品名・商品番号で検索" value={query} onChange={(e) => setQuery(e.target.value)} />
       <Select label="状態" value={statusFilter} onChange={setStatusFilter}>
         <option value="">すべて</option>
         <option value="needs_review">要確認のみ</option>
