@@ -1150,12 +1150,91 @@ a.stat-card:hover {
   min-height: 44px;
 }
 
-.audit-entry-main:hover {
+.audit-entry-main,
+button.audit-entry-main {
+  border-radius: 0;
+  font-size: 0.92rem;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-bottom: 1rem;
+}
+
+.audit-filters select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 0 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--fg);
+  font-size: 0.9rem;
+}
+
+@media (max-width: 900px) {
+  .audit-filters select {
+    flex: 1 1 40%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+}
+
+button.audit-entry-main:hover {
   background: var(--surface-hover);
 }
 
+div.audit-entry-main {
+  cursor: default;
+}
+
+.audit-entry-what {
+  flex: 1;
+  min-width: 0;
+}
+
+.audit-entry-title {
+  display: block;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.audit-entry-sub {
+  display: block;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 0.82rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audit-entry-time {
+  flex-shrink: 0;
+  color: var(--fg-subtle);
+  font-size: 0.78rem;
+}
+
+/* Kept for an entry that does not open, so the times line up. */
+.audit-entry-mark {
+  flex-shrink: 0;
+  width: 1rem;
+  color: var(--fg-subtle);
+  text-align: center;
+}
+
 .audit-entry-detail {
-  padding: 0 1rem 1rem 3.4rem;
+  padding: 0.6rem 1rem 1rem;
+}
+
+.audit-entry-detail .kv-list {
+  grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
+  margin-top: 0;
+  overflow-wrap: anywhere;
 }
 
 .specifics-grid {
@@ -2653,7 +2732,20 @@ input.otp-digit {
 }
 
 .activity-feed-text {
+  min-width: 0;
   color: var(--fg);
+}
+
+/* Cut after one line. Not nowrap: a long name would widen the whole page on a phone. */
+.activity-feed-product {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  color: var(--fg-muted);
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 /* ---------- Dashboard: quick actions ---------- */
@@ -3733,12 +3825,12 @@ input.otp-digit {
 
 .draft-history-item {
   display: grid;
-  grid-template-columns: auto 1fr auto;
-  gap: 0.5rem;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 0.5rem;
   align-items: baseline;
   padding: 0.5rem 0;
   border-bottom: 1px solid var(--border);
-  font-size: 0.78rem;
+  font-size: 0.82rem;
 }
 
 .draft-history-item:last-child {
@@ -3746,13 +3838,14 @@ input.otp-digit {
 }
 
 .draft-history-actor {
-  font-weight: 700;
-  color: var(--accent);
-  white-space: nowrap;
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+  color: var(--fg-muted);
+  font-size: 0.72rem;
 }
 
 .draft-history-text {
-  color: var(--fg-muted);
+  color: var(--fg);
 }
 
 .draft-history-time {

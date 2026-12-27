@@ -48,5 +48,7 @@ export const AuditLogEntry = z.object({
   before: z.unknown().nullable(),
   after: z.unknown().nullable(),
   createdAt: z.coerce.date(),
+  /** The name of the product the entry is about, when it is about one. */
+  productTitle: z.string().nullable().optional(),
 });
 export type AuditLogEntry = z.infer<typeof AuditLogEntry>;

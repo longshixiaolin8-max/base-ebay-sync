@@ -1,5 +1,5 @@
 import type { AuditLogEntry } from "@ai-ec/core";
-import { AUDIT_ACTION_LABEL } from "@/lib/audit-action-copy";
+import { auditActorText, auditEntryText } from "@/lib/audit-action-copy";
 import { EmptyState } from "@/components/Skeleton";
 
 const dateFormatter = new Intl.DateTimeFormat("ja-JP", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -24,9 +24,9 @@ export function DraftHistoryPanel({ entries, productId, draftId }: { entries: Au
     <ul className="draft-history">
       {relevant.map((e) => (
         <li key={e.id} className="draft-history-item">
-          <span className="draft-history-actor">{e.actor.startsWith("system:") ? "AI" : e.actor}</span>
-          <span className="draft-history-text">{AUDIT_ACTION_LABEL[e.action] ?? e.action}</span>
+          <span className="draft-history-text">{auditEntryText(e)}</span>
           <span className="draft-history-time">{dateFormatter.format(new Date(e.createdAt))}</span>
+          <span className="draft-history-actor">{auditActorText(e.actor)}</span>
         </li>
       ))}
     </ul>

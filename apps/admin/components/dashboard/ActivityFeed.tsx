@@ -14,7 +14,10 @@ export function ActivityFeed({ entries }: { entries: AuditLogEntry[] }) {
       {entries.map((e) => (
         <li key={e.id} className="activity-feed-item">
           <span className="activity-feed-time">{relativeTime(e.createdAt)}</span>
-          <span className="activity-feed-text">{auditEntryText(e)}</span>
+          <span className="activity-feed-text">
+            {auditEntryText(e)}
+            {e.productTitle && <span className="activity-feed-product">{e.productTitle}</span>}
+          </span>
         </li>
       ))}
     </ul>

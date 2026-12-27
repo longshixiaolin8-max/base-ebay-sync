@@ -9,7 +9,7 @@ import { PriceReview } from "@/components/products/PriceReview";
 import { COMMERCE_TABS, centsToYen, commerceCsv, costMissingText, marginText, overallMargin, stockCost, yenText, type CommerceRow, type CommerceTab } from "@/lib/commerce-copy";
 import { COST_MISSING_ORDERS_HREF, costMissingNote } from "@/lib/cost-missing";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { AUDIT_ACTION_LABEL } from "@/lib/audit-action-copy";
+import { auditEntryText } from "@/lib/audit-action-copy";
 import { japanDate } from "@/lib/japan-date";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -359,7 +359,8 @@ export default function CommercePage() {
                     <div key={entry.id} className="recent-sync-item">
                       <CheckIcon />
                       <div>
-                        <div>{AUDIT_ACTION_LABEL[entry.action] ?? entry.action}</div>
+                        <div>{auditEntryText(entry)}</div>
+                        {entry.productTitle && <div className="activity-feed-product">{entry.productTitle}</div>}
                         <div className="recent-sync-time">{new Date(entry.createdAt).toLocaleString("ja-JP")}</div>
                       </div>
                     </div>
