@@ -607,6 +607,9 @@ describe("EbayAdapter", () => {
       "https://api.example-ebay.test/sell/account/v1/fulfillment_policy",
       expect.objectContaining({ method: "POST" }),
     );
+    // The price has the shipping in it: the buyer is not charged for it again.
+    const sent = JSON.parse((fetchMock.mock.calls[0]![1] as { body: string }).body);
+    expect(sent.shippingOptions[0].shippingServices).toEqual([expect.objectContaining({ freeShipping: true, shippingCost: { value: "0.0", currency: "USD" } })]);
   });
 
   it("createShippingFulfillment posts the line item, quantity, and tracking info to eBay's Fulfillment API", async () => {
