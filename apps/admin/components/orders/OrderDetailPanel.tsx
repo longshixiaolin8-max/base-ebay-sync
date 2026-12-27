@@ -2,7 +2,7 @@ import Link from "next/link";
 import { EmptyState } from "@/components/Skeleton";
 import { Tabs } from "@/components/ui/Tabs";
 import { LinkIcon } from "@/components/icons";
-import { isOrderStatusTerminal, ORDER_ACTION_LABEL, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, orderActionNote, shippedOnSiteNote, orderActions } from "@/lib/order-copy";
+import { isOrderStatusTerminal, ORDER_ACTION_LABEL, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, orderActionNote, shippedOnSiteNote, orderActions, unknownFeeNote } from "@/lib/order-copy";
 import { confirmWithoutCostNote } from "@/lib/cost-missing";
 import { OrderCostBox } from "./OrderCostBox";
 import { OrderRestockBox } from "./OrderRestockBox";
@@ -76,6 +76,7 @@ export function OrderDetailPanel({
 }: OrderDetailPanelProps) {
   const actions = orderActions(order.status);
   const confirmNote = confirmWithoutCostNote([order]);
+  const feeNote = unknownFeeNote(order);
   const cancelled = order.status === "CANCELLED";
   const actionNote = nextStatus ? orderActionNote(nextStatus, order) : null;
   const actionButton = (s: OrderStatus) => (
@@ -336,7 +337,7 @@ export function OrderDetailPanel({
             </div>
             <div>
               <dt>手数料</dt>
-              <dd>{feesJpy !== null ? jpy(feesJpy) : "—"}</dd>
+              <dd>{feeNote ? "未入力" : feesJpy !== null ? jpy(feesJpy) : "—"}</dd>
             </div>
             <div>
               <dt>送料</dt>
@@ -352,6 +353,7 @@ export function OrderDetailPanel({
             </div>
           </dl>
 
+          {feeNote && <p className="inventory-detail-hint">{feeNote}</p>}
           {cancelled && <p className="inventory-detail-hint">キャンセルされた注文なので、売上と利益には入れていません。</p>}
           {order.status === "REFUNDED" && order.returnAmountUsdCents === null && (
             <p className="inventory-detail-hint">返金額が入っていないため、全額を返したものとして計算しています。</p>

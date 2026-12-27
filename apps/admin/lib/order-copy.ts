@@ -54,6 +54,28 @@ export function orderActionNote(next: OrderStatus, order: { channel: string; buy
   return null;
 }
 
+const DAY = 24 * 60 * 60 * 1000;
+
+/**
+ * Next to a profit from which no fee was taken off because nobody knows it (null, unlike 0). eBay's
+ * is filled in by the order check (decision 166): open orders up to 60 days, sent ones up to 14.
+ */
+export function unknownFeeNote(
+  order: { channel: string; status: OrderStatus; ebayFeeUsdCents: number | null; paymentFeeUsdCents: number | null; ebayLineItemId: string | null; profitFinalizedAt: string | null; placedAt: string },
+  now = Date.now(),
+): string | null {
+  if (order.status === "CANCELLED" || order.ebayFeeUsdCents !== null || order.paymentFeeUsdCents !== null) return null;
+  if (order.channel !== "ebay") return "手数料が未入力なので、この利益からは引いていません。";
+  const age = now - new Date(order.placedAt).getTime();
+  const lookedUp =
+    order.ebayLineItemId !== null &&
+    order.profitFinalizedAt === null &&
+    ((["ORDER_RECEIVED", "PAID", "ALLOCATED"].includes(order.status) && age < 60 * DAY) || (["SHIPPED", "DELIVERED"].includes(order.status) && age < 14 * DAY));
+  return lookedUp
+    ? "eBay の手数料は、eBay から分かりしだい自動で入ります。いまの利益からは、まだ引いていません。利益の確定は、入ったあとにしてください。"
+    : "eBay の手数料が分からないので、この利益からは引いていません。";
+}
+
 /** Badge color class (see globals.css's .badge variants) for each order status. */
 export const ORDER_STATUS_BADGE: Record<OrderStatus, string> = {
   ORDER_RECEIVED: "badge warn",

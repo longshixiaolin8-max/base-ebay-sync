@@ -147,6 +147,42 @@ export function isPublishableAddress(a: Partial<EbayInventoryLocationAddress> | 
 interface EbayAmount {
   value: string;
   currency: string;
+  /** The amount before eBay converted it to the seller's currency. */
+  convertedFromValue?: string;
+  convertedFromCurrency?: string;
+}
+
+/** An amount in US cents; null when eBay gives it in no dollars or not as a number. */
+function usdCentsOf(amount: EbayAmount | undefined): number | null {
+  const text = amount?.currency === "USD" ? amount.value : amount?.convertedFromCurrency === "USD" ? amount.convertedFromValue : undefined;
+  const cents = text ? Math.round(Number(text) * 100) : NaN;
+  return Number.isFinite(cents) ? cents : null;
+}
+
+/**
+ * What eBay takes off this order, per line item: totalMarketplaceFee is "a cumulative total of fees
+ * accrued that are deducted from seller payouts" (Fulfillment API release notes 1.19.2), given for the
+ * order as a whole, so several items share it by price. Undefined when it is not known, also for 0
+ * (an order not paid yet): never a free sale.
+ */
+function feeUsdCentsByItem(order: EbayOrder): Record<string, number> | undefined {
+  const fee = usdCentsOf(order.totalMarketplaceFee);
+  const items = order.lineItems ?? [];
+  if (fee === null || fee <= 0 || items.length === 0) return undefined;
+  if (items.length === 1) return { [items[0]!.lineItemId]: fee };
+  const totals = items.map((l) => usdCentsOf(l.total));
+  const sum = totals.reduce<number>((s, t) => s + (t ?? 0), 0);
+  if (totals.some((t) => t === null) || sum <= 0) return undefined;
+  const out: Record<string, number> = {};
+  let before = 0;
+  let given = 0;
+  items.forEach((l, i) => {
+    before += totals[i]!;
+    const upTo = Math.round((fee * before) / sum);
+    out[l.lineItemId] = upTo - given;
+    given = upTo;
+  });
+  return out;
 }
 interface EbayOrderLineItem {
   lineItemId: string;
@@ -176,6 +212,7 @@ interface EbayOrder {
   /** Always returned by getOrders: cancelState NONE_REQUESTED when nobody asked to cancel;
    *  cancelledDate only once the order was cancelled (Fulfillment API, CancelStatus). */
   cancelStatus?: { cancelState?: string; cancelledDate?: string };
+  totalMarketplaceFee?: EbayAmount;
 }
 
 interface RawFulfillmentPolicy {
@@ -251,6 +288,8 @@ export interface EbayOrderCancelState {
    * of its units is in a shipment, so with more than one the rest may still have to go.
    */
   shippedItemIds: string[];
+  /** What eBay takes off for each line item; left out while it is not known. */
+  feeUsdCentsByItem?: Record<string, number>;
 }
 interface EbayOrdersResponse {
   orders: EbayOrder[];
@@ -1337,7 +1376,7 @@ export class EbayAdapter implements ChannelAdapter {
   }
 
   /**
-   * Whether these orders were cancelled, or a cancellation was asked for (getOrders with
+   * Whether these orders were cancelled, sent, or a cancellation was asked for, and their fees (getOrders with
    * orderIds: at most 50 per call, per eBay's reference; other query parameters are ignored
    * then). Orders eBay does not return are left out of the answer.
    */
@@ -1352,7 +1391,8 @@ export class EbayAdapter implements ChannelAdapter {
       const cancelled = Boolean(status.cancelledDate);
       const requested = !cancelled && Boolean(status.cancelState) && status.cancelState !== "NONE_REQUESTED";
       const shippedItemIds = cancelled ? [] : order.lineItems.filter((l) => l.quantity === 1 && l.lineItemFulfillmentStatus === "FULFILLED").map((l) => l.lineItemId);
-      out.set(order.orderId, { cancelled, requested, shippedItemIds });
+      const fees = feeUsdCentsByItem(order);
+      out.set(order.orderId, { cancelled, requested, shippedItemIds, ...(fees ? { feeUsdCentsByItem: fees } : {}) });
     }
     return out;
   }
