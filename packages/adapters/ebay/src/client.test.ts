@@ -1604,6 +1604,38 @@ describe("EbayAdapter.getOrderShipTo", () => {
   });
 });
 
+describe("EbayAdapter.getOrdersToShip", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+  const line = (shipByDate: string | undefined, lineItemFulfillmentStatus = "NOT_STARTED") => ({ lineItemFulfillmentStatus, lineItemFulfillmentInstructions: { shipByDate } });
+
+  it("reads every order in one call, with the earliest day among what is still to be sent", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      jsonResponse({
+        orders: [
+          {
+            orderId: "12-1",
+            fulfillmentStartInstructions: [{ shippingStep: { shipTo: { fullName: "Pat Doe", contactAddress: { addressLine1: "1 Main St" } } } }],
+            lineItems: [line("2026-12-20T07:59:59.000Z", "FULFILLED"), line("2026-12-31T07:59:59.000Z"), line("2026-12-30T07:59:59.000Z")],
+          },
+          { orderId: "12-2", cancelStatus: { cancelState: "IN_PROGRESS" }, lineItems: [line(undefined), line("soon")] },
+          { orderId: "12-3" },
+        ],
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = new EbayAdapter(config);
+    const out = await adapter.getOrdersToShip("tok", ["12-1", "12-2", "12-3", "12-4"]);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(["https://api.example-ebay.test/sell/fulfillment/v1/order?orderIds=12-1,12-2,12-3,12-4"]);
+    expect(out.get("12-1")).toMatchObject({ shipBy: "2026-12-30T07:59:59.000Z", address: { name: "Pat Doe", line1: "1 Main St" }, cancelRequested: false });
+    expect(out.get("12-2")).toMatchObject({ shipBy: null, address: null, cancelRequested: true });
+    expect(out.get("12-3")).toMatchObject({ shipBy: null });
+    expect(out.has("12-4")).toBe(false);
+    expect((await adapter.getOrdersToShip("tok", [])).size).toBe(0);
+    await expect(adapter.getOrdersToShip("tok", Array.from({ length: 51 }, String))).rejects.toThrow();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("EbayAdapter.listBusinessPolicies", () => {
   beforeEach(() => vi.unstubAllGlobals());
 

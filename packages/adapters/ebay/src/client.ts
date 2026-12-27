@@ -279,6 +279,55 @@ export interface EbayOrderShipTo {
   unpaid: boolean;
 }
 
+/** One order still to be sent, with the day eBay wants it sent by (see getOrdersToShip). */
+export interface EbayOrderToShip extends EbayOrderShipTo {
+  /** The earliest ship-by date of the line items not yet sent; null when eBay gives none. */
+  shipBy: string | null;
+}
+
+/** The parts of a Fulfillment order that say where it goes. */
+interface RawOrderShipTo {
+  orderPaymentStatus?: string;
+  cancelStatus?: { cancelState?: string; cancelledDate?: string };
+  fulfillmentStartInstructions?: Array<{
+    ebaySupportedFulfillment?: boolean;
+    shippingStep?: {
+      shipToReferenceId?: string;
+      shipTo?: { fullName?: string; companyName?: string; primaryPhone?: { phoneNumber?: string }; contactAddress?: EbayAddress };
+    };
+  }>;
+}
+
+function shipToOf(order: RawOrderShipTo): EbayOrderShipTo {
+  const instruction = order.fulfillmentStartInstructions?.find((i) => i.shippingStep?.shipTo);
+  const shipTo = instruction?.shippingStep?.shipTo;
+  const a = shipTo?.contactAddress ?? {};
+  const text = (v: string | undefined) => v?.trim() || null;
+  const cancelled = Boolean(order.cancelStatus?.cancelledDate);
+  const cancelState = order.cancelStatus?.cancelState;
+  return {
+    // Without a street there is nothing to send to, even when a city or country is left.
+    address: text(a.addressLine1)
+      ? {
+          name: text(shipTo?.fullName),
+          company: text(shipTo?.companyName),
+          line1: text(a.addressLine1),
+          line2: text(a.addressLine2),
+          city: text(a.city),
+          stateOrProvince: text(a.stateOrProvince),
+          postalCode: text(a.postalCode),
+          countryCode: text(a.countryCode),
+          phone: text(shipTo?.primaryPhone?.phoneNumber),
+        }
+      : null,
+    viaEbayPartner: instruction?.ebaySupportedFulfillment === true,
+    referenceId: text(instruction?.shippingStep?.shipToReferenceId),
+    cancelled,
+    cancelRequested: !cancelled && Boolean(cancelState) && cancelState !== "NONE_REQUESTED",
+    unpaid: order.orderPaymentStatus === "PENDING" || order.orderPaymentStatus === "FAILED",
+  };
+}
+
 /** What eBay says became of one order: cancelled or sent (see getOrderCancelStates). */
 export interface EbayOrderCancelState {
   cancelled: boolean;
@@ -1403,44 +1452,29 @@ export class EbayAdapter implements ChannelAdapter {
    */
   async getOrderShipTo(accessToken: string, orderId: string): Promise<EbayOrderShipTo> {
     const res = await this.authedFetch(accessToken, `/sell/fulfillment/v1/order/${encodeURIComponent(orderId)}`);
-    const order = (await res.json()) as {
-      orderPaymentStatus?: string;
-      cancelStatus?: { cancelState?: string; cancelledDate?: string };
-      fulfillmentStartInstructions?: Array<{
-        ebaySupportedFulfillment?: boolean;
-        shippingStep?: {
-          shipToReferenceId?: string;
-          shipTo?: { fullName?: string; companyName?: string; primaryPhone?: { phoneNumber?: string }; contactAddress?: EbayAddress };
-        };
-      }>;
+    return shipToOf((await res.json()) as RawOrderShipTo);
+  }
+
+  /**
+   * The same for up to 50 orders in one call, with eBay's ship-by date. Orders eBay does not
+   * return are left out. The buyers' personal data, as in getOrderShipTo: never store or log it.
+   */
+  async getOrdersToShip(accessToken: string, orderIds: readonly string[]): Promise<Map<string, EbayOrderToShip>> {
+    if (orderIds.length === 0) return new Map();
+    if (orderIds.length > 50) throw new Error("eBay getOrders takes at most 50 orderIds");
+    const res = await this.authedFetch(accessToken, `/sell/fulfillment/v1/order?orderIds=${orderIds.map(encodeURIComponent).join(",")}`);
+    const json = (await res.json()) as {
+      orders?: Array<RawOrderShipTo & { orderId: string; lineItems?: Array<{ lineItemFulfillmentStatus?: string; lineItemFulfillmentInstructions?: { shipByDate?: string } }> }>;
     };
-    const instruction = order.fulfillmentStartInstructions?.find((i) => i.shippingStep?.shipTo);
-    const shipTo = instruction?.shippingStep?.shipTo;
-    const a = shipTo?.contactAddress ?? {};
-    const text = (v: string | undefined) => v?.trim() || null;
-    const cancelled = Boolean(order.cancelStatus?.cancelledDate);
-    const cancelState = order.cancelStatus?.cancelState;
-    return {
-      // Without a street there is nothing to send to, even when a city or country is left.
-      address: text(a.addressLine1)
-        ? {
-            name: text(shipTo?.fullName),
-            company: text(shipTo?.companyName),
-            line1: text(a.addressLine1),
-            line2: text(a.addressLine2),
-            city: text(a.city),
-            stateOrProvince: text(a.stateOrProvince),
-            postalCode: text(a.postalCode),
-            countryCode: text(a.countryCode),
-            phone: text(shipTo?.primaryPhone?.phoneNumber),
-          }
-        : null,
-      viaEbayPartner: instruction?.ebaySupportedFulfillment === true,
-      referenceId: text(instruction?.shippingStep?.shipToReferenceId),
-      cancelled,
-      cancelRequested: !cancelled && Boolean(cancelState) && cancelState !== "NONE_REQUESTED",
-      unpaid: order.orderPaymentStatus === "PENDING" || order.orderPaymentStatus === "FAILED",
-    };
+    const out = new Map<string, EbayOrderToShip>();
+    for (const order of json.orders ?? []) {
+      const times = (order.lineItems ?? [])
+        .filter((l) => l.lineItemFulfillmentStatus !== "FULFILLED")
+        .map((l) => Date.parse(l.lineItemFulfillmentInstructions?.shipByDate ?? ""))
+        .filter((at) => !Number.isNaN(at));
+      out.set(order.orderId, { ...shipToOf(order), shipBy: times.length > 0 ? new Date(Math.min(...times)).toISOString() : null });
+    }
+    return out;
   }
 
   async listRecentSales(accessToken: string, since: Date): Promise<SaleEvent[]> {

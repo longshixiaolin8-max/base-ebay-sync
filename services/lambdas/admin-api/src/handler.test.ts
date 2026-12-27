@@ -403,6 +403,7 @@ const createShippingFulfillmentMock = vi.fn().mockResolvedValue(undefined);
 const getListingSnapshotMock = vi.fn();
 const listActiveSiteListingsMock = vi.fn();
 const getOrderShipToMock = vi.fn();
+const getOrdersToShipMock = vi.fn();
 const createEbayAdapterMock = vi.fn((..._args: unknown[]) => ({
   createInventoryLocation: createInventoryLocationMock,
   listInventoryLocations: listInventoryLocationsMock,
@@ -425,6 +426,7 @@ const createEbayAdapterMock = vi.fn((..._args: unknown[]) => ({
   getListingSnapshot: getListingSnapshotMock,
   listActiveSiteListings: listActiveSiteListingsMock,
   getOrderShipTo: getOrderShipToMock,
+  getOrdersToShip: getOrdersToShipMock,
 }));
 
 const getAuthorizationUrlShopifyMock = vi.fn().mockReturnValue("https://my-store.myshopify.com/oauth?state=signed-state");
@@ -2102,6 +2104,33 @@ describe("admin-api handler", () => {
     expect(getOrderShipToMock).not.toHaveBeenCalled();
   });
 
+  it("GET /admin/orders/ebay-to-ship reads the shop's own orders 50 at a time, and gives addresses only when asked", async () => {
+    const one = { address: { line1: "1 Main St" }, referenceId: "R1", shipBy: "2026-12-30T07:59:59.000Z", cancelled: false };
+    getOrdersToShipMock.mockImplementation(async (_t: string, ids: string[]) => new Map(ids.map((id) => [id, one])));
+    const rows = [...Array.from({ length: 60 }, (_, i) => ({ externalOrderId: `12-${i}` })), { externalOrderId: "12-0" }];
+    fakeDb = createFakeDb([rows]);
+    const quiet = (await callHandler(makeEvent("GET", "/admin/orders/ebay-to-ship"))) as { statusCode: number; body: string; headers: Record<string, string> };
+    expect(quiet.statusCode).toBe(200);
+    expect(quiet.headers["Cache-Control"]).toBe("no-store");
+    expect(quiet.body).not.toMatch(/Main St|R1/);
+    expect(JSON.parse(quiet.body).orders["12-59"]).toEqual({ shipBy: one.shipBy, cancelled: false });
+    expect(getOrdersToShipMock.mock.calls.map((c) => c[1].length)).toEqual([50, 10]);
+
+    fakeDb = createFakeDb([rows.slice(0, 1)]);
+    expect(JSON.parse((await callHandler(makeEvent("GET", "/admin/orders/ebay-to-ship", { addresses: "1" }))).body!)).toEqual({ orders: { "12-0": one } });
+
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    getOrdersToShipMock.mockReset().mockRejectedValueOnce(new Error("1 Main St"));
+    fakeDb = createFakeDb([rows.slice(0, 1)]);
+    expect((await callHandler(makeEvent("GET", "/admin/orders/ebay-to-ship"))).statusCode).toBe(502);
+    expect(JSON.stringify(logged.mock.calls)).not.toContain("Main St");
+    logged.mockRestore();
+    getOrdersToShipMock.mockClear();
+    fakeDb = createFakeDb([[]]);
+    expect(JSON.parse((await callHandler(makeEvent("GET", "/admin/orders/ebay-to-ship"))).body!)).toEqual({ orders: {} });
+    expect(getOrdersToShipMock).not.toHaveBeenCalled();
+  });
+
   it("GET /admin/ebay/site-listings reads the asked page, and says so when eBay cannot be read", async () => {
     const listing = { itemId: "1", title: "Old Coin", sku: null, price: null, quantityAvailable: 1, imageUrl: null, pageUrl: "https://www.ebay.com/itm/1" };
     listActiveSiteListingsMock.mockResolvedValueOnce({ listings: [listing], total: 201, pages: 2 });
@@ -3322,6 +3351,13 @@ describe("admin-api handler", () => {
       expect(res.statusCode).toBe(200);
       expect(JSON.parse(res.body!).ebayTrackingSyncStatus).toBe("skipped");
       expect(createShippingFulfillmentMock).not.toHaveBeenCalled();
+    });
+
+    it("POST /admin/orders/{id}/status does not write to the buyer again for another product of the same parcel", async () => {
+      transitionOrderStatusMock.mockResolvedValueOnce({ id: "o2", status: "SHIPPED", channel: "base", externalOrderId: "base-order-1", productId: "product-2", buyerEmail: "buyer@example.com" });
+      const res = await callHandler(makeEvent("POST", "/admin/orders/o2/status", {}, { status: "SHIPPED", buyerAlreadyTold: true }));
+      expect(JSON.parse(res.body!).shippingNoticeEmailStatus).toBe("skipped");
+      expect(sendEmailMock).not.toHaveBeenCalled();
     });
 
     it("POST /admin/orders/{id}/status sends a shipping-notice email to the buyer when a BASE order with a known buyer email ships", async () => {

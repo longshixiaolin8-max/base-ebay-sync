@@ -2,6 +2,7 @@
 
 import { trackingResultText, type TrackingSyncStatus } from "@/lib/order-tracking";
 import type { OrderStatus } from "@ai-ec/core";
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
@@ -386,6 +387,11 @@ export default function OrdersPage() {
       <KpiCard icon={TrendUpIcon} color="green" value={summary?.kpi.profitMarginPct.value != null ? `${summary.kpi.profitMarginPct.value.toFixed(1)}%` : summary ? "—" : "..."} label="24時間の利益率" sub={marginDelta ? <span className={marginDelta.up ? "kpi-trend up" : "kpi-trend down"}>{marginDelta.up ? "↑" : "↓"} {marginDelta.text}</span> : undefined} />
     </div>
   );
+  const shippingLink = (
+    <Link href="/orders/shipping/" className="button-link">
+      発送の作業リスト
+    </Link>
+  );
   const costNote = costMissingNote(summary?.costMissingOrders?.range);
   const costHint = costNote && profitStatus !== "cost_missing" && (
     <p className="inventory-detail-hint cost-missing-hint">
@@ -432,7 +438,7 @@ export default function OrdersPage() {
             </>
           ) : (
             <>
-              <PageHeader title={`注文（${total.toLocaleString()}件）`} lead="注文をタップすると、発送先を見て「発送した」を記録できます。" />
+              <PageHeader title={`注文（${total.toLocaleString()}件）`} lead="注文をタップすると、発送先を見て「発送した」を記録できます。" actions={shippingLink} />
               <input type="text" className="inventory-search-input" aria-label="注文を探す" placeholder="注文番号・商品名で探す" value={q} onChange={(e) => changeSearch(e.target.value)} />
               <div className="filter-tabs" style={{ margin: "0.75rem 0" }}>
                 {[
@@ -474,7 +480,7 @@ export default function OrdersPage() {
     <>
       <Topbar />
       <div className="page">
-        <PageHeader title="注文" lead="注文を選ぶと、発送先を見て「発送した」を記録できます。" />
+        <PageHeader title="注文" lead="注文を選ぶと、発送先を見て「発送した」を記録できます。" actions={shippingLink} />
 
         {figures}
         {costHint}
