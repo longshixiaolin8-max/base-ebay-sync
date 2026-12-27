@@ -12,3 +12,15 @@ export function priceToSendCents(draft: { priceSetBy?: string | null; suggestedP
   if (draft.priceSetBy === "merchant" && draft.suggestedPriceUsd) return Math.max(draft.suggestedPriceUsd, profit.floorUsdCents);
   return profit.targetUsdCents;
 }
+
+/** Why the seller sees another dollar price than the one they once saw or typed: BASE's price moved, and it moved along. */
+export function priceFollowedNote(
+  draft: { priceSetBy?: string | null; suggestedPriceUsd?: number | null; sourcePriceJpy?: number | null; freshness?: string },
+  priceJpy: number,
+  profit: ProfitPreviewData | null,
+): string | null {
+  if (draft.freshness !== "price_changed" || !draft.suggestedPriceUsd || !draft.sourcePriceJpy) return null;
+  // With price settings and no price of the seller's own, the settings decide it anew.
+  if (draft.priceSetBy !== "merchant" && (!profit || profit.ok || !profit.reasons.includes("profit_policy_missing"))) return null;
+  return `BASE の値段が ¥${draft.sourcePriceJpy.toLocaleString("ja-JP")} から ¥${priceJpy.toLocaleString("ja-JP")} に変わったので、同じ割合で直した値段です。`;
+}

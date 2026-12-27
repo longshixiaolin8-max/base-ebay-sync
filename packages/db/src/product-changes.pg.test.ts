@@ -199,6 +199,13 @@ describe.skipIf(!DATABASE_URL)("product changes (real Postgres)", () => {
       sourceContentHash: hash,
       sourcePriceJpy: 3500,
     });
+    // The dollar price follows the yen price the draft is now marked with, once.
+    await db.update(aiListingDraft).set({ suggestedPriceUsd: 7000 }).where(eq(aiListingDraft.id, draftId));
+    const price = async () => (await db.select().from(aiListingDraft).where(eq(aiListingDraft.id, draftId)))[0]!.suggestedPriceUsd;
+    await applyEnglishEdit(db, tenantId, draftId, { titleEn: "Street Fighter 6 PS4 Game" }, { contentHash: "h2", priceJpy: 5000 });
+    expect(await price()).toBe(10000);
+    await applyEnglishEdit(db, tenantId, draftId, { titleEn: "Street Fighter 6" }, { contentHash: "h2", priceJpy: 5000 });
+    expect(await price()).toBe(10000);
     await expect(applyEnglishEdit(db, otherTenantId, draftId, { titleEn: "x" })).rejects.toThrow(/draft not found/);
   });
 });

@@ -59,3 +59,29 @@ export function repriceUsdForBaseChange(draftPriceUsd: number, sourcePriceJpy: n
   }
   return Math.round(((draftPriceUsd * currentPriceJpy) / sourcePriceJpy) * 100) / 100;
 }
+
+/**
+ * The eBay price the draft stands for at the product's price on BASE now, in cents: what the
+ * worker sends, and so what the screens show. Null when the draft carries none.
+ */
+export function draftPriceCents(
+  draft: { sourceContentHash: string; sourcePriceJpy: number | null; suggestedPriceUsd: number | null },
+  product: Parameters<typeof draftFreshness>[1],
+): number | null {
+  if (!draft.suggestedPriceUsd) return null;
+  return draftFreshness(draft, product) === "price_changed"
+    ? Math.round(repriceUsdForBaseChange(draft.suggestedPriceUsd / 100, draft.sourcePriceJpy!, product.priceJpy) * 100)
+    : draft.suggestedPriceUsd;
+}
+
+/**
+ * A dollar price chosen now is for the BASE price of now. The English still fits, so the draft
+ * is marked as written for the product as it is: otherwise the change on BASE made before the
+ * choice would be put on top of it. Nothing to mark when the draft has to be written again.
+ */
+export function draftBasisForNewPrice(
+  draft: { sourceContentHash: string; sourcePriceJpy: number | null },
+  product: Parameters<typeof draftFreshness>[1],
+): { sourceContentHash: string; sourcePriceJpy: number } | Record<string, never> {
+  return draftFreshness(draft, product) === "price_changed" ? { sourceContentHash: product.contentHash, sourcePriceJpy: product.priceJpy } : {};
+}

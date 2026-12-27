@@ -2,6 +2,7 @@ import { EBAY_ITEM_CONDITIONS, ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import type { AiListingDraftRow, PreflightCheck, ProductDetailRow } from "./types";
 import { Badge } from "@/components/ui/Badge";
+import { priceFollowedNote } from "./price-to-send";
 import { TakeHomeLine, type ProfitPreviewData } from "./ProfitPreview";
 import { MarketPrices } from "@/components/products/MarketPrices";
 import { FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
@@ -136,12 +137,14 @@ export function DraftEditorPanel({
   );
   /** The price the settings give (fees, shipping and profit in it), to go back to after trying another. */
   const target = profitPreview?.ok ? (profitPreview.targetUsdCents / 100).toFixed(2) : null;
+  const followed = priceFollowedNote(draft, product.priceJpy, profitPreview);
   const price = (
     <>
       <label className="draft-price-field">
         <span>eBay で売る値段（ドル）</span>
         <input type="number" inputMode="decimal" step="0.01" min="0" value={priceInput} onChange={(e) => onPriceChange(e.target.value)} />
       </label>
+      {followed && Math.round(Number(priceInput) * 100) === draft.suggestedPriceUsd && <p className="inventory-detail-hint">{followed}</p>}
       <TakeHomeLine preview={profitPreview} priceInput={priceInput} />
       {target !== null && Number(priceInput) !== Number(target) && (
         <button type="button" className="secondary" onClick={() => onPriceChange(target)}>
@@ -210,7 +213,7 @@ export function DraftEditorPanel({
         <div className="draft-editor-warnings">
           {missingAspectsCount > 0 && <Badge tone="error">入力が必要: {preflight!.missingAspects.map(aspectWord).join("、")}</Badge>}
           {conditionBlocked && <Badge tone="error">商品の状態を選び直してください</Badge>}
-          {draft.freshness === "price_changed" && <Badge tone="warn">BASE の価格が変わりました（eBay の価格は自動で計算し直します）</Badge>}
+          {draft.freshness === "price_changed" && <Badge tone="warn">BASE の値段が変わりました</Badge>}
         </div>
       )}
 

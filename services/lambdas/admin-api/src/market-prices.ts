@@ -7,6 +7,7 @@
  * (this service's own caps, kept far below eBay's call limits).
  */
 import {
+  draftPriceCents,
   type ApiQuota,
   MARKET_CACHE_MAX_AGE_MS,
   MARKET_SEARCH_LIMIT,
@@ -46,28 +47,28 @@ export const marketCacheKey = (q: string, categoryId: string | null) => `market:
 
 export async function marketPrices(db: Database, tenantId: string, productId: string, port: MarketSearchPort, now = new Date()) {
   const [product] = await db
-    .select({ id: productMaster.id })
+    .select()
     .from(productMaster)
     .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, productId)))
     .limit(1);
   if (!product) throw new MarketPriceError("not_found", "この商品が見つかりません。");
 
   const [draft] = await db
-    .select({ titleEn: aiListingDraft.titleEn, categories: aiListingDraft.categoryCandidates, suggested: aiListingDraft.suggestedPriceUsd })
+    .select()
     .from(aiListingDraft)
     .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, productId)))
     .orderBy(desc(aiListingDraft.createdAt))
     .limit(1);
   const q = draft ? marketQuery(draft.titleEn) : "";
   if (!q) throw new MarketPriceError("no_english_title", "英語のタイトルができてから相場を調べられます。");
-  const categoryId = draft!.categories[0]?.ebayCategoryId ?? null;
+  const categoryId = draft!.categoryCandidates[0]?.ebayCategoryId ?? null;
 
   const [listing] = await db
     .select({ last: channelListings.lastSyncedPriceUsdCents, repriced: channelListings.repricedUsdCents })
     .from(channelListings)
     .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
     .limit(1);
-  const ownCents = listing?.repriced ?? listing?.last ?? draft!.suggested ?? null;
+  const ownCents = listing?.repriced ?? listing?.last ?? draftPriceCents(draft!, product);
 
   const key = marketCacheKey(q, categoryId);
   let found = await readTaxonomyCache<CachedSearch & { at: string }>(db, key, now, MARKET_CACHE_MAX_AGE_MS);

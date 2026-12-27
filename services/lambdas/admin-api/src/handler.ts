@@ -101,7 +101,9 @@ import {
   OrderStatus,
   PLAN_LIMITS,
   ScalingPolicy,
+  draftBasisForNewPrice,
   draftFreshness,
+  draftPriceCents,
   upgradeOptions,
   type ProductIdentityCandidate,
   ProductStatus,
@@ -1713,8 +1715,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         listings,
         inventory,
         // The text as it goes to eBay (ebay-sync-worker leaves the search words out too).
-        // Item specifics likewise: the seller's own entries win over the draft's.
-        draft: draft ? { ...draft, itemSpecifics: mergeMerchantAspects(draft.itemSpecifics, product.merchantAspects), descriptionHtmlEn: withoutKeywordLinesHtml(draft.descriptionHtmlEn), freshness: draftFreshness(draft, product) } : null,
+        // Item specifics likewise: the seller's own entries win over the draft's. The price is
+        // the one the worker sends: moved with BASE's, when that changed since.
+        draft: draft ? { ...draft, suggestedPriceUsd: draftPriceCents(draft, product), itemSpecifics: mergeMerchantAspects(draft.itemSpecifics, product.merchantAspects), descriptionHtmlEn: withoutKeywordLinesHtml(draft.descriptionHtmlEn), freshness: draftFreshness(draft, product) } : null,
         hold: hold
           ? {
               reasons: hold.gaps.map((g) => RULE_GAP_LABELS[g as RuleGap] ?? g),
@@ -2573,12 +2576,18 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .orderBy(desc(aiListingDraft.createdAt))
         .limit(1);
       if (!draft) return json(404, { error: "no_draft_for_product" });
+      const [product] = await db
+        .select()
+        .from(productMaster)
+        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
+        .limit(1);
+      if (!product) return json(404, { error: "product_not_found" });
 
       // V15: a merchant-entered price is honoured by the profit guard (only ever raised to
       // the profit floor) and supersedes any earlier automatic reprice of this listing.
       await db
         .update(aiListingDraft)
-        .set({ suggestedPriceUsd: priceUsdCents, priceSetBy: "merchant" })
+        .set({ suggestedPriceUsd: priceUsdCents, priceSetBy: "merchant", ...draftBasisForNewPrice(draft, product) })
         .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
       await clearAutoReprice(db, tenantId, id);
 
@@ -2588,7 +2597,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         action: "ai_draft_price_corrected",
         entityType: "ai_listing_draft",
         entityId: draft.id,
-        before: { suggestedPriceUsdCents: draft.suggestedPriceUsd },
+        before: { suggestedPriceUsdCents: draftPriceCents(draft, product) },
         after: { suggestedPriceUsdCents: priceUsdCents },
       });
 
@@ -3501,7 +3510,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
       await db
         .update(aiListingDraft)
-        .set({ suggestedPriceUsd: suggestedPriceUsdCents, priceSetBy: "merchant" })
+        .set({ suggestedPriceUsd: suggestedPriceUsdCents, priceSetBy: "merchant", ...draftBasisForNewPrice(draft, product) })
         .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
       await clearAutoReprice(db, tenantId, id);
 
@@ -3518,7 +3527,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         action: "dynamic_price_applied",
         entityType: "product",
         entityId: id,
-        before: { suggestedPriceUsd: draft.suggestedPriceUsd },
+        before: { suggestedPriceUsd: draftPriceCents(draft, product) },
         after: { suggestedPriceUsd: suggestedPriceUsdCents },
       });
 

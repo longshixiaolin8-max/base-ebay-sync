@@ -1502,6 +1502,11 @@ tbody tr:hover {
   white-space: nowrap;
 }
 
+/* A list of what is missing can be long: it wraps instead of widening a phone. */
+.draft-editor-warnings .badge {
+  white-space: normal;
+}
+
 .badge.error {
   background: var(--danger-soft);
   color: var(--danger);

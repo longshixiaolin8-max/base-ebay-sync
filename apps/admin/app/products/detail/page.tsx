@@ -17,7 +17,7 @@ import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { typedNumber } from "@/lib/typed-number";
 import { ebayConditionLabel, type ConditionCheck } from "@/lib/ai-draft-copy";
 import { DraftChecks, LastRefusal, OtherProduct, RefusalText } from "@/components/products/DraftChecks";
-import { priceToSendCents } from "@/components/drafts/price-to-send";
+import { priceFollowedNote, priceToSendCents } from "@/components/drafts/price-to-send";
 import { TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import { EbayConditionChoice } from "@/components/products/EbayConditionChoice";
 import { guessedAspects, guessWords } from "@/components/drafts/guessed-aspects";
@@ -86,6 +86,7 @@ interface AiListingDraft {
   /** Cents, despite the name; "merchant" once the seller saved it. */
   suggestedPriceUsd?: number | null;
   priceSetBy?: string | null;
+  sourcePriceJpy?: number | null;
   freshness?: "current" | "price_changed" | "stale";
 }
 
@@ -561,7 +562,7 @@ function ProductDetailInner() {
                       <TakeHomeLine preview={profit} priceInput={(sendCents / 100).toFixed(2)} />
                       {product.status === "ai_generated" && (
                         <p className="inventory-detail-hint">
-                          {draft.priceSetBy === "merchant" ? "手で決めた値段です。" : noPriceSettings ? "自動で入れた値段です。" : "「価格設定」の利益の決め方から計算した値段です。"}
+                          {priceFollowedNote(draft, product.priceJpy, profit) ?? (draft.priceSetBy === "merchant" ? "手で決めた値段です。" : noPriceSettings ? "自動で入れた値段です。" : "「価格設定」の利益の決め方から計算した値段です。")}
                           <Link href={`/drafts/?id=${product.id}`}>値段を変える（確認待ち）</Link>
                         </p>
                       )}
