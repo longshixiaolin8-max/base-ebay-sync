@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { sellingSteps } from "./selling-steps";
+import { isEmptyDetail, listingGaps, sellingSteps, wordsForTitle } from "./selling-steps";
 
 const photos = (n: number) => Array.from({ length: n }, (_, i) => `https://example.com/${i}.jpg`);
 type Row = Parameters<typeof sellingSteps>[0];
@@ -47,5 +47,36 @@ describe("what to do for a product that does not sell", () => {
     expect(ids({ channelStatus: { base: "published" }, english })).toEqual([]);
     expect(ids({ channelStatus: { ebay: "error" }, english })).toEqual([]);
     expect(ids({ english: null })).toEqual([]);
+  });
+});
+
+describe("before a listing goes to eBay", () => {
+  it("names the facts the title leaves out, and only those", () => {
+    const details = { Metal: "Sterling Silver", Color: "Silver", "Main Stone": "Unknown", Brand: "Unbranded", Handmade: "Yes", Style: null, Era: "", "Metal Purity": "925" };
+    expect(wordsForTitle("Silver Ring", details)).toEqual(["Sterling Silver"]);
+    // "Gold" is not named by "Golden".
+    expect(wordsForTitle("Golden Ring", { Color: "Gold" })).toEqual(["Gold"]);
+    expect(wordsForTitle("STERLING-SILVER ring", details)).toEqual([]);
+  });
+
+  it("says a word once when several details hold it", () => {
+    expect(wordsForTitle("Ring", { Color: "Silver", Metal: "Sterling Silver", "Base Metal": "sterling silver", Theme: "Cross" })).toEqual(["Sterling Silver", "Cross"]);
+  });
+
+  it("suggests no word there is no room for", () => {
+    expect(wordsForTitle("x".repeat(74), { Color: "Silver" })).toEqual([]);
+    expect(wordsForTitle("x".repeat(73), { Color: "Silver" })).toEqual(["Silver"]);
+    expect(wordsForTitle("Ring", { Features: "y".repeat(31) })).toEqual([]);
+  });
+
+  it("puts the words into the advice, and general advice where there are none", () => {
+    const why = (titleWords: string[]) => listingGaps({ photos: 9, onBase: true, english: { title: "Ring", emptyDetails: [], titleWords } })[0]!.why;
+    expect(why(["Silver", "Vintage"])).toContain("題名にまだ無い言葉: Silver、Vintage。");
+    expect(why([])).toContain("BASE に書いてあるものを足してください");
+  });
+
+  it("takes eBay's Unknown as empty, but not a word that contains it", () => {
+    expect([null, undefined, " ", "unknown"].every(isEmptyDetail)).toBe(true);
+    expect(isEmptyDetail("Unknown Pleasures")).toBe(false);
   });
 });

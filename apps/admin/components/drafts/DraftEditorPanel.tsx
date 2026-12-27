@@ -9,6 +9,7 @@ import { FIELD_LABEL_JA } from "@/lib/ai-draft-copy";
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { LastRefusal, OtherProduct } from "@/components/products/DraftChecks";
 import { Fold } from "./Fold";
+import { ListingCheck } from "./ListingCheck";
 import { MakeEnglishDraft } from "@/components/products/MakeEnglishDraft";
 import { guessedAspects, guessWords } from "./guessed-aspects";
 import { PhotoStrip } from "./PhotoStrip";
@@ -35,6 +36,8 @@ interface DraftEditorPanelProps {
   refusal?: string | null;
   /** What the description names, when it seems to be about another product than the title. */
   otherProductNames?: string[];
+  /** It has a BASE page, where photos can be added. */
+  onBase?: boolean;
   /** One product on a phone screen: the long parts are folded. */
   phone?: boolean;
   /** The English was made again from the current text (or needs the seller first). */
@@ -61,6 +64,7 @@ export function DraftEditorPanel({
   dirty,
   refusal = null,
   otherProductNames,
+  onBase = false,
   phone = false,
   onRedrafted,
   children,
@@ -257,6 +261,16 @@ export function DraftEditorPanel({
       {part("英語の説明", description)}
       {!specificsFirst && part("商品の詳細項目", specifics)}
       {part("カテゴリ", category)}
+      {!outdated && (
+        <ListingCheck
+          photos={product.images.length}
+          onBase={onBase}
+          title={draft.titleEn}
+          itemSpecifics={itemSpecifics}
+          required={preflight?.missingAspects ?? []}
+          guessed={guesses.map((g) => g.name)}
+        />
+      )}
       {children}
       {confirming ? (
         <div className={`draft-action-bar${phone ? " review-action-bar" : ""}`}>
