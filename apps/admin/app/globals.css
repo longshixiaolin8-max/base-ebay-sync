@@ -3563,6 +3563,16 @@ input.otp-digit {
   color: var(--fg-subtle);
 }
 
+.own-price {
+  display: grid;
+  gap: 0.6rem;
+  margin-top: 0.9rem;
+}
+
+.own-price > p {
+  margin: 0;
+}
+
 .draft-price-field input {
   padding: 0.45rem 0.6rem;
   border-radius: var(--radius-sm);

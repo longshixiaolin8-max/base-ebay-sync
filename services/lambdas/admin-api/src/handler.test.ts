@@ -2440,6 +2440,30 @@ describe("admin-api handler", () => {
         expect((fakeDb as { update: ReturnType<typeof vi.fn> }).update).not.toHaveBeenCalled();
       });
 
+      it("sends the seller's own price, but never one under the lowest profit", async () => {
+        getProfitPolicyMock.mockResolvedValue(policy);
+        getFxQuoteMock.mockResolvedValue(fx());
+        fakeDb = db();
+        expect(JSON.parse((await apply({ ownUsdCents: 20000 })).body!)).toEqual({ status: "update_queued", priceUsd: 200 });
+        expect(enqueueMock).toHaveBeenCalledTimes(1);
+        enqueueMock.mockClear();
+        fakeDb = db();
+        const low = await apply({ ownUsdCents: 100 });
+        expect([low.statusCode, JSON.parse(low.body!)]).toEqual([409, { error: "price_below_floor", message: expect.stringMatching(/\$\d+\.\d{2} より安く/) }]);
+        for (const ownUsdCents of [0, -5, 10.5, "200", null, 1e12]) {
+          fakeDb = db();
+          expect((await apply({ ownUsdCents })).statusCode, String(ownUsdCents)).toBe(400);
+        }
+        expect(enqueueMock).not.toHaveBeenCalled();
+      });
+
+      it("takes the seller's own price from a shop without settings or purchase price", async () => {
+        fakeDb = db();
+        expect((await apply()).statusCode).toBe(409); // nothing to calculate from
+        fakeDb = db();
+        expect(JSON.parse((await apply({ ownUsdCents: 8050 })).body!)).toEqual({ status: "update_queued", priceUsd: 80.5 });
+      });
+
       it("says why when the settings cannot give a price, instead of falling back to a guess", async () => {
         getProfitPolicyMock.mockResolvedValue(policy);
         getFxQuoteMock.mockResolvedValue(null);
@@ -2455,7 +2479,7 @@ describe("admin-api handler", () => {
       fakeDb = createFakeDb([[{ id: "product-1", priceJpy: 10000 }], [{ status: "published", externalId: "ext-1" }], []]);
       const res = await callHandler(makeEvent("POST", "/admin/products/product-1/apply-dynamic-price"));
       expect(res.statusCode).toBe(404);
-      expect(JSON.parse(res.body!)).toEqual({ error: "no_draft_for_product" });
+      expect(JSON.parse(res.body!)).toMatchObject({ error: "no_draft_for_product", message: expect.stringContaining("eBay の画面") });
       expect(enqueueMock).not.toHaveBeenCalled();
     });
 

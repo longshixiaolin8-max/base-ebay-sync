@@ -20,6 +20,8 @@ export type ProfitPreviewData =
       atTarget: AtPrice;
       current: AtPrice | null;
       pausedReason: string | null;
+      /** Prices on eBay are moved automatically with the exchange rate and costs. */
+      autoRepricing?: boolean;
       fxRateDate: string | null;
     };
 

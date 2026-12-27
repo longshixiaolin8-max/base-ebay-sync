@@ -712,6 +712,9 @@ export function missingChannelConfig(channel: string, env: Record<string, string
   return [...missing, ...urls.filter((name) => !env[name]?.trim())];
 }
 
+/** Far above any listing here, and within what the column holds. */
+const MAX_PRICE_USD_CENTS = 100_000_000;
+
 export function checkoutTrialData(
   billing: { status: string; trialEndsAt: Date | null },
   now: Date = new Date(),
@@ -1439,6 +1442,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         atTarget: profitAtPrice(r.bands, r.bands.targetUsdCents),
         current: current === null ? null : profitAtPrice(r.bands, current),
         pausedReason: listing?.pausedReason ?? null,
+        // A price of the seller's own is moved later as well while this is on.
+        autoRepricing: policy?.repricing?.enabled ?? false,
         fxRateDate: fx?.rateDate ?? null,
         baseSale,
       });
@@ -3474,7 +3479,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, id)))
         .orderBy(desc(aiListingDraft.createdAt))
         .limit(1);
-      if (!draft) return json(404, { error: "no_draft_for_product" });
+      if (!draft) return json(404, { error: "no_draft_for_product", message: "この商品の英語の出品文がこのサービスに無いため、ここからは価格を変えられません。eBay の画面で変えてください。" });
+
+      // Either the calculated price the seller was shown, or one of their own (decision 177).
+      const { shownUsdCents: shown, ownUsdCents: own } = (JSON.parse(event.body || "{}") ?? {}) as { shownUsdCents?: unknown; ownUsdCents?: unknown };
+      if (own !== undefined && !(typeof own === "number" && Number.isInteger(own) && own > 0 && own <= MAX_PRICE_USD_CENTS)) {
+        return json(400, { error: "invalid_price", message: "値段は、0より大きいドルの数字で入れてください。" });
+      }
 
       let suggestedPriceUsdCents: number;
       const policy = await getProfitPolicy(db, tenantId);
@@ -3484,7 +3495,16 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         if (!r.ok) {
           return json(409, { error: "price_undecided", message: `価格を計算できません（${r.reasons.map((x) => PRICE_HOLD_LABELS[x]).join("、")}）。` });
         }
-        suggestedPriceUsdCents = r.bands.targetUsdCents;
+        // Under the floor the worker would send the floor: not the price the seller agreed to.
+        if (typeof own === "number" && own < r.bands.floorUsdCents) {
+          return json(409, {
+            error: "price_below_floor",
+            message: `決めておいた最低の利益を下回るため、$${(r.bands.floorUsdCents / 100).toFixed(2)} より安くはできません。`,
+          });
+        }
+        suggestedPriceUsdCents = typeof own === "number" ? own : r.bands.targetUsdCents;
+      } else if (typeof own === "number") {
+        suggestedPriceUsdCents = own;
       } else {
         if (product.costJpy === null) return json(409, { error: "cost_not_set", message: "仕入れ値が入っていないため、価格を計算できません。" });
         const fx = await fetchFxRate();
@@ -3506,8 +3526,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
 
       // The seller agreed to the price on the screen; the exchange rate may have moved since.
-      const shown = (JSON.parse(event.body || "{}") as { shownUsdCents?: unknown } | null)?.shownUsdCents;
-      if (shown !== undefined && shown !== suggestedPriceUsdCents) {
+      if (own === undefined && shown !== undefined && shown !== suggestedPriceUsdCents) {
         return json(409, {
           error: "price_moved",
           message: `為替などが変わり、今の計算では $${(suggestedPriceUsdCents / 100).toFixed(2)} です。まだ変えていません。画面を読み込み直して確かめてください。`,
