@@ -29,7 +29,7 @@ describe.skipIf(!DATABASE_URL)("the eBay price after a BASE price change (real P
   let product: string;
   const one = async <T extends Record<string, unknown>>(query: ReturnType<typeof sql>) => (await db.execute<T>(query))[0]!;
   const clear = async () => {
-    for (const t of ["channel_listings", "ai_listing_draft", "audit_log", "product_master"]) await db.execute(sql`DELETE FROM ${sql.identifier(t)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
+    for (const t of ["product_changes", "channel_listings", "ai_listing_draft", "audit_log", "product_master"]) await db.execute(sql`DELETE FROM ${sql.identifier(t)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
   };
   async function call(method: "GET" | "POST", path: string, body?: unknown) {
@@ -102,6 +102,46 @@ describe.skipIf(!DATABASE_URL)("the eBay price after a BASE price change (real P
     expect([await sent(), await shown()]).toEqual([15000, 15000]);
     await baseChanges(6000);
     expect(await sent()).toBe(7500);
+  });
+
+  describe("held on eBay after a big change on BASE (decision 180)", () => {
+    const live = () =>
+      db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status, last_synced_price_jpy, last_synced_price_usd_cents) VALUES (${tenant}, ${product}, 'ebay', 'base-100000001', 'published', 10000, 10000)`);
+    const waiting = async () => (await call("GET", `/admin/products/${product}/profit-preview`)).body.priceWaiting;
+    const apply = (body: unknown) => call("POST", `/admin/products/${product}/apply-dynamic-price`, body);
+
+    it("is said, and over once the seller decides, the present price included", async () => {
+      await live();
+      await baseChanges(14900);
+      expect(await waiting()).toBeNull();
+      await baseChanges(20000);
+      expect(await waiting()).toEqual({ fromJpy: 10000, toJpy: 20000 });
+      expect((await apply({ ownUsdCents: 10000 })).status).toBe(202);
+      expect([await waiting(), await sent()]).toEqual([null, 10000]);
+      await baseChanges(5000); // the next jump is asked about again
+      expect(await waiting()).toEqual({ fromJpy: 20000, toJpy: 5000 });
+    });
+
+    it("is not asked about a price set in this service, nor a product not on eBay", async () => {
+      await baseChanges(20000);
+      expect(await waiting()).toBeNull();
+      await live();
+      expect(await waiting()).not.toBeNull();
+      const byUs = (after: number) => db.execute(sql`INSERT INTO product_changes (tenant_id, product_id, source, actor, fields) VALUES (${tenant}, ${product}, 'admin', 'u', ${JSON.stringify({ priceJpy: { before: 10000, after } })}::jsonb)`);
+      await byUs(2000); // another price than the present one
+      expect(await waiting()).not.toBeNull();
+      await byUs(20000);
+      expect(await waiting()).toBeNull();
+      await db.execute(sql`INSERT INTO product_changes (tenant_id, product_id, source, actor, fields) VALUES (${tenant}, ${product}, 'admin', 'u', '{"titleJa":{"before":"a","after":"b"}}'::jsonb)`);
+      expect(await waiting()).toBeNull();
+    });
+
+    it("stays held while the English has to be written again: the price would move once more", async () => {
+      await live();
+      await baseChanges(20000, "別の見本の腕輪");
+      expect((await apply({ ownUsdCents: 15000 })).status).toBe(202);
+      expect(await waiting()).not.toBeNull();
+    });
   });
 
   it("goes with a condition the seller chose, remembered together with what the text said", async () => {

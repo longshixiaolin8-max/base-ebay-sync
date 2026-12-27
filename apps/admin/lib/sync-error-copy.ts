@@ -213,6 +213,15 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     actionHref: "/billing/?tab=pricing",
     actionLabel: "価格設定を開く",
   },
+  price_swing_hold: {
+    title: "BASE の価格が大きく変わったので、eBay の価格を止めています",
+    summary: "eBay には前の価格のまま出ています。在庫や商品の説明は、いつもどおり送っています。",
+    cause: "BASE の価格が、前に送ったときより5割以上変わりました。打ち間違いのまま売れてしまわないように、価格だけ止めています。",
+    steps: [
+      "BASE の価格が正しいか確かめてください。間違っていたら、BASE で直すと、このお知らせは自動で消えます。",
+      "正しいときは、商品のページの「eBay価格と見込み利益」で、eBay の価格を決めてください。決めると送ります。",
+    ],
+  },
   price_below_floor: {
     title: "今の価格では赤字になるおそれがあります",
     summary: "eBay の価格が、利益が出る一番低い価格を下回っています。",

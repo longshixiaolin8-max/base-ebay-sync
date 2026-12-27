@@ -123,6 +123,8 @@ import {
 } from "@ai-ec/core";
 import {
   clearAutoReprice,
+  detectPriceAnomaly,
+  priceSetInThisService,
   listProductCandidates,
   productSlots,
   setCandidatePinned,
@@ -1414,6 +1416,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const [listing] = await db
         .select({
           lastSyncedPriceUsdCents: channelListings.lastSyncedPriceUsdCents,
+          lastSyncedPriceJpy: channelListings.lastSyncedPriceJpy,
+          externalId: channelListings.externalId,
           repricedUsdCents: channelListings.repricedUsdCents,
           pausedReason: channelListings.pausedReason,
         })
@@ -1425,8 +1429,14 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // V2 9章: what a sale on BASE leaves, from the merchant's own numbers (shown either way).
       const base = baseSaleProfit(policy, guardProduct);
       const baseSale = base.ok ? base : { ok: false as const, reasons: base.reasons, messages: base.reasons.map((x) => BASE_SALE_REASON_LABELS[x]) };
-      if (!r.ok) return json(200, { ok: false, reasons: r.reasons, messages: r.reasons.map((x) => PRICE_HOLD_LABELS[x]), baseSale });
-      const current = listing?.repricedUsdCents ?? listing?.lastSyncedPriceUsdCents ?? null;
+      // A BASE price that moved so far that the worker keeps eBay's until the seller decides.
+      const waiting =
+        Boolean(listing?.externalId) &&
+        detectPriceAnomaly(listing!.lastSyncedPriceJpy, product.priceJpy).anomalous &&
+        !(await priceSetInThisService(db, tenantId, id, product.priceJpy));
+      const priceWaiting = waiting ? { fromJpy: listing!.lastSyncedPriceJpy, toJpy: product.priceJpy } : null;
+      if (!r.ok) return json(200, { ok: false, reasons: r.reasons, messages: r.reasons.map((x) => PRICE_HOLD_LABELS[x]), baseSale, priceWaiting });
+      const current = (waiting ? null : listing?.repricedUsdCents) ?? listing?.lastSyncedPriceUsdCents ?? null;
       return json(200, {
         ok: true,
         // Whether 利益 is after the purchase cost, or what is left beyond a BASE sale.
@@ -1442,6 +1452,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         autoRepricing: policy?.repricing?.enabled ?? false,
         fxRateDate: fx?.rateDate ?? null,
         baseSale,
+        priceWaiting,
       });
     }
 
@@ -3533,6 +3544,14 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .set({ suggestedPriceUsd: suggestedPriceUsdCents, priceSetBy: "merchant", ...draftBasisForNewPrice(draft, product) })
         .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
       await clearAutoReprice(db, tenantId, id);
+      // Agreed to with BASE's price as it is now: a big change there no longer holds this one.
+      // Not while the English waits to be written again: that moves the price along with BASE's.
+      if (draftFreshness(draft, product) !== "stale" && detectPriceAnomaly(ebayListing.lastSyncedPriceJpy, product.priceJpy).anomalous) {
+        await db
+          .update(channelListings)
+          .set({ lastSyncedPriceJpy: product.priceJpy, updatedAt: new Date() })
+          .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.id, ebayListing.id)));
+      }
 
       const queues = getQueueUrls();
       await enqueue(

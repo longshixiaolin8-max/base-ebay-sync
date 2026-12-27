@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { useToast } from "@/components/Toast";
 import { TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
-import { canSetOwnPrice, ownPrice } from "./own-price";
+import { canKeepPrice, canSetOwnPrice, ownPrice } from "./own-price";
 import { needsMarginPrice, priceAdvice, type MarginPrice } from "./price-advice";
 
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -60,13 +60,19 @@ export function PriceReview({ productId, listedUsdCents }: { productId: string; 
   const nowUsdCents = (profit?.ok ? profit.current?.priceUsdCents : null) ?? listedUsdCents;
 
   if (sentUsdCents !== null) {
-    return <p style={{ color: "var(--success)" }}>✓ {usd(sentUsdCents)} への変更を受け付けました。eBay に出るまで数分かかります。</p>;
+    return (
+      <p style={{ color: "var(--success)" }}>
+        {sentUsdCents === nowUsdCents ? `✓ eBay の価格は ${usd(sentUsdCents)} のままにします。` : `✓ ${usd(sentUsdCents)} への変更を受け付けました。eBay に出るまで数分かかります。`}
+      </p>
+    );
   }
   if (choice) {
     return (
       <>
         <p className="review-confirm">
-          出品中の価格を{nowUsdCents === null ? "" : ` ${usd(nowUsdCents)} から`} {usd(choice.usdCents)} に変えます。よろしいですか？
+          {choice.usdCents === nowUsdCents
+            ? `eBay の価格を ${usd(choice.usdCents)} のままにします。よろしいですか？`
+            : `出品中の価格を${nowUsdCents === null ? "" : ` ${usd(nowUsdCents)} から`} ${usd(choice.usdCents)} に変えます。よろしいですか？`}
         </p>
         {choice.caution && <p className="auth-error" role="alert">{choice.caution}</p>}
         <div className="page-actions">
@@ -74,7 +80,7 @@ export function PriceReview({ productId, listedUsdCents }: { productId: string; 
             やめる
           </button>
           <button type="button" onClick={() => void send(choice)} disabled={sending}>
-            {sending ? "送っています..." : "変える"}
+            {sending ? "送っています..." : choice.usdCents === nowUsdCents ? "このままにする" : "変える"}
           </button>
         </div>
       </>
@@ -82,13 +88,21 @@ export function PriceReview({ productId, listedUsdCents }: { productId: string; 
   }
 
   const own = ownPrice(typed, profit, nowUsdCents);
+  const waiting = profit?.priceWaiting ?? null;
   return (
     <>
+      {waiting && (
+        <p className="auth-error" role="status">
+          BASE の価格が ¥{waiting.fromJpy.toLocaleString()} から ¥{waiting.toJpy.toLocaleString()} に大きく変わったので、eBay の価格は変えていません。BASE の価格が正しいか確かめて、下で eBay の価格を決めてください。
+        </p>
+      )}
       {advice.kind === "none" ? (
         <>
           {nowUsdCents !== null && <p style={{ fontSize: "0.85rem" }}>今の eBay の価格は {usd(nowUsdCents)} です。</p>}
           <p className="inventory-detail-hint">{advice.reason}</p>
         </>
+      ) : advice.kind === "keep" && waiting ? (
+        <p style={{ fontSize: "0.85rem" }}>今の eBay の価格 {usd(advice.usdCents)}{left(advice.netJpy)} は、価格の設定どおりです。</p>
       ) : advice.kind === "keep" ? (
         <p style={{ fontSize: "0.85rem" }}>今の {usd(advice.usdCents)}{left(advice.netJpy)} は、価格の設定どおりです。変えなくて大丈夫です。</p>
       ) : (
@@ -110,6 +124,11 @@ export function PriceReview({ productId, listedUsdCents }: { productId: string; 
             eBay の価格を {usd(advice.usdCents)} にする
           </button>
         </>
+      )}
+      {waiting && nowUsdCents !== null && canKeepPrice(profit, nowUsdCents) && (
+        <button type="button" className="secondary" style={{ width: "100%", marginTop: 8 }} onClick={() => setChoice({ usdCents: nowUsdCents, own: true, caution: null })}>
+          今の {usd(nowUsdCents)} のままにする
+        </button>
       )}
       {canSetOwnPrice(profit) && (
         <div className="own-price">

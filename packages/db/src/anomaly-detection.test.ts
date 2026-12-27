@@ -58,6 +58,15 @@ describe("detectInventoryAnomaly", () => {
     expect(result.reasons[0]).toMatch(/swung 90%/);
   });
 
+  it("does not flag a few pieces, however large the ratio", async () => {
+    for (const [from, to] of [[1, 0], [1, 2], [2, 0], [1, 5]]) {
+      const events = [from, to].map((absoluteQuantity) => ({ eventType: "base_stock_report", absoluteQuantity, applied: true }));
+      expect((await detectInventoryAnomaly(fakeDb(events), "tenant-a", "p1")).anomalous, `${from} -> ${to}`).toBe(false);
+    }
+    const events = [1, 6].map((absoluteQuantity) => ({ eventType: "base_stock_report", absoluteQuantity, applied: true }));
+    expect((await detectInventoryAnomaly(fakeDb(events), "tenant-a", "p1")).anomalous).toBe(true);
+  });
+
   it("does not flag a routine restock-sized swing", async () => {
     const events = [
       { eventType: "base_stock_report", absoluteQuantity: 10, applied: true },

@@ -37,6 +37,7 @@ import {
   computeSyncConfidence,
   detectInventoryAnomaly,
   detectPriceAnomaly,
+  priceSetInThisService,
   getOrderById,
   getPricingDefaults,
   getProfitPolicy,
@@ -231,6 +232,9 @@ export async function resolveEbayImages(
   return ebayImagePlan(product.images, sizes);
 }
 
+/** A live listing whose BASE price changed so much that eBay's price waits for the seller. */
+const PRICE_SWING_HOLD = "price_swing_hold";
+
 /** Failures a successful send to eBay proves over, for this product. */
 export const RESOLVED_BY_UPDATE = [
   "ebay_images_too_small",
@@ -239,7 +243,7 @@ export const RESOLVED_BY_UPDATE = [
   "ebay_publish_failed",
   "ebay_update_failed",
 ] as const;
-export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "auto_publish_failed", "price_guard_hold", "base_item_hold", "ebay_condition_not_allowed", "ebay_listing_setup_missing", "ebay_listing_fee_hold", "ebay_listing_ended"] as const;
+export const RESOLVED_BY_PUBLISH = [...RESOLVED_BY_UPDATE, "auto_publish_failed", "price_guard_hold", "base_item_hold", "ebay_condition_not_allowed", "ebay_listing_setup_missing", "ebay_listing_fee_hold", "ebay_listing_ended", PRICE_SWING_HOLD] as const;
 
 interface EbaySyncMessage {
   type: "ebay_publish" | "ebay_update" | "ebay_tracking_upload";
@@ -558,27 +562,34 @@ export class StaleDraftError extends Error {
 /** How long a publish waits before checking again for the regenerated draft. */
 const STALE_DRAFT_RECHECK_MS = 5 * 60_000;
 
+/** How long a send waits while the product's sales or stock look unusual (the check looks back an hour). */
+const UNUSUAL_STOCK_RECHECK_MS = 15 * 60_000;
+
+/** Unusual sales or stock: passes on its own, so it waits rather than failing. */
+class UnusualStockError extends Error {
+  constructor(productId: string, reasons: string[]) {
+    super(`Sync paused for product ${productId}: unusual activity detected (${reasons.join("; ")}).`);
+    this.name = "UnusualStockError";
+  }
+}
+
 /**
  * Item #1 of the second hardening round ("異常検知 -- 通常と違う在庫変動・価格変動・
  * 大量注文を自動検知して同期を一時停止"). Checks the product's recent inventory activity
  * (mass orders, an abnormally large single sale, a suspicious BASE stock swing — see
- * detectInventoryAnomaly) and the price about to be pushed to eBay against the last price
- * actually synced there (detectPriceAnomaly). Either one blocks the sync — better to pause
- * and let a human look than to propagate what might be corrupted source data or a burst that
- * looks more like fraud/error than organic demand.
+ * detectInventoryAnomaly) and the price against the last one synced there (holdPriceSwing).
+ * Better to pause than to propagate what might be corrupted source data or a burst that looks
+ * more like fraud/error than organic demand. Neither pause may outlast its cause (decision 180):
+ * this one waits until the last hour looks ordinary again.
  */
-async function enforceAnomalyFree(
-  db: ReturnType<typeof getDb>,
-  tenantId: string,
-  productId: string,
-  candidatePriceJpy: number,
-  lastSyncedPriceJpy: number | null,
-): Promise<void> {
-  const inventoryCheck = await detectInventoryAnomaly(db, tenantId, productId);
-  const priceCheck = detectPriceAnomaly(lastSyncedPriceJpy, candidatePriceJpy);
-  const reasons = [...inventoryCheck.reasons, ...(priceCheck.reason ? [priceCheck.reason] : [])];
+async function enforceUsualStock(db: ReturnType<typeof getDb>, tenantId: string, productId: string): Promise<void> {
+  const { reasons } = await detectInventoryAnomaly(db, tenantId, productId);
   if (reasons.length === 0) return;
+  await recordPause(db, tenantId, productId, reasons);
+  throw new UnusualStockError(productId, reasons);
+}
 
+async function recordPause(db: ReturnType<typeof getDb>, tenantId: string, productId: string, reasons: string[]): Promise<void> {
   await recordAuditLog(db, {
     tenantId,
     actor: "system:ebay-sync-worker",
@@ -587,11 +598,18 @@ async function enforceAnomalyFree(
     entityId: productId,
     after: { reasons },
   });
+}
 
-  throw new Error(
-    `Sync paused for product ${productId}: unusual activity detected (${reasons.join("; ")}). ` +
-      `Retry once the underlying data looks normal again.`,
-  );
+/**
+ * A BASE price far from the one eBay's price was made for, on a live listing: maybe a slip. True
+ * keeps eBay's price until the seller decides one on the product's page; a price they set in this
+ * service is their decision already.
+ */
+async function holdPriceSwing(db: ReturnType<typeof getDb>, tenantId: string, product: ProductRow, listing: ListingRow | undefined): Promise<boolean> {
+  const { reason } = detectPriceAnomaly(listing?.lastSyncedPriceJpy ?? null, product.priceJpy);
+  if (!reason || (await priceSetInThisService(db, tenantId, product.id, product.priceJpy))) return false;
+  await recordPause(db, tenantId, product.id, [reason]);
+  return true;
 }
 
 /**
@@ -790,7 +808,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       const error = err as Error;
       // The admin screen shows each edit's eBay result. A later successful retry still moves
       // it to "applied"; "failed" only records the latest attempt.
-      if (message.changeId && error.name !== "IdempotencyInProgressError" && !(error instanceof ImageMeasureDeferredError) && !(error instanceof EbayPausedError)) {
+      if (message.changeId && error.name !== "IdempotencyInProgressError" && !(error instanceof ImageMeasureDeferredError) && !(error instanceof EbayPausedError) && !(error instanceof UnusualStockError)) {
         await settleChangeTarget(db, message.tenantId, message.changeId, "ebay", "failed", changeFailureMessage(error));
       }
       if (error instanceof StaleDraftError) {
@@ -813,6 +831,16 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
           await db
             .update(channelListings)
             .set({ lastError: "eBay がうまく応答していないため、待っています。応答が戻ったら自動で送ります。もう一度承認する必要はありません。", updatedAt: new Date() })
+            .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
+        }
+        continue;
+      }
+      if (error instanceof UnusualStockError) {
+        await deferJob(db, job.id, new Date(Date.now() + UNUSUAL_STOCK_RECHECK_MS), error.message);
+        if (message.type === "ebay_publish") {
+          await db
+            .update(channelListings)
+            .set({ lastError: "短い間にたくさん売れたか、在庫の数が急に大きく変わったため、出品を待っています。落ち着いたら自動で送ります。もう一度承認する必要はありません。", updatedAt: new Date() })
             .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
         }
         continue;
@@ -1115,7 +1143,7 @@ export async function publish(
     .from(channelListings)
     .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
     .limit(1);
-  await enforceAnomalyFree(db, tenantId, productId, product.priceJpy, listing?.lastSyncedPriceJpy ?? null);
+  await enforceUsualStock(db, tenantId, productId);
 
   const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, productId)).limit(1);
 
@@ -1266,13 +1294,21 @@ export async function update(
     .from(channelListings)
     .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
     .limit(1);
-  await enforceAnomalyFree(db, tenantId, productId, product.priceJpy, listing?.lastSyncedPriceJpy ?? null);
+  try {
+    await enforceUsualStock(db, tenantId, productId);
+  } catch (err) {
+    if (err instanceof UnusualStockError) {
+      await sendStockAlone(adapter, accessToken, externalId, await liveQuantity(db, tenantId, product, listing?.pausedReason));
+    }
+    throw err;
+  }
+  const priceHeld = await holdPriceSwing(db, tenantId, product, listing);
 
   // A draft with no USD price of its own used to send no price at all here, so a BASE price
   // change never reached eBay. Recompute it (as publish() does) whenever the yen price moved
   // since the last successful sync; otherwise leave eBay's price as it is. V15: with a profit
   // policy the guard decides (see resolvePriceUsd).
-  const { priceUsd } = await resolvePriceUsd(db, tenantId, "update", product, draft, freshness, listing);
+  const { priceUsd } = priceHeld ? { priceUsd: undefined } : await resolvePriceUsd(db, tenantId, "update", product, draft, freshness, listing);
 
   // Also re-syncs quantity (with the safety-stock buffer applied) on every content update —
   // previously only the initial publish ever pushed a quantity, so a BASE restock after
@@ -1365,18 +1401,31 @@ export async function update(
       status: "published",
       lastSyncedAt: new Date(),
       lastError: null,
-      lastSyncedPriceJpy: product.priceJpy,
+      // Held: eBay's price still belongs to the earlier BASE price, which the next one is compared to.
+      ...(priceHeld ? {} : { lastSyncedPriceJpy: product.priceJpy }),
       ...(updatePayload.priceUsd !== undefined ? { lastSyncedPriceUsdCents: Math.round(updatePayload.priceUsd * 100) } : {}),
       updatedAt: new Date(),
     })
     .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")));
+
+  await resolveProductSyncErrors(db, { tenantId, productId, channel: "ebay", errorCodes: [PRICE_SWING_HOLD] });
+  if (priceHeld) {
+    await recordSyncError(db, {
+      tenantId,
+      channel: "ebay",
+      productId,
+      errorCode: "price_swing_hold",
+      errorMessage: `BASE の価格が ¥${listing!.lastSyncedPriceJpy!.toLocaleString("ja-JP")} から ¥${product.priceJpy.toLocaleString("ja-JP")} に大きく変わったので、eBay の価格は変えていません。`,
+      payload: { fromJpy: listing!.lastSyncedPriceJpy, toJpy: product.priceJpy },
+    });
+  }
 
   // 価格変更 lifecycle stage (commercial-features round, item #4) -- its own distinct audit
   // event, separate from the generic "ebay_listing_updated" below, so a price change is
   // queryable on its own rather than buried in every update (most updates aren't price
   // changes at all -- a title/quantity/condition edit with no price movement shouldn't read
   // as one). Only recorded once the update above has actually succeeded.
-  if (listing?.lastSyncedPriceJpy != null && listing.lastSyncedPriceJpy !== product.priceJpy) {
+  if (!priceHeld && listing?.lastSyncedPriceJpy != null && listing.lastSyncedPriceJpy !== product.priceJpy) {
     await recordAuditLog(db, {
       tenantId,
       actor: "system:ebay-sync-worker",

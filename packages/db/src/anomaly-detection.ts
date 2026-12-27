@@ -20,6 +20,8 @@ const SINGLE_SALE_QUANTITY_THRESHOLD = 10;
 /** A BASE stock report changing the absolute quantity by this fraction in one step (relative
  *  to the previous report) is treated as suspicious rather than a routine restock/sale. */
 const STOCK_REPORT_SWING_RATIO_THRESHOLD = 0.8;
+/** ...and at least this many pieces: in a shop with one of each, 1 -> 0 and 1 -> 2 are ordinary. */
+const STOCK_REPORT_SWING_MIN_UNITS = 5;
 /** A candidate eBay price this far from the last price actually synced to eBay is treated as
  *  suspicious rather than a routine price adjustment. */
 const PRICE_SWING_RATIO_THRESHOLD = 0.5;
@@ -86,7 +88,7 @@ export async function detectInventoryAnomaly(
     const curr = stockReports[i]!.absoluteQuantity!;
     if (prev <= 0) continue; // nothing to compute a meaningful ratio against
     const ratio = Math.abs(curr - prev) / prev;
-    if (ratio >= STOCK_REPORT_SWING_RATIO_THRESHOLD) {
+    if (ratio >= STOCK_REPORT_SWING_RATIO_THRESHOLD && Math.abs(curr - prev) >= STOCK_REPORT_SWING_MIN_UNITS) {
       reasons.push(
         `BASE-reported stock swung ${Math.round(ratio * 100)}% in one report ` +
           `(${prev} -> ${curr}, threshold ${Math.round(STOCK_REPORT_SWING_RATIO_THRESHOLD * 100)}%)`,
