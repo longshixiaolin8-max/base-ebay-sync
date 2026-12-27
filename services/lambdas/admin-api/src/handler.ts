@@ -1449,6 +1449,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         // A price of the seller's own is moved later as well while this is on.
         autoRepricing: policy?.repricing?.enabled ?? false,
         fxRateDate: fx?.rateDate ?? null,
+        // For the screen's breakdown: the day's rate, the rate the money arrives at, the shipping.
+        rates: {
+          jpyPerUsd: 1 / fx!.usdPerJpy,
+          payoutJpyPerUsd: r.bands.payoutJpyPerUsdMicros / 1_000_000,
+          shippingJpy: Math.round((r.bands.intlShippingUsdCents * r.bands.payoutJpyPerUsdMicros) / 100_000_000),
+        },
         baseSale,
         priceWaiting,
       });

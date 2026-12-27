@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useToast } from "@/components/Toast";
-import { TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
+import { PriceBreakdownFold, TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { canKeepPrice, canSetOwnPrice, ownPrice } from "./own-price";
 import { needsMarginPrice, priceAdvice, type MarginPrice } from "./price-advice";
@@ -130,6 +130,7 @@ export function PriceReview({ productId, listedUsdCents }: { productId: string; 
           </button>
         </>
       )}
+      {advice.kind !== "none" && <PriceBreakdownFold preview={profit} priceInput={(advice.usdCents / 100).toFixed(2)} />}
       {waiting && nowUsdCents !== null && canKeepPrice(profit, nowUsdCents) && (
         <button type="button" className="secondary" style={{ width: "100%", marginTop: 8 }} onClick={() => setChoice({ usdCents: nowUsdCents, own: true, caution: null })}>
           今の {usd(nowUsdCents)} のままにする
