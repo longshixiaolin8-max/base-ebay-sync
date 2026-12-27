@@ -3542,7 +3542,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
       await clearAutoReprice(db, tenantId, id);
       // Agreed to with BASE's price as it is now: a big change there no longer holds this one.
-      // Not while the English waits to be written again: that moves the price along with BASE's.
+      // Not while the English waits to be written again: eBay sells at the old price until then,
+      // and the daily check would put a price of its own in place of the one agreed to.
       // One stopped as a loss goes on sale again too: this price is not under the floor.
       const swung = detectPriceAnomaly(ebayListing.lastSyncedPriceJpy, product.priceJpy).anomalous;
       if (draftFreshness(draft, product) !== "stale" && (swung || ebayListing.pausedReason)) {

@@ -69,19 +69,23 @@ export function draftPriceCents(
   product: Parameters<typeof draftFreshness>[1],
 ): number | null {
   if (!draft.suggestedPriceUsd) return null;
-  return draftFreshness(draft, product) === "price_changed"
-    ? Math.round(repriceUsdForBaseChange(draft.suggestedPriceUsd / 100, draft.sourcePriceJpy!, product.priceJpy) * 100)
+  // "current" with another yen price: chosen while the text differed, which has gone back since.
+  const { sourcePriceJpy } = draft;
+  return sourcePriceJpy != null && sourcePriceJpy !== product.priceJpy && draftFreshness(draft, product) !== "stale"
+    ? Math.round(repriceUsdForBaseChange(draft.suggestedPriceUsd / 100, sourcePriceJpy, product.priceJpy) * 100)
     : draft.suggestedPriceUsd;
 }
 
 /**
- * A dollar price chosen now is for the BASE price of now. The English still fits, so the draft
- * is marked as written for the product as it is: otherwise the change on BASE made before the
- * choice would be put on top of it. Nothing to mark when the draft has to be written again.
+ * A dollar price chosen now is for the BASE price of now, and the draft is marked so: otherwise
+ * the change on BASE made before the choice would be put on top of it, here or when the English is
+ * written again (keptSellerChoices). While the English still fits, the draft is marked as written
+ * for the product as it is; a stale one keeps its hash, and so stays stale.
  */
 export function draftBasisForNewPrice(
   draft: { sourceContentHash: string; sourcePriceJpy: number | null },
   product: Parameters<typeof draftFreshness>[1],
-): { sourceContentHash: string; sourcePriceJpy: number } | Record<string, never> {
-  return draftFreshness(draft, product) === "price_changed" ? { sourceContentHash: product.contentHash, sourcePriceJpy: product.priceJpy } : {};
+): { sourceContentHash?: string; sourcePriceJpy?: number } {
+  if (!(product.priceJpy > 0)) return {};
+  return { sourcePriceJpy: product.priceJpy, ...(draftFreshness(draft, product) === "stale" ? {} : { sourceContentHash: product.contentHash }) };
 }
