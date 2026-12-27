@@ -1,5 +1,5 @@
 import { categoryKey, matchCategory, type RuleGap } from "@ai-ec/core";
-import { and, desc, eq, isNotNull, not, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { EASE_OFF_DAYS } from "./jobs.js";
 import { aiListingDraft, channelListings, ebayTaxonomyCache, listingHolds, productMaster } from "./schema.js";
@@ -30,13 +30,19 @@ export async function writeTaxonomyCache(db: Db, key: string, value: unknown, no
     .onConflictDoUpdate({ target: ebayTaxonomyCache.key, set: { value: sql`excluded.value`, fetchedAt: sql`excluded.fetched_at` } });
 }
 
-/**
- * The product already has a live eBay listing (published by this platform or linked from the
- * merchant's existing listing): it is not waiting for a new listing, so it is not in the
- * merchant's review queue.
- */
-export function liveOnEbay(productId: typeof listingHolds.productId) {
+/** The product already has a live eBay listing (published by this platform, or the merchant's own one linked). */
+function liveOnEbay(productId: typeof listingHolds.productId) {
   return sql`exists (select 1 from ${channelListings} cl where cl.product_id = ${productId} and cl.channel = 'ebay' and cl.status = 'published')`;
+}
+
+/**
+ * This hold waits for the merchant: the product is not on eBay, or it is with a text that no longer
+ * says what BASE says (the latest draft is from other content than the one held). A linked listing
+ * this platform never wrote for, or a live one that is up to date, waits for nothing.
+ */
+export function waitsForSeller() {
+  const written = sql`(select d.source_content_hash from ${aiListingDraft} d where d.product_id = ${listingHolds.productId} order by d.created_at desc limit 1)`;
+  return sql`(not ${liveOnEbay(listingHolds.productId)} or ${written} <> ${listingHolds.contentHash})`;
 }
 
 /**
@@ -136,6 +142,8 @@ export async function listListingHolds(db: Db, tenantId: string, limit = 200) {
   return db
     .select({
       productId: listingHolds.productId,
+      /** On sale on eBay: what waits is a change, not the listing. */
+      live: sql<boolean>`${liveOnEbay(listingHolds.productId)}`,
       sku: productMaster.sku,
       title: productMaster.title,
       images: productMaster.images,
@@ -148,7 +156,7 @@ export async function listListingHolds(db: Db, tenantId: string, limit = 200) {
     })
     .from(listingHolds)
     .innerJoin(productMaster, eq(productMaster.id, listingHolds.productId))
-    .where(and(eq(listingHolds.tenantId, tenantId), not(liveOnEbay(listingHolds.productId))))
+    .where(and(eq(listingHolds.tenantId, tenantId), waitsForSeller()))
     .orderBy(desc(listingHolds.updatedAt))
     .limit(limit);
 }

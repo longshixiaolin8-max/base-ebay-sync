@@ -13,6 +13,10 @@ describe("the phone's review list", () => {
     ]);
   });
 
+  it("tells a product on sale from one that is not out yet", () => {
+    expect(reviewRows([], [{ ...hold, live: true }, { ...hold, live: true, missingAspects: ["Type"] }]).map((r) => r.todo)).toEqual(["販売中・変更が届いていません", "販売中・変更が届いていません"]);
+  });
+
   it("knows the products before and after the open one", () => {
     const rows = reviewRows([draft], [hold, { ...hold, productId: "p3" }]);
     expect(neighbours(rows, { kind: "hold", productId: "p2" })).toEqual({ position: 2, previous: { kind: "draft", productId: "p1" }, next: { kind: "hold", productId: "p3" } });

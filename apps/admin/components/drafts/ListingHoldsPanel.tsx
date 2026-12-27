@@ -9,6 +9,8 @@ import { Card } from "@/components/ui/Card";
 /** One product the V14.4 rule engine could not list and AI did not complete. */
 export interface ListingHold {
   productId: string;
+  /** On sale on eBay: what waits is a change, not the listing. */
+  live?: boolean;
   sku: string;
   title: string;
   image?: string | null;
@@ -124,7 +126,7 @@ export function ListingHoldsPanel({ state }: { state: ListingHolds }) {
     <Card>
       <div className="section-eyebrow">確認待ち({holds.length}件)</div>
       <p style={{ fontSize: "0.85rem", marginBottom: "0.75rem" }}>
-        必要な情報が揃っていないため出品していない商品です。BASEの商品情報を修正すると自動で再判定されます。
+        必要な情報が足りないため、英語の文を作れず、eBay に送れていない商品です。BASEの商品情報を修正すると自動で再判定されます。
       </p>
       <HoldsEstimateCallout state={state} />
       <ul style={{ listStyle: "none", padding: 0, margin: 0, display: "grid", gap: "0.75rem" }}>
@@ -170,6 +172,11 @@ function HoldBody({ hold: h, state }: { hold: ListingHold; state: ListingHolds }
       <div style={{ fontSize: "0.8rem", opacity: 0.75 }}>
         {h.sku} ・ {REASON_LABELS[h.reason] ?? h.reason}
       </div>
+      {h.live && (
+        <p className="auth-error" role="status">
+          eBay で販売中です。商品の情報を直した内容は、まだ eBay に届いていません。下を直すと、英語の文を作り直して自動で送ります。
+        </p>
+      )}
       <ul style={{ fontSize: "0.85rem", margin: "0.25rem 0 0 1.25rem" }}>
         {h.gapLabels.map((label, i) => (
           <li key={h.gaps[i] ?? label}>
@@ -197,7 +204,7 @@ export function HoldDetail({ hold, state }: { hold: ListingHold; state: ListingH
         </div>
       </div>
       <Card>
-        <div className="section-eyebrow">eBay に出す前に必要なこと</div>
+        <div className="section-eyebrow">{hold.live ? "eBay に変更を送るために必要なこと" : "eBay に出す前に必要なこと"}</div>
         <HoldBody hold={hold} state={state} />
       </Card>
       <div className="draft-action-bar review-action-bar">

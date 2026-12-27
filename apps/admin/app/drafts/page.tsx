@@ -436,7 +436,7 @@ export default function DraftsPage() {
       <div className="page page-wide">
         <PageHeader
           title="確認待ち"
-          lead="eBayに出す前に、あなたの確認や入力が必要な商品です。入力すると自動でもう一度判定します。"
+          lead="eBayに出す前や変更を送る前に、あなたの確認や入力が必要な商品です。入力すると自動でもう一度判定します。"
         />
 
         {!ready || (listLoading && !kpi) ? (
