@@ -86,6 +86,13 @@ export default function OrdersPage() {
       // (orders are checked for cancellation up to 60 days, and stay on やること 14 days more).
       setFrom(japanDate(fromLink === "UNSHIPPED" ? 364 : 89));
     }
+    // One order, from its product's page: the search box holds its number, the days reach back to it.
+    const number = params.get("q");
+    if (number) setQ(number);
+    const since = params.get("from");
+    if (since && /^\d{4}-\d{2}-\d{2}$/.test(since)) setFrom(since);
+    const opened = params.get("id");
+    if (opened) setSelectedOrderId(opened);
     if (params.get("profitStatus") === "cost_missing") {
       setProfitStatus("cost_missing");
       setFrom(japanDate(364));

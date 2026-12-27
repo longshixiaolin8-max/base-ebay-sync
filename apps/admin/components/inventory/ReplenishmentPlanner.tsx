@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
+import { Fold } from "@/components/drafts/Fold";
 import { estimateReplenishment } from "./replenishment";
 
 interface Risk {
@@ -36,7 +37,8 @@ export function ReplenishmentPlanner({ productId, available, archived }: {
     try {
       const result = await apiGet<Risk>(`/admin/products/${encodeURIComponent(productId)}/stockout-risk`);
       if (result.productId !== productId || result.currentQuantity !== available) {
-        throw new Error("在庫が変わった可能性があります。商品詳細を更新して再試算してください。");
+        setError("在庫が変わったようです。画面を読み込み直してから、もう一度押してください。");
+        return;
       }
       setRisk(result);
       setCheckedAt(Date.now());
@@ -59,42 +61,41 @@ export function ReplenishmentPlanner({ productId, available, archived }: {
   }
 
   return (
-    <section className="card card-pad">
-      <h2 style={{ fontSize: "0.95rem" }}>在庫切れ予測・仕入れ計画</h2>
-      <p className="inventory-detail-hint">記録済み販売実績から補充の目安を計算します。発注・在庫更新は行いません。</p>
-      {archived ? <p>アーカイブ済みの商品は補充対象外です。</p> : available === null ? <p>在庫データがないため試算できません。</p> : (
+    <Fold title="何点仕入れるかの目安">
+      <p className="inventory-detail-hint">これまでの売れ方から、仕入れる数の目安を計算します。注文も在庫の変更もしません。1点ものには向きません。</p>
+      {archived ? <p>アーカイブした商品では使えません。</p> : available === null ? <p>在庫の数がまだ分からないため、計算できません。</p> : (
         <>
-          <p>現在の利用可能在庫：{available.toLocaleString()}点</p>
+          <p>今売れる在庫：{available.toLocaleString()}点</p>
           <button type="button" className="secondary" onClick={() => void load()} disabled={loading}>
-            {loading ? "確認中..." : "販売実績を取得・更新"}
+            {loading ? "計算中..." : risk ? "計算し直す" : "計算する"}
           </button>
-          {checkedAt !== null && <p className="inventory-detail-hint">取得時刻：{new Date(checkedAt).toLocaleString("ja-JP")}（再取得までのスナップショット）</p>}
+          {checkedAt !== null && <p className="inventory-detail-hint">{new Date(checkedAt).toLocaleString("ja-JP")} の記録で計算しました。</p>}
           {error && <p role="alert" className="auth-error">{error}</p>}
-          {risk && risk.currentQuantity !== available && <p role="alert">在庫が変わりました。販売実績を再取得してください。</p>}
+          {risk && risk.currentQuantity !== available && <p role="alert">在庫が変わりました。もう一度計算してください。</p>}
           {risk && (
             <>
-              <label className="settings-field">仕入れ納期（日）<input type="text" inputMode="numeric" maxLength={3} value={lead} onChange={(e) => setLead(e.target.value)} /></label>
-              <label className="settings-field">入荷後に確保したい販売期間（日）<input type="text" inputMode="numeric" maxLength={3} value={coverage} onChange={(e) => setCoverage(e.target.value)} /></label>
-              <label className="settings-field">追加予備在庫（点）<input type="text" inputMode="numeric" maxLength={4} value={buffer} onChange={(e) => setBuffer(e.target.value)} /></label>
+              <label className="settings-field">仕入れてから届くまでの日数<input type="text" inputMode="numeric" maxLength={3} value={lead} onChange={(e) => setLead(e.target.value)} /></label>
+              <label className="settings-field">届いたあと、何日ぶんほしいか<input type="text" inputMode="numeric" maxLength={3} value={coverage} onChange={(e) => setCoverage(e.target.value)} /></label>
+              <label className="settings-field">余分に持っておく数（点）<input type="text" inputMode="numeric" maxLength={4} value={buffer} onChange={(e) => setBuffer(e.target.value)} /></label>
               {inputError && <p role="alert" className="auth-error">{inputError}</p>}
-              {result?.state === "insufficient_history" && <p>販売実績不足（7日以上の集計期間・3点以上の記録販売が必要）。推奨数量は表示しません。</p>}
+              {result?.state === "insufficient_history" && <p>売れた数がまだ少ないため、計算できません（7日以上の記録と、3点以上の売上が必要です）。</p>}
               {result?.state === "estimate" && (
                 <div aria-live="polite">
-                  <p>直近{risk.windowDays}日間の記録販売数：{result.observedUnits.toLocaleString()}点</p>
+                  <p>この{risk.windowDays}日間に売れた数：{result.observedUnits.toLocaleString()}点</p>
                   <dl className="kv-list">
                     <div><dt>売り切れまでの目安</dt><dd>{result.daysUntilStockout.toFixed(1)}日</dd></div>
-                    <div><dt>納期中の予想販売数</dt><dd>{result.leadDemand.toLocaleString()}点</dd></div>
-                    <div><dt>入荷時の予想残数</dt><dd>{result.expectedRemainingAtArrival.toLocaleString()}点</dd></div>
-                    <div><dt>仕入れ数量の目安</dt><dd><strong>{result.suggestedUnits.toLocaleString()}点</strong></dd></div>
+                    <div><dt>届くまでに売れそうな数</dt><dd>{result.leadDemand.toLocaleString()}点</dd></div>
+                    <div><dt>届いたときに残っていそうな数</dt><dd>{result.expectedRemainingAtArrival.toLocaleString()}点</dd></div>
+                    <div><dt>仕入れる数の目安</dt><dd><strong>{result.suggestedUnits.toLocaleString()}点</strong></dd></div>
                   </dl>
-                  {result.shortageBeforeArrival > 0 && <p className="order-margin-alert" role="alert">現在の平均販売ペースでは、入荷前に約{result.shortageBeforeArrival.toLocaleString()}点不足する見込みです。納期短縮などを検討してください。</p>}
+                  {result.shortageBeforeArrival > 0 && <p className="order-margin-alert" role="alert">このままのペースだと、届く前に約{result.shortageBeforeArrival.toLocaleString()}点足りなくなりそうです。</p>}
                 </div>
               )}
             </>
           )}
-          <p className="inventory-detail-hint">一定の販売ペースを仮定した参考値です。入荷予定・最低発注数量・季節性・欠品期間・未同期の注文は考慮しません。単品在庫や再仕入れ不能商品には適用しないでください。納期・確保期間の初期値は例です。</p>
+          <p className="inventory-detail-hint">同じペースで売れ続けると考えた目安です。季節や、もう仕入れを頼んだ分は入っていません。</p>
         </>
       )}
-    </section>
+    </Fold>
   );
 }

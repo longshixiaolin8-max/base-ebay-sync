@@ -26,14 +26,14 @@ export function estimateReplenishment(input: ReplenishmentInput): ReplenishmentR
   if (!whole(available, 0, 1_000_000_000) || !whole(extraBuffer, 0, 1_000_000_000) ||
       !whole(windowDays, 1, 90) || !whole(leadDays, 0, 365) || !whole(coverageDays, 1, 365) ||
       !Number.isFinite(salesPerDay) || salesPerDay < 0) {
-    throw new RangeError("在庫・販売実績・日数の入力が正しくありません。");
+    throw new RangeError("日数と数を確かめてください（日数は365日まで、「何日ぶんほしいか」は1日から）。");
   }
   // The existing API divides integer sold units by windowDays. Recover the
   // integer numerator and reject inconsistent inputs rather than over-round.
   const raw = salesPerDay * windowDays;
   const observedUnits = Math.round(raw);
   if (!whole(observedUnits, 0, 1_000_000_000) || Math.abs(raw - observedUnits) > 0.000001) {
-    throw new RangeError("販売実績が不整合です。");
+    throw new RangeError("売れた数の記録が合わないため、計算できません。");
   }
   if (windowDays < 7 || observedUnits < 3) return { state: "insufficient_history" };
   const leadDemand = Math.ceil(observedUnits * leadDays / windowDays);

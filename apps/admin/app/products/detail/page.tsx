@@ -6,6 +6,7 @@ import { ProductSlotActions } from "@/components/products/ProductSlotActions";
 import { canRelistOnEbay, EbayEnded } from "@/components/products/EbayEnded";
 import { MakeEnglishDraft } from "@/components/products/MakeEnglishDraft";
 import { EbayPageLink } from "@/components/products/EbayPageLink";
+import { ProductOrders } from "@/components/products/ProductOrders";
 import { WatcherOffer } from "@/components/products/WatcherOffer";
 import { ProductPhotos } from "@/components/products/ProductPhotos";
 import { BaseSaleProfit } from "@/components/products/BaseSaleProfit";
@@ -30,6 +31,7 @@ import { useToast } from "@/components/Toast";
 import { ChevronIcon } from "@/components/icons";
 import { ReplenishmentPlanner } from "@/components/inventory/ReplenishmentPlanner";
 import { StockRebuildBox } from "@/components/inventory/StockRebuildBox";
+import type { ProductOrder } from "@/lib/product-orders";
 import { traceText } from "@/lib/inventory-copy";
 
 interface ProductMasterRow {
@@ -61,15 +63,6 @@ interface SyncTraceEntry {
   source: "inventory_event" | "audit_log" | "sync_error";
   occurredAt: string;
   summary: string;
-}
-
-interface OrderSummary {
-  id: string;
-  channel: string;
-  externalOrderId: string;
-  status: string;
-  quantity: number;
-  placedAt: string;
 }
 
 interface ChannelListing {
@@ -152,7 +145,7 @@ function ProductDetailInner() {
   const [marginPctInput, setMarginPctInput] = useState("");
   const [savingPricing, setSavingPricing] = useState(false);
 
-  const [orders, setOrders] = useState<OrderSummary[] | null>(null);
+  const [orders, setOrders] = useState<ProductOrder[] | null>(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnosticsLoaded, setDiagnosticsLoaded] = useState(false);
   const [otherNames, setOtherNames] = useState<string[]>([]);
@@ -193,7 +186,7 @@ function ProductDetailInner() {
 
   useEffect(() => {
     if (!id) return;
-    apiGet<{ orders: OrderSummary[] }>(`/admin/products/${id}/orders`)
+    apiGet<{ orders: ProductOrder[] }>(`/admin/products/${id}/orders`)
       .then((res) => setOrders(res.orders))
       .catch(() => setOrders(null));
   }, [id]);
@@ -485,26 +478,7 @@ function ProductDetailInner() {
               </div>
             </section>
 
-            {orders && orders.length > 0 && (
-              <section className="card card-pad">
-                <div className="section-eyebrow" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                  <span>注文履歴({orders.length}件)</span>
-                  <Link href="/orders" className="reconnect-link" style={{ fontSize: "0.78rem" }}>
-                    注文管理を開く
-                  </Link>
-                </div>
-                <div style={{ marginTop: "0.5rem" }}>
-                  {orders.slice(0, 5).map((o) => (
-                    <div key={o.id} className="dashboard-sync-row">
-                      <span>
-                        {o.channel.toUpperCase()} ・ {o.externalOrderId} ・ 数量{o.quantity}
-                      </span>
-                      <span className="badge">{o.status}</span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
+            <ProductOrders orders={orders ?? []} />
 
             {/* Outside the draft block: a linked listing that was already on eBay has no draft. */}
             {listings.some((l) => l.channel === "ebay" && l.status === "published") && (
@@ -516,6 +490,7 @@ function ProductDetailInner() {
             <ReplenishmentPlanner key={`replenish-${product.id}`} productId={product.id} available={inventory?.available ?? null} archived={product.status === "archived"} />
             <ProductSlotActions
               productId={product.id}
+              fromBase={product.sourceChannel === "base"}
               status={product.status}
               available={inventory?.available ?? null}
               onDone={(message, leftPage) => {
