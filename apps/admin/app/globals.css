@@ -3106,6 +3106,14 @@ input.otp-digit {
   opacity: 0.5;
 }
 
+.health-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+}
+
 .products-phone-bar {
   display: flex;
   flex-direction: column;

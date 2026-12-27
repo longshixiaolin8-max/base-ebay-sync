@@ -4,37 +4,46 @@ import { useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
-import { Badge } from "@/components/ui/Badge";
 import { Switch } from "@/components/ui/Switch";
 import type { NotificationPreferences } from "./types";
 
-/** `delivered: true` means a real trigger + email-send path exists in the backend today
- *  (see services/lambdas/stripe-webhook's billing-notice emails via SES) -- not just that
- *  the toggle is saved. inventoryDiffAlert is sent by inventory-sync-worker when the same item
- *  sells on both sites (lambda-shared's alertDoubleSale). The other three keys are saved and
- *  read back correctly, but nothing in this codebase yet calls sendEmail() for them:
- *  aiDraftCompleted has no wired trigger in its worker, oauthExpiryNotice has no periodic expiry
- *  check, and importantNotice has no operator-broadcast mechanism at all yet. */
-const NOTIFICATION_META: { key: keyof NotificationPreferences; label: string; description: string; delivered: boolean }[] = [
-  { key: "inventoryDiffAlert", label: "在庫のアラート", description: "同じ商品が BASE と eBay の両方で売れて、在庫が足りないとき", delivered: true },
-  { key: "aiDraftCompleted", label: "AI下書き生成完了", description: "AIが出品ドラフトの生成を完了したとき", delivered: false },
-  { key: "billingNotice", label: "請求関連のお知らせ", description: "支払い失敗・契約解約など請求状況の変化があったとき", delivered: true },
-  { key: "oauthExpiryNotice", label: "外部アカウントの有効期限通知", description: "BASE/eBayのOAuthトークンが失効間近になったとき", delivered: false },
-  { key: "importantNotice", label: "重要なお知らせ", description: "メンテナンス・障害など運営からの重要な連絡", delivered: false },
+/** Only what is really sent: billingNotice by stripe-webhook, inventoryDiffAlert by lambda-shared's
+ *  alertDoubleSale. The other saved keys (aiDraftCompleted, oauthExpiryNotice, importantNotice)
+ *  send nothing yet, so a switch for them would promise what does not happen. */
+const NOTICES: { key: keyof NotificationPreferences; label: string; description: string }[] = [
+  { key: "inventoryDiffAlert", label: "売り越しのお知らせ", description: "同じ商品が BASE と eBay の両方で売れて、在庫が足りないとき" },
+  { key: "billingNotice", label: "支払いのお知らせ", description: "支払いができなかったときや、契約が終わるとき" },
 ];
+
+/** Whether mail can go out, and where to. */
+interface MailState {
+  emailReady?: boolean;
+  emailTo?: string | null;
+}
+
+/** Said before the switches: a switch that is on does not help if no mail can be sent. */
+function mailNote({ emailReady, emailTo }: MailState): string {
+  if (emailReady === false) return "いまはメールを送る準備ができていないため、オンにしても届きません。同じお知らせは「ホーム」と「同期エラー」で見られます。";
+  if (!emailTo) return "連絡先メールアドレスがまだ入っていないため、届きません。となりの「プラン」で入れてください。";
+  return `${emailTo} にメールで送ります。`;
+}
 
 export default function NotificationsTab() {
   const { notify } = useToast();
   const [prefs, setPrefs] = useState<NotificationPreferences | null>(null);
+  const [mail, setMail] = useState<MailState>({});
   const [loading, setLoading] = useState(true);
   const [savingKey, setSavingKey] = useState<string | null>(null);
 
   useEffect(() => {
-    apiGet<NotificationPreferences>("/admin/tenant/notification-preferences")
-      .then(setPrefs)
+    apiGet<NotificationPreferences & MailState>("/admin/tenant/notification-preferences")
+      .then((res) => {
+        setPrefs(res);
+        setMail(res);
+      })
       .catch((err) => notify(`通知設定を読み込めませんでした: ${apiErrorText(err)}`))
       .finally(() => setLoading(false));
-  }, []);
+  }, [notify]);
 
   async function toggle(key: keyof NotificationPreferences, next: boolean) {
     if (!prefs) return;
@@ -57,17 +66,13 @@ export default function NotificationsTab() {
 
   return (
     <Card style={{ maxWidth: 640 }}>
-      <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.5rem" }}>通知設定</h2>
-      <p className="settings-disabled-note">
-        「請求関連のお知らせ」は実際にメール配信されます(送信元アドレスが未設定の環境では送信自体がスキップされます)。それ以外の項目は設定の保存・復元のみ行われ、通知の配信基盤は未実装です(今後の実装のためのTODOです)。
-      </p>
+      <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.5rem" }}>メールのお知らせ</h2>
+      <p className="settings-disabled-note">{mailNote(mail)}</p>
       <div style={{ marginTop: "0.5rem" }}>
-        {NOTIFICATION_META.map(({ key, label, description, delivered }) => (
+        {NOTICES.map(({ key, label, description }) => (
           <div key={key} className="settings-row">
             <div className="settings-row-text">
-              <strong>
-                {label} <Badge tone={delivered ? "ok" : "neutral"}>{delivered ? "配信対応済み" : "保存のみ"}</Badge>
-              </strong>
+              <strong>{label}</strong>
               <span>{description}</span>
             </div>
             <Switch checked={prefs[key]} onChange={(next) => toggle(key, next)} label={label} disabled={savingKey === key} />

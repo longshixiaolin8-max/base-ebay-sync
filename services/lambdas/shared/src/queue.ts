@@ -41,12 +41,6 @@ export async function getApproximateMessageCount(jobType: string): Promise<numbe
   return countJobs(getDb(), jobType, "pending");
 }
 
-/** Dead-letter depth for a queue (job type) -- rows whose attempts reached maxAttempts,
- *  the equivalent of messages that moved to the old SQS DLQ. */
-export async function getDeadJobCount(jobType: string): Promise<number> {
-  return countJobs(getDb(), jobType, "dead");
-}
-
 /**
  * Claims up to `limit` pending jobs of this type for processing -- what used to arrive as
  * an SQSEvent's `Records` for a batch-sized Lambda invocation -- shared fairly between

@@ -1,166 +1,164 @@
 "use client";
 
-import type { AuditLogEntry } from "@ai-ec/core";
-import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
+import { exchangeText, workText } from "@/lib/health-copy";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { AUDIT_ACTION_LABEL } from "@/lib/audit-action-copy";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
+import { Badge } from "@/components/ui/Badge";
+import { PageHeader } from "@/components/ui/PageHeader";
 import { useToast } from "@/components/Toast";
 import { RefreshIcon } from "@/components/icons";
 
-interface SyncConfidence {
-  channel: string;
+interface Exchange {
   score: number;
-  windowHours: number;
   successCount: number;
   failureCount: number;
-  outOfOrderEventCount: number;
   totalEventCount: number;
 }
 
-interface SloSummary {
+interface ShopHealth {
   windowHours: number;
-  syncSuccessRate: { base: SyncConfidence; ebay: SyncConfidence };
-  inventoryInconsistencyCount: number;
-  aiFailureRate: { failureCount: number; attemptCount: number; rate: number | null };
-  dlqDepths: Record<string, number> | null;
-  recentAutoRecoveryEvents: AuditLogEntry[];
+  syncSuccessRate: { base: Exchange; ebay: Exchange };
+  stock: { found: number; open: number };
+  english: { made: number; open: number };
+  stopped: { type: string; count: number }[];
 }
 
-const DLQ_LABEL: Record<string, string> = {
-  aiGenerate: "AI生成",
-  ebaySync: "eBay同期",
-  inventorySync: "在庫同期",
-};
-
-function scoreTone(score: number): string {
-  if (score >= 80) return "var(--success)";
-  if (score >= 50) return "var(--warn)";
-  return "var(--danger)";
-}
+const PERIODS = [
+  { hours: 24, label: "24時間" },
+  { hours: 24 * 7, label: "7日間" },
+  { hours: 24 * 30, label: "30日間" },
+];
 
 export default function SystemHealthPage() {
   const { ready } = useRequireAuth();
   const { notify } = useToast();
   const [windowHours, setWindowHours] = useState(24);
-  const [data, setData] = useState<SloSummary | null>(null);
+  const [data, setData] = useState<ShopHealth | null>(null);
   const [loading, setLoading] = useState(true);
 
-  async function load() {
+  const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiGet<SloSummary>(`/admin/slo?windowHours=${windowHours}`);
-      setData(res);
+      setData(await apiGet<ShopHealth>(`/admin/slo?windowHours=${windowHours}`));
     } catch (err) {
+      setData(null);
       notify(`システムの状態を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setLoading(false);
     }
-  }
+  }, [windowHours, notify]);
 
   useEffect(() => {
     if (ready) void load();
-  }, [ready, windowHours]);
+  }, [ready, load]);
+
+  const openIssues = data ? data.stock.open + data.english.open : 0;
 
   return (
     <>
       <Topbar />
       <div className="page">
-        <div className="page-header">
-          <div>
-            <h1>システムの状態</h1>
-            <p className="page-lead">同期の信頼性・在庫整合性・AI生成・失敗ジョブの状況を、集計期間を選んで確認します。</p>
-          </div>
-          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
-            <div className="filter-tabs">
-              {[24, 24 * 7, 24 * 30].map((h) => (
-                <button key={h} type="button" className="filter-tab" data-active={windowHours === h} onClick={() => setWindowHours(h)}>
-                  {h === 24 ? "24時間" : h === 24 * 7 ? "7日間" : "30日間"}
-                </button>
-              ))}
-            </div>
-            <button type="button" onClick={() => void load()} disabled={loading}>
-              <RefreshIcon /> 更新
-            </button>
-          </div>
-        </div>
+        <PageHeader
+          title="システムの状態"
+          lead="あなたのお店の作業が、うまく進んでいるかのまとめです。困ったときだけ見れば大丈夫です。"
+          actions={
+            <>
+              <div className="filter-tabs">
+                {PERIODS.map(({ hours, label }) => (
+                  <button key={hours} type="button" className="filter-tab" data-active={windowHours === hours} onClick={() => setWindowHours(hours)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <button type="button" className="secondary" onClick={() => void load()} disabled={loading}>
+                <RefreshIcon /> 更新
+              </button>
+            </>
+          }
+        />
 
-        {!ready || loading || !data ? (
+        {!ready || loading ? (
           <SkeletonRows count={4} />
+        ) : !data ? (
+          <div className="card card-pad">
+            <EmptyState>読み込めませんでした。「更新」を押してください。</EmptyState>
+          </div>
         ) : (
           <>
-            <div className="kpi-grid">
-              <div className="kpi-card">
-                <div className="kpi-value" style={{ color: scoreTone(data.syncSuccessRate.base.score) }}>
-                  {data.syncSuccessRate.base.score}
-                </div>
-                <div className="kpi-label">BASE同期信頼度スコア</div>
-                <div className="kpi-sub">
-                  成功 {data.syncSuccessRate.base.successCount} / 失敗 {data.syncSuccessRate.base.failureCount}
-                </div>
+            {openIssues > 0 && (
+              <div className="auth-callout warn" style={{ marginBottom: "1rem" }}>
+                <Link href="/sync-errors">まだ直っていないことがあります。「同期エラー」で理由とやることを見る</Link>
               </div>
-              <div className="kpi-card">
-                <div className="kpi-value" style={{ color: scoreTone(data.syncSuccessRate.ebay.score) }}>
-                  {data.syncSuccessRate.ebay.score}
-                </div>
-                <div className="kpi-label">eBay同期信頼度スコア</div>
-                <div className="kpi-sub">
-                  成功 {data.syncSuccessRate.ebay.successCount} / 失敗 {data.syncSuccessRate.ebay.failureCount}
-                </div>
-              </div>
-              <div className="kpi-card">
-                <div className="kpi-value" style={{ color: data.inventoryInconsistencyCount > 0 ? "var(--danger)" : undefined }}>
-                  {data.inventoryInconsistencyCount}
-                </div>
-                <div className="kpi-label">在庫不整合(検知件数)</div>
-                <div className="kpi-sub">「同期エラー」から1件ずつ確かめられます</div>
-              </div>
-              <div className="kpi-card">
-                <div className="kpi-value">
-                  {data.aiFailureRate.rate === null ? "—" : `${(data.aiFailureRate.rate * 100).toFixed(1)}%`}
-                </div>
-                <div className="kpi-label">AI生成失敗率</div>
-                <div className="kpi-sub">
-                  {data.aiFailureRate.failureCount} / {data.aiFailureRate.attemptCount}件
-                </div>
-              </div>
-            </div>
-
-            <div className="two-col-grid" style={{ marginTop: "1.5rem" }}>
-              <div className="card card-pad">
-                <h2 style={{ marginBottom: "0.75rem" }}>失敗キュー(DLQ)の滞留</h2>
-                {data.dlqDepths === null ? (
-                  <p style={{ fontSize: "0.85rem", color: "var(--fg-subtle)" }}>DLQ情報を取得できませんでした。</p>
-                ) : Object.values(data.dlqDepths).every((v) => v === 0) ? (
-                  <EmptyState>滞留しているジョブはありません。</EmptyState>
-                ) : (
-                  Object.entries(data.dlqDepths).map(([key, count]) => (
-                    <div key={key} className="dashboard-sync-row">
-                      <span>{DLQ_LABEL[key] ?? key}</span>
-                      <span className={count > 0 ? "badge error" : "badge ok"}>{count}件</span>
+            )}
+            <div className="two-col-grid">
+              {(["base", "ebay"] as const).map((site) => {
+                const c = data.syncSuccessRate[site];
+                const text = exchangeText(c);
+                return (
+                  <section key={site} className="card card-pad">
+                    <div className="health-head">
+                      <h2>{site === "base" ? "BASE" : "eBay"} とのやりとり</h2>
+                      <Badge tone={text.tone}>{text.label}</Badge>
                     </div>
-                  ))
-                )}
-              </div>
-
-              <div className="card card-pad">
-                <h2 style={{ marginBottom: "0.75rem" }}>自動復旧イベント</h2>
-                {data.recentAutoRecoveryEvents.length === 0 ? (
-                  <EmptyState>この期間の自動復旧イベントはありません。</EmptyState>
-                ) : (
-                  data.recentAutoRecoveryEvents.map((entry) => (
-                    <div key={entry.id} className="recent-sync-item">
+                    <dl className="kv-list">
                       <div>
-                        <div>{AUDIT_ACTION_LABEL[entry.action] ?? entry.action}</div>
-                        <div className="recent-sync-time">{new Date(entry.createdAt).toLocaleString("ja-JP")}</div>
+                        <dt>うまくいった商品</dt>
+                        <dd>{c.successCount}件</dd>
                       </div>
-                    </div>
-                  ))
-                )}
-              </div>
+                      <div>
+                        <dt>失敗した数</dt>
+                        <dd>{c.failureCount}件</dd>
+                      </div>
+                    </dl>
+                  </section>
+                );
+              })}
+              <section className="card card-pad">
+                <div className="health-head">
+                  <h2>在庫の数のずれ</h2>
+                  <Badge tone={data.stock.open > 0 ? "error" : "ok"}>{data.stock.open > 0 ? `${data.stock.open}件が未解決` : "未解決なし"}</Badge>
+                </div>
+                <dl className="kv-list">
+                  <div>
+                    <dt>この期間に見つかった数</dt>
+                    <dd>{data.stock.found}件</dd>
+                  </div>
+                </dl>
+              </section>
+              <section className="card card-pad">
+                <div className="health-head">
+                  <h2>英語の出品文</h2>
+                  <Badge tone={data.english.open > 0 ? "error" : "ok"}>{data.english.open > 0 ? `${data.english.open}件が作れていません` : "失敗なし"}</Badge>
+                </div>
+                <dl className="kv-list">
+                  <div>
+                    <dt>この期間に作れた商品</dt>
+                    <dd>{data.english.made}件</dd>
+                  </div>
+                </dl>
+              </section>
             </div>
+
+            <section className="card card-pad" style={{ marginTop: "1.25rem" }}>
+              <h2>途中で止まった作業</h2>
+              {data.stopped.length === 0 ? (
+                <EmptyState>この期間に止まった作業はありません。</EmptyState>
+              ) : (
+                <>
+                  <p className="inventory-detail-hint">何度か試しても終わらなかった作業です。理由は「同期エラー」に出ています。</p>
+                  {data.stopped.map(({ type, count }) => (
+                    <div key={type} className="dashboard-sync-row">
+                      <span>{workText(type)}</span>
+                      <Badge tone="error">{count}件</Badge>
+                    </div>
+                  ))}
+                </>
+              )}
+            </section>
           </>
         )}
       </div>

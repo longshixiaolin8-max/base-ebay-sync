@@ -161,6 +161,8 @@ import {
   findStaleProducts,
   lastSaleDates,
   closeSyncError,
+  getShopHealth,
+  listShopAuditLog,
   getSyncError,
   listCommerceProducts,
   listSyncErrors,
@@ -233,7 +235,7 @@ import {
   getFxQuote,
   getAppCredentials,
   getDb,
-  getDeadJobCount,
+  isEmailReady,
   getQueueUrls,
   getValidAccessToken,
   listConnectedAccountIds,
@@ -1024,13 +1026,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(200, updated);
     }
 
-    // 通知設定タブ。billingNoticeは請求状態変化時にstripe-webhookが実際にSES経由でメール送信
-    // する(本番化レビューで実装)。他の4項目は今のところトリガーとなる仕組み自体が存在しない
-    // ため、保存はされるが配信は行われない -- フロントエンドはこの区別を明示する。
+    // 通知設定タブ。実際に送るのは billingNotice(stripe-webhook)と inventoryDiffAlert
+    // (double-sale-alert)だけで、画面もこの2つだけを出す。メールを送れる状態かどうかも返す。
     if (method === "GET" && path === "/admin/tenant/notification-preferences") {
-      const [row] = await db.select({ notificationPreferences: tenants.notificationPreferences }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+      const [row] = await db.select({ notificationPreferences: tenants.notificationPreferences, contactEmail: tenants.contactEmail }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
       if (!row) return json(404, { error: "not_found" });
-      return json(200, resolveNotificationPreferences(row.notificationPreferences));
+      return json(200, { ...resolveNotificationPreferences(row.notificationPreferences), emailReady: isEmailReady(), emailTo: row.contactEmail ?? null });
     }
 
     if (method === "PATCH" && path === "/admin/tenant/notification-preferences") {
@@ -3548,15 +3549,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     }
 
     if (method === "GET" && path === "/admin/audit-log") {
-      // tenant_id IS NULL surfaces genuine platform-level events (e.g. dlq-redrive) alongside
-      // this tenant's own history -- see auditLog's schema comment for why those stay nullable.
-      const rows = await db
-        .select()
-        .from(auditLog)
-        .where(or(eq(auditLog.tenantId, tenantId), isNull(auditLog.tenantId)))
-        .orderBy(desc(auditLog.createdAt))
-        .limit(200);
-      return json(200, { auditLog: rows });
+      return json(200, { auditLog: await listShopAuditLog(db, tenantId) });
     }
 
     // --- Commercial-features round: Order model (item #1) ---
@@ -4702,65 +4695,14 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // --- Commercial-features round: SLO/監視 (item #9) ---
 
     if (method === "GET" && path === "/admin/slo") {
-      const windowHours = event.queryStringParameters?.windowHours ? Number(event.queryStringParameters.windowHours) : 24;
-      const since = new Date(Date.now() - windowHours * 60 * 60 * 1000);
-
-      const [baseConfidence, ebayConfidence] = await Promise.all([
+      const asked = Number(event.queryStringParameters?.windowHours);
+      const windowHours = asked >= 1 && asked <= 24 * 30 ? asked : 24;
+      const [base, ebay, shop] = await Promise.all([
         computeSyncConfidence(db, tenantId, "base", windowHours),
         computeSyncConfidence(db, tenantId, "ebay", windowHours),
+        getShopHealth(db, tenantId, new Date(Date.now() - windowHours * 60 * 60 * 1000)),
       ]);
-
-      const driftErrors = await db
-        .select()
-        .from(syncErrors)
-        .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.errorCode, "inventory_drift"), gte(syncErrors.createdAt, since)));
-
-      const [aiFailures, aiDrafts] = await Promise.all([
-        db
-          .select()
-          .from(syncErrors)
-          .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.errorCode, "ai_generate_failed"), gte(syncErrors.createdAt, since))),
-        db
-          .select()
-          .from(aiListingDraft)
-          .where(and(eq(aiListingDraft.tenantId, tenantId), gte(aiListingDraft.createdAt, since))),
-      ]);
-      const aiAttemptCount = aiFailures.length + aiDrafts.length;
-
-      // Platform-level (tenant_id IS NULL): a DLQ redrive moves whatever's in the shared
-      // queue regardless of whose messages they are, so this is intentionally NOT tenant-filtered.
-      const recentAutoRecoveryEvents = await db
-        .select()
-        .from(auditLog)
-        .where(and(isNull(auditLog.tenantId), eq(auditLog.action, "dlq_redrive_started"), gte(auditLog.createdAt, since)))
-        .orderBy(desc(auditLog.createdAt))
-        .limit(20);
-
-      // DLQ depth (now: jobs stuck in "dead" status) is best-effort -- omitted rather than
-      // failing the whole endpoint if this lookup itself fails.
-      let dlqDepths: Record<string, number> | null = null;
-      try {
-        const queueUrls = getQueueUrls();
-        const [aiGenerate, ebaySync, inventorySync] = await Promise.all([
-          getDeadJobCount(queueUrls.aiGenerate),
-          getDeadJobCount(queueUrls.ebaySync),
-          getDeadJobCount(queueUrls.inventorySync),
-        ]);
-        dlqDepths = { aiGenerate, ebaySync, inventorySync };
-      } catch {
-        // Best-effort -- see comment above.
-      }
-
-      return json(200, {
-        windowHours,
-        syncSuccessRate: { base: baseConfidence, ebay: ebayConfidence },
-        inventoryInconsistencyCount: driftErrors.length,
-        aiFailureRate: { failureCount: aiFailures.length, attemptCount: aiAttemptCount, rate: aiAttemptCount > 0 ? aiFailures.length / aiAttemptCount : null },
-        dlqDepths,
-        recentAutoRecoveryEvents,
-        // Per-function API latency is already on the CloudWatch dashboard (MonitoringStack) --
-        // not duplicated here; see the round's report for why.
-      });
+      return json(200, { windowHours, syncSuccessRate: { base, ebay }, ...shop });
     }
 
     // --- チャネル同期 round: 接続詳細・同期ジョブキュー・パイプライン ---

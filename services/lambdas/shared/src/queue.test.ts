@@ -21,7 +21,7 @@ vi.mock("./db.js", () => ({
   getDb: () => dbMock,
 }));
 
-const { getQueueUrls, enqueue, getApproximateMessageCount, getDeadJobCount, claimJobs, redriveFailedJobs } = await import("./queue.js");
+const { getQueueUrls, enqueue, getApproximateMessageCount, claimJobs, redriveFailedJobs } = await import("./queue.js");
 
 describe("getQueueUrls", () => {
   it("returns a stable set of job type tags", () => {
@@ -42,17 +42,11 @@ describe("enqueue", () => {
   });
 });
 
-describe("getApproximateMessageCount / getDeadJobCount", () => {
+describe("getApproximateMessageCount", () => {
   it("counts pending jobs for the message count", async () => {
     countJobsMock.mockResolvedValueOnce(3);
     await expect(getApproximateMessageCount("ai_generate")).resolves.toBe(3);
     expect(countJobsMock).toHaveBeenCalledWith(dbMock, "ai_generate", "pending");
-  });
-
-  it("counts dead jobs for the dead-job count", async () => {
-    countJobsMock.mockResolvedValueOnce(2);
-    await expect(getDeadJobCount("ai_generate")).resolves.toBe(2);
-    expect(countJobsMock).toHaveBeenCalledWith(dbMock, "ai_generate", "dead");
   });
 });
 

@@ -8,7 +8,7 @@ vi.mock("resend", () => ({
   },
 }));
 
-const { sendEmail } = await import("./email.js");
+const { isEmailReady, sendEmail } = await import("./email.js");
 
 describe("sendEmail", () => {
   const originalFromEmail = process.env.EMAIL_FROM_ADDRESS;
@@ -25,6 +25,15 @@ describe("sendEmail", () => {
     else process.env.EMAIL_FROM_ADDRESS = originalFromEmail;
     if (originalApiKey === undefined) delete process.env.RESEND_API_KEY;
     else process.env.RESEND_API_KEY = originalApiKey;
+  });
+
+  it("is ready only with both settings", () => {
+    expect(isEmailReady()).toBe(true);
+    process.env.RESEND_API_KEY = "";
+    expect(isEmailReady()).toBe(false);
+    process.env.RESEND_API_KEY = "re_test_key";
+    delete process.env.EMAIL_FROM_ADDRESS;
+    expect(isEmailReady()).toBe(false);
   });
 
   it("throws a clear error when EMAIL_FROM_ADDRESS isn't configured, instead of silently no-op'ing", async () => {

@@ -24,7 +24,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   ebay_webhook_subscribed: "eBay Webhookを登録しました",
   sync_error_retried: "同期エラーを再試行しました",
   sync_error_resolved: "同期エラーを解決済みにしました",
-  sync_job_retried: "同期ジョブを再試行しました",
+  sync_job_retried: "作業をもう一度試しました",
   inventory_reconstructed: "在庫を記録に合わせて直しました",
   auto_rollback_applied: "自動ロールバックを適用しました",
   anomaly_detected_sync_paused: "異常検知により同期を一時停止しました",
@@ -46,7 +46,6 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   oauth_disconnected: "外部アカウントの接続を解除しました",
   tenant_settings_updated: "テナント情報を更新しました",
   pricing_defaults_updated: "価格設定のデフォルト値を更新しました",
-  dlq_redrive_started: "失敗ジョブの再処理を開始しました",
 };
 
 const SHOP_NAME: Record<string, string> = { base: "BASE", ebay: "eBay", shopify: "Shopify" };
