@@ -31,6 +31,21 @@ describe("profit policy form", () => {
     expect(formToPolicy(policyToForm(r.body))).toEqual(r);
   });
 
+  it("saves the American duty only when it was entered, 0 included", () => {
+    const save = (usDutyPercent: string) => formToPolicy({ ...filled, usDutyPercent });
+    const r = save("12.5");
+    if (!r.ok) throw new Error(r.error);
+    expect(r.body.usDutyBps).toBe(1250);
+    expect(ProfitPolicy.parse({ ...r.body, confirmedAt: new Date().toISOString() }).usDutyBps).toBe(1250);
+    expect(formToPolicy(policyToForm(r.body))).toEqual(r);
+    expect(save("0")).toMatchObject({ ok: true, body: { usDutyBps: 0 } });
+    const blank = save(" ");
+    expect(blank.ok && "usDutyBps" in blank.body).toBe(false);
+    expect(save("12.5%")).toEqual({ ok: false, error: expect.stringContaining("アメリカの関税") });
+    // 14.6% of fees and 90% of duty leave nothing.
+    expect(save("90").ok).toBe(false);
+  });
+
   it("requires BASE fees only when the floor is based on the BASE price", () => {
     expect(formToPolicy({ ...filled, costBasis: "base_price" })).toEqual({ ok: false, error: expect.stringContaining("BASE") });
     const r = formToPolicy({ ...filled, costBasis: "base_price", baseFeePercent: "6.6", baseFeeFixedJpy: "40" });
@@ -63,6 +78,6 @@ describe("profit policy form", () => {
     expect(formToPolicy({ ...filled, payoutSpreadPercent: "abc" }).ok).toBe(false);
     expect(
       formToPolicy({ ...filled, fees: [{ label: "a", ratePercent: "50", fixedUsd: "0" }, { label: "b", ratePercent: "50", fixedUsd: "0" }] }),
-    ).toEqual({ ok: false, error: "手数料の合計が100%以上です。" });
+    ).toEqual({ ok: false, error: "手数料と関税の合計が100%以上です。" });
   });
 });

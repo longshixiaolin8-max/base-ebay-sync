@@ -9,6 +9,10 @@
  * checked here -- a human reviewing the flag already knows whether a given order went through
  * Authenticity Guaranty.
  *
+ * eBay has the same rule for the European Union from October 1, 2026, for an item price of 150
+ * euros or less without shipping
+ * (https://export.ebay.com/en/fees-regulations-policies/ebay-policies/shipping-policy-japan-korea-eu/).
+ *
  * This is a heuristic read of this platform's own already-stored order fields, not a customs
  * determination -- it only surfaces something for the merchant to double-check before shipping
  * (see assessCustomsRisk for the same "AI flags, human decides" posture applied to item
@@ -46,6 +50,16 @@ export interface DdpAssessmentResult {
 const DDP_POLICY_EFFECTIVE_AT = new Date("2025-10-17T00:00:00Z");
 const DDP_THRESHOLD_USD_CENTS = 250_000; // US$2,500
 
+const EU_DDP_EFFECTIVE_AT = new Date("2026-10-01T00:00:00Z");
+const EU_COUNTRIES = new Set("AT BE BG HR CY CZ DK EE FI FR DE GR HU IE IT LV LT LU MT NL PL PT RO SK SI ES SE".split(" "));
+/**
+ * The limit is 150 euros and orders are in dollars, with no euro rate at hand. Taking a euro as
+ * $1.00 to $1.30: up to the first the rule applies, above the second it does not, and in between
+ * the seller is asked to look.
+ */
+const EU_CERTAINLY_WITHIN_USD_CENTS = 15_000;
+const EU_CERTAINLY_ABOVE_USD_CENTS = 19_500;
+
 export function assessDdpRequirement(input: DdpAssessmentInput): DdpAssessmentResult {
   if (input.channel !== "ebay") {
     return { status: "not_required", reasonJa: "eBay以外のチャネルのため対象外です。" };
@@ -59,8 +73,9 @@ export function assessDdpRequirement(input: DdpAssessmentInput): DdpAssessmentRe
       reasonJa: "発送先の国情報が取得できていないため、DDP対象かどうか判定できません。eBay側で注文内容をご確認ください。",
     };
   }
+  if (EU_COUNTRIES.has(input.shipToCountryCode)) return assessEu(input);
   if (input.shipToCountryCode !== "US") {
-    return { status: "not_required", reasonJa: "発送先が米国以外のため対象外です。" };
+    return { status: "not_required", reasonJa: "発送先が米国・EU以外のため対象外です。" };
   }
   if (input.salePriceUsdCents == null) {
     return {
@@ -77,5 +92,26 @@ export function assessDdpRequirement(input: DdpAssessmentInput): DdpAssessmentRe
     status: "required",
     reasonJa:
       "米国向け・単価$2,500未満のため、eBayのDDP(関税前払い)義務化の対象です。DDP対応の配送方法(関税前払いオプション)で発送してください。未対応で発送し紛争が起きた場合、セラー側の責任となり出品制限のリスクがあります。",
+  };
+}
+
+function assessEu(input: DdpAssessmentInput): DdpAssessmentResult {
+  if (input.placedAt < EU_DDP_EFFECTIVE_AT) {
+    return { status: "not_required", reasonJa: "EU向けの関税前払いの決まり(2026年10月1日から)より前の注文のため対象外です。" };
+  }
+  const unit = input.salePriceUsdCents == null ? null : input.salePriceUsdCents / input.quantity;
+  if (unit !== null && unit > EU_CERTAINLY_ABOVE_USD_CENTS) {
+    return { status: "not_required", reasonJa: "EU向けで、商品の価格が150ユーロを超えるため、eBayの関税前払いの決まりの対象外です。" };
+  }
+  if (unit !== null && unit <= EU_CERTAINLY_WITHIN_USD_CENTS) {
+    return {
+      status: "required",
+      reasonJa:
+        "EU向けで、商品の価格(送料を除く)が150ユーロ以下のため、eBayの決まりで関税を前払いする送り方(DDP)が必要です。ほかの送り方で争いになると、セラー側の責任となり出品制限のリスクがあります。",
+    };
+  }
+  return {
+    status: "unknown",
+    reasonJa: "EU向けの注文です。商品の価格(送料を除く)が150ユーロ以下なら、関税を前払いする送り方(DDP)が必要です。eBayの注文の画面でご確認ください。",
   };
 }

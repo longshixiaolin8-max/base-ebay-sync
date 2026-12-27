@@ -15,6 +15,7 @@ import { buildSetupRequests, initialAutoPublishChoice, isAgreed, NEW_SETUP_FORM,
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SameProfitChoice } from "@/components/settings/SameProfitChoice";
 import { BuyerShippingNote } from "@/components/settings/BuyerShippingNote";
+import { UsDutyField } from "@/components/settings/UsDutyField";
 import { EMPTY_FEE_ROW, policyToForm, type ProfitPolicyBody, type ProfitPolicyForm } from "@/components/settings/profit-policy-form";
 import type { PricingDefaults } from "@/components/settings/types";
 import { Topbar } from "@/components/Topbar";
@@ -193,7 +194,7 @@ export default function AutoPublishSetupPage() {
           )}
 
           <section className="card card-pad">
-            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>① 海外送料</h2>
+            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>① 海外送料と関税</h2>
             <p className="inventory-detail-hint">
               海外へ1商品を送るのにかかる、だいたいの送料です（日本郵便などの料金表で、よく送る大きさ・重さの料金）。
               BASEの商品データには重さがないため、自動では計算できません。商品ごとの送料をBASE側で決めている商品は、そちらを使います。
@@ -201,6 +202,7 @@ export default function AutoPublishSetupPage() {
             {field("海外送料（1商品あたり・円）", form.intlShippingJpy, (v) => set("intlShippingJpy", v), "例: 2500")}
             <p className="inventory-detail-hint">この送料は、eBay の価格に入れて計算します。</p>
             <BuyerShippingNote />
+            <UsDutyField value={p.usDutyPercent} onChange={(v) => setProfit("usDutyPercent", v)} />
           </section>
 
           <section className="card card-pad" role="radiogroup" aria-labelledby="publish-mode">

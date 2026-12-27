@@ -60,6 +60,12 @@ export const ProfitPolicy = z
     /** What converting the USD payout to JPY costs, bps. 0 is allowed only as a stated value. */
     payoutFxSpreadBps: z.number().int().min(0).max(2000),
     /**
+     * The import duty the seller pays in advance on a sale to the United States (eBay's rule for
+     * items shipped from Japan), bps of the price. Taken on the whole price: the shipping in it
+     * may not be dutiable, so this is the safe side. Absent = never stated, and not in the price.
+     */
+    usDutyBps: z.number().int().min(0).max(5000).optional(),
+    /**
      * product_cost: floor = the product's 仕入価格 + minimum profit (a product without a cost is held).
      * base_price:   floor = what a sale on BASE would leave (price - BASE fees - domestic shipping);
      *               the merchant states that their BASE price is already profitable.
@@ -81,7 +87,7 @@ export const ProfitPolicy = z
     /** When the merchant last confirmed the fee values (ISO). */
     confirmedAt: z.string().datetime(),
   })
-  .refine((p) => p.ebayFees.reduce((s, f) => s + f.rateBps, 0) < 10_000, { message: "eBay fees must total below 100%" });
+  .refine((p) => p.ebayFees.reduce((s, f) => s + f.rateBps, p.usDutyBps ?? 0) < 10_000, { message: "eBay fees and duty must total below 100%" });
 export type ProfitPolicy = z.infer<typeof ProfitPolicy>;
 
 export const DEFAULT_REPRICING_POLICY: RepricingPolicy = {
@@ -246,7 +252,11 @@ export function computePriceBands(
     ebayFulfillmentCostUsdCents: intlShippingUsdCents,
     ebayOtherCostUsdCents: 0,
     payoutJpyPerUsdMicros: micros,
-    ebayFees: policy.ebayFees.map((f) => ({ rateBps: f.rateBps, fixedUsdCents: f.fixedUsdCents, additionalFeeBaseUsdCents: 0 })),
+    ebayFees: [
+      ...policy.ebayFees.map((f) => ({ rateBps: f.rateBps, fixedUsdCents: f.fixedUsdCents, additionalFeeBaseUsdCents: 0 })),
+      // Paid by the seller and in proportion to the price, like a fee.
+      ...(policy.usDutyBps ? [{ rateBps: policy.usDutyBps, fixedUsdCents: 0, additionalFeeBaseUsdCents: 0 }] : []),
+    ],
   };
   try {
     const floorUsdCents = computeProfitParityPrice(model, floorNetJpy).ebayItemPriceUsdCents;

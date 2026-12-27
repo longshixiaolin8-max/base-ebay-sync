@@ -34,7 +34,7 @@ export type ProfitPreviewData =
       priceWaiting?: PriceWaiting | null;
       /** What the price is worked out from: the purchase cost, or what a sale on BASE leaves. */
       basisJpy?: number;
-      rates?: { jpyPerUsd: number; payoutJpyPerUsd: number; shippingJpy: number };
+      rates?: { usDutyBps?: number | null; jpyPerUsd: number; payoutJpyPerUsd: number; shippingJpy: number };
       baseSale?: { ok: boolean; reasons?: string[] };
     };
 
@@ -68,7 +68,13 @@ export function PriceBreakdownFold({ preview, priceInput }: { preview: ProfitPre
           </div>
         )}
       </dl>
-      <p>1ドル＝約{b.jpyPerUsd.toFixed(1)}円で計算した目安です。アメリカへ送るときに先に払う関税は、まだ入っていません。</p>
+      <p>1ドル＝約{b.jpyPerUsd.toFixed(1)}円で計算した目安です。{b.usDutyMissing ? "" : "アメリカ以外に売れたときは、関税の分だけ多く残ります。"}</p>
+      {b.usDutyMissing && (
+        <p>
+          アメリカに売れると、出品者が関税を先に払う決まりですが、その分はまだ入っていません。
+          <Link href="/billing/?tab=pricing">「プラン・各種設定」の「価格設定」</Link>で入れられます。
+        </p>
+      )}
       {b.baseFeesMissing && (
         <p className="auth-error">
           BASE の手数料が入っていないので、0円として計算しています。そのぶん eBay の値段が高くなっています。

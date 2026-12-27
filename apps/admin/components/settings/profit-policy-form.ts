@@ -12,6 +12,8 @@ export interface FeeRow {
 export interface ProfitPolicyForm {
   fees: FeeRow[];
   payoutSpreadPercent: string;
+  /** Duty prepaid on a sale to the United States; blank = not in the price. */
+  usDutyPercent: string;
   costBasis: "product_cost" | "base_price";
   baseFeePercent: string;
   baseFeeFixedJpy: string;
@@ -32,6 +34,7 @@ export interface ProfitPolicyForm {
 export interface ProfitPolicyBody {
   ebayFees: Array<{ label: string; rateBps: number; fixedUsdCents: number }>;
   payoutFxSpreadBps: number;
+  usDutyBps?: number;
   costBasis: "product_cost" | "base_price";
   baseFeeRateBps: number;
   baseFeeFixedJpy: number;
@@ -57,6 +60,7 @@ export const EMPTY_FEE_ROW: FeeRow = { label: "", ratePercent: "", fixedUsd: "" 
 export const EMPTY_PROFIT_POLICY_FORM: ProfitPolicyForm = {
   fees: [{ ...EMPTY_FEE_ROW }],
   payoutSpreadPercent: "",
+  usDutyPercent: "",
   costBasis: "product_cost",
   baseFeePercent: "",
   baseFeeFixedJpy: "",
@@ -82,6 +86,7 @@ export function policyToForm(p: ProfitPolicyBody): ProfitPolicyForm {
   return {
     fees: p.ebayFees.map((f) => ({ label: f.label, ratePercent: pct(f.rateBps), fixedUsd: String(f.fixedUsdCents / 100) })),
     payoutSpreadPercent: pct(p.payoutFxSpreadBps),
+    usDutyPercent: p.usDutyBps === undefined ? "" : pct(p.usDutyBps),
     costBasis: p.costBasis,
     baseFeePercent: feesShown ? pct(p.baseFeeRateBps) : "",
     baseFeeFixedJpy: feesShown ? String(p.baseFeeFixedJpy) : "",
@@ -123,7 +128,8 @@ export function formToPolicy(f: ProfitPolicyForm): { ok: true; body: ProfitPolic
         fixedUsdCents: num(row.fixedUsd, `${label}の固定額`, 100, 0, 10_000),
       };
     });
-    if (ebayFees.reduce((s, x) => s + x.rateBps, 0) >= 10_000) throw new FormError("手数料の合計が100%以上です。");
+    const usDutyBps = f.usDutyPercent.trim() === "" ? undefined : num(f.usDutyPercent, "アメリカの関税", 100, 0, 5000);
+    if (ebayFees.reduce((s, x) => s + x.rateBps, usDutyBps ?? 0) >= 10_000) throw new FormError("手数料と関税の合計が100%以上です。");
     const base = f.costBasis === "base_price";
     // base_price needs the BASE fees (its floor uses them). On product_cost they are optional and
     // only show what a BASE sale leaves; both blank = not entered (never read as a 0% fee).
@@ -133,6 +139,7 @@ export function formToPolicy(f: ProfitPolicyForm): { ok: true; body: ProfitPolic
     const body: ProfitPolicyBody = {
       ebayFees,
       payoutFxSpreadBps: num(f.payoutSpreadPercent, "受取時の為替差", 100, 0, 2000),
+      ...(usDutyBps === undefined ? {} : { usDutyBps }),
       costBasis: f.costBasis,
       baseFeeRateBps,
       baseFeeFixedJpy,

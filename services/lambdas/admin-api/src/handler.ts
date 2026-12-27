@@ -1451,6 +1451,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         fxRateDate: fx?.rateDate ?? null,
         // For the screen's breakdown: the day's rate, the rate the money arrives at, the shipping.
         rates: {
+          usDutyBps: policy?.usDutyBps ?? null,
           jpyPerUsd: 1 / fx!.usdPerJpy,
           payoutJpyPerUsd: r.bands.payoutJpyPerUsdMicros / 1_000_000,
           shippingJpy: Math.round((r.bands.intlShippingUsdCents * r.bands.payoutJpyPerUsdMicros) / 100_000_000),

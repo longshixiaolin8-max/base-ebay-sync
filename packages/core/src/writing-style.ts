@@ -539,8 +539,8 @@ function avg(xs: number[]): number {
  * material, colour) stated concretely, the condition stated honestly with every flaw, and
  * what is included; noting cautions alongside the merits builds trust (日本郵便
  * ビジネス向けコラム「商品説明文の書き方」, メルカリShops「商品説明の基本構成」, eBay Seller
- * Centre "Describing your item"). eBay's own notice for buyers abroad says import duties are
- * not included and are the buyer's responsibility. Shipping method and days differ per
+ * Centre "Describing your item"). Import duties are the buyer's, except where
+ * eBay makes sellers in Japan prepay them (see ddp-compliance). Shipping method and days differ per
  * shop: left as 〔…〕 for the seller.
  */
 const PROPOSAL_STYLES: LayoutStyle[] = [
@@ -603,8 +603,8 @@ const EBAY_SHIPPING = [
 ];
 /** eBay's own suggested wording for buyers abroad (eBay Japan seller guidance). */
 const EBAY_DUTIES = [
-  "International buyers: import duties, taxes, and charges are not included in the item price or shipping cost. These charges are the buyer's responsibility.",
-  "Import duties, taxes, and charges are not included in the item price or shipping cost and are the buyer's responsibility.",
+  "Import duties: where eBay requires sellers in Japan to prepay them (such as the United States), we ship with duties prepaid. For other countries, import duties, taxes, and charges are not included and are the buyer's responsibility.",
+  "We prepay import duties where eBay requires it for items shipped from Japan. Elsewhere, import duties, taxes, and charges are not included in the price and are the buyer's responsibility.",
 ];
 const EBAY_CONTACT = ["If you have any questions, please feel free to message us.", "Please contact us with any questions before purchase.", "Questions are welcome; we usually reply within one day."];
 
