@@ -2,7 +2,7 @@ import type { ExternalProduct } from "@ai-ec/core";
 import { channelListings, createDbClient, listingTemplates, listProductChanges, productMaster, syncJobs, type Database } from "@ai-ec/db";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { reconcileAppBaseItems } from "./handler.js";
+import { reconcileAppBaseItems, upsertProduct } from "./handler.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const NAME = "app-base-edits-test";
@@ -46,7 +46,7 @@ describe.skipIf(!DATABASE_URL)("reconcileAppBaseItems (real Postgres)", () => {
   });
 
   beforeEach(async () => {
-    for (const table of ["sync_jobs", "product_change_targets", "product_changes", "channel_listings", "listing_templates", "product_master"]) {
+    for (const table of ["sync_jobs", "product_change_targets", "product_changes", "channel_listings", "listing_templates", "inventory_master", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id = ${tenantId}`);
     }
     const [p] = await db
@@ -70,7 +70,7 @@ describe.skipIf(!DATABASE_URL)("reconcileAppBaseItems (real Postgres)", () => {
 
   afterAll(async () => {
     if (!db) return;
-    for (const table of ["sync_jobs", "product_change_targets", "product_changes", "channel_listings", "listing_templates", "product_master"]) {
+    for (const table of ["sync_jobs", "product_change_targets", "product_changes", "channel_listings", "listing_templates", "inventory_master", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
     }
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
@@ -112,6 +112,20 @@ describe.skipIf(!DATABASE_URL)("reconcileAppBaseItems (real Postgres)", () => {
     expect(await reconcileAppBaseItems(db, tenantId, [baseItem({ title: "ベルトモチーフ バングル SV925" })])).toBe(1);
     const jobs = await ebayJobs();
     expect(jobs.map((j) => [j.type, j.status])).toEqual([["ebay_update", "pending"]]);
+  });
+
+  it("sends every change on to eBay, also back to a price it had before", async () => {
+    await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "app-NL00000000000000A1" });
+    const at = (minutes: number, priceJpy: number) => baseItem({ priceJpy, updatedAt: new Date(Date.now() + minutes * 60_000) });
+    for (const [i, yen] of [80000, 98600, 80000].entries()) expect(await reconcileAppBaseItems(db, tenantId, [at(i + 1, yen)])).toBe(1);
+    expect(await ebayJobs()).toHaveLength(3);
+
+    // The same for a product imported from BASE.
+    await db.update(productMaster).set({ sourceChannel: "base", sku: "base-170504351" }).where(eq(productMaster.id, productId));
+    await db.delete(syncJobs).where(eq(syncJobs.productId, productId));
+    await db.execute(sql`INSERT INTO inventory_master (tenant_id, product_id, quantity) VALUES (${tenantId}, ${productId}, 1)`);
+    for (const [i, yen] of [70000, 98600, 70000, 70000].entries()) await upsertProduct(db, tenantId, at(i + 10, yen), true);
+    expect((await ebayJobs()).filter((j) => !j.idempotencyKey.includes(":stock:"))).toHaveLength(3);
   });
 
   it("never puts back an older BASE state over a newer edit made here", async () => {

@@ -249,8 +249,7 @@ interface EbaySyncMessage {
    *  place that ever creates this job type. */
   orderId?: string;
   /** V2 一元管理: an ebay_update sending one edit made in the admin screen. Its outcome is
-   *  recorded on that edit's eBay target, and it is part of the replay key: an edit of the
-   *  English text changes neither content_hash nor stock. */
+   *  recorded on that edit's eBay target. */
   changeId?: string;
   /** ebay_publish: what was approved (approvedContentKey). Absent on jobs queued before it existed. */
   approvedContent?: string;
@@ -259,44 +258,14 @@ interface EbaySyncMessage {
 }
 
 /**
- * The worker's own replay guard for an ebay_update job must change whenever
- * inventory_master's CAS `version` does, not just when contentHash does. contentHash never
- * changes for a stock-only event (a restock, or a sellout BASE never reports as an "order" --
- * see product-fetch's propagateStockOnlyChangeToEbay, the only source of an ebay_update job
- * whose contentHash is identical to one already synced), so keying purely on contentHash
- * would make the *second* such stock-only event for the same product silently replay the
- * first one's cached "completed" result via withIdempotency instead of actually re-syncing
- * the new quantity to eBay. This isn't a TTL/retry concern either: createDbIdempotencyStore's
- * own store never reclaims a "completed" row just because its TTL elapsed ("expiry only ever
- * frees a stuck claim, never a finished one") -- so without folding in `version`, the very
- * first stock-only update to ever run for a given content state would permanently block
- * every later one for that same content, for as long as that content stays unchanged.
+ * The replay guard of an ebay_update: one job is sent once (decision 176). An update sends what
+ * the product is now, so another job is never "the same one again", even when the text, price
+ * and stock are what they were at an earlier update: the seller put the price back, or a
+ * listing paused for a loss goes on sale again. A key made from that content skipped those,
+ * and a finished key is kept for good.
  */
-export function buildEbayUpdateIdempotencyKey(
-  tenantId: string,
-  productId: string,
-  contentHash: string,
-  inventoryVersion: number,
-  /** V15: an automatic price change or a loss pause changes neither content nor stock, so it
-   *  is part of the key too (omitted when unset, keeping the keys of earlier updates). */
-  priceState?: string,
-  /** V2: the admin edit this update sends (omitted otherwise, keeping earlier keys). */
-  changeId?: string,
-): string {
-  return buildIdempotencyKey(tenantId, [
-    "ebay_update",
-    productId,
-    contentHash,
-    inventoryVersion,
-    ...(priceState || changeId ? [priceState ?? ""] : []),
-    ...(changeId ? [`change:${changeId}`] : []),
-  ]);
-}
-
-/** V15: the listing's price state for buildEbayUpdateIdempotencyKey. */
-export function listingPriceState(listing: { repricedAt: Date | null; pausedReason: string | null }): string | undefined {
-  if (!listing.repricedAt && !listing.pausedReason) return undefined;
-  return `${listing.repricedAt?.toISOString() ?? ""}|${listing.pausedReason ?? ""}`;
+function ebayUpdateKey(tenantId: string, productId: string, jobId: string): string {
+  return buildIdempotencyKey(tenantId, ["ebay_update", productId, `job:${jobId}`]);
 }
 
 /**
@@ -541,7 +510,7 @@ async function enforceContentConsistency(
   db: ReturnType<typeof getDb>,
   tenantId: string,
   product: { id: string; title: string; descriptionJa: string; priceJpy: number; images: string[]; contentHash: string },
-  draft: { sourceContentHash: string; sourcePriceJpy: number | null } | undefined,
+  draft: { id: string; sourceContentHash: string; sourcePriceJpy: number | null } | undefined,
 ): Promise<Exclude<DraftFreshness, "stale">> {
   // A price-only change keeps the draft (its English text still describes the product) and
   // is repriced on the way out -- see draftFreshness and draftPriceCents.
@@ -551,7 +520,9 @@ async function enforceContentConsistency(
   const queues = getQueueUrls();
   await enqueue(
     queues.aiGenerate,
-    { type: "ai_generate", tenantId, productId: product.id },
+    // `retry` per outdated draft: content that went back to what it was once has to be written
+    // again, while asking twice about the same draft is still one job's work.
+    { type: "ai_generate", tenantId, productId: product.id, ...(draft ? { retry: `stale:${draft.id}` } : {}) },
     `${tenantId}:ai-generate:${product.id}:${product.contentHash}`,
   );
 
@@ -798,15 +769,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         processed++;
         continue;
       } else {
-        const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, product.id)).limit(1);
-        const key = buildEbayUpdateIdempotencyKey(
-          message.tenantId,
-          product.id,
-          product.contentHash,
-          inventory?.version ?? 0,
-          listingPriceState(listing),
-          message.changeId,
-        );
+        const key = ebayUpdateKey(message.tenantId, product.id, job.id);
         await withIdempotency(idempotencyStore, key, () =>
           update(db, message.tenantId, adapter, accessToken, product.id, listing.externalId!),
         );

@@ -568,7 +568,7 @@ export async function reconcileAppBaseItems(db: Database, tenantId: string, item
       });
       for (const channel of otherChannels("base")) {
         if (!(await isListingPublished(tx, product.id, channel))) continue;
-        await insertOutboxJob(tx, tenantId, `${channel}_update`, `${tenantId}:${channel}-update:${product.id}:${hash}`, product.id, {
+        await insertOutboxJob(tx, tenantId, `${channel}_update`, `${tenantId}:${channel}-update:${product.id}:${hash}:${item.updatedAt.getTime()}`, product.id, {
           type: `${channel}_update`,
           tenantId,
           productId: product.id,
@@ -787,7 +787,8 @@ async function upsertKnownProduct(db: Database, tenantId: string, item: External
 
       for (const channel of otherChannels("base")) {
         if (!(await isListingPublished(tx, existing.id, channel))) continue;
-        await insertOutboxJob(tx, tenantId, `${channel}_update`, `${tenantId}:${channel}-update:${existing.id}:${hash}`, existing.id, {
+        // With BASE's own time of the change: a price put back is a change to send too.
+        await insertOutboxJob(tx, tenantId, `${channel}_update`, `${tenantId}:${channel}-update:${existing.id}:${hash}:${item.updatedAt.getTime()}`, existing.id, {
           type: `${channel}_update`,
           tenantId,
           productId: existing.id,
