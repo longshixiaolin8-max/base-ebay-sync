@@ -90,7 +90,7 @@ describe.skipIf(!DATABASE_URL)("rule-based listing storage (real Postgres)", () 
     await upsertListingHold(db, { tenantId, productId: p, contentHash: "h2", gaps: ["no_category_rule"], missingAspects: [], reason: "ai_unavailable" });
     const holds = await listListingHolds(db, tenantId);
     expect(holds).toHaveLength(1);
-    expect(holds[0]).toMatchObject({ sku: "rl-hold", gaps: ["no_category_rule"], reason: "ai_unavailable" });
+    expect(holds[0]).toMatchObject({ sku: "rl-hold", live: false, gaps: ["no_category_rule"], reason: "ai_unavailable" });
     await clearListingHold(db, p);
     expect(await listListingHolds(db, tenantId)).toHaveLength(0);
   });
@@ -106,6 +106,23 @@ describe.skipIf(!DATABASE_URL)("rule-based listing storage (real Postgres)", () 
     expect((await getTodaySummary(db, tenantId)).listingHolds).toBe(1);
     await clearListingHold(db, live);
     await clearListingHold(db, waiting);
+  });
+
+  it("asks about a live product whose change on BASE cannot be put into English, not about one that is up to date", async () => {
+    const outdated = await product("rl-outdated", "見本の腕輪");
+    const upToDate = await product("rl-uptodate", "見本の指輪");
+    for (const p of [outdated, upToDate]) {
+      await draft(p, "Sample", "111"); // written from the content "h"
+      await db.insert(channelListings).values({ tenantId, productId: p, channel: "ebay", status: "published", externalId: `e-${p}` });
+    }
+    await upsertListingHold(db, { tenantId, productId: outdated, contentHash: "h2", gaps: ["condition_not_stated"], missingAspects: [], reason: "needs_merchant" });
+    await upsertListingHold(db, { tenantId, productId: upToDate, contentHash: "h", gaps: ["condition_not_stated"], missingAspects: [], reason: "needs_merchant" });
+    expect((await listListingHolds(db, tenantId)).map((h) => [h.sku, h.live])).toEqual([["rl-outdated", true]]);
+    expect((await getTodaySummary(db, tenantId)).listingHolds).toBe(1);
+    // Written again since, from what BASE says now: only the latest text counts.
+    await db.insert(aiListingDraft).values({ tenantId, productId: outdated, sourceContentHash: "h2", titleEn: "S", descriptionHtmlEn: "", categoryCandidates: [], itemSpecifics: {}, condition: "NEW", confidenceFlags: {}, createdAt: new Date(Date.now() + 60_000) });
+    expect(await listListingHolds(db, tenantId)).toEqual([]);
+    for (const p of [outdated, upToDate]) await clearListingHold(db, p);
   });
 
   it("writes a large cached value once per statement and overwrites it", async () => {

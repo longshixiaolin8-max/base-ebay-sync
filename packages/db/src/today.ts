@@ -1,7 +1,7 @@
 import { PRICE_HOLD_MESSAGE_PREFIX, UNSHIPPED_ORDER_STATUSES } from "@ai-ec/core";
-import { and, asc, count, eq, gte, inArray, isNotNull, isNull, like, min, not, sql } from "drizzle-orm";
+import { and, asc, count, eq, gte, inArray, isNotNull, isNull, like, min, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
-import { liveOnEbay } from "./rule-listing.js";
+import { waitsForSeller } from "./rule-listing.js";
 import { openErrorCount } from "./sync-error-list.js";
 import { channelListings, listingHolds, orders, productMaster, syncErrors, tenants } from "./schema.js";
 
@@ -95,7 +95,7 @@ export async function getTodaySummary(db: Database, tenantId: string, now: Date 
           inArray(orders.status, ["SHIPPED", "DELIVERED"]),
         ),
       ),
-    db.select({ n: count() }).from(listingHolds).where(and(eq(listingHolds.tenantId, tenantId), not(liveOnEbay(listingHolds.productId)))),
+    db.select({ n: count() }).from(listingHolds).where(and(eq(listingHolds.tenantId, tenantId), waitsForSeller())),
     db
       .select({ n: count() })
       .from(channelListings)

@@ -1134,13 +1134,14 @@ describe("admin-api handler", () => {
   it("lists the V14.4 review queue with each gap explained in Japanese", async () => {
     fakeDb = createFakeDb([]);
     listListingHoldsMock.mockResolvedValueOnce([
-      { productId: "p1", sku: "base-1", title: "SEKIRO", gaps: ["condition_not_stated"], missingAspects: [], reason: "needs_merchant", updatedAt: new Date("2026-12-15T00:00:00Z") },
+      { productId: "p1", sku: "base-1", title: "SEKIRO", live: true, gaps: ["condition_not_stated"], missingAspects: [], reason: "needs_merchant", updatedAt: new Date("2026-12-15T00:00:00Z") },
     ]);
     const res = await callHandler(makeEvent("GET", "/admin/listing-holds"));
     expect(res.statusCode).toBe(200);
     expect(listListingHoldsMock).toHaveBeenCalledWith(fakeDb, TENANT_A);
     expect(JSON.parse(res.body!).holds[0]).toMatchObject({
       sku: "base-1",
+      live: true,
       gaps: ["condition_not_stated"],
       gapLabels: ["商品の状態（新品・中古など）が商品説明に書かれていません"],
       reason: "needs_merchant",

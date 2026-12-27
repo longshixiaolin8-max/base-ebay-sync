@@ -2405,6 +2405,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           const specs = h.ebayCategoryId ? specsByCategory.get(h.ebayCategoryId) : undefined;
           return {
             productId: h.productId,
+            live: h.live,
             sku: h.sku,
             title: h.title,
             image: h.images?.[0] ?? null,

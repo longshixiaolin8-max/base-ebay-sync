@@ -38,6 +38,16 @@ describe("channelStatusView", () => {
     expect(channelStatusList(base)).toHaveLength(1);
     expect(channelStatusList([...base, { channel: "ebay", status: "published" }], { hold: { reasons: ["x"] } })[1]).toMatchObject({ label: "出品中" });
   });
+
+  it("says that a change on BASE has not reached a live listing, and why", () => {
+    const live = { channel: "ebay", status: "published", lastError: null };
+    const view = channelStatusList([live], { hold: { reasons: ["状態が書かれていません"] }, outdated: true })[0]!;
+    expect(view).toMatchObject({ label: "出品中(直した内容は届いていません)", tone: "bad" });
+    expect(view.detail).toContain("状態が書かれていません");
+    // Being written now, or refused by eBay for a reason of its own: not this.
+    expect(channelStatusList([live], { hold: null, outdated: true })[0]).toMatchObject({ label: "出品中", tone: "ok" });
+    expect(channelStatusList([{ ...live, status: "delisted" }], { hold: { reasons: ["x"] }, outdated: true })[0]).toMatchObject({ label: "出品は終了しています" });
+  });
 });
 
 describe("productOriginLabel", () => {

@@ -35,7 +35,7 @@ export function reviewRows(drafts: readonly DraftListItem[], holds: readonly Lis
         productId: h.productId,
         title: h.title,
         image: h.image ?? null,
-        todo: h.missingAspects.length > 0 ? `${h.missingAspects.length}項目の入力が必要` : "商品情報の追記が必要",
+        todo: h.live ? "販売中・変更が届いていません" : h.missingAspects.length > 0 ? `${h.missingAspects.length}項目の入力が必要` : "商品情報の追記が必要",
         tone: "warn",
       }),
     ),

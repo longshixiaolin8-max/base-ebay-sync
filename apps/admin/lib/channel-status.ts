@@ -69,6 +69,8 @@ export interface EbayBeforeListing {
   hold?: { reasons: string[] } | null;
   /** An English draft exists and waits for approval. */
   hasDraft?: boolean;
+  /** The English is from what BASE said before its last change. */
+  outdated?: boolean;
 }
 
 /**
@@ -79,7 +81,12 @@ export interface EbayBeforeListing {
 export function channelStatusList(listings: ChannelListingLike[], ebay: EbayBeforeListing = {}): ChannelStatusView[] {
   const order = (c: string) => (c === "base" ? 0 : c === "ebay" ? 1 : 2);
   const views = [...listings].sort((a, b) => order(a.channel) - order(b.channel)).map(channelStatusView);
-  if (listings.some((l) => l.channel === "ebay")) return views;
+  if (listings.some((l) => l.channel === "ebay")) {
+    // On sale with the old text, and no new one is coming until the seller adds what is missing.
+    if (!ebay.hold || !ebay.outdated) return views;
+    const detail = `英語の文を作り直す情報が足りません: ${ebay.hold.reasons.join(" / ")}`;
+    return views.map((v) => (v.site === "eBay" && v.tone === "ok" ? { ...v, label: "出品中(直した内容は届いていません)", tone: "bad", detail } : v));
+  }
   const ebayView: ChannelStatusView | null = ebay.hold
     ? { site: "eBay", label: "確認が必要(英語の下書きを作れません)", tone: "bad", detail: ebay.hold.reasons.join(" / ") || null }
     : ebay.hasDraft

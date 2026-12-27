@@ -627,7 +627,7 @@ function ProductDetailInner() {
                     </p>
                   )}
                   <ul className="channel-status-list">
-                    {channelStatusList(listings, { hold, hasDraft: draft !== null }).map((v) => (
+                    {channelStatusList(listings, { hold, hasDraft: draft !== null, outdated: draft?.freshness === "stale" }).map((v) => (
                       <li key={v.site}>
                         <span className={`badge ${v.tone === "ok" ? "ok" : v.tone === "bad" ? "error" : "warn"}`}>{v.site}</span> {v.label}
                         {v.detail && (
