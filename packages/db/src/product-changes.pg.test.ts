@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
 import {
   applyEnglishEdit,
+  keptSellerChoices,
+  withConditionChoice,
   applyJapaneseEdit,
   diffProductEdit,
   editUndoing,
@@ -54,6 +56,21 @@ describe("keptHumanEnglish", () => {
     expect(keptHumanEnglish({ titleEn: "x" }, ja)).toBeNull();
     expect(keptHumanEnglish(null, ja)).toBeNull();
     expect(keptHumanEnglish({ basisJa: japaneseBasis(ja), Brand: "Capcom" }, ja)).toBeNull();
+  });
+});
+
+describe("what a rewrite of the English keeps of the seller's", () => {
+  const draft = { human: null, priceUsdCents: 11000, priceSetBy: "merchant", priceJpy: 10000, notes: null };
+  const price = (previous: Partial<typeof draft> | Record<string, unknown>, priceJpy = 12000) => keptSellerChoices({ ...draft, ...previous } as never, { priceJpy, condition: "NEW" }).price?.suggestedPriceUsd;
+  it("moves the price once, and leaves it when the BASE price it was for is not known", () => {
+    expect([price({}), price({}, 10000), price({ priceJpy: null }), price({ priceSetBy: null }), price({ priceUsdCents: null }), price({}, 0), price({ priceJpy: 0 })]).toEqual([13200, 11000, 11000, undefined, undefined, 11000, 11000]);
+    expect(keptSellerChoices(undefined, { priceJpy: 1, condition: "NEW" })).toEqual({ price: null, condition: null, internalNotes: null });
+  });
+  it("keeps the seller's English next to the condition, and ignores a condition eBay does not have", () => {
+    const human = withConditionChoice({ titleEn: "Mine" }, "NEW", "USED_GOOD");
+    expect(human).toEqual({ titleEn: "Mine", condition: { chosen: "USED_GOOD", instead: "NEW" } });
+    expect(withConditionChoice(human, "USED_GOOD", "NEW")).toEqual({ titleEn: "Mine" });
+    expect(keptSellerChoices({ ...draft, human: { condition: { chosen: "x", instead: "NEW" } } } as never, { priceJpy: 1, condition: "NEW" }).condition).toBeNull();
   });
 });
 

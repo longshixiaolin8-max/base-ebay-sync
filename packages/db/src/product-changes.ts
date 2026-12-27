@@ -6,7 +6,7 @@
  * pending -> applied | failed | conflict. "applied" is final: an edit already on a channel is
  * never sent there again, so retrying a half-failed edit only redoes the channel that failed.
  */
-import { contentHash, repriceUsdForBaseChange } from "@ai-ec/core";
+import { contentHash, ItemCondition, repriceUsdForBaseChange } from "@ai-ec/core";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { v2TableReady } from "./v2-tables.js";
@@ -387,6 +387,50 @@ export function keptHumanEnglish(
   return kept.titleEn !== undefined || kept.descriptionHtmlEn !== undefined ? kept : null;
 }
 
+interface ConditionChoice {
+  chosen: ItemCondition;
+  /** What the draft said before the seller chose: read from the product's own text. */
+  instead: string;
+}
+
+function conditionChoice(human: Record<string, unknown> | null | undefined): ConditionChoice | null {
+  const c = human?.condition as Partial<ConditionChoice> | undefined;
+  const chosen = ItemCondition.safeParse(c?.chosen);
+  return chosen.success && typeof c?.instead === "string" ? { chosen: chosen.data, instead: c.instead } : null;
+}
+
+/** humanCorrectedFields of a draft whose condition the seller sets to `chosen`. */
+export function withConditionChoice(human: Record<string, unknown> | null, was: string, chosen: ItemCondition): Record<string, unknown> | null {
+  const { condition: _before, ...rest } = human ?? {};
+  const instead = conditionChoice(human)?.instead ?? was;
+  const next = chosen === instead ? rest : { ...rest, condition: { chosen, instead } satisfies ConditionChoice };
+  return Object.keys(next).length > 0 ? next : null;
+}
+
+/**
+ * What the seller decided on a draft and a rewrite of its English does not undo (decision 175):
+ * the price they set, moved with BASE's as it would have been on eBay; their note; and the
+ * condition they chose, as long as the product's text still says what it said then.
+ */
+export function keptSellerChoices(
+  previous: { human: Record<string, unknown> | null; priceUsdCents: number | null; priceSetBy: string | null; priceJpy: number | null; notes: string | null } | undefined,
+  now: { priceJpy: number; condition: string },
+): { price: { suggestedPriceUsd: number; priceSetBy: "merchant" } | null; condition: ItemCondition | null; internalNotes: string | null } {
+  if (!previous) return { price: null, condition: null, internalNotes: null };
+  const choice = conditionChoice(previous.human);
+  const cents = previous.priceSetBy === "merchant" ? previous.priceUsdCents : null;
+  return {
+    price: cents ? { suggestedPriceUsd: centsAtBasePrice(cents, previous.priceJpy, now.priceJpy), priceSetBy: "merchant" } : null,
+    condition: choice && choice.instead === now.condition ? choice.chosen : null,
+    internalNotes: previous.notes ?? null,
+  };
+}
+
+/** A dollar price made for one BASE price, at another. Unknown or 0 yen: left as it is. */
+function centsAtBasePrice(cents: number, fromJpy: number | null, toJpy: number): number {
+  return fromJpy && toJpy > 0 && fromJpy !== toJpy ? Math.round(repriceUsdForBaseChange(cents / 100, fromJpy, toJpy) * 100) : cents;
+}
+
 /**
  * Writes the English part of an edit onto the product's latest draft and keeps it as the
  * merchant's correction, with the Japanese text it was written for (`basisJa`, see
@@ -410,9 +454,8 @@ export async function applyEnglishEdit(
   const corrected = { ...(draft.human ?? {}) };
   if (edit.titleEn !== undefined) corrected.titleEn = edit.titleEn;
   if (edit.descriptionHtmlEn !== undefined) corrected.descriptionHtmlEn = edit.descriptionHtmlEn;
-  // Marked with another yen price, the dollar price has to come along: nothing moves it later.
-  const moved = describes && draft.priceUsdCents && draft.priceJpy && draft.priceJpy !== describes.priceJpy;
   if (japanese) corrected.basisJa = japaneseBasis(japanese);
+  // Marked with another yen price, the dollar price has to come along: nothing moves it later.
   await db
     .update(aiListingDraft)
     .set({
@@ -420,7 +463,7 @@ export async function applyEnglishEdit(
       ...(edit.descriptionHtmlEn !== undefined ? { descriptionHtmlEn: edit.descriptionHtmlEn } : {}),
       humanCorrectedFields: corrected,
       ...(describes ? { sourceContentHash: describes.contentHash, sourcePriceJpy: describes.priceJpy } : {}),
-      ...(moved ? { suggestedPriceUsd: Math.round(repriceUsdForBaseChange(draft.priceUsdCents! / 100, draft.priceJpy!, describes.priceJpy) * 100) } : {}),
+      ...(describes && draft.priceUsdCents ? { suggestedPriceUsd: centsAtBasePrice(draft.priceUsdCents, draft.priceJpy, describes.priceJpy) } : {}),
     })
     .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draftId)));
 }

@@ -74,6 +74,8 @@ describe.skipIf(!DATABASE_URL)("the eBay price after a BASE price change (real P
     await baseChanges(12000);
     expect(await sent()).toBe(12000);
     expect(await shown()).toBe(12000);
+    await baseChanges(0); // the page still opens
+    expect(await shown()).toBe(10000);
   });
 
   it("is the one the seller typed after the change, not raised once more", async () => {
@@ -91,6 +93,16 @@ describe.skipIf(!DATABASE_URL)("the eBay price after a BASE price change (real P
     const res = await call("POST", `/admin/products/${product}/apply-dynamic-price`, {});
     expect(res.status).toBe(202);
     expect(await sent()).toBe(Math.round(res.body.priceUsd * 100));
+  });
+
+  it("goes with a condition the seller chose, remembered together with what the text said", async () => {
+    const human = async () => (await one<{ h: unknown }>(sql`SELECT human_corrected_fields AS h FROM ai_listing_draft WHERE product_id = ${product}`)).h;
+    const choose = async (condition: string) => expect((await call("POST", `/admin/products/${product}/draft-condition`, { condition })).status).toBe(200);
+    await choose("USED_GOOD");
+    await choose("USED_ACCEPTABLE");
+    expect(await human()).toEqual({ condition: { chosen: "USED_ACCEPTABLE", instead: "NEW" } });
+    await choose("NEW"); // back to what the text says: no choice left to keep
+    expect(await human()).toBeNull();
   });
 
   it("does not make an English text current that was written for another title", async () => {

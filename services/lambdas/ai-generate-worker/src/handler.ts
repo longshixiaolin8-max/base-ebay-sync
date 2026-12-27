@@ -27,6 +27,7 @@ import {
   RULE_ENGINE_VERSION,
   type RuleGap,
   withIdempotency,
+  withConditionLine,
   withoutKeywordLines,
 } from "@ai-ec/core";
 import {
@@ -41,6 +42,7 @@ import {
   loadGuardProduct,
   getTenantBillingStatus,
   keptHumanEnglish,
+  keptSellerChoices,
   type ListingHoldReason,
   nextAiAdmissionTime,
   productMaster,
@@ -238,7 +240,14 @@ type DraftSource = "rules" | "translation" | "ai";
  */
 async function saveDraftAndAdvance(db: Db, tenantId: string, product: ProductRow, listing: AIGeneratedListing, source: DraftSource): Promise<{ firstDraft: boolean }> {
   const [previous] = await db
-    .select({ id: aiListingDraft.id, human: aiListingDraft.humanCorrectedFields })
+    .select({
+      id: aiListingDraft.id,
+      human: aiListingDraft.humanCorrectedFields,
+      priceUsdCents: aiListingDraft.suggestedPriceUsd,
+      priceSetBy: aiListingDraft.priceSetBy,
+      priceJpy: aiListingDraft.sourcePriceJpy,
+      notes: aiListingDraft.internalNotes,
+    })
     .from(aiListingDraft)
     .where(eq(aiListingDraft.productId, product.id))
     .orderBy(desc(aiListingDraft.createdAt))
@@ -246,19 +255,25 @@ async function saveDraftAndAdvance(db: Db, tenantId: string, product: ProductRow
   // English the merchant wrote in the admin screen survives a regeneration while the Japanese
   // it was written for is unchanged (a price or stock change on BASE does not undo it).
   const kept = keptHumanEnglish(previous?.human, product);
+  const own = keptSellerChoices(previous, { priceJpy: product.priceJpy, condition: listing.condition });
+  const { condition: _choice, ...english } = kept?.human ?? {};
+  const human = { ...english, ...(own.condition ? { condition: previous!.human!.condition } : {}) };
+  const descriptionHtmlEn = kept?.descriptionHtmlEn ?? listing.descriptionHtmlEn;
   await db.insert(aiListingDraft).values({
     tenantId,
     productId: product.id,
     sourceContentHash: product.contentHash,
     sourcePriceJpy: product.priceJpy,
     titleEn: kept?.titleEn ?? listing.titleEn,
-    descriptionHtmlEn: kept?.descriptionHtmlEn ?? listing.descriptionHtmlEn,
-    humanCorrectedFields: kept?.human ?? null,
+    descriptionHtmlEn: own.condition ? withConditionLine(descriptionHtmlEn, own.condition) : descriptionHtmlEn,
+    humanCorrectedFields: Object.keys(human).length > 0 ? human : null,
     categoryCandidates: listing.categoryCandidates,
     itemSpecifics: listing.itemSpecifics,
-    condition: listing.condition,
+    condition: own.condition ?? listing.condition,
     seoKeywords: listing.seoKeywords,
-    suggestedPriceUsd: listing.suggestedPriceUsd ? Math.round(listing.suggestedPriceUsd * 100) : null,
+    suggestedPriceUsd: own.price?.suggestedPriceUsd ?? (listing.suggestedPriceUsd ? Math.round(listing.suggestedPriceUsd * 100) : null),
+    priceSetBy: own.price?.priceSetBy ?? null,
+    internalNotes: own.internalNotes,
     confidenceFlags: listing.confidenceFlags,
     needsHumanReview: listing.needsHumanReview,
     reviewNotes: listing.reviewNotes,
