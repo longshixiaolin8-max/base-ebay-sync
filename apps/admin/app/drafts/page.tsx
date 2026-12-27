@@ -310,6 +310,7 @@ export default function DraftsPage() {
         preflight={preflight}
         refusal={lastEbayRefusal(detail.listings)}
         otherProductNames={detail.otherProductNames}
+        onBase={detail.listings.some((l) => l.channel === "base")}
         itemSpecifics={itemSpecifics}
         onItemSpecificChange={(key, value) => setItemSpecifics((s) => ({ ...s, [key]: value }))}
         condition={condition}
