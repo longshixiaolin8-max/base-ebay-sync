@@ -25,7 +25,8 @@ export function ProductPhotoAdd({
   ebayPublished: boolean;
   /** What stopped the last run part way, kept by the page while it reloads. */
   stopped: string | null;
-  onSaved: (message: string, ok: boolean) => void;
+  /** `images`: the product's photos now. */
+  onSaved: (message: string, ok: boolean, images: string[]) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [step, setStep] = useState<string | null>(null);
@@ -64,8 +65,8 @@ export function ProductPhotoAdd({
     }
     setStep(null);
     const end = photoAddEnd(added, files.length, queued, stopped);
-    // With photos added the page reloads and hands the message back.
-    if (added > 0) onSaved(end.text, end.ok);
+    // With photos added the page shows them (and hands the message back).
+    if (added > 0) onSaved(end.text, end.ok, seen);
     else setError(end.text);
   }
 

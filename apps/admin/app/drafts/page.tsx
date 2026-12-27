@@ -19,6 +19,8 @@ import { stillInTextJa } from "@/components/drafts/still-in-text";
 import { DraftEditorPanel } from "@/components/drafts/DraftEditorPanel";
 import { DraftComparisonPanel } from "@/components/drafts/DraftComparisonPanel";
 import { DraftHistoryPanel } from "@/components/drafts/DraftHistoryPanel";
+import { ProductPhotoAdd } from "@/components/products/ProductPhotoAdd";
+import { photoEditPlace } from "@/components/products/photo-order";
 import { SeoKeywordsEditor } from "@/components/drafts/SeoKeywordsEditor";
 import { Fold } from "@/components/drafts/Fold";
 import { HoldDetail, HoldsEstimateCallout, ListingHoldsPanel, useListingHolds } from "@/components/drafts/ListingHoldsPanel";
@@ -73,6 +75,8 @@ export default function DraftsPage() {
   const [inventory, setInventory] = useState<InventoryBreakdown | null>(null);
   const [preflight, setPreflight] = useState<PreflightCheck | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  /** What stopped adding photos part way. */
+  const [photoStop, setPhotoStop] = useState<{ id: string; text: string } | null>(null);
   const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([]);
 
   const [itemSpecifics, setItemSpecifics] = useState<Record<string, string | null>>({});
@@ -315,6 +319,23 @@ export default function DraftsPage() {
         refusal={lastEbayRefusal(detail.listings)}
         otherProductNames={detail.otherProductNames}
         onBase={detail.listings.some((l) => l.channel === "base")}
+        photoAdd={
+          <ProductPhotoAdd
+            productId={detail.product.id}
+            stopped={photoStop?.id === detail.product.id ? photoStop.text : null}
+            images={detail.product.images}
+            place={photoEditPlace(detail.product, detail.listings.some((l) => l.channel === "base" && l.status === "published" && Boolean(l.externalId)))}
+            ebayPublished={detail.listings.some((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId))}
+            onSaved={(message, ok, images) => {
+              const { id } = detail.product;
+              setPhotoStop(ok ? null : { id, text: message });
+              if (ok) notify(message, "success");
+              // Only the photos: what the seller typed here and has not saved stays.
+              setDetail((d) => (d?.product.id === id ? { ...d, product: { ...d.product, images } } : d));
+              void loadDrafts();
+            }}
+          />
+        }
         itemSpecifics={itemSpecifics}
         onItemSpecificChange={(key, value) => setItemSpecifics((s) => ({ ...s, [key]: value }))}
         condition={condition}

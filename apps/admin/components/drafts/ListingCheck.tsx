@@ -32,10 +32,7 @@ export function ListingCheck({ photos, onBase, title, itemSpecifics, required, g
         {gaps.map((g) => (
           <li key={g.id}>
             <strong>{g.what}</strong>
-            <p>
-              {g.why}
-              {g.id === "photos" && "足すと英語の文は作り直されるので、題名より先に足してください。"}
-            </p>
+            <p>{g.why}</p>
           </li>
         ))}
       </ol>
