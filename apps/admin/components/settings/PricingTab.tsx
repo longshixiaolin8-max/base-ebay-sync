@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
+import { typedNumber } from "@/lib/typed-number";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import type { PricingDefaults } from "./types";
@@ -39,21 +40,13 @@ export default function PricingTab() {
       .finally(() => setLoading(false));
   }, []);
 
-  function parseOrNull(raw: string): number | null | "invalid" {
-    if (raw.trim() === "") return null;
-    const n = Number(raw);
-    // JSON.stringify(NaN) silently serializes as null, so without this check an invalid
-    // (but non-empty) value would save as "no override" with no error shown at all.
-    return Number.isFinite(n) ? n : "invalid";
-  }
-
   async function save() {
     if (!form) return;
-    const domestic = parseOrNull(form.domestic);
-    const intl = parseOrNull(form.intl);
-    const marginPercent = parseOrNull(form.marginPercent);
+    const domestic = typedNumber(form.domestic);
+    const intl = typedNumber(form.intl);
+    const marginPercent = typedNumber(form.marginPercent);
     if (domestic === "invalid" || intl === "invalid" || marginPercent === "invalid") {
-      notify("入力された数値が正しくありません。内容を確認してください。");
+      notify("送料と目標利益率は、0以上の数字で入れてください。");
       return;
     }
     setSaving(true);

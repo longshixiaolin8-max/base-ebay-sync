@@ -162,6 +162,8 @@ import {
   lastSaleDates,
   closeSyncError,
   getShopHealth,
+  isMalformedId,
+  NotFoundError,
   listShopAuditLog,
   getSyncError,
   listCommerceProducts,
@@ -643,6 +645,26 @@ function requireOperator(event: APIGatewayProxyEventV2): APIGatewayProxyResultV2
   return undefined;
 }
 
+function isJsonObject(text: string): boolean {
+  try {
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null;
+  } catch {
+    return false;
+  }
+}
+
+const INVALID_AMOUNT = { error: "invalid_amount", message: "数字を正しく読み取れませんでした。0以上の数字で入れてください。" };
+const NOTHING_TO_CHANGE = { error: "nothing_to_change", message: "変える内容がありません。" };
+
+/** An amount from the seller in the unit it is stored in (times `scale`, whole): null clears it,
+ *  undefined when it is no amount (a text, a minus, too large for the column). */
+function amountOrNull(value: unknown, scale = 1): number | null | undefined {
+  if (value === null) return null;
+  const amount = typeof value === "number" ? Math.round(value * scale) : NaN;
+  return amount >= 0 && amount <= 2_000_000_000 ? amount : undefined;
+}
+
 /** Stripe requires a subscription's trial_end to be at least 48 hours out; an hour of slack
  *  keeps a request that takes a moment to reach Stripe from being rejected. */
 const MIN_STRIPE_TRIAL_MS = 49 * 60 * 60 * 1000;
@@ -738,6 +760,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         });
       }
     }
+
+    // Every body is JSON: refuse one that is not here, before any route reads it.
+    if (event.body && !isJsonObject(event.body)) return json(400, { error: "invalid_json" });
 
     if (method === "GET" && path === "/admin/billing/status") {
       const billing = await getTenantBillingStatus(db, tenantId);
@@ -1012,6 +1037,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if ("timezone" in body) patch.timezone = body.timezone?.trim() || null;
       if ("language" in body) patch.language = body.language?.trim() || null;
       if ("contactEmail" in body) patch.contactEmail = body.contactEmail?.trim() || null;
+      if (Object.keys(patch).length === 0) return json(400, NOTHING_TO_CHANGE);
 
       const [updated] = await db.update(tenants).set(patch).where(eq(tenants.id, tenantId)).returning({
         id: tenants.id,
@@ -1107,16 +1133,16 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       };
       const patch: Partial<typeof tenants.$inferInsert> = {};
       if ("defaultShippingCostJpyDomestic" in body) {
-        patch.defaultShippingCostJpyDomestic =
-          typeof body.defaultShippingCostJpyDomestic === "number" ? Math.round(body.defaultShippingCostJpyDomestic) : null;
+        patch.defaultShippingCostJpyDomestic = amountOrNull(body.defaultShippingCostJpyDomestic);
       }
       if ("defaultShippingCostJpyIntl" in body) {
-        patch.defaultShippingCostJpyIntl = typeof body.defaultShippingCostJpyIntl === "number" ? Math.round(body.defaultShippingCostJpyIntl) : null;
+        patch.defaultShippingCostJpyIntl = amountOrNull(body.defaultShippingCostJpyIntl);
       }
       if ("defaultTargetMarginPercent" in body) {
-        patch.defaultTargetMarginBasisPoints =
-          typeof body.defaultTargetMarginPercent === "number" ? Math.round(body.defaultTargetMarginPercent * 100) : null;
+        patch.defaultTargetMarginBasisPoints = amountOrNull(body.defaultTargetMarginPercent, 100);
       }
+      if (Object.values(patch).some((v) => v === undefined)) return json(400, INVALID_AMOUNT);
+      if (Object.keys(patch).length === 0) return json(400, NOTHING_TO_CHANGE);
       const [updated] = await db.update(tenants).set(patch).where(eq(tenants.id, tenantId)).returning({
         defaultShippingCostJpyDomestic: tenants.defaultShippingCostJpyDomestic,
         defaultShippingCostJpyIntl: tenants.defaultShippingCostJpyIntl,
@@ -3478,17 +3504,17 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // time) -- null clears an override back to the platform default.
       const id = path.split("/")[3]!;
       const body = event.body ? (JSON.parse(event.body) as { shippingCostUsd?: number | null; targetMarginRatio?: number | null }) : {};
-      const values: Record<string, number | null> = {};
-      if ("shippingCostUsd" in body) {
-        values.shippingCostUsdCents = body.shippingCostUsd === null ? null : Math.round(body.shippingCostUsd! * 100);
-      }
-      if ("targetMarginRatio" in body) {
-        values.targetMarginBasisPoints = body.targetMarginRatio === null ? null : Math.round(body.targetMarginRatio! * 10000);
-      }
-      await db
+      const values: Record<string, number | null | undefined> = {};
+      if ("shippingCostUsd" in body) values.shippingCostUsdCents = amountOrNull(body.shippingCostUsd, 100);
+      if ("targetMarginRatio" in body) values.targetMarginBasisPoints = amountOrNull(body.targetMarginRatio, 10000);
+      if (Object.values(values).some((v) => v === undefined)) return json(400, INVALID_AMOUNT);
+      if (Object.keys(values).length === 0) return json(400, NOTHING_TO_CHANGE);
+      const [updated] = await db
         .update(productMaster)
         .set(values)
-        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)));
+        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
+        .returning({ id: productMaster.id });
+      if (!updated) return json(404, { error: "product_not_found" });
 
       await recordAuditLog(db, {
         tenantId,
@@ -4436,14 +4462,18 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     if (method === "POST" && /^\/admin\/products\/[^/]+\/purchase-info$/.test(path)) {
       const id = path.split("/")[3]!;
-      const body = JSON.parse(event.body ?? "{}") as { costJpy?: number; purchasedAt?: string };
-      if (typeof body.costJpy !== "number") return json(400, { error: "costJpy_required" });
-
-      const purchasedAt = body.purchasedAt ? new Date(body.purchasedAt) : new Date();
-      await db
+      const body = JSON.parse(event.body ?? "{}") as { costJpy?: number | null; purchasedAt?: string };
+      // null takes the cost out again: unknown is not 0 yen, which would show a profit too high.
+      const costJpy = amountOrNull(body.costJpy);
+      if (costJpy === undefined) return json(400, INVALID_AMOUNT);
+      const purchasedAt = costJpy === null ? null : body.purchasedAt ? new Date(body.purchasedAt) : new Date();
+      if (purchasedAt && Number.isNaN(purchasedAt.getTime())) return json(400, { error: "invalid_date" });
+      const [updated] = await db
         .update(productMaster)
-        .set({ costJpy: body.costJpy, purchasedAt, updatedAt: new Date() })
-        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)));
+        .set({ costJpy, purchasedAt, updatedAt: new Date() })
+        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
+        .returning({ id: productMaster.id });
+      if (!updated) return json(404, { error: "product_not_found" });
 
       await recordAuditLog(db, {
         tenantId,
@@ -4451,9 +4481,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         action: "product_purchased",
         entityType: "product",
         entityId: id,
-        after: { costJpy: body.costJpy, purchasedAt },
+        after: { costJpy, purchasedAt },
       });
-      return json(200, { productId: id, costJpy: body.costJpy, purchasedAt });
+      return json(200, { productId: id, costJpy, purchasedAt });
     }
 
     // --- Commercial-features round: 在庫を分離 (item #2) ---
@@ -5203,7 +5233,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       console.error("admin-api: table not migrated yet", method, path);
       return json(503, { error: "feature_not_ready", message: "この機能は準備中です（データベースの更新待ち）。運営の対応後にお使いいただけます。" });
     }
+    if (err instanceof NotFoundError) return json(404, { error: `${err.kind}_not_found` });
+    if (isMalformedId(err)) return json(404, { error: "not_found" });
+    // The text stays in the log: it can be the SQL of a failed query with its values.
     console.error("admin-api: request failed", method, path, (err as Error).message);
-    return json(500, { error: "internal_error", message: (err as Error).message });
+    return json(500, { error: "internal_error" });
   }
 }

@@ -12,6 +12,7 @@ import {
 } from "@ai-ec/core";
 import { and, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { NotFoundError } from "./not-found.js";
 import { orders, syncErrors } from "./schema.js";
 
 export type OrderRow = typeof orders.$inferSelect;
@@ -199,7 +200,7 @@ export async function transitionOrderStatus(
     .from(orders)
     .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)))
     .limit(1);
-  if (!current) throw new Error(`orders row missing for id ${orderId}`);
+  if (!current) throw new NotFoundError("order", orderId);
 
   const fromStatus = current.status as OrderStatus;
   if (!isValidOrderTransition(fromStatus, toStatus)) {
@@ -367,7 +368,7 @@ export async function finalizeOrderProfit(db: Database, tenantId: string, orderI
     .from(orders)
     .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)))
     .limit(1);
-  if (!current) throw new Error(`orders row missing for id ${orderId}`);
+  if (!current) throw new NotFoundError("order", orderId);
 
   const profit = getLiveOrderProfit(current, usdPerJpy);
   const [updated] = await db
