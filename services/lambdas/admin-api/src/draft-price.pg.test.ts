@@ -95,6 +95,15 @@ describe.skipIf(!DATABASE_URL)("the eBay price after a BASE price change (real P
     expect(await sent()).toBe(Math.round(res.body.priceUsd * 100));
   });
 
+  it("is the seller's own one on a live listing, and follows BASE from there", async () => {
+    await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status) VALUES (${tenant}, ${product}, 'ebay', 'base-100000001', 'published')`);
+    await baseChanges(12000);
+    expect((await call("POST", `/admin/products/${product}/apply-dynamic-price`, { ownUsdCents: 15000 })).status).toBe(202);
+    expect([await sent(), await shown()]).toEqual([15000, 15000]);
+    await baseChanges(6000);
+    expect(await sent()).toBe(7500);
+  });
+
   it("goes with a condition the seller chose, remembered together with what the text said", async () => {
     const human = async () => (await one<{ h: unknown }>(sql`SELECT human_corrected_fields AS h FROM ai_listing_draft WHERE product_id = ${product}`)).h;
     const choose = async (condition: string) => expect((await call("POST", `/admin/products/${product}/draft-condition`, { condition })).status).toBe(200);

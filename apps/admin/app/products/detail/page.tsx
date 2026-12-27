@@ -17,6 +17,7 @@ import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { typedNumber } from "@/lib/typed-number";
 import { ebayConditionLabel, type ConditionCheck } from "@/lib/ai-draft-copy";
 import { DraftChecks, LastRefusal, OtherProduct, RefusalText } from "@/components/products/DraftChecks";
+import { PriceReview } from "@/components/products/PriceReview";
 import { priceFollowedNote, priceToSendCents } from "@/components/drafts/price-to-send";
 import { TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import { EbayConditionChoice } from "@/components/products/EbayConditionChoice";
@@ -71,6 +72,7 @@ interface ChannelListing {
   externalId: string | null;
   lastSyncedAt: string | null;
   lastError?: string | null;
+  lastSyncedPriceUsdCents?: number | null;
 }
 
 interface AiListingDraft {
@@ -219,6 +221,8 @@ function ProductDetailInner() {
   const editedKeys = useMemo(() => Object.keys(edits).filter((k) => edits[k] !== (draft?.itemSpecifics[k] ?? "")), [edits, draft]);
   /** The shop has not saved its price settings: only then is the rate on this page used. */
   const noPriceSettings = profit !== null && !profit.ok && profit.reasons.includes("profit_policy_missing");
+  /** Its listing on eBay, whose price is the one there and not the one a first listing would get. */
+  const onEbay = listings.find((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId));
   const sendCents = draft ? priceToSendCents(draft, profit) : null;
   const hasPendingEdits = editedKeys.length > 0;
 
@@ -556,7 +560,9 @@ function ProductDetailInner() {
                 {/* 6. eBay価格と見込み利益 */}
                 <section className="card card-pad">
                   <div className="section-eyebrow">eBay価格と見込み利益</div>
-                  {profit && sendCents !== null ? (
+                  {onEbay ? (
+                    <PriceReview key={product.id} productId={product.id} listedUsdCents={onEbay.lastSyncedPriceUsdCents ?? null} />
+                  ) : profit && sendCents !== null ? (
                     <>
                       <div className="detail-metric-value">約${(sendCents / 100).toFixed(2)}</div>
                       <TakeHomeLine preview={profit} priceInput={(sendCents / 100).toFixed(2)} />
@@ -569,8 +575,7 @@ function ProductDetailInner() {
                     </>
                   ) : profit && !profit.ok ? (
                     <>
-                      {/* A listing already on eBay keeps its price: nothing about it is "not listed yet". */}
-                      {!(noPriceSettings && listings.some((l) => l.channel === "ebay" && l.status === "published")) && <TakeHomeLine preview={profit} priceInput="" />}
+                      <TakeHomeLine preview={profit} priceInput="" />
                       {noPriceSettings && dynamicPrice && (
                         <p className="inventory-detail-hint">
                           仕入原価・手数料・送料から計算した目安は ${dynamicPrice.recommendedPriceUsd.toFixed(2)} です。
@@ -581,7 +586,7 @@ function ProductDetailInner() {
                   ) : (
                     <p style={{ color: "var(--fg-subtle)", fontSize: "0.85rem" }}>値段を読み込んでいます。しばらくしても出ないときは、画面を読み込み直してください。</p>
                   )}
-                  {profit?.ok && (
+                  {!onEbay && profit?.ok && (
                     <p style={{ fontSize: "0.76rem", color: "var(--fg-subtle)" }}>
                       為替レート・eBay手数料・送料をもとに算出した見込み値です。確定した利益ではありません。
                     </p>
