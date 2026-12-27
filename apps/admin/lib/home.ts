@@ -54,6 +54,7 @@ const ACTION_LABEL: Record<string, string> = {
   policy: "設定する",
   priceHolds: "確認する",
   holds: "確認する",
+  review: "確認する",
   errors: "内容を見る",
   doubleSale: "対応する",
 };

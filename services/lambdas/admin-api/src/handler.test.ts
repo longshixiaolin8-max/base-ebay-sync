@@ -126,6 +126,7 @@ const listNewListingsMock = vi.fn().mockResolvedValue([]);
 const signedReadUrlsMock = vi.fn(async (paths: string[]) => paths.map((p) => `https://storage.test/${p}`));
 const unarchiveProductMock = vi.fn();
 const countProductsByStatusMock = vi.fn().mockResolvedValue(0);
+const countWaitingForApprovalMock = vi.fn().mockResolvedValue(0);
 const countChannelListingsByStatusMock = vi.fn().mockResolvedValue(0);
 const getMonthlyAiGenerationCountMock = vi.fn().mockResolvedValue(0);
 const getMonthlyEbaySyncCountMock = vi.fn().mockResolvedValue(0);
@@ -282,6 +283,7 @@ vi.mock("@ai-ec/db", () => ({
   listProductChanges: (...args: unknown[]) => listProductChangesMock(...args),
   unarchiveProduct: (...args: unknown[]) => unarchiveProductMock(...args),
   countProductsByStatus: (...args: unknown[]) => countProductsByStatusMock(...args),
+  countWaitingForApproval: (...args: unknown[]) => countWaitingForApprovalMock(...args),
   countChannelListingsByStatus: (...args: unknown[]) => countChannelListingsByStatusMock(...args),
   getMonthlyAiGenerationCount: (...args: unknown[]) => getMonthlyAiGenerationCountMock(...args),
   getAiUsage: (...args: unknown[]) => getAiUsageMock(...args),
@@ -1526,14 +1528,14 @@ describe("admin-api handler", () => {
 
   it("GET /admin/today returns the open-work summary with ISO dates", async () => {
     fakeDb = createFakeDb([[{ policy: "fp-1", location: null }]]);
-    countProductsByStatusMock.mockResolvedValueOnce(4);
+    countWaitingForApprovalMock.mockResolvedValueOnce(4);
     hasListingTemplateMock.mockResolvedValueOnce(true);
     const res = await callHandler(makeEvent("GET", "/admin/today"));
     expect(res.statusCode).toBe(200);
     const out = JSON.parse(res.body!);
     expect(out.unshipped.oldest[0].placedAt).toBe("2026-12-10T00:00:00.000Z");
     expect(out).toMatchObject({ listingHolds: 2, syncErrors: 3, profitPolicySet: false, reviewPending: 4 });
-    expect(countProductsByStatusMock).toHaveBeenCalledWith(fakeDb, expect.any(String), "ai_generated");
+    expect(countWaitingForApprovalMock).toHaveBeenCalledWith(fakeDb, expect.any(String));
     expect(out.setup).toMatchObject({ ebayPoliciesConfigured: true, ebayLocationConfigured: false, profitPolicySet: false, templatesSaved: true });
     expect(hasListingTemplateMock).toHaveBeenCalledWith(fakeDb, expect.any(String));
   });

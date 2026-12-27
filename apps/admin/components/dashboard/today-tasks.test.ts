@@ -35,6 +35,13 @@ describe("todayTasks", () => {
     expect(tasks[0]!.label).toBe("未発送の注文 3件");
   });
 
+  it("lists products that only wait for the approval, once eBay is connected", () => {
+    const setup = { baseConnected: true, ebayConnected: true, ebayPoliciesConfigured: true, ebayLocationConfigured: true, profitPolicySet: true, productsImported: true, autoPublishEnabled: false };
+    expect(todayTasks({ ...empty, reviewPending: 2, setup }).map((t) => [t.label, t.href, t.urgent])).toEqual([["承認を待っている商品 2件", "/drafts/", false]]);
+    expect(todayTasks({ ...empty, reviewPending: 2, setup: { ...setup, ebayConnected: false } })).toEqual([]);
+    expect(todayTasks({ ...empty, reviewPending: 0, setup })).toEqual([]);
+  });
+
   it("puts a double sale first, as urgent, and does not count it again as an ordinary error", () => {
     const tasks = todayTasks({
       ...empty,
