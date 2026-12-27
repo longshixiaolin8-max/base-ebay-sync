@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { shortDate } from "@/lib/japan-date";
 import type { TrendPoint } from "./types";
 
 const WIDTH = 640;
@@ -20,10 +21,14 @@ export function RevenueTrendChart({ data, formatJpy }: { data: TrendPoint[]; for
 
   const maxRevenue = Math.max(1, ...data.map((d) => Math.max(d.baseRevenueJpy, d.ebayRevenueJpy)));
   const maxOrders = Math.max(1, ...data.map((d) => d.orderCount));
-  const x = (i: number) => PAD + (i / Math.max(1, data.length - 1)) * (WIDTH - PAD * 2);
+  const x = (i: number) => (data.length === 1 ? WIDTH / 2 : PAD + (i / (data.length - 1)) * (WIDTH - PAD * 2));
   const yRevenue = (v: number) => HEIGHT - PAD - (v / maxRevenue) * (HEIGHT - PAD * 2);
   const barHeight = (count: number) => (count / maxOrders) * (HEIGHT - PAD * 2) * 0.35;
   const barWidth = (WIDTH - PAD * 2) / data.length;
+
+  // The first and last day, and up to three between them.
+  const steps = Math.min(4, data.length - 1);
+  const labelled = [...new Set(Array.from({ length: steps + 1 }, (_, n) => Math.round((n * (data.length - 1)) / Math.max(1, steps))))];
 
   function linePath(key: "baseRevenueJpy" | "ebayRevenueJpy") {
     return data.map((d, i) => `${i === 0 ? "M" : "L"} ${x(i)} ${yRevenue(d[key])}`).join(" ");
@@ -31,7 +36,7 @@ export function RevenueTrendChart({ data, formatJpy }: { data: TrendPoint[]; for
 
   return (
     <div className="orders-trend-chart" style={{ position: "relative" }}>
-      <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} width="100%" role="img" aria-label="売上推移" onMouseLeave={() => setHoverIndex(null)}>
+      <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} width="100%" role="img" aria-label="日ごとの売上" onMouseLeave={() => setHoverIndex(null)}>
         <line x1={PAD} y1={HEIGHT - PAD} x2={WIDTH - PAD} y2={HEIGHT - PAD} stroke="var(--border)" strokeWidth={1} />
         {data.map((d, i) => (
           <rect
@@ -43,6 +48,13 @@ export function RevenueTrendChart({ data, formatJpy }: { data: TrendPoint[]; for
             fill="var(--neutral-soft)"
           />
         ))}
+        {/* One day alone has no line to draw. */}
+        {data.length === 1 && (
+          <>
+            <circle cx={x(0)} cy={yRevenue(data[0]!.baseRevenueJpy)} r={4} fill="#2a78d6" />
+            <circle cx={x(0)} cy={yRevenue(data[0]!.ebayRevenueJpy)} r={4} fill="#eb6834" />
+          </>
+        )}
         <path d={linePath("baseRevenueJpy")} fill="none" stroke="#2a78d6" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
         <path d={linePath("ebayRevenueJpy")} fill="none" stroke="#eb6834" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" />
         {data.map((d, i) => (
@@ -56,6 +68,13 @@ export function RevenueTrendChart({ data, formatJpy }: { data: TrendPoint[]; for
           </>
         )}
       </svg>
+      <div className="orders-trend-days" aria-hidden="true">
+        {labelled.map((i) => (
+          <span key={data[i]!.date} style={{ left: `${(x(i) / WIDTH) * 100}%` }}>
+            {shortDate(data[i]!.date)}
+          </span>
+        ))}
+      </div>
 
       {hoverIndex !== null && (
         <div

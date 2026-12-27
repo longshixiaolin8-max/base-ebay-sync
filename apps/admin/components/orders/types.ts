@@ -99,6 +99,11 @@ export interface ChannelBreakdown {
 
 export interface OrdersSummary {
   days: number;
+  /** The first and last day of the charts, as 2026-12-27. */
+  from: string;
+  to: string;
+  /** The days chosen were too many for the charts: they show the last of them. */
+  shortened: boolean;
   kpi: OrdersKpi;
   trend: TrendPoint[];
   channelBreakdown: { base: ChannelBreakdown; ebay: ChannelBreakdown };

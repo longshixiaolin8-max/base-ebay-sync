@@ -22,7 +22,7 @@ import { Fold } from "@/components/drafts/Fold";
 import { EmptyState, SkeletonRows } from "@/components/Skeleton";
 import { Card } from "@/components/ui/Card";
 import { Pagination } from "@/components/ui/Pagination";
-import { japanDate } from "@/lib/japan-date";
+import { japanDate, shortDate } from "@/lib/japan-date";
 import { PHONE_QUERY, useIsPhone } from "@/lib/use-is-phone";
 import type { OrderRow, OrdersSummary } from "@/components/orders/types";
 
@@ -38,7 +38,7 @@ const EMPTY_EXTRA: ExtraFields = {
 };
 
 function jpy(n: number): string {
-  return `¥${n.toLocaleString()}`;
+  return `${n < 0 ? "-" : ""}¥${Math.abs(n).toLocaleString()}`;
 }
 
 function deltaBadge(deltaPct: number | null): { text: string; up: boolean } | null {
@@ -104,19 +104,23 @@ export default function OrdersPage() {
   const [ddpConfirmed, setDdpConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
 
+  // Only the latest request may fill the list or the totals: a filter set right after the first
+  // load (a link's ?status=) must not be overwritten by that first, slower answer.
+  const summarySeq = useRef(0);
+  const loadSeq = useRef(0);
   const loadSummary = useCallback(async () => {
+    const seq = ++summarySeq.current;
     try {
-      const days = Math.max(1, Math.round((new Date(to).getTime() - new Date(from).getTime()) / (24 * 60 * 60 * 1000)) + 1);
-      const res = await apiGet<OrdersSummary>(`/admin/orders/summary?days=${days}`);
-      setSummary(res);
+      const params = new URLSearchParams();
+      if (from) params.set("from", from);
+      if (to) params.set("to", to);
+      const res = await apiGet<OrdersSummary>(`/admin/orders/summary?${params.toString()}`);
+      if (seq === summarySeq.current) setSummary(res);
     } catch (err) {
-      notify(`注文サマリーを読み込めませんでした: ${apiErrorText(err)}`);
+      notify(`売上と利益のまとめを読み込めませんでした: ${apiErrorText(err)}`);
     }
   }, [from, to, notify]);
 
-  // Only the latest request may fill the list: a filter set right after the first load (a
-  // link's ?status=) must not be overwritten by that first, slower answer.
-  const loadSeq = useRef(0);
   const loadOrders = useCallback(async () => {
     const seq = ++loadSeq.current;
     setListLoading(true);
@@ -370,9 +374,9 @@ export default function OrdersPage() {
       <KpiCard icon={CartIcon} color="blue" value={summary?.kpi.orderCount.value ?? "..."} label="24時間の注文" sub={orderCountDelta ? <span className={orderCountDelta.up ? "kpi-trend up" : "kpi-trend down"}>{orderCountDelta.up ? "↑" : "↓"} {orderCountDelta.text}</span> : undefined} />
       <KpiCard icon={CoinIcon} color="green" value={summary ? jpy(summary.kpi.revenueJpy.value) : "..."} label="24時間の売上" sub={revenueDelta ? <span className={revenueDelta.up ? "kpi-trend up" : "kpi-trend down"}>{revenueDelta.up ? "↑" : "↓"} {revenueDelta.text}</span> : undefined} />
       <KpiCard icon={TagIcon} color="orange" value={summary ? jpy(summary.kpi.ebayRevenueJpy.value) : "..."} label="うち eBay" sub={ebayRevenueDelta ? <span className={ebayRevenueDelta.up ? "kpi-trend up" : "kpi-trend down"}>{ebayRevenueDelta.up ? "↑" : "↓"} {ebayRevenueDelta.text}</span> : undefined} />
-      <KpiCard icon={TrendUpIcon} color="green" value={summary ? jpy(summary.kpi.netProfitJpy.value) : "..."} label="利益" sub={profitDelta ? <span className={profitDelta.up ? "kpi-trend up" : "kpi-trend down"}>{profitDelta.up ? "↑" : "↓"} {profitDelta.text}</span> : undefined} />
-      <KpiCard icon={ClockIcon} color="orange" value={summary?.kpi.returnCount.value ?? "..."} label="返品" sub={summary ? <span className={summary.kpi.returnCount.deltaAbs <= 0 ? "kpi-trend up" : "kpi-trend down"}>{summary.kpi.returnCount.deltaAbs >= 0 ? "↑" : "↓"} {summary.kpi.returnCount.deltaAbs}(前日比)</span> : undefined} />
-      <KpiCard icon={TrendUpIcon} color="green" value={summary?.kpi.profitMarginPct.value != null ? `${summary.kpi.profitMarginPct.value.toFixed(1)}%` : "..."} label="利益率" sub={marginDelta ? <span className={marginDelta.up ? "kpi-trend up" : "kpi-trend down"}>{marginDelta.up ? "↑" : "↓"} {marginDelta.text}</span> : undefined} />
+      <KpiCard icon={TrendUpIcon} color="green" value={summary ? jpy(summary.kpi.netProfitJpy.value) : "..."} label="24時間の利益" sub={profitDelta ? <span className={profitDelta.up ? "kpi-trend up" : "kpi-trend down"}>{profitDelta.up ? "↑" : "↓"} {profitDelta.text}</span> : undefined} />
+      <KpiCard icon={ClockIcon} color="orange" value={summary?.kpi.returnCount.value ?? "..."} label="24時間の返品" sub={summary && summary.kpi.returnCount.deltaAbs !== 0 ? <span className={summary.kpi.returnCount.deltaAbs < 0 ? "kpi-trend up" : "kpi-trend down"}>{summary.kpi.returnCount.deltaAbs > 0 ? "↑" : "↓"} {Math.abs(summary.kpi.returnCount.deltaAbs)}件(前日比)</span> : undefined} />
+      <KpiCard icon={TrendUpIcon} color="green" value={summary?.kpi.profitMarginPct.value != null ? `${summary.kpi.profitMarginPct.value.toFixed(1)}%` : summary ? "—" : "..."} label="24時間の利益率" sub={marginDelta ? <span className={marginDelta.up ? "kpi-trend up" : "kpi-trend down"}>{marginDelta.up ? "↑" : "↓"} {marginDelta.text}</span> : undefined} />
     </div>
   );
   const costNote = costMissingNote(summary?.costMissingOrders?.range);
@@ -384,14 +388,22 @@ export default function OrdersPage() {
       </button>
     </p>
   );
+  const chartPeriod = summary && (
+    <p className="inventory-detail-hint" style={{ margin: "0.2rem 0 0.75rem" }}>
+      {summary.from === summary.to ? shortDate(summary.from) : `${shortDate(summary.from)}から${shortDate(summary.to)}まで`}
+      {summary.shortened && `（選んだ期間が長いので、最後の${summary.days}日分です）`}
+    </p>
+  );
   const charts = (
     <div className="inventory-charts-row">
       <div className="card card-pad">
-        <h2 style={{ marginBottom: "0.75rem" }}>日ごとの売上</h2>
+        <h2>日ごとの売上</h2>
+        {chartPeriod}
         {summary && <RevenueTrendChart data={summary.trend} formatJpy={jpy} />}
       </div>
       <div className="card card-pad">
-        <h2 style={{ marginBottom: "0.75rem" }}>BASE と eBay の利益</h2>
+        <h2>BASE と eBay の利益</h2>
+        {chartPeriod}
         {summary && <ChannelProfitChart base={summary.channelBreakdown.base} ebay={summary.channelBreakdown.ebay} formatJpy={jpy} />}
       </div>
     </div>
