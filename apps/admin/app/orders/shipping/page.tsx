@@ -9,18 +9,23 @@ import { Topbar } from "@/components/Topbar";
 import { Card } from "@/components/ui/Card";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { apiErrorText, apiGet } from "@/lib/api-client";
+import type { OrderShipToData } from "@/lib/order-ship-to";
 import { type EbayToShip, parcelsOf, picksOf } from "@/lib/shipping-list";
 import { useRequireAuth } from "@/lib/use-require-auth";
 
 const PAGE = 200;
+/** BASE gives one order per call: this many addresses at each press. */
+const BASE_AT_ONCE = 50;
 
 /** Everything still to be sent, on one screen: what to take from the shelf, and the parcels by urgency. */
 export default function ShippingListPage() {
   const { ready } = useRequireAuth();
   const [orders, setOrders] = useState<OrderRow[] | null>(null);
   const [ebay, setEbay] = useState<Record<string, EbayToShip>>({});
+  const [base, setBase] = useState<Record<string, OrderShipToData>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [ebayError, setEbayError] = useState<string | null>(null);
+  const [baseError, setBaseError] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
@@ -61,11 +66,28 @@ export default function ShippingListPage() {
     });
   }, [ready, load, readEbay]);
 
-  const parcels = useMemo(() => parcelsOf(orders ?? [], ebay), [orders, ebay]);
+  const parcels = useMemo(() => parcelsOf(orders ?? [], ebay, base), [orders, ebay, base]);
   const picks = picksOf(parcels);
   const stopped = parcels.filter((p) => p.stops.length > 0).length;
   const hasEbay = parcels.some((p) => p.channel === "ebay");
-  const shown = parcels.some((p) => p.ebay?.address !== undefined);
+  const baseToRead = parcels.filter((p) => p.channel === "base" && !p.base);
+  const ebayToRead = hasEbay && !parcels.some((p) => p.ebay?.address !== undefined);
+
+  async function readAddresses() {
+    if (ebayToRead) await readEbay(true);
+    setReading(true);
+    setBaseError(null);
+    try {
+      for (const p of baseToRead.slice(0, BASE_AT_ONCE)) {
+        const shipTo = await apiGet<OrderShipToData>(`/admin/orders/${p.lines[0]!.id}/ship-to`);
+        setBase((prev) => ({ ...prev, [p.externalOrderId]: shipTo }));
+      }
+    } catch (err) {
+      setBaseError(apiErrorText(err));
+    } finally {
+      setReading(false);
+    }
+  }
 
   return (
     <>
@@ -80,9 +102,9 @@ export default function ShippingListPage() {
           actions={
             parcels.length > 0 && (
               <span className="no-print parcel-buttons">
-                {hasEbay && !shown && (
-                  <button type="button" className="secondary" onClick={() => void readEbay(true)} disabled={reading}>
-                    {reading ? "eBay から読んでいます..." : "eBay の発送先をまとめて見る"}
+                {(ebayToRead || baseToRead.length > 0) && (
+                  <button type="button" className="secondary" onClick={() => void readAddresses()} disabled={reading}>
+                    {reading ? "読んでいます..." : Object.keys(base).length > 0 ? "残りの発送先も見る" : "発送先をまとめて見る"}
                   </button>
                 )}
                 <button type="button" className="secondary" onClick={() => window.print()}>
@@ -94,6 +116,7 @@ export default function ShippingListPage() {
         />
         {loadError && <p className="auth-error" role="alert">{loadError}</p>}
         {ebayError && <p className="auth-error" role="alert">{ebayError}</p>}
+        {baseError && <p className="auth-error" role="alert">{baseError}</p>}
         {orders === null ? (
           !loadError && (
             <Card>
@@ -129,7 +152,7 @@ export default function ShippingListPage() {
             )}
             <h2 className="shipping-heading">2. 送る荷物（{parcels.length}件）</h2>
             {stopped > 0 && <p className="inventory-detail-hint">うち{stopped}件は、送る前に確認が必要です。いちばん下に並べ、「集める商品」には数えていません。</p>}
-            {hasEbay && <p className="inventory-detail-hint no-print">eBay の買い手の名前と住所は、押したときだけ eBay から読みます。このサービスには保存しません。</p>}
+            <p className="inventory-detail-hint no-print">発送先・備考・希望の日時は、「発送先をまとめて見る」を押したときだけ BASE と eBay から読みます。このサービスには保存しません。</p>
             <ul className="parcels">
               {parcels.map((p) => (
                 <ParcelCard key={p.key} parcel={p} now={now} onSent={async () => void (await load())} />

@@ -1,3 +1,4 @@
+import { BaseAdapter } from "@ai-ec/adapter-base";
 import { EbayApiError } from "@ai-ec/adapter-ebay";
 import { contentHash, DEFAULT_SCALING_POLICY, listingFeeHoldMessage } from "@ai-ec/core";
 import type { APIGatewayProxyEventV2 } from "aws-lambda";
@@ -2097,11 +2098,34 @@ describe("admin-api handler", () => {
     logged.mockRestore();
 
     getOrderShipToMock.mockClear();
-    fakeDb = createFakeDb([[{ channel: "base", externalOrderId: "b1" }]]);
-    expect((await callHandler(makeEvent("GET", "/admin/orders/o1/ship-to"))).statusCode).toBe(409);
     fakeDb = createFakeDb([[]]);
     expect((await callHandler(makeEvent("GET", "/admin/orders/other/ship-to"))).statusCode).toBe(404);
     expect(getOrderShipToMock).not.toHaveBeenCalled();
+  });
+
+  it("GET /admin/orders/{id}/ship-to asks BASE for a BASE order, never cached and never logged", async () => {
+    const read = vi.spyOn(BaseAdapter.prototype, "getOrderShipTo");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const ask = async () => {
+      fakeDb = createFakeDb([[{ channel: "base", externalOrderId: "KEY1" }]]);
+      return (await callHandler(makeEvent("GET", "/admin/orders/o1/ship-to"))) as { statusCode: number; body: string; headers: Record<string, string> };
+    };
+    try {
+      read.mockResolvedValueOnce({ address: { line1: "渋谷区2-2" } } as never);
+      const ok = await ask();
+      expect([ok.statusCode, JSON.parse(ok.body), ok.headers["Cache-Control"]]).toEqual([200, { address: { line1: "渋谷区2-2" } }, "no-store"]);
+      expect(read).toHaveBeenCalledWith(expect.anything(), "KEY1");
+      read.mockRejectedValueOnce(new Error("渋谷区2-2"));
+      const failed = await ask();
+      expect(failed.statusCode).toBe(502);
+      expect(failed.body + JSON.stringify(logged.mock.calls)).not.toContain("渋谷区");
+      listConnectedAccountIdsMock.mockResolvedValueOnce([]);
+      expect((await ask()).statusCode).toBe(409);
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      read.mockRestore();
+      logged.mockRestore();
+    }
   });
 
   it("GET /admin/orders/ebay-to-ship reads the shop's own orders 50 at a time, and gives addresses only when asked", async () => {

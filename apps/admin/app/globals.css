@@ -6767,6 +6767,24 @@ p.ebay-policy-detail {
 .parcel-lines {
   margin: 0.5rem 0;
 }
+.buyer-wishes {
+  margin: 0.6rem 0;
+  padding: 0.6rem 0.8rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+}
+.buyer-wishes div + div {
+  margin-top: 0.4rem;
+}
+.buyer-wishes dt {
+  color: var(--fg-subtle);
+  font-size: 0.78rem;
+}
+.buyer-wishes dd {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .parcel-actions {
   margin-top: 0.7rem;
 }

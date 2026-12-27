@@ -1931,7 +1931,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
     }
 
-    // Where to send an eBay order, read live each time the seller opens it. The address is the
+    // Where to send an order, read live from its site each time the seller opens it. The address is the
     // buyer's personal data: never stored, never logged, never cached (decision 107).
     if (method === "GET" && /^\/admin\/orders\/[^/]+\/ship-to$/.test(path)) {
       const orderId = path.split("/")[3]!;
@@ -1940,7 +1940,19 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .from(orders)
         .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)));
       if (!order) return json(404, { error: "order_not_found", message: "この注文が見つかりません。" });
-      if (order.channel !== "ebay") return json(409, { error: "not_an_ebay_order", message: "BASE の注文の発送先は、BASE の管理画面で確認してください。" });
+      if (order.channel === "base") {
+        try {
+          const base = await connectBase(db, tenantId);
+          if (!base) return json(409, { error: "base_not_connected", message: "先に BASE をつないでください。" });
+          const shipTo = await withBaseQuota(db, base.quotaScope, () => base.adapter.getOrderShipTo(base.accessToken, order.externalOrderId));
+          const res = json(200, shipTo) as { headers: Record<string, string> };
+          return { ...res, headers: { ...res.headers, "Cache-Control": "no-store" } };
+        } catch (err) {
+          if (err instanceof BaseQuotaSpentError) return json(429, { error: "base_quota", message: err.message });
+          console.error("base ship-to failed", { tenantId, orderId, error: err instanceof Error ? err.name : "unknown" });
+          return json(502, { error: "base_unavailable", message: "BASE から発送先を読めませんでした。時間をおいてもう一度お試しください。急ぐときは BASE の管理画面で確認できます。" });
+        }
+      }
       const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
       if (!accountId) return json(409, { error: "no_ebay_account_connected", message: "先に eBay をつないでください。" });
       const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));

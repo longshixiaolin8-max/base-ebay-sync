@@ -108,6 +108,78 @@ interface BaseOrderDetail {
   dispatched?: number | null;
 }
 
+/** A person and a street in an order: the buyer's own, or the receiver's (order_receiver). */
+interface RawBaseAddress {
+  first_name?: string | null;
+  last_name?: string | null;
+  zip_code?: string | null;
+  prefecture?: string | null;
+  address?: string | null;
+  address2?: string | null;
+  tel?: string | null;
+  country_code?: string | null;
+}
+interface RawBaseOrderToShip extends RawBaseAddress {
+  dispatch_status?: string;
+  payment?: string;
+  total?: number;
+  remark?: string | null;
+  delivery_date?: string | null;
+  delivery_time_zone?: string | null;
+  shipping_method?: string | null;
+  shipping_lines?: Array<{ shipping_method?: string | null }> | null;
+  order_receiver?: RawBaseAddress | null;
+  order_items?: Array<{
+    title?: string;
+    variation?: string | null;
+    amount?: number;
+    status?: string;
+    shipping_method?: string | null;
+    options?: Array<{ option_name?: string; option_value?: string | null }> | null;
+  }>;
+}
+
+/**
+ * Where to send one BASE order and what the buyer asked for (see getOrderShipTo). The fields up
+ * to `unpaid` are the same as for an eBay order, so one screen shows both.
+ */
+export interface BaseOrderShipTo {
+  /** null when BASE gives no street. */
+  address: {
+    name: string | null;
+    company: null;
+    line1: string | null;
+    line2: string | null;
+    city: null;
+    /** The prefecture. */
+    stateOrProvince: string | null;
+    postalCode: string | null;
+    countryCode: string | null;
+    phone: string | null;
+  } | null;
+  viaEbayPartner: false;
+  referenceId: null;
+  cancelled: boolean;
+  cancelRequested: false;
+  unpaid: boolean;
+  base: {
+    /** Already sent, or on its way, on BASE. */
+    sent: boolean;
+    /** BASE's "対応開始前": not to be handled yet. */
+    notStarted: boolean;
+    /** What to collect on delivery (cash on delivery only). */
+    codTotalJpy: number | null;
+    remark: string | null;
+    /** yyyy-mm-dd */
+    deliveryDate: string | null;
+    /** Four digits, from and to: 1214 is 12:00 to 14:00, 0812 the morning. */
+    deliveryTimeZone: string | null;
+    shippingMethods: string[];
+    /** Every line still to be sent, with the size and what the buyer wrote or chose. */
+    items: Array<{ title: string; variation: string | null; quantity: number; options: Array<{ name: string; value: string }> }>;
+  };
+}
+
 /** What BASE says became of one order: cancelled or sent (see getOrderCancelState). */
 export interface BaseOrderCancelState {
   /** The whole order is cancelled. */
@@ -416,6 +488,57 @@ export class BaseAdapter implements ChannelAdapter {
     const shipped = order.dispatch_status === "dispatched" || order.dispatch_status === "shipping";
     const shippedItemIds = cancelled ? [] : items.filter((id) => !cancelledItemIds.includes(id) && linesOf(id).every((i) => i.status === "dispatched" || i.status === "cancelled"));
     return { cancelled, cancelledItemIds, shipped, shippedItemIds, ...(order.dispatched ? { shippedAt: new Date(order.dispatched * 1000) } : {}) };
+  }
+
+  /**
+   * The delivery address and the buyer's wishes for one order, read when the seller asks. It is
+   * the buyer's personal data: callers show it and do not store or log it.
+   */
+  async getOrderShipTo(accessToken: string, uniqueKey: string): Promise<BaseOrderShipTo> {
+    const res = await this.authedFetch(accessToken, `/1/orders/detail/${encodeURIComponent(uniqueKey)}`);
+    const { order } = (await res.json()) as { order: RawBaseOrderToShip };
+    const text = (v: string | null | undefined) => v?.trim() || null;
+    // The buyer's own address only when no receiver was given at all: half a receiver must not
+    // send the parcel to the buyer's home instead.
+    const receiver = order.order_receiver;
+    const a: RawBaseAddress = receiver && Object.values(receiver).some((v) => text(v)) ? receiver : order;
+    const items = (order.order_items ?? []).filter((i) => i.status !== "cancelled" && i.status !== "dispatched");
+    const methods = [order.shipping_method, ...(order.shipping_lines ?? []).map((l) => l.shipping_method), ...items.map((i) => i.shipping_method)].map(text);
+    return {
+      address: text(a.address)
+        ? {
+            name: [text(a.last_name), text(a.first_name)].filter(Boolean).join(" ") || null,
+            company: null,
+            line1: text(a.address),
+            line2: text(a.address2),
+            city: null,
+            stateOrProvince: text(a.prefecture),
+            postalCode: text(a.zip_code),
+            countryCode: text(a.country_code),
+            phone: text(a.tel),
+          }
+        : null,
+      viaEbayPartner: false,
+      referenceId: null,
+      cancelled: order.dispatch_status === "cancelled",
+      cancelRequested: false,
+      unpaid: order.dispatch_status === "unpaid",
+      base: {
+        sent: order.dispatch_status === "dispatched" || order.dispatch_status === "shipping",
+        notStarted: order.dispatch_status === "unshippable",
+        codTotalJpy: order.payment === "cod" && typeof order.total === "number" ? order.total : null,
+        remark: text(order.remark),
+        deliveryDate: text(order.delivery_date),
+        deliveryTimeZone: text(order.delivery_time_zone),
+        shippingMethods: [...new Set(methods.filter((m): m is string => m !== null))],
+        items: items.map((i) => ({
+          title: i.title ?? "",
+          variation: text(i.variation),
+          quantity: i.amount ?? 1,
+          options: (i.options ?? []).flatMap((o) => (text(o.option_value) ? [{ name: o.option_name ?? "", value: text(o.option_value)! }] : [])),
+        })),
+      },
+    };
   }
 
   async listRecentSales(accessToken: string, since: Date, options: ListRecentSalesOptions = {}): Promise<SaleEvent[]> {
