@@ -52,6 +52,7 @@ import {
   resolveTrackingErrors,
   approvedContentKey,
   CHANGED_AFTER_APPROVAL,
+  REWRITING_AFTER_APPROVAL,
   predictStockoutRisk,
   PREEMPTIVE_STOCKOUT_BUFFER,
   productMaster,
@@ -556,7 +557,7 @@ async function enforceContentConsistency(
 export class StaleDraftError extends Error {
   constructor(
     productId: string,
-    /** No new draft is coming: writing it needs something only the seller can give. */
+    /** No new draft is coming: it needs something only the seller can give, or kept failing. */
     readonly needsSeller = false,
   ) {
     super(
@@ -567,9 +568,6 @@ export class StaleDraftError extends Error {
     this.name = "StaleDraftError";
   }
 }
-
-const REWRITING_AFTER_APPROVAL =
-  "承認したあとに商品の内容が変わったため、eBay の英語の文を作り直しています。英語の文が変わったときは、もう一度確認をお願いします。変わらなければ、自動で出品します。";
 
 /** How long a publish waits before checking again for the regenerated draft. */
 const STALE_DRAFT_RECHECK_MS = 5 * 60_000;

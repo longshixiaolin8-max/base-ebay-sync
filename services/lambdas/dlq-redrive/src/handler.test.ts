@@ -29,8 +29,8 @@ describe("dlq-redrive handler", () => {
 
     await handler();
 
-    expect(redriveFailedJobsMock).toHaveBeenCalledWith("ai_generate");
-    expect(redriveFailedJobsMock).toHaveBeenCalledWith("inventory_sync");
+    expect(redriveFailedJobsMock).toHaveBeenCalledWith("ai_generate", undefined, { easeOff: true });
+    expect(redriveFailedJobsMock).toHaveBeenCalledWith("inventory_sync", undefined, { easeOff: false });
     expect(recordAuditLogMock).toHaveBeenCalledTimes(1);
     expect(recordAuditLogMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -86,8 +86,8 @@ describe("dlq-redrive handler", () => {
 
     await handler();
 
-    expect(redriveFailedJobsMock).toHaveBeenCalledWith("ai_generate");
-    expect(redriveFailedJobsMock).toHaveBeenCalledWith("inventory_sync");
+    expect(redriveFailedJobsMock).toHaveBeenCalledWith("ai_generate", undefined, { easeOff: true });
+    expect(redriveFailedJobsMock).toHaveBeenCalledWith("inventory_sync", undefined, { easeOff: false });
     expect(recordAuditLogMock).toHaveBeenCalledTimes(2);
   });
 });

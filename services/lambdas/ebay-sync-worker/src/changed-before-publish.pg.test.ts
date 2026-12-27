@@ -104,6 +104,18 @@ describe.skipIf(!DATABASE_URL)("a product changed on BASE between the approval a
     expect(await listing()).toEqual({ status: "published", error: null });
   });
 
+  it("does not ask again while a failed try is still to be repeated, and stops waiting after that", async () => {
+    await baseChanges("別の見本の腕輪");
+    await run();
+    await db.execute(sql`UPDATE jobs SET status = 'dead' WHERE type = 'ai_generate' AND payload ->> 'productId' = ${product}`);
+    expect([await run(), await run()]).toEqual(["pending", "pending"]);
+    expect(await rewrites()).toHaveLength(1);
+    await db.execute(sql`UPDATE jobs SET created_at = now() - interval '4 days' WHERE type = 'ai_generate' AND payload ->> 'productId' = ${product}`);
+    expect(await run()).toBe("completed");
+    expect(await rewrites()).toHaveLength(1);
+    expect((await listing()).error).toBe(CHANGED_AFTER_APPROVAL);
+  });
+
   it("stops asking when the new text lacks something only the seller can give", async () => {
     await baseChanges("別の見本の腕輪");
     const hold = (contentHash: string) => upsertListingHold(db, { tenantId: tenant, productId: product, contentHash, gaps: [], missingAspects: ["Brand"], reason: "needs_merchant", ebayCategoryId: null });

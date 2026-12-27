@@ -66,6 +66,7 @@ export { completeJob, deferJob, deferTenantJobs, failJob };
 export async function redriveFailedJobs<T = unknown>(
   jobType: string,
   isRetryable?: (payload: T) => Promise<boolean>,
+  opts: { easeOff?: boolean } = {},
 ): Promise<{ redriven: number; skipped: number }> {
-  return redriveDeadJobs<T>(getDb(), jobType, isRetryable);
+  return redriveDeadJobs<T>(getDb(), jobType, isRetryable, opts);
 }

@@ -79,6 +79,7 @@ vi.mock("@ai-ec/db", async (importOriginal) => ({
   getTenantBillingStatus: (...args: unknown[]) => getTenantBillingStatusMock(...args),
   upsertListingHold: (...args: unknown[]) => upsertListingHoldMock(...args),
   clearListingHold: (...args: unknown[]) => clearListingHoldMock(...args),
+  closeFailedRewrites: async () => undefined,
 }));
 
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
@@ -105,6 +106,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   getIdempotencyStore: vi.fn(() => fakeIdempotencyStore()),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  recordRepeatedSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
   resolveProductSyncErrors: (...args: unknown[]) => resolveProductSyncErrorsMock(...args),
   claimJobs: (...args: unknown[]) => claimJobsMock(...args),
   completeJob: (...args: unknown[]) => completeJobMock(...args),

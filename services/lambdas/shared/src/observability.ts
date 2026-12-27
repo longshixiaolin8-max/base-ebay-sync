@@ -68,6 +68,31 @@ export async function recordSyncError(
 }
 
 /**
+ * recordSyncError for work on one product that is tried again and again by itself: the notice the
+ * seller has not dealt with yet gets the latest reason, instead of one more like it each time.
+ */
+export async function recordRepeatedSyncError(
+  db: Database,
+  entry: { tenantId: string; channel: string; productId: string; errorCode: string; errorMessage: string; payload: Record<string, unknown> },
+): Promise<void> {
+  const open = await db
+    .update(syncErrors)
+    .set({ errorMessage: entry.errorMessage, payload: entry.payload })
+    .where(
+      and(
+        eq(syncErrors.tenantId, entry.tenantId),
+        eq(syncErrors.productId, entry.productId),
+        eq(syncErrors.channel, entry.channel),
+        eq(syncErrors.errorCode, entry.errorCode),
+        eq(syncErrors.resolved, false),
+      ),
+    )
+    .returning({ id: syncErrors.id });
+  if (open.length === 0) await recordSyncError(db, entry);
+  else emitSyncErrorMetric(entry.channel, entry.errorCode);
+}
+
+/**
  * A background run of `errorCode` on `channel` just went through: earlier failures of the same
  * whole-channel run (no product) are over -- a timeout or a missing setting that has since been
  * fixed -- so they stop showing as open on the home screen and in the error list, and stop

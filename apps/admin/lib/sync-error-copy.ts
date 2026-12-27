@@ -72,7 +72,7 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
   ai_generate_failed: {
     title: "英語の出品文を作れませんでした",
     summary: "この商品は、まだ eBay に出せません。",
-    cause: "AI が一時的に使えなかったか、BASE の商品名と説明だけでは文を作れなかった可能性があります。",
+    cause: "AI が一時的に使えなかったか、BASE の商品名と説明だけでは文を作れなかった可能性があります。3日間は、間をあけて自動でも試します。",
     steps: ["少し時間をおいて「もう一度試す」を押してください。", "それでもだめなときは、BASE の商品名と説明に、何の商品か(リング、バッグなど)を書き足してください。"],
     effectFirst: true,
   },
