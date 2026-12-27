@@ -1,5 +1,5 @@
 import { contentHash, draftPriceCents } from "@ai-ec/core";
-import { createDbClient, type Database } from "@ai-ec/db";
+import { createDbClient, keptSellerChoices, type Database } from "@ai-ec/db";
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from "aws-lambda";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -102,6 +102,37 @@ describe.skipIf(!DATABASE_URL)("the eBay price after a BASE price change (real P
     expect([await sent(), await shown()]).toEqual([15000, 15000]);
     await baseChanges(6000);
     expect(await sent()).toBe(7500);
+  });
+
+  describe("set while the English has to be written again (decision 185)", () => {
+    /** The price the rewritten draft carries, as the ai worker makes it. */
+    async function rewritten() {
+      const d = await one<{ price: number; yen: number }>(sql`SELECT suggested_price_usd_cents AS price, source_price_jpy AS yen FROM ai_listing_draft WHERE product_id = ${product}`);
+      const { yen } = await one<{ yen: number }>(sql`SELECT price_jpy AS yen FROM product_master WHERE id = ${product}`);
+      return keptSellerChoices({ human: null, priceUsdCents: d.price, priceSetBy: "merchant", priceJpy: d.yen, notes: null }, { priceJpy: yen, condition: "NEW" }).price?.suggestedPriceUsd;
+    }
+    const freshness = async () => (await call("GET", `/admin/products/${product}`)).body.draft.freshness;
+
+    it("is not raised by the change on BASE it was chosen after, before or after approval", async () => {
+      await baseChanges(12000, "別の見本の腕輪");
+      expect(await rewritten()).toBe(12000); // the older price does follow BASE
+      expect((await call("POST", `/admin/products/${product}/draft-price`, { suggestedPriceUsd: 110 })).status).toBe(200);
+      expect([await rewritten(), await shown(), await freshness()]).toEqual([11000, 11000, "stale"]);
+      await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status) VALUES (${tenant}, ${product}, 'ebay', 'base-100000001', 'published')`);
+      await baseChanges(13000, "別の見本の腕輪");
+      expect((await call("POST", `/admin/products/${product}/apply-dynamic-price`, { ownUsdCents: 15000 })).status).toBe(202);
+      expect([await rewritten(), await freshness()]).toEqual([15000, "stale"]);
+      await baseChanges(6500, "別の見本の腕輪"); // and follows BASE from there
+      expect(await rewritten()).toBe(7500);
+    });
+
+    it("follows BASE when the text and the price go back to what the English was written from", async () => {
+      await baseChanges(20000, "別の見本の腕輪");
+      expect((await call("POST", `/admin/products/${product}/draft-price`, { suggestedPriceUsd: 220 })).status).toBe(200);
+      await baseChanges(10000);
+      expect(await freshness()).toBe("current");
+      expect([await sent(), await shown()]).toEqual([11000, 11000]);
+    });
   });
 
   describe("held on eBay after a big change on BASE (decision 180)", () => {

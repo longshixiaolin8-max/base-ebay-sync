@@ -5,9 +5,8 @@ import {
   DEFAULT_TARGET_MARGIN_RATIO,
   finalSafetyCheckForNewListing,
   finalSafetyCheckForUpdate,
-  type DraftFreshness,
   draftFreshness,
-  repriceUsdForBaseChange,
+  draftPriceCents,
   withIdempotency,
 } from "@ai-ec/core";
 import {
@@ -89,10 +88,9 @@ async function enforceContentConsistency(
   tenantId: string,
   product: { id: string; title: string; descriptionJa: string; priceJpy: number; images: string[]; contentHash: string },
   draft: { sourceContentHash: string; sourcePriceJpy: number | null },
-): Promise<Exclude<DraftFreshness, "stale">> {
+): Promise<void> {
   // A price-only change keeps the draft and is repriced -- see ebay-sync-worker.
-  const freshness = draftFreshness(draft, product);
-  if (freshness !== "stale") return freshness;
+  if (draftFreshness(draft, product) !== "stale") return;
 
   const queues = getQueueUrls();
   await enqueue(
@@ -146,7 +144,7 @@ export async function publish(
     .orderBy(desc(aiListingDraft.createdAt))
     .limit(1);
   if (!draft) throw new Error(`no AI listing draft found for product ${productId}`);
-  const freshness = await enforceContentConsistency(db, tenantId, product, draft);
+  await enforceContentConsistency(db, tenantId, product, draft);
 
   const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, productId)).limit(1);
   const availableQuantity = calculateChannelAvailableQuantity(
@@ -158,9 +156,7 @@ export async function publish(
 
   const priceUsd = !draft.suggestedPriceUsd
     ? await computeFallbackPriceUsd(product)
-    : freshness === "price_changed" && draft.sourcePriceJpy !== null
-      ? repriceUsdForBaseChange(draft.suggestedPriceUsd / 100, draft.sourcePriceJpy, product.priceJpy)
-      : draft.suggestedPriceUsd / 100;
+    : draftPriceCents(draft, product)! / 100;
 
   const listingPayload = {
     titleEn: draft.titleEn,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { contentHash, draftFreshness, repriceUsdForBaseChange } from "./hash.js";
+import { contentHash, draftBasisForNewPrice, draftFreshness, draftPriceCents, repriceUsdForBaseChange } from "./hash.js";
 
 const product = { title: "陶器のカップ", descriptionJa: "<p>新品です</p>", priceJpy: 3000, images: ["https://img/1.jpg"] };
 const hashOf = (p: typeof product) => contentHash({ title: p.title, descriptionHtml: p.descriptionJa, priceJpy: p.priceJpy, images: p.images });
@@ -50,5 +50,28 @@ describe("repriceUsdForBaseChange", () => {
     expect(() => repriceUsdForBaseChange(24.5, 0, 3500)).toThrow();
     expect(() => repriceUsdForBaseChange(24.5, 3000, 0)).toThrow();
     expect(() => repriceUsdForBaseChange(0, 3000, 3500)).toThrow();
+  });
+});
+
+describe("draftBasisForNewPrice", () => {
+  const at = (change: Partial<typeof product>) => {
+    const now = { ...product, ...change };
+    return { ...now, contentHash: hashOf(now) };
+  };
+  const choose = (cents: number, now: ReturnType<typeof at>) => ({ ...draftFor(product), ...draftBasisForNewPrice(draftFor(product), now), suggestedPriceUsd: cents });
+
+  it("takes the price as made for BASE's of now, and leaves a stale draft stale", () => {
+    const pricier = at({ priceJpy: 3500 });
+    expect(draftPriceCents(choose(5000, pricier), pricier)).toBe(5000);
+    const both = at({ priceJpy: 3500, title: "陶器のマグ" });
+    expect(choose(5000, both)).toMatchObject({ sourcePriceJpy: 3500, sourceContentHash: hashOf(product) });
+    expect(draftFreshness(choose(5000, both), both)).toBe("stale");
+    // The old text at the new price is not what the English was marked for: written again, not guessed.
+    expect(draftFreshness(choose(5000, both), pricier)).toBe("stale");
+  });
+
+  it("does not mark a price of 0 yen, which nothing can be scaled from", () => {
+    expect(draftBasisForNewPrice(draftFor(product), at({ priceJpy: 0 }))).toEqual({});
+    expect(draftBasisForNewPrice(draftFor(product), at({ priceJpy: 0, title: "陶器のマグ" }))).toEqual({});
   });
 });
