@@ -190,6 +190,9 @@ vi.mock("@ai-ec/db", () => ({
     profitPolicySet: false,
   }),
   getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
+  // the real one, on the fake rows
+  getPricingDefaults: async (...args: Parameters<typeof import("@ai-ec/db").getPricingDefaults>) =>
+    (await vi.importActual<typeof import("@ai-ec/db")>("@ai-ec/db")).getPricingDefaults(...args),
   setProfitPolicy: (...args: unknown[]) => setProfitPolicyMock(...args),
   getRepricesToday: async () => 0,
   loadGuardProduct: async (_db: unknown, _t: string, p: { priceJpy: number; costJpy: number | null }) => ({
@@ -1255,6 +1258,7 @@ describe("admin-api handler", () => {
   });
 
   it("approve-ebay-listing enqueues ebay_publish and records an audit log entry", async () => {
+    getProfitPolicyMock.mockResolvedValueOnce({ ebayFees: [] });
     fakeDb = createFakeDb([[{ status: "pending_approval" }], [{ sku: "base-1", images: [] }]]);
     const res = await callHandler(makeEvent("POST", "/admin/products/p1/approve-ebay-listing"));
     expect(res.statusCode).toBe(202);
@@ -1269,13 +1273,29 @@ describe("admin-api handler", () => {
     );
   });
 
+  it("approve-ebay-listing never sends a product at a price nobody saw", async () => {
+    // Without profit settings nothing works out a price the seller is shown (decision 172).
+    for (const drafts of [[], [{ suggestedPriceUsd: null }], [{ suggestedPriceUsd: 0 }]]) {
+      fakeDb = createFakeDb([[{ status: "pending_approval" }], drafts, [{ sku: "base-1", images: [] }]]);
+      const res = await callHandler(makeEvent("POST", "/admin/products/p1/approve-ebay-listing"));
+      expect([res.statusCode, JSON.parse(res.body!).error]).toEqual([409, "price_not_set"]);
+      expect(JSON.parse(res.body!).message).toContain("値段が決まっていません");
+    }
+    expect(enqueueMock).not.toHaveBeenCalled();
+    fakeDb = createFakeDb([[{ status: "pending_approval" }], [{ suggestedPriceUsd: 9_900 }], [{ sku: "base-1", images: [] }]]);
+    expect((await callHandler(makeEvent("POST", "/admin/products/p1/approve-ebay-listing"))).statusCode).toBe(202);
+    expect(enqueueMock).toHaveBeenCalledTimes(1);
+  });
+
   it("approve-ebay-listing accepts the listing fee that was shown, and only that", async () => {
+    getProfitPolicyMock.mockResolvedValueOnce({ ebayFees: [] });
     fakeDb = createFakeDb([[{ status: "pending_approval", lastError: listingFeeHoldMessage(2000) }], [{ sku: "base-1", images: [] }]]);
     expect((await callHandler(makeEvent("POST", "/admin/products/p1/approve-ebay-listing"))).statusCode).toBe(202);
     expect(enqueueMock).toHaveBeenCalledWith("ebay-sync-url", expect.objectContaining({ type: "ebay_publish", acceptedFeeUsdCents: 2000 }), expect.any(String));
   });
 
   it("approve-ebay-listing does not send a product whose photos are only on eBay's Sandbox and have no BASE copy", async () => {
+    getProfitPolicyMock.mockResolvedValueOnce({ ebayFees: [] });
     fakeDb = createFakeDb([
       [{ status: "pending_approval" }],
       [{ sku: "app-NL1", images: ["https://i.sandbox.ebayimg.com/images/g/a/s-l1600.jpg"] }],
@@ -2263,7 +2283,7 @@ describe("admin-api handler", () => {
   it("GET /admin/products/{id}/dynamic-price computes a recommended price using a real FX rate and the platform defaults", async () => {
     fakeDb = createFakeDb([
       [{ id: "product-1", priceJpy: 99999, costJpy: 10000, shippingCostUsdCents: null, targetMarginBasisPoints: null, createdAt: new Date() }],
-      [{ defaultShippingCostJpyIntl: null, defaultTargetMarginBasisPoints: null }], // tenant pricing defaults -- none set
+      [{ intlShippingJpy: null, markupBps: null }], // tenant pricing defaults -- none set
     ]);
 
     const res = await callHandler(makeEvent("GET", "/admin/products/product-1/dynamic-price"));
@@ -2279,7 +2299,7 @@ describe("admin-api handler", () => {
   it("GET /admin/products/{id}/dynamic-price uses this product's saved shipping/margin overrides", async () => {
     fakeDb = createFakeDb([
       [{ id: "product-1", priceJpy: 10000, costJpy: 10000, shippingCostUsdCents: 1500, targetMarginBasisPoints: 5000 }],
-      [{ defaultShippingCostJpyIntl: null, defaultTargetMarginBasisPoints: null }],
+      [{ intlShippingJpy: null, markupBps: null }],
     ]);
 
     const res = await callHandler(makeEvent("GET", "/admin/products/product-1/dynamic-price"));
@@ -2291,7 +2311,7 @@ describe("admin-api handler", () => {
   it("GET /admin/products/{id}/dynamic-price lets query params override the saved config for a hypothetical preview", async () => {
     fakeDb = createFakeDb([
       [{ id: "product-1", priceJpy: 10000, costJpy: 10000, shippingCostUsdCents: null, targetMarginBasisPoints: null }],
-      [{ defaultShippingCostJpyIntl: null, defaultTargetMarginBasisPoints: null }],
+      [{ intlShippingJpy: null, markupBps: null }],
     ]);
 
     const res = await callHandler(
@@ -2323,7 +2343,7 @@ describe("admin-api handler", () => {
     const createdAt = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000); // 40 days ago -> stale_30
     fakeDb = createFakeDb([
       [{ id: "product-1", priceJpy: 10000, costJpy: 10000, shippingCostUsdCents: null, targetMarginBasisPoints: null, createdAt }],
-      [{ defaultShippingCostJpyIntl: null, defaultTargetMarginBasisPoints: null }],
+      [{ intlShippingJpy: null, markupBps: null }],
     ]);
 
     const res = await callHandler(makeEvent("GET", "/admin/products/product-1/dynamic-price"));
@@ -2339,7 +2359,7 @@ describe("admin-api handler", () => {
   it("GET /admin/products/{id}/dynamic-price respects a tenant's own explicitly configured default margin over the learned one", async () => {
     fakeDb = createFakeDb([
       [{ id: "product-1", priceJpy: 10000, costJpy: 10000, shippingCostUsdCents: null, targetMarginBasisPoints: null, createdAt: new Date() }],
-      [{ defaultShippingCostJpyIntl: null, defaultTargetMarginBasisPoints: 4000 }], // tenant explicitly set 40%
+      [{ intlShippingJpy: null, markupBps: 4000 }], // tenant explicitly set 40%
     ]);
 
     const res = await callHandler(makeEvent("GET", "/admin/products/product-1/dynamic-price"));
@@ -2443,7 +2463,7 @@ describe("admin-api handler", () => {
         [{ id: "product-1", priceJpy: 10000, costJpy: 10000, shippingCostUsdCents: null, targetMarginBasisPoints: null, createdAt: new Date() }],
         [{ status: "published", externalId: "ext-1" }],
         [{ id: "draft-1", suggestedPriceUsd: null }],
-        [{ defaultShippingCostJpyIntl: null, defaultTargetMarginBasisPoints: null }], // tenant pricing defaults -- none set
+        [{ intlShippingJpy: null, markupBps: null }], // tenant pricing defaults -- none set
       ]);
 
       const res = await callHandler(makeEvent("POST", "/admin/products/product-1/apply-dynamic-price"));

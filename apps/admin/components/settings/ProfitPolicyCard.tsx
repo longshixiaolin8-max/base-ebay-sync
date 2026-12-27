@@ -29,7 +29,7 @@ type TextKey = {
  * V15 赤字防止・自動価格調整. The merchant enters their own eBay fees (nothing is prefilled);
  * with this saved, every eBay price is checked against the profit floor before it is sent.
  */
-export function ProfitPolicyCard() {
+export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => void }) {
   const { notify } = useToast();
   const [data, setData] = useState<ProfitPolicyResponse | null>(null);
   const [form, setForm] = useState<ProfitPolicyForm>({ ...EMPTY_PROFIT_POLICY_FORM });
@@ -41,9 +41,10 @@ export function ProfitPolicyCard() {
     apiGet<ProfitPolicyResponse>("/admin/tenant/profit-policy")
       .then((res) => {
         setData(res);
+        onPolicy?.(res.policy !== null);
         if (res.policy) setForm(policyToForm(res.policy));
       })
-      .catch((err) => notify(`利益保護設定を読み込めませんでした: ${apiErrorText(err)}`));
+      .catch((err) => notify(`赤字防止の設定を読み込めませんでした: ${apiErrorText(err)}`));
   }, []);
 
   const set = <K extends keyof ProfitPolicyForm>(key: K, value: ProfitPolicyForm[K]) => {
@@ -72,7 +73,8 @@ export function ProfitPolicyCard() {
     try {
       const res = await apiPatch<{ policy: ProfitPolicyResponse["policy"] }>("/admin/tenant/profit-policy", r.body);
       setData((d) => (d ? { ...d, policy: res.policy } : d));
-      notify("利益保護設定を保存しました。次回の出品・更新から適用されます。", "success");
+      onPolicy?.(res.policy !== null);
+      notify("赤字防止の設定を保存しました。次回の出品・更新から適用されます。", "success");
     } catch (err) {
       setError(`保存できませんでした: ${apiErrorText(err)}`);
     } finally {
@@ -81,13 +83,14 @@ export function ProfitPolicyCard() {
   }
 
   async function clear() {
-    if (!window.confirm("利益保護設定を削除します。自動出品は停止され、価格は従来の計算に戻ります。よろしいですか？")) return;
+    if (!window.confirm("赤字防止の設定を削除します。自動出品は止まり、eBay に出すときは商品ごとに値段を入れることになります。よろしいですか？")) return;
     setSaving(true);
     try {
       await apiPatch("/admin/tenant/profit-policy", { clear: true });
       setData((d) => (d ? { ...d, policy: null } : d));
+      onPolicy?.(false);
       setForm({ ...EMPTY_PROFIT_POLICY_FORM });
-      notify("利益保護設定を削除しました。", "success");
+      notify("赤字防止の設定を削除しました。", "success");
     } catch (err) {
       setError(`削除できませんでした: ${apiErrorText(err)}`);
     } finally {
@@ -105,7 +108,7 @@ export function ProfitPolicyCard() {
         自動出品はこの設定が保存されている場合のみ動きます。
       </p>
       <p className="inventory-detail-hint" role="status">
-        状態: {data.policy ? `設定済み（確認日 ${data.policy.confirmedAt.slice(0, 10)}）` : "未設定（従来の価格計算・自動出品は停止）"}
+        状態: {data.policy ? `設定済み（確認日 ${new Date(data.policy.confirmedAt).toLocaleDateString("ja-JP")}）` : "まだ設定していません（自動では出品せず、eBay に出すときは商品ごとに値段を入れます）"}
         {" / "}為替:{" "}
         {data.fx
           ? `1ドル = ${(1 / data.fx.usdPerJpy).toFixed(2)}円（ECB ${data.fx.rateDate}${data.fx.fresh ? "" : "・古いため価格変更は保留"}）`

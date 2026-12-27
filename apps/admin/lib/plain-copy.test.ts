@@ -48,5 +48,10 @@ describe("the price a first listing goes out with", () => {
     expect(priceToSendCents({ priceSetBy: "merchant", suggestedPriceUsd: 10_000 }, profit)).toBe(40_000);
     expect(priceToSendCents({ priceSetBy: null, suggestedPriceUsd: 10_000 }, profit)).toBe(45_000);
     expect(priceToSendCents({}, { ok: false, reasons: [], messages: [] })).toBeNull();
+    // Without price settings: the draft's own price as it is, and none when it has none.
+    const noSettings: ProfitPreviewData = { ok: false, reasons: ["profit_policy_missing", "fx_unavailable"], messages: [] };
+    expect([{ suggestedPriceUsd: 10_000 }, { suggestedPriceUsd: 0 }, {}].map((d) => priceToSendCents(d, noSettings))).toEqual([10_000, null, null]);
+    // Settings that cannot decide hold the listing, whatever price was typed.
+    expect(priceToSendCents({ priceSetBy: "merchant", suggestedPriceUsd: 10_000 }, { ok: false, reasons: ["shipping_unknown"], messages: [] })).toBeNull();
   });
 });

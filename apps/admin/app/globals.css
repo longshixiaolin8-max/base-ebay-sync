@@ -4959,7 +4959,8 @@ tr[data-active="true"] {
 
 @media (max-width: 960px) {
   .settings-grid {
-    grid-template-columns: 1fr;
+    /* not 1fr: a long choice in a <select> would push the page wider than a phone */
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

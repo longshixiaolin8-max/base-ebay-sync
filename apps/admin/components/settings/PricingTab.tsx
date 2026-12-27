@@ -29,6 +29,8 @@ export default function PricingTab() {
   const [form, setForm] = useState<FormState | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  /** With the settings above saved, their own rate decides the price and the one here does nothing. */
+  const [policySaved, setPolicySaved] = useState<boolean | null>(null);
 
   useEffect(() => {
     apiGet<PricingDefaults>("/admin/tenant/pricing-defaults")
@@ -36,7 +38,7 @@ export default function PricingTab() {
         setDefaults(res);
         setForm(toFormState(res));
       })
-      .catch((err) => notify(`価格設定を読み込めませんでした: ${apiErrorText(err)}`))
+      .catch((err) => notify(`送料の設定を読み込めませんでした: ${apiErrorText(err)}`))
       .finally(() => setLoading(false));
   }, []);
 
@@ -46,7 +48,7 @@ export default function PricingTab() {
     const intl = typedNumber(form.intl);
     const marginPercent = typedNumber(form.marginPercent);
     if (domestic === "invalid" || intl === "invalid" || marginPercent === "invalid") {
-      notify("送料と目標利益率は、0以上の数字で入れてください。");
+      notify("送料と上乗せする割合は、0以上の数字で入れてください。");
       return;
     }
     setSaving(true);
@@ -54,14 +56,14 @@ export default function PricingTab() {
       const body = {
         defaultShippingCostJpyDomestic: domestic,
         defaultShippingCostJpyIntl: intl,
-        defaultTargetMarginPercent: marginPercent,
+        ...(policySaved === false ? { defaultTargetMarginPercent: marginPercent } : {}),
       };
       const updated = await apiPatch<PricingDefaults>("/admin/tenant/pricing-defaults", body);
       setDefaults(updated);
       setForm(toFormState(updated));
-      notify("価格設定のデフォルト値を更新しました。", "success");
+      notify("送料の設定を保存しました。", "success");
     } catch (err) {
-      notify(`価格設定の更新に失敗しました: ${apiErrorText(err)}`);
+      notify(`送料の設定を保存できませんでした: ${apiErrorText(err)}`);
     } finally {
       setSaving(false);
     }
@@ -72,44 +74,51 @@ export default function PricingTab() {
 
   return (
     <div className="settings-grid">
-      <ProfitPolicyCard />
+      <ProfitPolicyCard onPolicy={setPolicySaved} />
       <Card>
-        <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.4rem" }}>価格設定のデフォルト値</h2>
+        <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.4rem" }}>いつもの送料</h2>
         <p style={{ fontSize: "0.8rem", color: "var(--fg-subtle)", margin: "0 0 0.9rem" }}>
-          商品ごとに個別設定がある場合はそちらが優先されます。ここで設定した値は、個別設定のない商品にのみ適用されます。
+          eBay の値段と利益の計算に使います。商品のページで送料を入れた商品は、そちらを使います。
         </p>
         <label className="settings-field">
-          国内配送料(円)
+          国内の送料(円)
           <input
             type="number"
             min={0}
             value={form.domestic}
             onChange={(e) => setForm({ ...form, domestic: e.target.value })}
-            placeholder="未設定(プラットフォーム既定値を使用)"
+            placeholder="未入力"
           />
         </label>
         <label className="settings-field">
-          海外配送料(円)
+          海外への送料(円)
           <input
             type="number"
             min={0}
             value={form.intl}
             onChange={(e) => setForm({ ...form, intl: e.target.value })}
-            placeholder="未設定(プラットフォーム既定値を使用)"
+            placeholder="未入力"
           />
         </label>
-        <label className="settings-field">
-          目標利益率(%)
-          <input
-            type="number"
-            min={0}
-            max={100}
-            step={0.1}
-            value={form.marginPercent}
-            onChange={(e) => setForm({ ...form, marginPercent: e.target.value })}
-            placeholder="未設定(プラットフォーム既定値を使用)"
-          />
-        </label>
+        {policySaved === false && (
+          <>
+            <label className="settings-field">
+              上乗せする割合(%)
+              <input
+                type="number"
+                min={0}
+                step={0.1}
+                value={form.marginPercent}
+                onChange={(e) => setForm({ ...form, marginPercent: e.target.value })}
+                placeholder="未入力"
+              />
+            </label>
+            <p className="inventory-detail-hint">
+              商品のページに出す値段の目安に使います。仕入れ値に手数料と送料を足し、さらにこの割合を上乗せします（売上に対する利益の割合ではありません）。
+              「赤字防止・自動価格調整」を保存すると、そちらの上乗せ率で決めます。
+            </p>
+          </>
+        )}
         <div className="settings-form-actions">
           <button type="button" onClick={save} disabled={saving}>
             {saving ? "保存中..." : "保存"}
@@ -120,10 +129,10 @@ export default function PricingTab() {
       <Card>
         <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.5rem" }}>為替レート</h2>
         <p style={{ fontSize: "0.85rem", margin: 0 }}>
-          USD/JPYの為替レートは欧州中央銀行(ECB)の公表値を無料APIで6時間ごとに取得し、価格計算に反映します。取得できない・古い場合は推測せず価格変更を保留します。
+          ドルと円の為替レートは、欧州中央銀行（ECB）が公表している数字を6時間ごとに受け取って使います。受け取れないときや古いときは、eBay の値段を変えずに待ちます。
         </p>
         <p className="settings-disabled-note">
-          実際の出品価格は自動取得モードです。下の価格試算で入力した為替は、実際の出品設定に反映されません。
+          下の「BASEと同じ利益を目指す価格試算」に入れた為替は、試すためだけのものです。eBay の値段には使いません。
         </p>
       </Card>
       <ProfitParitySimulator />

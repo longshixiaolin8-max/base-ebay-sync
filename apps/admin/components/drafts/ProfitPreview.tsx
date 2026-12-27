@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { takeHomeAt } from "./take-home";
 
 interface AtPrice {
@@ -30,6 +31,19 @@ const roughYen = (n: number) => yen(Math.floor(n / 100) * 100);
 /** What the sale leaves, in one line, for the price on the screen. */
 export function TakeHomeLine({ preview: p, priceInput }: { preview: ProfitPreviewData | null; priceInput: string }) {
   if (!p) return null;
+  const typed = Math.round(Number(priceInput) * 100);
+  if (!p.ok && p.reasons.includes("profit_policy_missing")) {
+    const settings = <Link href="/billing/?tab=pricing">「プラン・各種設定」の「価格設定」</Link>;
+    return typed > 0 ? (
+      <p className="inventory-detail-hint" role="status">
+        この値段のまま eBay に出します。赤字にならないかは確かめていません。{settings}で手数料と利益を決めると、自動で確かめます。
+      </p>
+    ) : (
+      <p className="auth-error" role="status">
+        値段が決まっていないため、まだ出品できません。値段を自分で入れるか、{settings}で手数料と利益を決めてください。
+      </p>
+    );
+  }
   if (!p.ok) {
     return (
       <p className="auth-error" role="status">
@@ -37,7 +51,6 @@ export function TakeHomeLine({ preview: p, priceInput }: { preview: ProfitPrevie
       </p>
     );
   }
-  const typed = Math.round(Number(priceInput) * 100);
   if (typed > 0 && typed < p.floorUsdCents) {
     return (
       <p className="auth-error" role="status">
