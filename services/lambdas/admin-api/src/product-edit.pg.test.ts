@@ -203,6 +203,28 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
     expect(enqueueEbayUpdate).not.toHaveBeenCalled();
   });
 
+  it("has the English of a product not on eBay written again when a failed edit is sent again", async () => {
+    await db.update(channelListings).set({ status: "pending_approval", externalId: null }).where(eq(channelListings.productId, productId));
+    const redraft = vi.fn<(productId: string) => Promise<void>>().mockResolvedValue(undefined);
+    const recheckHold = vi.fn<(productId: string) => Promise<void>>().mockResolvedValue(undefined);
+    const all = { ...deps(), redraft, recheckHold };
+    const failing = async (edit: Parameters<typeof editProduct>[2]) => {
+      editItem.mockRejectedValueOnce(new Error("BASE 500"));
+      const r = await editProduct(all, productId, edit);
+      expect(r.base?.status).toBe("failed");
+      return r.changeId!;
+    };
+    const first = await failing({ descriptionJa: "SEKIRO ps4\n刻印 : 925" });
+    expect(redraft).not.toHaveBeenCalled();
+    expect((await retryProductChange(all, first)).ebay).toEqual({ status: "redrafting" });
+    expect(redraft).toHaveBeenCalledExactlyOnceWith(productId);
+
+    expect((await retryProductChange(all, await failing({ priceJpy: 4200 }))).ebay).toBeUndefined();
+    await db.insert(listingHolds).values({ tenantId, productId, gaps: ["condition"], missingAspects: [], reason: "needs_merchant", contentHash: "x" });
+    expect((await retryProductChange(all, await failing({ descriptionJa: "SEKIRO ps4 新品" }))).ebay).toEqual({ status: "rechecking" });
+    expect([redraft.mock.calls.length, recheckHold.mock.calls.length]).toEqual([1, 1]);
+  });
+
   it("records a BASE failure, retries only that, and sends the new price to eBay once BASE has it", async () => {
     editItem.mockRejectedValueOnce(new Error("BASE API error 503: busy"));
     const r = await editProduct(deps(), productId, { priceJpy: 3500 });
