@@ -62,6 +62,7 @@ export interface AnalyticsSummary {
   trend: TrendPoint[];
   channelByMonth: ChannelByMonth[];
   profitWaterfall: ProfitWaterfall;
+  costMissingOrders: { month: number; range: number };
   categoryRevenue: CategoryRevenue[];
   turnoverHeatmap: TurnoverHeatmapData;
   funnel: Funnel;
@@ -76,6 +77,7 @@ export interface RankedProduct {
   revenueJpy: number;
   profitJpy: number;
   orderCount: number;
+  costMissingOrders: number;
   turnoverRate: number | null;
   syncConfidenceScore: number;
 }

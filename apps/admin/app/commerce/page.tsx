@@ -6,7 +6,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { PriceReview } from "@/components/products/PriceReview";
-import { COMMERCE_TABS, centsToYen, commerceCsv, marginText, overallMargin, stockCost, yenText, type CommerceRow, type CommerceTab } from "@/lib/commerce-copy";
+import { COMMERCE_TABS, centsToYen, commerceCsv, costMissingText, marginText, overallMargin, stockCost, yenText, type CommerceRow, type CommerceTab } from "@/lib/commerce-copy";
+import { COST_MISSING_ORDERS_HREF, costMissingNote } from "@/lib/cost-missing";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { AUDIT_ACTION_LABEL } from "@/lib/audit-action-copy";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -127,6 +128,7 @@ export default function CommercePage() {
   const rows = data?.products ?? [];
   const usdPerJpy = data?.usdPerJpy ?? 1; // never shown before the figures are there
   const cost = stockCost(rows);
+  const costNote = costMissingNote(rows.reduce((sum, r) => sum + r.costMissingOrders, 0));
   const unsoldCount = rows.filter(COMMERCE_TABS[1]!.has).length;
   const q = query.trim().toLowerCase();
   const filtered = rows
@@ -196,6 +198,12 @@ export default function CommercePage() {
                 <div className="kpi-sub">最後に売れた日(まだなら登録した日)から数えます</div>
               </div>
             </div>
+            {costNote && (
+              <p className="inventory-detail-hint cost-missing-hint">
+                {costNote}
+                <Link href={COST_MISSING_ORDERS_HREF}>その注文を見る</Link>
+              </p>
+            )}
 
             {rows.length === 0 ? (
               <div className="table-wrapper" style={{ marginTop: "1.25rem" }}>
@@ -267,6 +275,7 @@ export default function CommercePage() {
                                 <span style={{ color: row.netProfitUsdCents < 0 ? "var(--danger)" : undefined }}>
                                   {row.revenueUsdCents > 0 ? `利益 ${yenText(centsToYen(row.netProfitUsdCents, usdPerJpy))}(${marginText(row.profitMarginBasisPoints)})` : "まだ売れていません"}
                                 </span>
+                                {costMissingText(row) && <span style={{ color: "var(--fg-muted)" }}>{costMissingText(row)}</span>}
                               </div>
                             </div>
                             <span style={{ color: "var(--fg-subtle)", flexShrink: 0 }}>{expanded ? "▲" : "▼"}</span>

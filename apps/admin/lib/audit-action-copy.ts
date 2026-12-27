@@ -37,6 +37,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   order_status_changed: "注文状態を更新しました",
   order_shipped_on_marketplace: "BASE か eBay の画面で発送されたので、注文を「発送済み」にしました",
   order_cancelled_on_marketplace: "BASE か eBay でキャンセルされたので、注文を「キャンセル」にしました",
+  order_cost_changed: "注文の仕入れ値を変えました",
   order_profit_finalized: "利益を確定しました",
   sns_script_generated: "SNS台本を生成しました",
   sns_status_updated: "SNS状況を更新しました",

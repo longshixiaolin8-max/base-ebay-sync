@@ -1,6 +1,7 @@
 import { EmptyState, SkeletonRows } from "@/components/Skeleton";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Pagination } from "@/components/ui/Pagination";
+import { confirmWithoutCostNote } from "@/lib/cost-missing";
 import { ORDER_STATUS_BADGE, ORDER_STATUS_LABEL } from "@/lib/order-copy";
 import type { ReactNode } from "react";
 import { OrderFlags } from "./OrderFlags";
@@ -57,6 +58,7 @@ export function OrdersTable({
   bulkFinalizing,
 }: OrdersTableProps) {
   const visibleOrders = orders;
+  const confirmNote = confirmWithoutCostNote(visibleOrders.filter((o) => selectedIds.has(o.id)));
   const allSelected = visibleOrders.length > 0 && visibleOrders.every((o) => selectedIds.has(o.id));
 
   return (
@@ -75,6 +77,7 @@ export function OrdersTable({
           <button type="button" className="secondary" onClick={onBulkFinalize} disabled={bulkFinalizing}>
             {bulkFinalizing ? "確定中..." : "選んだ注文の利益を確定"}
           </button>
+          {confirmNote && <span className="inventory-detail-hint" style={{ flexBasis: "100%" }}>{confirmNote}</span>}
         </div>
       )}
 
@@ -130,11 +133,12 @@ export function OrdersTable({
                   <td>{o.channel === "ebay" ? "eBay" : "BASE"}</td>
                   <td>{o.quantity}</td>
                   <td>{usdPerJpy ? jpy(Math.round(o.profit.revenueUsdCents / 100 / usdPerJpy)) : "—"}</td>
-                  <td>{o.costJpy != null ? jpy(o.costJpy * o.quantity) : "—"}</td>
+                  <td>{o.costJpy != null ? jpy(o.costJpy * o.quantity) : o.profit.costMissing ? "未入力" : "—"}</td>
                   <td>{usdPerJpy ? jpy(feesJpy(o, usdPerJpy)) : "—"}</td>
                   <td>{o.shippingCostJpy != null ? jpy(o.shippingCostJpy) : "—"}</td>
                   <td>
                     {usdPerJpy && o.status !== "CANCELLED" ? jpy(Math.round(o.profit.netProfitUsdCents / 100 / usdPerJpy)) : "—"}
+                    {o.profit.costMissing && <div className="job-queue-sku" style={{ whiteSpace: "nowrap" }}>仕入れを引く前</div>}
                   </td>
                   <td>{new Date(o.placedAt).toLocaleString("ja-JP")}</td>
                 </tr>

@@ -74,7 +74,10 @@ export function ProductRankingTable({
                     </div>
                   </td>
                   <td>{formatJpy(p.revenueJpy)}</td>
-                  <td>{formatJpy(p.profitJpy)}</td>
+                  <td>
+                    {formatJpy(p.profitJpy)}
+                    {p.costMissingOrders > 0 && <div className="job-queue-sku">{p.costMissingOrders === p.orderCount ? "仕入れを引く前" : `${p.costMissingOrders}件は仕入れを引く前`}</div>}
+                  </td>
                   <td>{p.orderCount}</td>
                   <td>{p.turnoverRate != null ? `${p.turnoverRate}回/月` : "—"}</td>
                   <td>

@@ -461,7 +461,7 @@ function ProductDetailInner() {
             <section className="card card-pad">
               <div className="section-eyebrow">仕入原価・価格設定</div>
               <p style={{ fontSize: "0.78rem", color: "var(--fg-subtle)", marginTop: "0.2rem" }}>
-                「利益と売れ行き」と「注文」での利益の計算に使われます。仕入原価を入れないと、注文の利益は仕入れの分を引かずに出ます。送料と目標利益率が空のときは、標準の値で計算します。
+                「利益と売れ行き」と「注文」での利益の計算に使われます。仕入原価を入れないと、注文の利益は仕入れの分を引かずに出ます(もう売れた注文には、「注文」の画面で入れてください)。送料と目標利益率が空のときは、標準の値で計算します。
               </p>
               <div className="specifics-grid" style={{ marginTop: "0.6rem" }}>
                 <label className="specifics-field">

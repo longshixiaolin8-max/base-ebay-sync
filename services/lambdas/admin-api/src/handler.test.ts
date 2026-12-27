@@ -282,6 +282,7 @@ vi.mock("@ai-ec/db", () => ({
   markEbayTrackingSynced: (...args: unknown[]) => markEbayTrackingSyncedMock(...args),
   approvedContentKey: async () => "approved-1",
   setEbayOrderTracking: (...args: unknown[]) => setEbayOrderTrackingMock(...args),
+  setOrderCost: vi.fn(),
   resolveTrackingErrors: (...args: unknown[]) => resolveTrackingErrorsMock(...args),
   insertSyncJob: (...args: unknown[]) => insertSyncJobMock(...args),
   markSyncJobCompleted: (...args: unknown[]) => markSyncJobCompletedMock(...args),
@@ -2712,7 +2713,7 @@ describe("admin-api handler", () => {
         expect.objectContaining({
           id: "o1",
           product: { id: "p1", sku: "SKU-1", title: "Product One", images: [] },
-          profit: { finalized: false, revenueUsdCents: 3600, costUsdCents: 2000, netProfitUsdCents: 1600, profitMarginBasisPoints: 4444 },
+          profit: { finalized: false, revenueUsdCents: 3600, costUsdCents: 2000, netProfitUsdCents: 1600, profitMarginBasisPoints: 4444, costMissing: false },
           hasPossibleDoubleSale: false,
           belowAverageMargin: false,
         }),

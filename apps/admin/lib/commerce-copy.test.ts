@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { COMMERCE_TABS, commerceCsv, overallMargin, stockCost, yenText, type CommerceRow } from "./commerce-copy";
+import { COMMERCE_TABS, commerceCsv, costMissingText, overallMargin, stockCost, yenText, type CommerceRow } from "./commerce-copy";
 
 const row = (over: Partial<CommerceRow> = {}): CommerceRow => ({
   productId: "1", sku: "base-100000001", title: "見本のリング", images: [], channelStatus: { base: "published" },
   inventory: { onHand: 3, available: 3, safetyBuffer: 0, sellableByChannel: { base: 3 } },
-  costJpy: 1000, currentEbayPriceUsdCents: null, revenueUsdCents: 0, netProfitUsdCents: 0, profitMarginBasisPoints: null,
+  costJpy: 1000, currentEbayPriceUsdCents: null, revenueUsdCents: 0, netProfitUsdCents: 0, costMissingOrders: 0, profitMarginBasisPoints: null,
   daysUnsold: 10, staleLevel: "fresh", snsScript: null, ...over,
 });
 const inTab = (id: string, r: CommerceRow) => COMMERCE_TABS.find((t) => t.id === id)!.has(r);
@@ -29,6 +29,11 @@ describe("commerce page figures", () => {
   it("writes yen, plain words and safe cells into the CSV", () => {
     expect(yenText(-2000)).toBe("-¥2,000");
     const csv = commerceCsv([row({ title: '=1+1,"x"', revenueUsdCents: 6700, netProfitUsdCents: -670, profitMarginBasisPoints: -1000, channelStatus: { ebay: "pending_approval" } })], 0.0067);
-    expect(csv.split("\n")[1]).toBe(`base-100000001,"'=1+1,""x""",なし,確認待ち(承認すると出品されます),3,10000,-1000,-10,10`);
+    expect(csv.split("\n")[1]).toBe(`base-100000001,"'=1+1,""x""",なし,確認待ち(承認すると出品されます),3,10000,-1000,-10,10,0`);
+  });
+
+  it("says after a profit how many orders have no purchase cost", () => {
+    expect(costMissingText(row({ costMissingOrders: 2 }))).toBe("2件は仕入れ値が未入力で、引いていません");
+    expect(costMissingText(row({}))).toBeNull();
   });
 });

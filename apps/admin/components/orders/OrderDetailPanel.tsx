@@ -3,6 +3,8 @@ import { EmptyState } from "@/components/Skeleton";
 import { Tabs } from "@/components/ui/Tabs";
 import { LinkIcon } from "@/components/icons";
 import { isOrderStatusTerminal, ORDER_ACTION_LABEL, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, orderActionNote, shippedOnSiteNote, orderActions } from "@/lib/order-copy";
+import { confirmWithoutCostNote } from "@/lib/cost-missing";
+import { OrderCostBox } from "./OrderCostBox";
 import { OrderRestockBox } from "./OrderRestockBox";
 import { OrderShipTo } from "./OrderShipTo";
 import { OrderTimeline } from "./OrderTimeline";
@@ -39,6 +41,7 @@ interface OrderDetailPanelProps {
   onSubmitStatusChange: () => void;
   onFinalizeProfit: () => void;
   onTrackingSent: () => void;
+  onCostSaved: () => void;
   busy: boolean;
   /** Absent on a phone, where "back to the list" is above the panel. */
   onClose?: () => void;
@@ -67,10 +70,12 @@ export function OrderDetailPanel({
   onSubmitStatusChange,
   onFinalizeProfit,
   onTrackingSent,
+  onCostSaved,
   busy,
   onClose,
 }: OrderDetailPanelProps) {
   const actions = orderActions(order.status);
+  const confirmNote = confirmWithoutCostNote([order]);
   const cancelled = order.status === "CANCELLED";
   const actionNote = nextStatus ? orderActionNote(nextStatus, order) : null;
   const actionButton = (s: OrderStatus) => (
@@ -327,7 +332,7 @@ export function OrderDetailPanel({
             </div>
             <div>
               <dt>仕入れ値</dt>
-              <dd>{order.costJpy != null ? jpy(order.costJpy * order.quantity) : "—"}</dd>
+              <dd>{order.costJpy != null ? jpy(order.costJpy * order.quantity) : order.profit.costMissing ? "未入力" : "—"}</dd>
             </div>
             <div>
               <dt>手数料</dt>
@@ -338,7 +343,7 @@ export function OrderDetailPanel({
               <dd>{order.shippingCostJpy != null ? jpy(order.shippingCostJpy) : "—"}</dd>
             </div>
             <div className="order-profit-highlight">
-              <dt>{order.profit.finalized ? "確定利益" : "利益(見込み)"}</dt>
+              <dt>{order.profit.finalized ? "確定利益" : "利益(見込み)"}{order.profit.costMissing && "・仕入れを引く前"}</dt>
               <dd>{netProfitJpy !== null && !cancelled ? jpy(netProfitJpy) : "—"}</dd>
             </div>
             <div className="order-profit-highlight">
@@ -351,10 +356,23 @@ export function OrderDetailPanel({
           {order.status === "REFUNDED" && order.returnAmountUsdCents === null && (
             <p className="inventory-detail-hint">返金額が入っていないため、全額を返したものとして計算しています。</p>
           )}
+          {!cancelled && (
+            <OrderCostBox
+              key={`cost-${order.id}-${order.costJpy}`}
+              orderId={order.id}
+              quantity={order.quantity}
+              costJpy={order.costJpy}
+              productCostJpy={order.product?.costJpy ?? null}
+              onSaved={onCostSaved}
+            />
+          )}
           {!order.profitFinalizedAt && !cancelled && (
-            <button type="button" className="secondary" style={{ marginTop: "0.9rem" }} onClick={onFinalizeProfit} disabled={busy}>
-              {busy ? "処理中..." : "利益を確定する"}
-            </button>
+            <>
+              <button type="button" className="secondary" style={{ marginTop: "0.9rem" }} onClick={onFinalizeProfit} disabled={busy}>
+                {busy ? "処理中..." : "利益を確定する"}
+              </button>
+              {confirmNote && <p className="inventory-detail-hint">{confirmNote}</p>}
+            </>
           )}
         </div>
       )}

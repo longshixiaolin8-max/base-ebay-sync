@@ -4149,6 +4149,7 @@ input.otp-digit {
 
 .inventory-bulk-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.6rem;
   padding: 0.6rem 0;
@@ -4259,6 +4260,14 @@ tr[data-active="true"] {
   font-size: 0.78rem;
   color: var(--fg-subtle);
   margin-top: 0.2rem;
+}
+
+.cost-missing-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.6rem 0 1rem;
 }
 
 .inventory-detail-reconstruct-result {
@@ -6351,6 +6360,10 @@ a.home-stat:hover {
 .order-restock p {
   margin: 0.35rem 0 0;
   line-height: 1.6;
+}
+
+.order-restock .specifics-field {
+  margin-top: 0.6rem;
 }
 
 .order-restock button {
