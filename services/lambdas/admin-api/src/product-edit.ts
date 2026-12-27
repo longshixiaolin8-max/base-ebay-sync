@@ -84,7 +84,9 @@ export class ProductEditError extends Error {
       | "stock_changed"
       | "stock_busy"
       | "has_variations"
-      | "photos_changed",
+      | "photos_changed"
+      | "photo_not_added"
+      | "ebay_not_connected",
     message: string,
   ) {
     super(message);

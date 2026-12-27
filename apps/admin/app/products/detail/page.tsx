@@ -11,6 +11,7 @@ import { WatcherOffer } from "@/components/products/WatcherOffer";
 import { ProductPhotos } from "@/components/products/ProductPhotos";
 import { BaseSaleProfit } from "@/components/products/BaseSaleProfit";
 import { ProductEditPanel } from "@/components/products/ProductEditPanel";
+import { ProductPhotoAdd } from "@/components/products/ProductPhotoAdd";
 import { photoEditPlace, ProductPhotoOrder } from "@/components/products/ProductPhotoOrder";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
@@ -135,6 +136,8 @@ function ProductDetailInner() {
   const [customsRisk, setCustomsRisk] = useState<CustomsRiskResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  /** What stopped adding photos part way: kept here because the page reloads with the ones that went in. */
+  const [photoStop, setPhotoStop] = useState<{ id: string; text: string } | null>(null);
 
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [savingDraft, setSavingDraft] = useState(false);
@@ -389,6 +392,18 @@ function ProductDetailInner() {
             {/* 1. 商品写真 */}
             <section className="card card-pad">
               <ProductPhotos images={product.images} title={product.title} />
+              <ProductPhotoAdd
+                productId={product.id}
+                stopped={photoStop?.id === product.id ? photoStop.text : null}
+                images={product.images}
+                place={photoEditPlace(product, listings.some((l) => l.channel === "base" && l.status === "published" && Boolean(l.externalId)))}
+                ebayPublished={listings.some((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId))}
+                onSaved={(message, ok) => {
+                  setPhotoStop(ok ? null : { id: product.id, text: message });
+                  if (ok) notify(message, "success");
+                  void load();
+                }}
+              />
               <ProductPhotoOrder
                 key={product.images.join("|")}
                 productId={product.id}

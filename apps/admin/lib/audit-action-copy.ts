@@ -61,6 +61,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   product_cross_listed: "BASE にも出しました",
   product_edited: "商品を直しました",
   product_photos_reordered: "写真の並びを変えました",
+  product_photo_added: "写真を足しました",
   product_photos_moved_off_ebay_sandbox: "写真を置き直しました",
   product_stock_edited: "在庫の数を変えました",
   product_change_restored: "商品を前の内容に戻しました",

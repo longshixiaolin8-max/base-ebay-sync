@@ -36,9 +36,9 @@ describe("what to do for a product that does not sell", () => {
 
   it("sends the seller only where the thing can be done", () => {
     const steps = sellingSteps(row({ images: photos(1), english: { title: "Ring", emptyDetails: ["Color"] } }));
-    expect(steps.map((s) => s.link?.href ?? null)).toEqual([null, "/products/detail?id=p1", "/products/detail?id=p1"]);
-    expect(steps[0]!.why).toContain("BASE の管理画面");
-    // Listed on eBay alone: there is no BASE page to add them on.
+    expect(steps.map((s) => s.link.href)).toEqual(Array(3).fill("/products/detail?id=p1"));
+    expect(steps[0]!.why).toContain("「写真を足す」");
+    // Linked from eBay alone: its photos are not changed from here.
     expect(ids({ channelStatus: { ebay: "published" }, images: photos(1) })).toEqual([]);
   });
 

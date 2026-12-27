@@ -1,6 +1,7 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
 import { continueProductPhotos, editProductPhotos, validatePhotoOrderEdit } from "./product-photos.js";
 import type { PhotoReorderDeps } from "./base-photo-reorder.js";
+import { addProductPhoto, ebayPhotoFailure, productPhotoSlots, type PhotoAddDeps } from "./product-photo-add.js";
 import { movePhotosOffEbaySandbox, type SandboxPhotoDeps } from "./sandbox-photos.js";
 import { type EbayInventoryLocationAddress, isPublishableAddress, isPublishableLocation } from "@ai-ec/adapter-ebay";
 import {
@@ -460,6 +461,26 @@ function photoReorderDeps(db: Database, tenantId: string, actor: string): PhotoR
       return bytes;
     },
     canCall: (n) => hasSubrequestBudget(n),
+  };
+}
+
+/** V2 写真の追加 (see product-photo-add.ts). */
+function photoAddDeps(db: Database, tenantId: string, actor: string): PhotoAddDeps {
+  return {
+    ...productEditDeps(db, tenantId, actor),
+    basePhotos: photoReorderDeps(db, tenantId, actor).basePhotos,
+    storage: supabasePhotoStorage(),
+    uploadToEbay: async (bytes) => {
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+      if (!accountId) return null;
+      try {
+        const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+        const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+        return (await adapter.uploadImage(accessToken, bytes, "image/jpeg", "photo.jpg")).imageUrl;
+      } catch (err) {
+        throw new ProductEditError("photo_not_added", ebayPhotoFailure(err));
+      }
+    },
   };
 }
 
@@ -1872,6 +1893,33 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           entityId: id,
           before: { photos: edit.seen.length },
           after: { photos: edit.images.length, changeId: result.changeId, ebay: result.ebay?.status, base: result.base?.status },
+        });
+        return json(200, result);
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
+        if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
+    // V2 写真の追加: upload slots for the browser, then one call per photo.
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/photos\/(slots|add)$/.test(path)) {
+      const [, , , id, , step] = path.split("/") as [string, string, string, string, string, string];
+      const actor = actorFromEvent(event);
+      try {
+        const body = event.body ? JSON.parse(event.body) : null;
+        if (step === "slots") {
+          return json(200, { slots: await productPhotoSlots({ db, tenantId, storage: supabasePhotoStorage() }, id, Number(body?.count)) });
+        }
+        const result = await addProductPhoto(photoAddDeps(db, tenantId, actor), id, body);
+        await recordAuditLog(db, {
+          tenantId,
+          actor,
+          action: "product_photo_added",
+          entityType: "product",
+          entityId: id,
+          before: { photos: result.images.length - 1 },
+          after: { photos: result.images.length, ebay: result.ebay },
         });
         return json(200, result);
       } catch (err) {
