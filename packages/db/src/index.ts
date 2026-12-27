@@ -35,6 +35,7 @@ export * from "./rule-listing.js";
 export * from "./profit.js";
 export * from "./sync-error-list.js";
 export * from "./shop-health.js";
+export * from "./not-found.js";
 export * from "./shop-audit-log.js";
 export * from "./today.js";
 export * from "./product-selection.js";

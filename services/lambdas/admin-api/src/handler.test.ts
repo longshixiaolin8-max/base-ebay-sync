@@ -167,6 +167,8 @@ const hasListingTemplateMock = vi.fn().mockResolvedValue(false);
 vi.mock("@ai-ec/db", () => ({
   isEbaySandboxImage: (url: string) => url.startsWith("https://i.sandbox.ebayimg.com/"),
   replaceAppProductImages: async () => true,
+  NotFoundError: class NotFoundErrorFake extends Error {},
+  isMalformedId: () => false,
   isUndefinedTable: (err: unknown) => (err as { code?: string } | null)?.code === "42P01",
   hasListingTemplate: (...args: unknown[]) => hasListingTemplateMock(...args),
   getNewListing: (...args: unknown[]) => getNewListingMock(...args),
@@ -2467,7 +2469,7 @@ describe("admin-api handler", () => {
   });
 
   it("POST /admin/products/{id}/pricing-config persists the shipping/margin overrides", async () => {
-    fakeDb = createFakeDb([]);
+    fakeDb = createFakeDb([[{ id: "product-1" }]]);
     const res = await callHandler(
       makeEvent("POST", "/admin/products/product-1/pricing-config", {}, { shippingCostUsd: 15, targetMarginRatio: 0.5 }),
     );
@@ -2484,7 +2486,7 @@ describe("admin-api handler", () => {
   });
 
   it("POST /admin/products/{id}/pricing-config clears an override back to the platform default with null", async () => {
-    fakeDb = createFakeDb([]);
+    fakeDb = createFakeDb([[{ id: "product-1" }]]);
     await callHandler(makeEvent("POST", "/admin/products/product-1/pricing-config", {}, { shippingCostUsd: null }));
 
     expect(recordAuditLogMock).toHaveBeenCalledWith(
@@ -3313,7 +3315,7 @@ describe("admin-api handler", () => {
     });
 
     it("POST /admin/products/{id}/purchase-info records the cost and audit log", async () => {
-      fakeDb = createFakeDb([]);
+      fakeDb = createFakeDb([[{ id: "p1" }]]);
       const res = await callHandler(makeEvent("POST", "/admin/products/p1/purchase-info", {}, { costJpy: 3000 }));
       expect(res.statusCode).toBe(200);
       expect(recordAuditLogMock).toHaveBeenCalledWith(

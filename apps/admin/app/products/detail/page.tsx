@@ -13,6 +13,7 @@ import { ProductEditPanel } from "@/components/products/ProductEditPanel";
 import { photoEditPlace, ProductPhotoOrder } from "@/components/products/ProductPhotoOrder";
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
+import { typedNumber } from "@/lib/typed-number";
 import { ebayConditionLabel, type ConditionCheck } from "@/lib/ai-draft-copy";
 import { DraftChecks, LastRefusal, OtherProduct, RefusalText } from "@/components/products/DraftChecks";
 import { priceToSendCents } from "@/components/drafts/price-to-send";
@@ -258,15 +259,15 @@ function ProductDetailInner() {
 
   async function savePurchaseCost() {
     if (!id) return;
-    const costJpy = Number(costJpyInput);
-    if (!Number.isFinite(costJpy) || costJpy < 0) {
-      notify("仕入原価には0以上の数値を入力してください。");
+    const costJpy = typedNumber(costJpyInput);
+    if (costJpy === "invalid") {
+      notify("仕入原価は、0以上の数字で入れてください。");
       return;
     }
     setSavingCost(true);
     try {
       await apiPost(`/admin/products/${id}/purchase-info`, { costJpy });
-      notify("仕入原価を保存しました。", "success");
+      notify(costJpy === null ? "仕入原価を未入力に戻しました。" : "仕入原価を保存しました。", "success");
       setProduct((p) => (p ? { ...p, costJpy } : p));
     } catch (err) {
       notify(`仕入原価の保存に失敗しました: ${apiErrorText(err)}`);
@@ -277,15 +278,13 @@ function ProductDetailInner() {
 
   async function savePricingConfig() {
     if (!id) return;
-    const shippingCostUsd = shippingUsdInput.trim() === "" ? null : Number(shippingUsdInput);
-    const targetMarginRatio = marginPctInput.trim() === "" ? null : Number(marginPctInput) / 100;
-    if (
-      (shippingCostUsd !== null && !Number.isFinite(shippingCostUsd)) ||
-      (targetMarginRatio !== null && !Number.isFinite(targetMarginRatio))
-    ) {
-      notify("送料・目標利益率には数値を入力してください。");
+    const shippingCostUsd = typedNumber(shippingUsdInput);
+    const marginPct = typedNumber(marginPctInput);
+    if (shippingCostUsd === "invalid" || marginPct === "invalid") {
+      notify("送料と目標利益率は、0以上の数字で入れてください。");
       return;
     }
+    const targetMarginRatio = marginPct === null ? null : marginPct / 100;
     setSavingPricing(true);
     try {
       await apiPost(`/admin/products/${id}/pricing-config`, { shippingCostUsd, targetMarginRatio });
@@ -462,15 +461,15 @@ function ProductDetailInner() {
             <section className="card card-pad">
               <div className="section-eyebrow">仕入原価・価格設定</div>
               <p style={{ fontSize: "0.78rem", color: "var(--fg-subtle)", marginTop: "0.2rem" }}>
-                「利益と売れ行き」と「注文」での利益の計算に使われます。未入力の項目はプラットフォーム標準値で計算されます。
+                「利益と売れ行き」と「注文」での利益の計算に使われます。仕入原価を入れないと、注文の利益は仕入れの分を引かずに出ます。送料と目標利益率が空のときは、標準の値で計算します。
               </p>
               <div className="specifics-grid" style={{ marginTop: "0.6rem" }}>
                 <label className="specifics-field">
-                  <span>仕入原価(JPY)</span>
+                  <span>仕入原価(円)</span>
                   <input type="text" inputMode="numeric" value={costJpyInput} onChange={(e) => setCostJpyInput(e.target.value)} />
                 </label>
                 <label className="specifics-field">
-                  <span>送料(USD・任意)</span>
+                  <span>送料(ドル・任意)</span>
                   <input type="text" inputMode="decimal" value={shippingUsdInput} onChange={(e) => setShippingUsdInput(e.target.value)} />
                 </label>
                 <label className="specifics-field">

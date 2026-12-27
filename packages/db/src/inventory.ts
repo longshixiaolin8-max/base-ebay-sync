@@ -1,6 +1,7 @@
 import type { ChannelType } from "@ai-ec/core";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { NotFoundError } from "./not-found.js";
 import { channelListings, inventoryEvents, inventoryMaster, productMaster, syncJobs } from "./schema.js";
 
 /** Structural subset of Database (mirrors @ai-ec/db's usage.ts Queryable, extended with
@@ -492,9 +493,7 @@ export async function reconstructInventory(db: Database, tenantId: string, produ
     .from(inventoryMaster)
     .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, productId)))
     .limit(1);
-  if (!current) {
-    throw new Error(`inventory_master row missing for product ${productId}`);
-  }
+  if (!current) throw new NotFoundError("product", productId);
 
   const events = await db
     .select()
