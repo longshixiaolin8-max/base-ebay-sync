@@ -4655,56 +4655,76 @@ tr[data-active="true"] {
   margin-top: 0.5rem;
 }
 
-/* Waterfall chart */
+/* A list of amounts with a bar under each: 売上から利益まで, 出品文から注文まで */
 
-.waterfall-bars {
-  display: flex;
-  justify-content: space-around;
-  align-items: flex-end;
-  height: 220px;
-  gap: 0.5rem;
-  border-bottom: 1px solid var(--border);
-  padding-bottom: 0.5rem;
-}
-
-.waterfall-col {
+.bar-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  flex: 1;
-  height: 100%;
-  justify-content: flex-end;
-  min-width: 0;
+  gap: 0.75rem;
 }
-
-.waterfall-value {
-  font-size: 0.68rem;
-  font-weight: 700;
-  margin-bottom: 0.2rem;
+.bar-lines-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  font-size: 0.88rem;
+}
+.bar-lines-head strong {
   white-space: nowrap;
 }
-
-.waterfall-track {
-  position: relative;
-  width: 60%;
+.bar-lines-track {
+  display: block;
+  height: 8px;
+  margin-top: 0.3rem;
+  border-radius: 4px;
+  background: var(--neutral-soft);
+  overflow: hidden;
+}
+.bar-lines-track > span {
+  display: block;
   height: 100%;
+  border-radius: 4px;
+  background: var(--accent);
 }
-
-.waterfall-bar {
-  position: absolute;
-  width: 100%;
-  border-radius: var(--radius-sm);
-}
-
-.waterfall-label {
-  font-size: 0.65rem;
+.bar-lines-note {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.78rem;
   color: var(--fg-subtle);
-  margin-top: 0.5rem;
-  text-align: center;
-  line-height: 1.3;
+}
+.bar-lines li[data-tone="minus"] .bar-lines-track > span {
+  background: var(--fg-subtle);
+}
+.bar-lines li[data-tone="profit"] .bar-lines-track > span {
+  background: var(--success);
+}
+.bar-lines li[data-tone="profit"] strong {
+  color: var(--success);
+}
+.bar-lines li[data-tone="loss"] .bar-lines-track > span {
+  background: var(--danger);
+}
+.bar-lines li[data-tone="loss"] strong {
+  color: var(--danger);
+}
+.analytics-help {
+  margin: 0;
+  font-size: 0.85rem;
+}
+.analytics-help dt {
+  font-weight: 700;
+}
+.analytics-help dd {
+  margin: 0 0 0.6rem;
+  color: var(--fg-muted);
+}
+.analytics-block {
+  margin-top: 1.25rem;
 }
 
-/* Turnover heatmap table */
+/* Units sold per week and category */
 
 .heatmap-table th,
 .heatmap-table td {
@@ -4776,68 +4796,6 @@ tr[data-active="true"] {
 .insight-item[data-tone="warn"] .insight-icon {
   background: var(--warn-soft);
   color: var(--warn);
-}
-
-/* Funnel chart */
-
-.funnel-chart {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  padding: 0.5rem 0;
-}
-
-.funnel-stage {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-}
-
-.funnel-bar-wrap {
-  flex: 1;
-}
-
-.funnel-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding: 0.7rem 1rem;
-  border-radius: var(--radius-sm);
-  color: #fff;
-  transition: width 0.3s ease;
-}
-
-.funnel-bar[data-stage="0"] {
-  background: #7c5cff;
-}
-
-.funnel-bar[data-stage="1"] {
-  background: #3aa876;
-}
-
-.funnel-bar[data-stage="2"] {
-  background: #2a78d6;
-}
-
-.funnel-bar-label {
-  font-size: 0.85rem;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.funnel-bar-value {
-  font-size: 0.95rem;
-  font-weight: 800;
-  white-space: nowrap;
-}
-
-.funnel-pct {
-  font-size: 0.78rem;
-  color: var(--fg-subtle);
-  font-weight: 700;
-  min-width: 48px;
-  text-align: right;
 }
 
 /* ---------- Settings page (請求・設定) ---------- */

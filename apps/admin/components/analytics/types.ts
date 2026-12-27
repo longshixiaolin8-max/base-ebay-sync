@@ -1,3 +1,5 @@
+import type { ProfitParts } from "@/lib/analytics-view";
+
 export interface KpiFigure {
   value: number | null;
   deltaPct: number | null;
@@ -23,14 +25,6 @@ export interface ChannelByMonth {
   month: string;
   baseRevenueJpy: number;
   ebayRevenueJpy: number;
-}
-
-export interface ProfitWaterfall {
-  revenueJpy: number;
-  costJpy: number;
-  feesJpy: number;
-  shippingJpy: number;
-  profitJpy: number;
 }
 
 export interface CategoryRevenue {
@@ -61,8 +55,10 @@ export interface AnalyticsSummary {
   kpi: AnalyticsKpi;
   trend: TrendPoint[];
   channelByMonth: ChannelByMonth[];
-  profitWaterfall: ProfitWaterfall;
+  profitWaterfall: ProfitParts;
   costMissingOrders: { month: number; range: number };
+  /** Sales in the period without any fee entered. */
+  feesMissingOrders: number;
   categoryRevenue: CategoryRevenue[];
   turnoverHeatmap: TurnoverHeatmapData;
   funnel: Funnel;
@@ -79,5 +75,4 @@ export interface RankedProduct {
   orderCount: number;
   costMissingOrders: number;
   turnoverRate: number | null;
-  syncConfidenceScore: number;
 }

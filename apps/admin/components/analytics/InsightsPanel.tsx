@@ -16,7 +16,7 @@ const TONE_ICON: Record<Insight["tone"], typeof AlertIcon> = {
  */
 export function InsightsPanel({ insights }: { insights: Insight[] }) {
   if (insights.length === 0) {
-    return <EmptyState>この期間に特筆すべき変化はありません。</EmptyState>;
+    return <EmptyState>大きく変わったことはありません。</EmptyState>;
   }
 
   return (

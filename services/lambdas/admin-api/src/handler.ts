@@ -671,6 +671,12 @@ function amountOrNull(value: unknown, scale = 1): number | null | undefined {
   return amount >= 0 && amount <= 2_000_000_000 ? amount : undefined;
 }
 
+/** In %, one decimal. Null when there is nothing to compare with: nothing before, or a loss (from -1,000 to 500 would read as -150%). */
+function pctChange(current: number, previous: number): number | null {
+  if (current === previous) return 0;
+  return previous > 0 ? Math.round(((current - previous) / previous) * 1000) / 10 : null;
+}
+
 /** Stripe requires a subscription's trial_end to be at least 48 hours out; an hour of slack
  *  keeps a request that takes a moment to reach Stripe from being rejected. */
 const MIN_STRIPE_TRIAL_MS = 49 * 60 * 60 * 1000;
@@ -3804,10 +3810,6 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // %) for a figure that's already itself a percentage (profitMarginBasisPoints); and a
       // plain integer difference for returnCount, since a relative "% change" of "2 vs 3
       // returns" reads as noise, not signal, at this small a scale.
-      function pctChange(current: number, previous: number): number | null {
-        if (previous === 0) return current === 0 ? 0 : null;
-        return Math.round(((current - previous) / previous) * 1000) / 10;
-      }
 
       const rangeOrders = relevantOrders.filter((o) => o.placedAt >= rangeStart);
 
@@ -3975,10 +3977,6 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
       function sumProfitUsdCents(rows: typeof relevantOrders): number {
         return rows.reduce((s, o) => s + orderProfit(o).netProfitUsdCents, 0);
-      }
-      function pctChange(current: number, previous: number): number | null {
-        if (previous === 0) return current === 0 ? 0 : null;
-        return Math.round(((current - previous) / previous) * 1000) / 10;
       }
 
       // --- KPI row (calendar-month current vs. previous, same boundary as dashboard/summary) ---
@@ -4163,7 +4161,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         const up = currentEbayShare > previousEbayShare;
         insights.push({
           tone: up ? "info" : "warn",
-          message: `eBayの売上比率が${up ? "上昇" : "低下"}しました。今月のeBay売上比率は${currentEbayShare.toFixed(0)}%で、前月の${previousEbayShare.toFixed(0)}%から変化しています。`,
+          message: `売上のうち eBay の割合が${up ? "増え" : "減り"}ました。先月は${previousEbayShare.toFixed(0)}%、今月は${currentEbayShare.toFixed(0)}%です。`,
         });
       }
 
@@ -4176,7 +4174,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (diffDeltaPct !== null && Math.abs(diffDeltaPct) >= 20) {
         insights.push({
           tone: diffDeltaPct < 0 ? "ok" : "warn",
-          message: `在庫差分は先週比${diffDeltaPct > 0 ? "+" : ""}${diffDeltaPct}%です。今週${thisWeekDiffCount}件(先週${lastWeekDiffCount}件)を検知しています。`,
+          message: `在庫の数のずれが${diffDeltaPct < 0 ? "減り" : "増え"}ました。先週は${lastWeekDiffCount}件、この7日間は${thisWeekDiffCount}件です。`,
         });
       }
 
@@ -4184,7 +4182,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         const up = aiDraftApprovalRate > prevAiDraftApprovalRate;
         insights.push({
           tone: up ? "info" : "warn",
-          message: `AI下書き承認率が${up ? "向上" : "低下"}し、今月${aiDraftApprovalRate}%(前月${prevAiDraftApprovalRate}%)になりました。`,
+          message: `承認した出品文の割合が${up ? "増え" : "減り"}ました。先月は${prevAiDraftApprovalRate}%、今月は${aiDraftApprovalRate}%です。`,
         });
       }
 
@@ -4194,7 +4192,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (errorDeltaPct !== null && Math.abs(errorDeltaPct) >= 20) {
         insights.push({
           tone: errorDeltaPct < 0 ? "ok" : "warn",
-          message: `同期エラー件数は${errorDeltaPct < 0 ? "減少" : "増加"}しました。今週${thisWeekErrorCount}件(先週${lastWeekErrorCount}件)です。`,
+          message: `BASE や eBay との連携でうまくいかなかった回数が${errorDeltaPct < 0 ? "減り" : "増え"}ました。先週は${lastWeekErrorCount}件、この7日間は${thisWeekErrorCount}件です。`,
         });
       }
 
@@ -4225,6 +4223,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         channelByMonth,
         profitWaterfall,
         costMissingOrders: { month: currentMonthOrders.filter(isCostMissing).length, range: rangeOrders.filter(isCostMissing).length },
+        feesMissingOrders: rangeOrders.filter((o) => o.ebayFeeUsdCents == null && o.paymentFeeUsdCents == null).length,
         categoryRevenue,
         turnoverHeatmap: { weeks, categories: heatmapCategories, cells: heatmapCells },
         funnel,
@@ -4242,10 +4241,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const rangeStart = new Date(startOfJstDay(new Date()).getTime() - (days - 1) * DAY_MS); // as in the summary above
       const usdPerJpy = await currentFxRate();
 
-      const [placedOrders, ebayConfidence] = await Promise.all([
-        db.select().from(orders).where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, rangeStart))),
-        computeSyncConfidence(db, tenantId, "ebay", days * 24),
-      ]);
+      const placedOrders = await db.select().from(orders).where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, rangeStart)));
 
       const byProduct = new Map<string, { revenueUsdCents: number; netProfitUsdCents: number; orderCount: number; unitsSold: number; costMissingOrders: number }>();
       for (const o of placedOrders.filter(countsAsSale)) {
@@ -4297,9 +4293,6 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           orderCount: stats.orderCount,
           costMissingOrders: stats.costMissingOrders,
           turnoverRate,
-          // Channel-level (eBay) confidence reused as a proxy -- computeSyncConfidence has no
-          // per-product granularity anywhere in this codebase.
-          syncConfidenceScore: ebayConfidence.score,
         };
       });
 

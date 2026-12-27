@@ -11,6 +11,8 @@ interface DonutChartProps {
   segments: DonutSegment[];
   centerLabel: string;
   centerValue: string;
+  /** How a value reads in the legend; a plain number unless given. */
+  formatValue?: (value: number) => string;
 }
 
 const SIZE = 160;
@@ -23,7 +25,7 @@ const CIRCUMFERENCE = 2 * Math.PI * RADIUS;
  * `stroke-dasharray` arcs on concentric circles of the same radius -- no external chart
  * library, consistent with this app's existing pattern.
  */
-export function DonutChart({ segments, centerLabel, centerValue }: DonutChartProps) {
+export function DonutChart({ segments, centerLabel, centerValue, formatValue = (n) => n.toLocaleString() }: DonutChartProps) {
   const total = segments.reduce((sum, s) => sum + s.value, 0);
   let offset = 0;
 
@@ -80,7 +82,7 @@ export function DonutChart({ segments, centerLabel, centerValue }: DonutChartPro
             <span className="chart-legend-dot" style={{ background: `var(${s.colorVar})` }} />
             <span className="donut-chart-legend-label">{s.label}</span>
             <span className="donut-chart-legend-value">
-              {s.value.toLocaleString()} ({total > 0 ? Math.round((s.value / total) * 1000) / 10 : 0}%)
+              {formatValue(s.value)} ({total > 0 ? Math.round((s.value / total) * 1000) / 10 : 0}%)
             </span>
           </div>
         ))}

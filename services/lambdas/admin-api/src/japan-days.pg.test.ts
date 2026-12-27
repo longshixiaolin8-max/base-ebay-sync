@@ -85,6 +85,8 @@ describe.skipIf(!DATABASE_URL)("sales on New Year's Day in Japan (real Postgres)
     expect(daily.turnoverHeatmap.weeks.at(-1)).toBe("12-26");
     // The four months are for that chart alone: the chosen period stays what it is.
     expect(about(daily.profitWaterfall.revenueJpy)).toBe(21000);
+    // Nobody entered a fee for the two orders: said to be missing, not ¥0.
+    expect([daily.profitWaterfall.feesJpy, daily.feesMissingOrders]).toEqual([0, 2]);
 
     const monthly = await get("/admin/analytics/summary", { days: "60", granularity: "monthly" });
     expect(monthly.trend.map((d: { period: string; totalRevenueJpy: number }) => [d.period, about(d.totalRevenueJpy)])).toEqual([["2026/12", 20000], ["2027/1", 1000]]);
@@ -104,5 +106,13 @@ describe.skipIf(!DATABASE_URL)("sales on New Year's Day in Japan (real Postgres)
     expect(await found({ from: "2027-01-01", to: "2027-01-01" })).toBe(1);
     expect(await found({ to: "2026-12-31" })).toBe(0);
     expect(await found({ from: "2027-01-02" })).toBe(0);
+  });
+
+  it("have no rate of change against a month that lost money: from a loss to a profit is not a fall", async () => {
+    await db.execute(sql`UPDATE orders SET cost_jpy = 23000 WHERE tenant_id = ${tenant} AND external_order_id = 'new-years-eve'`);
+    const { kpi } = await get("/admin/analytics/summary");
+    expect(about(kpi.monthlyProfitJpy.value)).toBe(1000);
+    expect(kpi.monthlyProfitJpy.deltaPct).toBeNull();
+    expect(kpi.monthlyRevenueJpy.deltaPct).toBeCloseTo(-95, 0);
   });
 });
