@@ -17,6 +17,7 @@ import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { typedNumber } from "@/lib/typed-number";
 import { ebayConditionLabel, type ConditionCheck } from "@/lib/ai-draft-copy";
 import { DraftChecks, LastRefusal, OtherProduct, RefusalText } from "@/components/products/DraftChecks";
+import { LiveDetailsSend } from "@/components/products/LiveDetailsSend";
 import { PriceReview } from "@/components/products/PriceReview";
 import { priceFollowedNote, priceToSendCents } from "@/components/drafts/price-to-send";
 import { TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
@@ -539,7 +540,7 @@ function ProductDetailInner() {
 
                 {/* 4 + 5. item specifics + 未確認・不足項目 */}
                 <section className="card card-pad">
-                  <div className="section-eyebrow">商品の詳細項目（直せます）</div>
+                  <div className="section-eyebrow">商品の詳細項目{product.status === "archived" ? "" : "（直せます）"}</div>
                   <div className="specifics-grid">
                     {[...new Set([...(missingAspects ?? []), ...Object.keys(mergedSpecifics)])].map((key) => (
                       <label key={key} className="specifics-field">
@@ -548,6 +549,7 @@ function ProductDetailInner() {
                           type="text"
                           value={mergedSpecifics[key] ?? ""}
                           placeholder="未入力"
+                          readOnly={product.status === "archived"}
                           onChange={(e) => setEdits((s) => ({ ...s, [key]: e.target.value }))}
                         />
                       </label>
@@ -555,6 +557,26 @@ function ProductDetailInner() {
                   </div>
 
                   <DraftChecks draft={draft} specifics={mergedSpecifics} />
+                  {product.status === "archived" || product.status === "ai_generated" ? null : onEbay ? (
+                    <LiveDetailsSend
+                      key={product.id}
+                      productId={product.id}
+                      itemSpecifics={draft.itemSpecifics}
+                      edits={Object.fromEntries(editedKeys.map((k) => [k, edits[k]!]))}
+                      condition={draft.condition}
+                      onSaved={(saved) => {
+                        setDraft((d) => (d ? { ...d, itemSpecifics: saved.itemSpecifics, condition: saved.condition } : d));
+                        setEdits({});
+                      }}
+                      onMissing={setMissingAspects}
+                    />
+                  ) : (
+                    hasPendingEdits && (
+                      <button type="button" className="secondary" style={{ width: "100%" }} onClick={saveDraft} disabled={savingDraft}>
+                        {savingDraft ? "保存中..." : "直した内容を保存"}
+                      </button>
+                    )
+                  )}
                 </section>
 
                 {/* 6. eBay価格と見込み利益 */}

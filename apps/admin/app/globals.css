@@ -3563,6 +3563,29 @@ input.otp-digit {
   color: var(--fg-subtle);
 }
 
+.live-details {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.live-details select {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 0.75rem;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 400;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.live-details > p {
+  margin: 0;
+}
+
 .own-price {
   display: grid;
   gap: 0.6rem;
