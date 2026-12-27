@@ -51,9 +51,9 @@ export function Topbar({ onSearch, searchPlaceholder }: TopbarProps) {
           <SearchIcon />
           <input
             type="text"
-            placeholder={searchPlaceholder ?? "商品名・SKUで検索..."}
+            placeholder={searchPlaceholder ?? "商品名・商品番号で検索"}
             onChange={(e) => onSearch(e.target.value)}
-            aria-label={searchPlaceholder ?? "商品名・SKUで検索"}
+            aria-label={searchPlaceholder ?? "商品名・商品番号で検索"}
           />
         </div>
       )}

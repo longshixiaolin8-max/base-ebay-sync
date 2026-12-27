@@ -47,7 +47,7 @@ export function TaskTable({ tasks }: { tasks: DashboardTask[] }) {
               </td>
               <td>
                 {t.title}
-                {t.sku && <div style={{ fontSize: "0.75rem", color: "var(--fg-subtle)" }}>SKU: {t.sku}</div>}
+                {t.sku && <div style={{ fontSize: "0.75rem", color: "var(--fg-subtle)" }}>商品番号: {t.sku}</div>}
               </td>
               <td>{t.detail}</td>
               <td>

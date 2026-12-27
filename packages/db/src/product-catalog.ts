@@ -12,7 +12,7 @@ export interface CatalogFilter {
   q?: string;
   status?: string;
   sourceChannel?: string;
-  /** The eBay listing's status. */
+  /** The eBay listing's status; "none" for products without one. */
   ebaySyncStatus?: string;
   /** Only these products (the 在庫監視 page's difference filters); empty matches nothing. */
   productIds?: string[];
@@ -112,6 +112,7 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
   if (filter.sourceChannel) conditions.push(sql`p.source_channel = ${filter.sourceChannel}`);
   // A live listing whose last edit was refused stays "published" (see statusAfterFailedSend).
   if (filter.ebaySyncStatus === "error") conditions.push(sql`(l.status = 'error' OR (l.status = 'published' AND l.last_error IS NOT NULL))`);
+  else if (filter.ebaySyncStatus === "none") conditions.push(sql`l.status IS NULL`);
   else if (filter.ebaySyncStatus) conditions.push(sql`l.status = ${filter.ebaySyncStatus}`);
   if (filter.productIds) {
     conditions.push(

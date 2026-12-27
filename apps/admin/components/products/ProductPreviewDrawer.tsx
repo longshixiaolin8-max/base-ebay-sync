@@ -7,6 +7,7 @@ import { useEffect, useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
 import { ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { ebayUpdateRefused, productOriginLabel } from "@/lib/channel-status";
+import { ebayBadge, PRODUCT_STATUS_LABEL } from "@/lib/product-list";
 import { useToast } from "@/components/Toast";
 import { SkeletonRows } from "@/components/Skeleton";
 import { Drawer } from "@/components/ui/Drawer";
@@ -50,23 +51,6 @@ interface InventoryBreakdown {
   safetyBuffer: number;
   sellableByChannel: Record<string, number>;
 }
-
-const PRODUCT_STATUS_LABEL: Record<string, string> = {
-  draft: "取込済み(未生成)",
-  ai_generated: "AI生成済み・承認待ち",
-  active: "公開中",
-  sold_out: "売り切れ",
-  archived: "アーカイブ",
-};
-
-const CHANNEL_LISTING_LABEL: Record<string, string> = {
-  published: "公開中",
-  pending: "準備中",
-  pending_approval: "承認待ち",
-  update_pending: "更新中",
-  error: "要確認",
-  delisted: "終了",
-};
 
 function formatJpy(value: number | null): string {
   return value == null ? "—" : `¥${value.toLocaleString()}`;
@@ -112,6 +96,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
   }, [productId, notify]);
 
   const ebayListing = listings.find((l) => l.channel === "ebay");
+  const ebay = ebayBadge({ ebayListingStatus: ebayListing?.status ?? null, ebayListingError: ebayListing?.lastError ?? null });
   const baseListing = listings.find((l) => l.channel === "base");
   const editHref = productId ? `/products/detail?id=${productId}` : "#";
 
@@ -145,11 +130,8 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
             </Badge>
             {baseListing && <Badge tone="neutral">BASE</Badge>}
             {ebayListing && (
-              <Badge
-                tone={ebayUpdateRefused(ebayListing) ? "error" : ebayListing.status === "published" ? "ok" : ebayListing.status === "error" ? "error" : "warn"}
-                title={ebayListing.status === "error" || ebayUpdateRefused(ebayListing) ? (ebayListing.lastError ? ebayRefusalJa(ebayListing.lastError) : undefined) : undefined}
-              >
-                eBay: {ebayUpdateRefused(ebayListing) ? "公開中(変更が未反映)" : (CHANNEL_LISTING_LABEL[ebayListing.status] ?? ebayListing.status)}
+              <Badge tone={ebay.tone} title={ebay.why}>
+                eBay: {ebay.label}
               </Badge>
             )}
             {!ebayListing && hold && <Badge tone="error">eBay: 確認が必要</Badge>}
@@ -160,13 +142,13 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
             </p>
           )}
 
-          <div className="drawer-product-sku">SKU: {product.sku}</div>
+          <div className="drawer-product-sku">商品番号: {product.sku}</div>
 
           <Tabs
             tabs={[
               { id: "basic", label: "基本情報" },
               { id: "pricing", label: "価格・在庫" },
-              { id: "ai", label: "AI・同期" },
+              { id: "ai", label: "英語の出品文" },
             ]}
             active={tab}
             onChange={setTab}
@@ -192,7 +174,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                   <dd>{product.sizeLabel ?? "—"}</dd>
                 </div>
                 <div>
-                  <dt>元チャネル</dt>
+                  <dt>最初に登録したサイト</dt>
                   <dd>{productOriginLabel(product)}</dd>
                 </div>
                 <div>
@@ -209,7 +191,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                     <tr>
                       <th>販売価格</th>
                       <th>原価</th>
-                      <th>利益</th>
+                      <th>差額(手数料・送料を引く前)</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -227,10 +209,9 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                 <table className="drawer-mini-table" style={{ marginTop: "0.75rem" }}>
                   <thead>
                     <tr>
-                      <th>在庫数</th>
-                      <th>販売可能</th>
-                      <th>セーフティ在庫</th>
-                      <th>在庫管理</th>
+                      <th>在庫</th>
+                      <th>売れる数</th>
+                      <th>eBay に出さず取り置く数</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -238,7 +219,6 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                       <td>{inventory ? inventory.onHand.toLocaleString() : "—"}</td>
                       <td>{inventory ? inventory.available.toLocaleString() : "—"}</td>
                       <td>{inventory ? inventory.safetyBuffer.toLocaleString() : "—"}</td>
-                      <td>全チャネルで共有</td>
                     </tr>
                   </tbody>
                 </table>
@@ -249,31 +229,31 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
               <dl className="kv-list">
                 <div>
                   <dt>出品文</dt>
-                  <dd>{draft ? draft.titleEn : "未生成"}</dd>
+                  <dd>{draft ? draft.titleEn : "まだありません"}</dd>
                 </div>
                 {draft && (
                   <>
                     <div>
-                      <dt>コンディション</dt>
+                      <dt>商品の状態</dt>
                       <dd>{ebayConditionLabel(draft.condition)}</dd>
                     </div>
                     <div>
-                      <dt>レビュー状態</dt>
-                      <dd>{draft.needsHumanReview ? "要確認" : "確認済み"}</dd>
+                      <dt>とくに確かめてほしい点</dt>
+                      <dd>{draft.needsHumanReview ? "あります" : "ありません"}</dd>
                     </div>
                   </>
                 )}
                 <div>
-                  <dt>BASE同期</dt>
+                  <dt>BASE と最後にそろえた日時</dt>
                   <dd>{baseListing?.lastSyncedAt ? new Date(baseListing.lastSyncedAt).toLocaleString("ja-JP") : "—"}</dd>
                 </div>
                 <div>
-                  <dt>eBay同期</dt>
+                  <dt>eBay と最後にそろえた日時</dt>
                   <dd>{ebayListing?.lastSyncedAt ? new Date(ebayListing.lastSyncedAt).toLocaleString("ja-JP") : "—"}</dd>
                 </div>
                 {ebayListing?.lastError && (ebayListing.status === "error" || ebayUpdateRefused(ebayListing)) && (
                   <div>
-                    <dt>eBayエラー内容</dt>
+                    <dt>eBay に断られた理由</dt>
                     <dd style={{ color: "var(--color-error, #d33)" }}>
                       <RefusalText text={ebayRefusalJa(ebayListing.lastError)} />
                     </dd>

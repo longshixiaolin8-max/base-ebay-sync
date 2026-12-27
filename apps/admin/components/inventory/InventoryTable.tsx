@@ -59,7 +59,7 @@ export function InventoryTable({
       <div className="inventory-table-toolbar">
         <h2>商品一覧({total.toLocaleString()}件)</h2>
         <div className="inventory-table-filters">
-          <input type="text" className="inventory-search-input" placeholder="商品名・SKUで検索..." value={q} onChange={(e) => onQChange(e.target.value)} />
+          <input type="text" className="inventory-search-input" placeholder="商品名・商品番号で検索" value={q} onChange={(e) => onQChange(e.target.value)} />
           <Select label="状態" value={diffStatus} onChange={onDiffStatusChange}>
             <option value="all">すべての状態</option>
             <option value="attention">数の食い違い</option>

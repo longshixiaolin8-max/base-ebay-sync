@@ -330,7 +330,7 @@ export default function OnboardingPage() {
               <div className="card card-pad">
                 <h3 style={{ margin: 0 }}>すでにeBayにある商品とつなぐ</h3>
                 <p style={{ margin: "0.4rem 0 0.8rem", color: "var(--fg-muted)", fontSize: "0.85rem", lineHeight: 1.6 }}>
-                  導入前からeBayに出品していた商品がある場合、紐付けないまま出品を進めると重複して新規出品される可能性があります。
+                  このサービスを使う前から eBay に出していた商品は、先につないでください。つながないまま出品すると、同じ商品が eBay に二重に出ることがあります。
                 </p>
                 {unmanagedCount === null ? (
                   <p style={{ fontSize: "0.85rem", color: "var(--fg-subtle)" }}>確認中...</p>
@@ -345,9 +345,9 @@ export default function OnboardingPage() {
                   </>
                 ) : (
                   <>
-                    <span className="badge warn">{unmanagedCount}件が未紐付けです</span>
+                    <span className="badge warn">まだつないでいない商品が{unmanagedCount}件あります</span>
                     <Link href="/products/link-existing?onboarding=1" className="button" style={{ display: "block", textAlign: "center", marginTop: "0.8rem" }}>
-                      紐付けを開始
+                      商品をつなぐ
                     </Link>
                   </>
                 )}

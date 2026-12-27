@@ -47,6 +47,14 @@ describe("names in the guidance", () => {
     expect([...SCREENS, ...SERVER].filter((f) => !known.includes(f) && old.test(text(f)))).toEqual([]);
   });
 
+  it("do without words only a developer knows", () => {
+    const jargon = /SKU|紐付|手持在庫|引当|セーフティ在庫|同期ステータス|元チャネル|未生成/;
+    // The operator's own screen, the public pages, and the plan's usage table (its rows are the plan's terms).
+    const known = /app\/(ops|terms|privacy)\/|app\/page\.tsx|settings\/PlanTab\.tsx/;
+    const shown = (f: string) => text(f).split("\n").filter((line) => /[ぁ-んァ-ヶ一-龠]|>\s*SKU/.test(line) && jargon.test(line));
+    expect(SCREENS.filter((f) => !known.test(f)).flatMap((f) => shown(f).map((line) => `${f}: ${line.trim()}`))).toEqual([]);
+  });
+
   it("are the same in the menu and at the top of the page", () => {
     const wrong = [...NAV_MAIN, ...NAV_SETTINGS, ...NAV_DETAILS].filter(({ href, label }) => {
       const page = text(`apps/admin/app${href}/page.tsx`);

@@ -2344,6 +2344,11 @@ input.otp-digit {
   position: relative;
 }
 
+/* What the trigger holds has its own look; the plain button's dark hover would hide it. */
+.dropdown-menu-trigger:hover:not(:disabled) {
+  background: transparent;
+}
+
 .dropdown-menu-trigger {
   all: unset;
   cursor: pointer;
@@ -3088,11 +3093,57 @@ input.otp-digit {
 }
 
 .products-bulk-trigger {
+  display: inline-block;
+  padding: 0.5rem 0.9rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--accent);
+  font-weight: 700;
   cursor: pointer;
 }
 
 .products-bulk-trigger[data-disabled="true"] {
   opacity: 0.5;
+}
+
+.products-phone-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin: 1rem 0;
+}
+
+.products-phone-bar .products-bulk-bar {
+  flex-wrap: wrap;
+  margin-left: 0;
+}
+
+.products-phone-numbers {
+  margin-top: 1.25rem;
+}
+
+.products-phone-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.product-choose-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: 2px solid var(--border-strong);
+  border-radius: 6px;
+  color: #fff;
+  font-weight: 700;
+}
+
+.product-choose-mark[data-on="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
 }
 
 .products-table-row {
