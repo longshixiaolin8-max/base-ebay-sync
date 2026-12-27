@@ -255,6 +255,10 @@ export default function DraftsPage() {
 
   async function handleApprove() {
     if (!selectedProductId) return;
+    if (priceInput.trim() === "" && initialPriceInput !== "") {
+      notify("eBay で売る値段を入れてください。まだ出品していません。");
+      return;
+    }
     setApproving(true);
     try {
       // What is on the screen is what goes to eBay: unsaved edits are saved first.

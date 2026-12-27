@@ -38,6 +38,7 @@ import {
   detectInventoryAnomaly,
   detectPriceAnomaly,
   getOrderById,
+  getPricingDefaults,
   getProfitPolicy,
   getSyncJobByIdempotencyKey,
   loadGuardProduct,
@@ -337,11 +338,11 @@ async function resolvePriceUsd(
   if (!policy) {
     if (mode === "publish") {
       const fromDraft = draft && freshness !== "stale" ? draftPriceUsd(draft, freshness, product.priceJpy) : null;
-      return { priceUsd: fromDraft ?? (await computeFallbackPriceUsd(product)), guarded: false };
+      return { priceUsd: fromDraft ?? (await computeFallbackPriceUsd(db, tenantId, product)), guarded: false };
     }
     const priceMoved = listing?.lastSyncedPriceJpy != null && listing.lastSyncedPriceJpy !== product.priceJpy;
     const fromDraft = draft && freshness !== "stale" ? draftPriceUsd(draft, freshness, product.priceJpy) : null;
-    return { priceUsd: fromDraft ?? (priceMoved ? await computeFallbackPriceUsd(product) : undefined), guarded: false };
+    return { priceUsd: fromDraft ?? (priceMoved ? await computeFallbackPriceUsd(db, tenantId, product) : undefined), guarded: false };
   }
 
   const priceMoved = listing?.lastSyncedPriceJpy != null && listing.lastSyncedPriceJpy !== product.priceJpy;
@@ -397,10 +398,12 @@ const USD_PER_JPY_FALLBACK = 0.0067; // last-resort rate if the real FX API call
  * 利益率を加味して販売価格を自動決定"). Used only when the AI draft has no
  * suggestedPriceUsd of its own -- fetches a real, live FX rate (falling back to the static
  * rate only if that call itself fails, never blocking the sync over it) and runs it through
- * computeDynamicPrice with this product's own shipping-cost/margin overrides, or the
- * platform defaults when it hasn't set any.
+ * computeDynamicPrice with this product's own shipping-cost/margin overrides, else what the
+ * shop saved for all its products, else the platform defaults.
  */
 async function computeFallbackPriceUsd(
+  db: ReturnType<typeof getDb>,
+  tenantId: string,
   product: { priceJpy: number; shippingCostUsdCents: number | null; targetMarginBasisPoints: number | null },
 ): Promise<number> {
   let fxRateUsdPerJpy = USD_PER_JPY_FALLBACK;
@@ -409,9 +412,15 @@ async function computeFallbackPriceUsd(
   } catch {
     // Real FX API unreachable -- the static rate above is the documented last resort.
   }
-  const shippingUsd = product.shippingCostUsdCents !== null ? product.shippingCostUsdCents / 100 : DEFAULT_SHIPPING_USD;
-  const targetMarginRatio =
-    product.targetMarginBasisPoints !== null ? product.targetMarginBasisPoints / 10000 : DEFAULT_TARGET_MARGIN_RATIO;
+  const shop = await getPricingDefaults(db, tenantId);
+  const shippingUsd =
+    product.shippingCostUsdCents !== null
+      ? product.shippingCostUsdCents / 100
+      : shop.intlShippingJpy !== null
+        ? shop.intlShippingJpy * fxRateUsdPerJpy
+        : DEFAULT_SHIPPING_USD;
+  const markupBps = product.targetMarginBasisPoints ?? shop.markupBps;
+  const targetMarginRatio = markupBps !== null ? markupBps / 10000 : DEFAULT_TARGET_MARGIN_RATIO;
   return computeDynamicPrice({ costJpy: product.priceJpy, fxRateUsdPerJpy, shippingUsd, targetMarginRatio }).recommendedPriceUsd;
 }
 

@@ -40,6 +40,16 @@ export async function writeFxQuote(db: Database, q: FxQuote, source: string): Pr
     .onConflictDoUpdate({ target: fxRateCache.pair, set: values });
 }
 
+/** What the shop saved for products without a value of their own; null where it saved nothing. */
+export async function getPricingDefaults(db: Database, tenantId: string): Promise<{ intlShippingJpy: number | null; markupBps: number | null }> {
+  const [t] = await db
+    .select({ intlShippingJpy: tenants.defaultShippingCostJpyIntl, markupBps: tenants.defaultTargetMarginBasisPoints })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1);
+  return t ?? { intlShippingJpy: null, markupBps: null };
+}
+
 /** The guard's per-product inputs: product overrides first, then the tenant's defaults. */
 export async function loadGuardProduct(
   db: Database,

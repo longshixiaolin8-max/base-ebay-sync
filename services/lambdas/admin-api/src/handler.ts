@@ -130,6 +130,7 @@ import {
   setProductSelectionMode,
   unimportProduct,
   getTodaySummary,
+  getPricingDefaults,
   getProfitPolicy,
   getRepricesToday,
   loadGuardProduct,
@@ -296,15 +297,11 @@ async function resolveTenantPricingDefaults(
   tenantId: string,
   usdPerJpy: number,
 ): Promise<{ shippingUsd: number; targetMarginRatio: number; hasExplicitTenantDefault: boolean }> {
-  const [row] = await db
-    .select({ defaultShippingCostJpyIntl: tenants.defaultShippingCostJpyIntl, defaultTargetMarginBasisPoints: tenants.defaultTargetMarginBasisPoints })
-    .from(tenants)
-    .where(eq(tenants.id, tenantId))
-    .limit(1);
+  const shop = await getPricingDefaults(db, tenantId);
   return {
-    shippingUsd: row?.defaultShippingCostJpyIntl != null ? row.defaultShippingCostJpyIntl * usdPerJpy : DEFAULT_SHIPPING_USD,
-    targetMarginRatio: row?.defaultTargetMarginBasisPoints != null ? row.defaultTargetMarginBasisPoints / 10000 : DEFAULT_TARGET_MARGIN_RATIO,
-    hasExplicitTenantDefault: row?.defaultTargetMarginBasisPoints != null,
+    shippingUsd: shop.intlShippingJpy !== null ? shop.intlShippingJpy * usdPerJpy : DEFAULT_SHIPPING_USD,
+    targetMarginRatio: shop.markupBps !== null ? shop.markupBps / 10000 : DEFAULT_TARGET_MARGIN_RATIO,
+    hasExplicitTenantDefault: shop.markupBps !== null,
   };
 }
 
@@ -2164,6 +2161,23 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!ebayListing) return json(404, { error: "no_ebay_draft_for_product" });
       if (ebayListing.status === "published") return json(409, { error: "already_published" });
+
+      // Without profit settings the screens have no price to show unless the draft holds one:
+      // nothing goes on eBay at a price nobody saw (decision 172).
+      if (!(await getProfitPolicy(db, tenantId))) {
+        const [draft] = await db
+          .select({ suggestedPriceUsd: aiListingDraft.suggestedPriceUsd })
+          .from(aiListingDraft)
+          .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, id)))
+          .orderBy(desc(aiListingDraft.createdAt))
+          .limit(1);
+        if (!draft?.suggestedPriceUsd) {
+          return json(409, {
+            error: "price_not_set",
+            message: "eBay で売る値段が決まっていません。「確認待ち」で値段を入れるか、「プラン・各種設定」の「価格設定」で手数料と利益を決めてください。",
+          });
+        }
+      }
 
       // Photos uploaded while this service was on eBay's Sandbox live only there: send BASE's
       // copies of the same photos to the real eBay instead, or say why the listing can't go.

@@ -55,6 +55,7 @@ const markSyncJobFailedMock = vi.fn().mockResolvedValue(undefined);
 const getProfitPolicyMock = vi.fn().mockResolvedValue(null);
 const loadGuardProductMock = vi.fn().mockResolvedValue({ priceJpy: 10000, costJpy: 5000, intlShipping: { jpy: 2000 }, domesticShippingJpy: null });
 const getFxQuoteMock = vi.fn().mockResolvedValue(null);
+const getPricingDefaultsMock = vi.fn().mockResolvedValue({ intlShippingJpy: null, markupBps: null });
 
 vi.mock("@ai-ec/db", async () => ({
   statusAfterFailedSend: () => "status-after-failed-send",
@@ -83,6 +84,7 @@ vi.mock("@ai-ec/db", async () => ({
   markSyncJobCompleted: (...args: unknown[]) => markSyncJobCompletedMock(...args),
   markSyncJobFailed: (...args: unknown[]) => markSyncJobFailedMock(...args),
   getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
+  getPricingDefaults: (...args: unknown[]) => getPricingDefaultsMock(...args),
   loadGuardProduct: (...args: unknown[]) => loadGuardProductMock(...args),
   settleChangeTarget: (...args: unknown[]) => settleChangeTargetMock(...args),
   listListingTemplates: (...args: unknown[]) => listListingTemplatesMock(...args),
@@ -1307,6 +1309,29 @@ describe("update", () => {
       );
       expect(updateListing).toHaveBeenCalledWith("token", "base-1", expect.objectContaining({ images: undefined }));
     });
+  });
+});
+
+describe("a price without profit settings", () => {
+  // BASE 10,000 yen at 0.0067: $67.00.
+  const priceOf = async (own: Partial<typeof product> = {}) => {
+    const createListing = vi.fn().mockResolvedValue({ externalId: "base-1" });
+    const adapter = { createListing, getApplicationAccessToken: vi.fn().mockResolvedValue("app-token"), getRequiredItemAspects: vi.fn().mockResolvedValue([]) } as unknown as EbayAdapter;
+    fetchFxRateMock.mockResolvedValue({ fxRateUsdPerJpy: 0.0067, source: "test", fetchedAt: new Date() });
+    await publish(createFakeDb([[{ ...product, ...own }], [draft], [listing], [{ quantity: 5 }]]), TENANT_ID, adapter, "token", "p1");
+    return (createListing.mock.calls[0]![1] as { priceUsd: number }).priceUsd;
+  };
+  const formula = (shippingUsd: number, targetMarginRatio: number) => core.computeDynamicPrice({ costJpy: 10000, fxRateUsdPerJpy: 0.0067, shippingUsd, targetMarginRatio }).recommendedPriceUsd;
+
+  it("counts the shipping and the rate the shop saved, unless the product has its own", async () => {
+    expect(await priceOf()).toBe(formula(0, core.DEFAULT_TARGET_MARGIN_RATIO));
+    getPricingDefaultsMock.mockResolvedValue({ intlShippingJpy: 3000, markupBps: 5000 });
+    expect(await priceOf()).toBeCloseTo(formula(20.1, 0.5), 2);
+    expect(await priceOf({ shippingCostUsdCents: 0, targetMarginBasisPoints: 0 } as never)).toBe(formula(0, 0));
+    // 0 is a value, not "not set".
+    getPricingDefaultsMock.mockResolvedValue({ intlShippingJpy: 0, markupBps: 0 });
+    expect(await priceOf()).toBe(formula(0, 0));
+    getPricingDefaultsMock.mockResolvedValue({ intlShippingJpy: null, markupBps: null });
   });
 });
 

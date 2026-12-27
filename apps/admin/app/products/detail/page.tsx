@@ -106,21 +106,7 @@ interface InventoryBreakdown {
 
 interface DynamicPrice {
   recommendedPriceUsd: number;
-  netMarginRatio: number;
-  costMarkupRatio: number;
-  fxRateUsdPerJpy: number;
-  /** Set only when neither this product nor the tenant has an explicit target-margin
-   *  override -- see computeLearnedTargetMargin (@ai-ec/core) and admin-api's
-   *  resolveLearnedMarginRatio. Null whenever a merchant's own deliberate setting was used
-   *  instead, so this UI only ever explains a number it actually personalized. */
-  marginBaselineSource: "tenant_history" | "fallback_default" | null;
-  marginAdjustmentReason: string | null;
 }
-
-const MARGIN_BASELINE_LABEL: Record<string, string> = {
-  tenant_history: "過去の販売実績から学習した利益率を基準にしています",
-  fallback_default: "初期設定の利益率を基準にしています(販売実績が増えると自動で学習します)",
-};
 
 interface CustomsRiskFlag {
   category: string;
@@ -216,15 +202,17 @@ function ProductDetailInner() {
     if (ready) void load();
   }, [ready, load]);
 
-  useEffect(() => {
-    if (!id || !draft) return;
+  const hasDraft = draft !== null;
+  const loadPrice = useCallback(() => {
+    if (!id || !hasDraft) return;
     apiGet<DynamicPrice>(`/admin/products/${id}/dynamic-price`)
       .then(setDynamicPrice)
       .catch(() => setDynamicPrice(null));
     apiGet<ProfitPreviewData>(`/admin/products/${id}/profit-preview`)
       .then(setProfit)
       .catch(() => setProfit(null));
-  }, [id, draft]);
+  }, [id, hasDraft]);
+  useEffect(() => loadPrice(), [loadPrice, draft]);
 
   useEffect(() => {
     if (!id) return;
@@ -235,6 +223,8 @@ function ProductDetailInner() {
 
   const mergedSpecifics = useMemo(() => ({ ...(draft?.itemSpecifics ?? {}), ...edits }), [draft, edits]);
   const editedKeys = useMemo(() => Object.keys(edits).filter((k) => edits[k] !== (draft?.itemSpecifics[k] ?? "")), [edits, draft]);
+  /** The shop has not saved its price settings: only then is the rate on this page used. */
+  const noPriceSettings = profit !== null && !profit.ok && profit.reasons.includes("profit_policy_missing");
   const sendCents = draft ? priceToSendCents(draft, profit) : null;
   const hasPendingEdits = editedKeys.length > 0;
 
@@ -269,6 +259,7 @@ function ProductDetailInner() {
       await apiPost(`/admin/products/${id}/purchase-info`, { costJpy });
       notify(costJpy === null ? "仕入原価を未入力に戻しました。" : "仕入原価を保存しました。", "success");
       setProduct((p) => (p ? { ...p, costJpy } : p));
+      loadPrice();
     } catch (err) {
       notify(`仕入原価の保存に失敗しました: ${apiErrorText(err)}`);
     } finally {
@@ -281,18 +272,17 @@ function ProductDetailInner() {
     const shippingCostUsd = typedNumber(shippingUsdInput);
     const marginPct = typedNumber(marginPctInput);
     if (shippingCostUsd === "invalid" || marginPct === "invalid") {
-      notify("送料と目標利益率は、0以上の数字で入れてください。");
+      notify(noPriceSettings ? "送料と上乗せする割合は、0以上の数字で入れてください。" : "送料は、0以上の数字で入れてください。");
       return;
     }
     const targetMarginRatio = marginPct === null ? null : marginPct / 100;
     setSavingPricing(true);
     try {
-      await apiPost(`/admin/products/${id}/pricing-config`, { shippingCostUsd, targetMarginRatio });
-      notify("価格設定を保存しました。", "success");
-      const price = await apiGet<DynamicPrice>(`/admin/products/${id}/dynamic-price`).catch(() => null);
-      if (price) setDynamicPrice(price);
+      await apiPost(`/admin/products/${id}/pricing-config`, { shippingCostUsd, ...(noPriceSettings ? { targetMarginRatio } : {}) });
+      notify("送料を保存しました。", "success");
+      loadPrice();
     } catch (err) {
-      notify(`価格設定の保存に失敗しました: ${apiErrorText(err)}`);
+      notify(`保存できませんでした: ${apiErrorText(err)}`);
     } finally {
       setSavingPricing(false);
     }
@@ -459,9 +449,9 @@ function ProductDetailInner() {
 
             {/* 仕入原価・価格設定(利益計算のもとになる値) */}
             <section className="card card-pad">
-              <div className="section-eyebrow">仕入原価・価格設定</div>
+              <div className="section-eyebrow">仕入原価と送料</div>
               <p style={{ fontSize: "0.78rem", color: "var(--fg-subtle)", marginTop: "0.2rem" }}>
-                「利益と売れ行き」と「注文」での利益の計算に使われます。仕入原価を入れないと、注文の利益は仕入れの分を引かずに出ます(もう売れた注文には、「注文」の画面で入れてください)。送料と目標利益率が空のときは、標準の値で計算します。
+                「利益と売れ行き」と「注文」での利益の計算に使われます。仕入原価を入れないと、注文の利益は仕入れの分を引かずに出ます(もう売れた注文には、「注文」の画面で入れてください)。送料が空のときは、「価格設定」に入れた送料を使います。
               </p>
               <div className="specifics-grid" style={{ marginTop: "0.6rem" }}>
                 <label className="specifics-field">
@@ -469,13 +459,15 @@ function ProductDetailInner() {
                   <input type="text" inputMode="numeric" value={costJpyInput} onChange={(e) => setCostJpyInput(e.target.value)} />
                 </label>
                 <label className="specifics-field">
-                  <span>送料(ドル・任意)</span>
+                  <span>海外への送料(ドル・任意)</span>
                   <input type="text" inputMode="decimal" value={shippingUsdInput} onChange={(e) => setShippingUsdInput(e.target.value)} />
                 </label>
-                <label className="specifics-field">
-                  <span>目標利益率(%・任意)</span>
-                  <input type="text" inputMode="decimal" value={marginPctInput} onChange={(e) => setMarginPctInput(e.target.value)} />
-                </label>
+                {noPriceSettings && (
+                  <label className="specifics-field">
+                    <span>上乗せする割合(%・任意)</span>
+                    <input type="text" inputMode="decimal" value={marginPctInput} onChange={(e) => setMarginPctInput(e.target.value)} />
+                  </label>
+                )}
               </div>
               <BaseSaleProfit productId={product.id} reloadKey={`${product.costJpy ?? ""}:${product.priceJpy}`} />
               {product.purchasedAt && (
@@ -488,7 +480,7 @@ function ProductDetailInner() {
                   {savingCost ? "保存中..." : "仕入原価を保存"}
                 </button>
                 <button type="button" className="secondary" onClick={() => void savePricingConfig()} disabled={savingPricing}>
-                  {savingPricing ? "保存中..." : "価格設定を保存"}
+                  {savingPricing ? "保存中..." : noPriceSettings ? "送料と割合を保存" : "送料を保存"}
                 </button>
               </div>
             </section>
@@ -594,38 +586,30 @@ function ProductDetailInner() {
                       <TakeHomeLine preview={profit} priceInput={(sendCents / 100).toFixed(2)} />
                       {product.status === "ai_generated" && (
                         <p className="inventory-detail-hint">
-                          {draft.priceSetBy === "merchant" ? "手で決めた値段です。" : "「価格設定」の利益の決め方から計算した値段です。"}
+                          {draft.priceSetBy === "merchant" ? "手で決めた値段です。" : noPriceSettings ? "自動で入れた値段です。" : "「価格設定」の利益の決め方から計算した値段です。"}
                           <Link href={`/drafts/?id=${product.id}`}>値段を変える（確認待ち）</Link>
                         </p>
                       )}
                     </>
-                  ) : profit && !profit.ok && !dynamicPrice ? (
-                    <TakeHomeLine preview={profit} priceInput="" />
-                  ) : dynamicPrice ? (
-                    <div className="detail-metric-grid">
-                      <div className="detail-metric">
-                        <div className="detail-metric-value">${dynamicPrice.recommendedPriceUsd.toFixed(2)}</div>
-                        <div className="detail-metric-label">AI提案価格</div>
-                      </div>
-                      <div className="detail-metric">
-                        <div className="detail-metric-value">{(dynamicPrice.netMarginRatio * 100).toFixed(1)}%</div>
-                        <div className="detail-metric-label">見込み利益率(価格に対する比率)</div>
-                      </div>
-                    </div>
+                  ) : profit && !profit.ok ? (
+                    <>
+                      {/* A listing already on eBay keeps its price: nothing about it is "not listed yet". */}
+                      {!(noPriceSettings && listings.some((l) => l.channel === "ebay" && l.status === "published")) && <TakeHomeLine preview={profit} priceInput="" />}
+                      {noPriceSettings && dynamicPrice && (
+                        <p className="inventory-detail-hint">
+                          仕入原価・手数料・送料から計算した目安は ${dynamicPrice.recommendedPriceUsd.toFixed(2)} です。
+                          {product.status === "ai_generated" && <Link href={`/drafts/?id=${product.id}`}>値段を入れる（確認待ち）</Link>}
+                        </p>
+                      )}
+                    </>
                   ) : (
-                    <p style={{ color: "var(--fg-subtle)", fontSize: "0.85rem" }}>値段をまだ計算できません。<Link href="/billing/?tab=pricing">「プラン・各種設定」の「価格設定」</Link>で、手数料と利益を決めてください。</p>
+                    <p style={{ color: "var(--fg-subtle)", fontSize: "0.85rem" }}>値段を読み込んでいます。しばらくしても出ないときは、画面を読み込み直してください。</p>
                   )}
-                  {sendCents === null && dynamicPrice?.marginBaselineSource && (
-                    <p style={{ fontSize: "0.8rem", color: "var(--fg-subtle)" }}>
-                      {MARGIN_BASELINE_LABEL[dynamicPrice.marginBaselineSource]}
-                      {dynamicPrice.marginAdjustmentReason && dynamicPrice.marginAdjustmentReason !== "調整なし"
-                        ? ` ${dynamicPrice.marginAdjustmentReason}。`
-                        : ""}
+                  {profit?.ok && (
+                    <p style={{ fontSize: "0.76rem", color: "var(--fg-subtle)" }}>
+                      為替レート・eBay手数料・送料をもとに算出した見込み値です。確定した利益ではありません。
                     </p>
                   )}
-                  <p style={{ fontSize: "0.76rem", color: "var(--fg-subtle)" }}>
-                    為替レート・eBay手数料・送料をもとに算出した見込み値です。確定した利益ではありません。
-                  </p>
                 </section>
 
                 {/* 7. 在庫と出品先 */}
@@ -741,7 +725,7 @@ function ProductDetailInner() {
                       </div>
                       <div>
                         <dt>価格</dt>
-                        <dd>{sendCents !== null ? `約$${(sendCents / 100).toFixed(2)}` : dynamicPrice ? `$${dynamicPrice.recommendedPriceUsd.toFixed(2)}` : "まだ計算できません"}</dd>
+                        <dd>{sendCents !== null ? `約$${(sendCents / 100).toFixed(2)}` : "まだ決まっていません"}</dd>
                       </div>
                       <div>
                         <dt>数量</dt>
