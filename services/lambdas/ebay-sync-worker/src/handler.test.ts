@@ -30,7 +30,6 @@ const detectInventoryAnomalyMock = vi.fn().mockResolvedValue({
   saleEventCount: 0,
   maxSingleSaleQuantity: 0,
 });
-const detectPriceAnomalyMock = vi.fn().mockReturnValue({ anomalous: false });
 const predictStockoutRiskMock = vi.fn().mockResolvedValue({
   productId: "p1",
   daysUntilStockout: null,
@@ -68,8 +67,7 @@ vi.mock("@ai-ec/db", async () => ({
   computeSyncConfidence: (...args: unknown[]) => computeSyncConfidenceMock(...args),
   computeDynamicSafetyStock: (...args: unknown[]) => computeDynamicSafetyStockMock(...args),
   detectInventoryAnomaly: (...args: unknown[]) => detectInventoryAnomalyMock(...args),
-  detectPriceAnomaly: (...args: unknown[]) => detectPriceAnomalyMock(...args),
-  priceSetInThisService: async () => false,
+  priceSwingToAsk: async () => null,
   englishRewriteState: async () => null,
   predictStockoutRisk: (...args: unknown[]) => predictStockoutRiskMock(...args),
   PREEMPTIVE_STOCKOUT_BUFFER: 1,
@@ -261,8 +259,6 @@ describe("publish", () => {
       saleEventCount: 0,
       maxSingleSaleQuantity: 0,
     });
-    detectPriceAnomalyMock.mockClear();
-    detectPriceAnomalyMock.mockReturnValue({ anomalous: false });
     predictStockoutRiskMock.mockClear();
     predictStockoutRiskMock.mockResolvedValue({
       productId: "p1",
@@ -799,8 +795,6 @@ describe("update", () => {
       saleEventCount: 0,
       maxSingleSaleQuantity: 0,
     });
-    detectPriceAnomalyMock.mockClear();
-    detectPriceAnomalyMock.mockReturnValue({ anomalous: false });
     predictStockoutRiskMock.mockClear();
     predictStockoutRiskMock.mockResolvedValue({
       productId: "p1",
@@ -1318,7 +1312,6 @@ describe("V15 profit guard in publish/update", () => {
     computeSyncConfidenceMock.mockResolvedValue({ channel: "ebay", score: 100, windowHours: 24, successCount: 0, failureCount: 0, outOfOrderEventCount: 0, totalEventCount: 0 });
     computeDynamicSafetyStockMock.mockResolvedValue({ productId: "p1", channel: "ebay", recommendedBuffer: 0, salesPerDay: 0, windowDays: 7, pollIntervalMinutes: 1, confidenceScore: 100, riskMultiplier: 1 });
     detectInventoryAnomalyMock.mockResolvedValue({ productId: "p1", anomalous: false, reasons: [], windowMinutes: 60, saleEventCount: 0, maxSingleSaleQuantity: 0 });
-    detectPriceAnomalyMock.mockReturnValue({ anomalous: false });
     predictStockoutRiskMock.mockResolvedValue({ productId: "p1", daysUntilStockout: null, highRisk: false, salesPerDay: 0, currentQuantity: 5, windowDays: 7 });
     isChannelIsolatedMock.mockResolvedValue({ channel: "ebay", isolated: false, reasons: [], windowMinutes: 15 });
     getTenantBillingStatusMock.mockResolvedValue({ plan: "standard" });

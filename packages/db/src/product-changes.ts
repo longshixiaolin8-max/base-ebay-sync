@@ -8,6 +8,7 @@
  */
 import { contentHash, ItemCondition, repriceUsdForBaseChange } from "@ai-ec/core";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { detectPriceAnomaly } from "./anomaly-detection.js";
 import type { Database } from "./client.js";
 import { v2TableReady } from "./v2-tables.js";
 import { aiListingDraft, productChanges, productChangeTargets, productMaster } from "./schema.js";
@@ -132,10 +133,19 @@ export async function recordChangeFromBase(
 }
 
 /**
+ * Why eBay's price of a live listing waits for the seller (decision 180): BASE's price is far from
+ * the one eBay's was made for, and it is not one they set in this service. Null when it does not wait.
+ */
+export async function priceSwingToAsk(db: Db, tenantId: string, product: { id: string; priceJpy: number }, lastSyncedPriceJpy: number | null): Promise<string | null> {
+  const { reason } = detectPriceAnomaly(lastSyncedPriceJpy, product.priceJpy);
+  return reason && !(await priceSetInThisService(db, tenantId, product.id, product.priceJpy)) ? reason : null;
+}
+
+/**
  * Whether the product's yen price is one the seller set in this service: the latest price change
  * on record was made here and is the price it has now. (BASE may have moved it since, on record or not.)
  */
-export async function priceSetInThisService(db: Db, tenantId: string, productId: string, priceJpy: number): Promise<boolean> {
+async function priceSetInThisService(db: Db, tenantId: string, productId: string, priceJpy: number): Promise<boolean> {
   if (!(await v2TableReady(db, "product_changes"))) return false;
   const [last] = await db
     .select({ source: productChanges.source, fields: productChanges.fields })

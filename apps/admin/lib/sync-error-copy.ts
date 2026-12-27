@@ -225,7 +225,7 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
   price_below_floor: {
     title: "今の価格では赤字になるおそれがあります",
     summary: "eBay の価格が、利益が出る一番低い価格を下回っています。",
-    cause: "自動の値上げには1回の上げ幅の上限があり、その範囲では足りないため、値上げしていません。",
+    cause: "自動の値上げでは直せませんでした。1回の上げ幅の上限では足りないか、BASE の価格が大きく変わったため、お店の確認を待っています。",
     steps: ["商品のページで、eBay の価格を見直してください。", "仕入れの値段や送料が正しいかも確かめてください。"],
     actionHref: "/billing/?tab=pricing",
     actionLabel: "価格設定を開く",

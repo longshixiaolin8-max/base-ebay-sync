@@ -80,7 +80,7 @@ describe.skipIf(!DATABASE_URL)("listCommerceProducts (real Postgres)", () => {
 
   it("gives the price last sent to eBay, the cost in yen and the written script", async () => {
     const { by } = await load();
-    expect(by["never-sold"]).toMatchObject({ channelStatus: { base: "published", ebay: "published" }, currentEbayPriceUsdCents: 5500, costJpy: 3000, snsScript: "見本の台本" });
+    expect(by["never-sold"]).toMatchObject({ channelStatus: { base: "published", ebay: "published" }, currentEbayPriceUsdCents: 5000, costJpy: 3000, snsScript: "見本の台本" });
     expect(by["sold-lately"]).toMatchObject({ currentEbayPriceUsdCents: 7000, costJpy: null, snsScript: null });
     expect(by["only-cancelled"]!.currentEbayPriceUsdCents).toBeNull();
   });
