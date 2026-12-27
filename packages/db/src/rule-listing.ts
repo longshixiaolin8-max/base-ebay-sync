@@ -95,6 +95,26 @@ export async function upsertListingHold(
     .onConflictDoUpdate({ target: listingHolds.productId, set: values });
 }
 
+/**
+ * Where the writing of a product's English stands: a job for it is waiting ("queued"), or it was
+ * tried on this very content and waits for the seller ("held"). Null: nobody is on it. A job
+ * being run now is not counted: it may have read the product before its latest change.
+ */
+export async function englishRewriteState(db: Db, tenantId: string, productId: string, contentHash: string): Promise<"queued" | "held" | null> {
+  const queued = await db.execute(sql`
+    SELECT 1 FROM jobs
+    WHERE type = 'ai_generate' AND status = 'pending' AND coalesce(payload ->> 'tenantId', '') = ${tenantId} AND payload ->> 'productId' = ${productId}
+    LIMIT 1
+  `);
+  if (queued.length > 0) return "queued";
+  const [hold] = await db
+    .select({ contentHash: listingHolds.contentHash })
+    .from(listingHolds)
+    .where(and(eq(listingHolds.tenantId, tenantId), eq(listingHolds.productId, productId)))
+    .limit(1);
+  return hold?.contentHash === contentHash ? "held" : null;
+}
+
 export async function clearListingHold(db: Db, productId: string): Promise<void> {
   await db.delete(listingHolds).where(eq(listingHolds.productId, productId));
 }

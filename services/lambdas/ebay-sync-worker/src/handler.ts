@@ -37,6 +37,7 @@ import {
   computeSyncConfidence,
   detectInventoryAnomaly,
   detectPriceAnomaly,
+  englishRewriteState,
   priceSetInThisService,
   getOrderById,
   getPricingDefaults,
@@ -89,7 +90,7 @@ import {
   type EbayAppCredentials,
 } from "@ai-ec/lambda-shared";
 import { isNonRetryableEbaySellerSetupError } from "./retry-policy.js";
-import { desc, eq, and } from "drizzle-orm";
+import { desc, eq, and, notInArray } from "drizzle-orm";
 
 /**
  * V2 専用テンプレート: the draft's description with the shop's English template (for this
@@ -521,12 +522,17 @@ async function enforceContentConsistency(
   const freshness = draft ? draftFreshness(draft, product) : "stale";
   if (freshness !== "stale") return freshness;
 
+  // Asked once: this runs again every few minutes while the new text is waited for.
+  const state = await englishRewriteState(db, tenantId, product.id, product.contentHash);
+  if (state) throw new StaleDraftError(product.id, state === "held");
+
   const queues = getQueueUrls();
   await enqueue(
     queues.aiGenerate,
     // `retry` per outdated draft: content that went back to what it was once has to be written
-    // again, while asking twice about the same draft is still one job's work.
-    { type: "ai_generate", tenantId, productId: product.id, ...(draft ? { retry: `stale:${draft.id}` } : {}) },
+    // again, while asking twice about the same draft is still one job's work. `reviewFirst`: not
+    // on eBay yet, it was approved with another text, so auto-publish does not send this one.
+    { type: "ai_generate", tenantId, productId: product.id, reviewFirst: true, ...(draft ? { retry: `stale:${draft.id}` } : {}) },
     `${tenantId}:ai-generate:${product.id}:${product.contentHash}`,
   );
 
@@ -549,7 +555,11 @@ async function enforceContentConsistency(
  * "error" or spending retry attempts (see its catch block).
  */
 export class StaleDraftError extends Error {
-  constructor(productId: string) {
+  constructor(
+    productId: string,
+    /** No new draft is coming: writing it needs something only the seller can give. */
+    readonly needsSeller = false,
+  ) {
     super(
       `AI draft for product ${productId} no longer matches the product's current content ` +
         `(BASE title/description/price/images changed since the draft was generated). ` +
@@ -558,6 +568,9 @@ export class StaleDraftError extends Error {
     this.name = "StaleDraftError";
   }
 }
+
+const REWRITING_AFTER_APPROVAL =
+  "承認したあとに商品の内容が変わったため、eBay の英語の文を作り直しています。英語の文が変わったときは、もう一度確認をお願いします。変わらなければ、自動で出品します。";
 
 /** How long a publish waits before checking again for the regenerated draft. */
 const STALE_DRAFT_RECHECK_MS = 5 * 60_000;
@@ -815,11 +828,29 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         // Waiting for the regenerated draft, which is not a sync failure: the listing keeps its
         // status (a live one stays "published"), and no attempt is spent. An update is done
         // here -- ai-generate-worker queues a fresh ebay_update for a live listing once the new
-        // draft exists. A publish checks back for the new draft.
+        // draft exists. A publish checks back for the new draft, if there will be one.
         if (message.type === "ebay_update") {
           await completeJob(db, job.id);
           processed++;
+        } else if (error.needsSeller) {
+          await db
+            .update(channelListings)
+            .set({ lastError: CHANGED_AFTER_APPROVAL, updatedAt: new Date() })
+            .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay"), notInArray(channelListings.status, ["error", "published"])));
+          await recordAuditLog(db, {
+            tenantId: message.tenantId,
+            actor: "system:ebay-sync-worker",
+            action: "ebay_publish_held_changed_after_approval",
+            entityType: "product",
+            entityId: message.productId,
+          });
+          await completeJob(db, job.id);
+          processed++;
         } else {
+          await db
+            .update(channelListings)
+            .set({ lastError: REWRITING_AFTER_APPROVAL, updatedAt: new Date() })
+            .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay"), eq(channelListings.status, "pending_approval")));
           await deferJob(db, job.id, new Date(Date.now() + STALE_DRAFT_RECHECK_MS), "waiting for regenerated AI draft");
         }
         continue;
