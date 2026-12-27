@@ -8,6 +8,12 @@ export type OwnPrice = { kind: "empty" } | { kind: "problem"; text: string } | {
 /** With price settings that cannot decide, any price would be held and eBay's would stay. */
 export const canSetOwnPrice = (profit: ProfitPreviewData | null): boolean => profit !== null && (profit.ok || needsMarginPrice(profit));
 
+/** The price eBay has now can be decided on as well, unless it is under the lowest profit. */
+export const canKeepPrice = (profit: ProfitPreviewData | null, nowUsdCents: number): boolean => canSetOwnPrice(profit) && !(profit?.ok && nowUsdCents < profit.floorUsdCents);
+
+/** Two prices so far apart that one may be a slip of the finger. */
+export const farApart = (a: number, b: number): boolean => a >= b * 2 || a * 2 <= b;
+
 export function ownPrice(text: string, profit: ProfitPreviewData | null, nowUsdCents: number | null): OwnPrice {
   // Yen in a box for dollars would be about 150 times the price meant.
   if (/[円¥￥]/.test(text)) return { kind: "problem", text: "円ではなく、ドルの値段を入れてください。" };
@@ -19,6 +25,6 @@ export function ownPrice(text: string, profit: ProfitPreviewData | null, nowUsdC
     return { kind: "problem", text: `決めておいた最低の利益を下回るため、$${(profit.floorUsdCents / 100).toFixed(2)} より安くはできません。` };
   }
   if (usdCents === nowUsdCents) return { kind: "problem", text: "今の eBay の価格と同じです。" };
-  const far = nowUsdCents !== null && (usdCents >= nowUsdCents * 2 || usdCents * 2 <= nowUsdCents);
+  const far = nowUsdCents !== null && farApart(usdCents, nowUsdCents);
   return { kind: "ok", usdCents, caution: far ? "今の価格と大きく違います。打ち間違いがないか、もう一度確かめてください。" : null };
 }

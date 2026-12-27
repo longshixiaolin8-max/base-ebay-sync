@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProfitPreviewData } from "../drafts/ProfitPreview";
-import { canSetOwnPrice, ownPrice } from "./own-price";
+import { canKeepPrice, canSetOwnPrice, farApart, ownPrice } from "./own-price";
 
 const at = (priceUsdCents: number) => ({ priceUsdCents, netJpy: 0, profitJpy: 0 });
 const settings: ProfitPreviewData = { ok: true, floorUsdCents: 45_000, targetUsdCents: 49_900, atFloor: at(45_000), atTarget: at(49_900), current: at(49_900), pausedReason: null, fxRateDate: null };
@@ -29,6 +29,15 @@ describe("the seller's own price for a listing on eBay", () => {
     expect(ownPrice("5200", settings, 49_900)).toMatchObject({ caution: expect.stringContaining("打ち間違い") });
     expect(ownPrice("50", without("profit_policy_missing"), 10_000)).toMatchObject({ caution: expect.any(String) });
     expect(ownPrice("51", without("profit_policy_missing"), 10_000)).toMatchObject({ caution: null });
+  });
+
+  it("can be the one eBay has, unless that is under the lowest profit", () => {
+    expect([45_000, 44_999].map((c) => canKeepPrice(settings, c))).toEqual([true, false]);
+    expect([without("profit_policy_missing"), without("fx_unavailable"), null].map((p) => canKeepPrice(p, 100))).toEqual([true, false, false]);
+  });
+
+  it("is far from another at double or half", () => {
+    expect([[100, 200], [200, 100], [100, 199], [100, 51]].map(([a, b]) => farApart(a!, b!))).toEqual([true, true, false, false]);
   });
 
   it("is offered when it would be sent: with settings that work, or none", () => {

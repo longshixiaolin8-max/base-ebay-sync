@@ -9,8 +9,13 @@ interface AtPrice {
   netJpy: number;
   profitJpy: number;
 }
+/** Live on eBay with its price held: BASE's moved too far from the one it was made for. */
+export interface PriceWaiting {
+  fromJpy: number;
+  toJpy: number;
+}
 export type ProfitPreviewData =
-  | { ok: false; reasons: string[]; messages: string[] }
+  | { ok: false; reasons: string[]; messages: string[]; priceWaiting?: PriceWaiting | null }
   | {
       ok: true;
       costBasis?: "product_cost" | "base_price" | null;
@@ -23,6 +28,7 @@ export type ProfitPreviewData =
       /** Prices on eBay are moved automatically with the exchange rate and costs. */
       autoRepricing?: boolean;
       fxRateDate: string | null;
+      priceWaiting?: PriceWaiting | null;
     };
 
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;

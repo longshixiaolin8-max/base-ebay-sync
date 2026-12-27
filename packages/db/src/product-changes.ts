@@ -132,6 +132,21 @@ export async function recordChangeFromBase(
 }
 
 /**
+ * Whether the product's yen price is one the seller set in this service: the latest price change
+ * on record was made here and is the price it has now. (BASE may have moved it since, on record or not.)
+ */
+export async function priceSetInThisService(db: Db, tenantId: string, productId: string, priceJpy: number): Promise<boolean> {
+  if (!(await v2TableReady(db, "product_changes"))) return false;
+  const [last] = await db
+    .select({ source: productChanges.source, fields: productChanges.fields })
+    .from(productChanges)
+    .where(and(eq(productChanges.tenantId, tenantId), eq(productChanges.productId, productId), sql`${productChanges.fields} ? 'priceJpy'`))
+    .orderBy(desc(productChanges.createdAt))
+    .limit(1);
+  return last?.source === "admin" && last.fields.priceJpy?.after === priceJpy;
+}
+
+/**
  * What undoing a change would write: each field it changed, back to its value before. Only
  * fields that are still editable are kept (an English field with no earlier text is left).
  */

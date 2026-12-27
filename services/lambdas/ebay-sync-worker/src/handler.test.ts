@@ -69,6 +69,7 @@ vi.mock("@ai-ec/db", async () => ({
   computeDynamicSafetyStock: (...args: unknown[]) => computeDynamicSafetyStockMock(...args),
   detectInventoryAnomaly: (...args: unknown[]) => detectInventoryAnomalyMock(...args),
   detectPriceAnomaly: (...args: unknown[]) => detectPriceAnomalyMock(...args),
+  priceSetInThisService: async () => false,
   predictStockoutRisk: (...args: unknown[]) => predictStockoutRiskMock(...args),
   PREEMPTIVE_STOCKOUT_BUFFER: 1,
   isChannelIsolated: (...args: unknown[]) => isChannelIsolatedMock(...args),
@@ -654,23 +655,6 @@ describe("publish", () => {
       expect.anything(),
       expect.objectContaining({ action: "anomaly_detected_sync_paused", entityId: "p1" }),
     );
-  });
-
-  it("blocks publish when the candidate price swings too far from the last price synced to eBay", async () => {
-    detectPriceAnomalyMock.mockReturnValue({
-      anomalous: true,
-      reason: "price would change 90% versus the last price synced to eBay",
-    });
-    const staleListing = { lastSyncedPriceJpy: 100000 };
-    const inventory = { quantity: 5, safetyStockBuffer: 0 };
-    const adapter = ebayAdapter();
-
-    await expect(
-      publish(createFakeDb([[product], [draft], [staleListing], [inventory]]), TENANT_ID, adapter, "token", "p1"),
-    ).rejects.toThrow(/unusual activity detected/);
-
-    expect(adapter.createListing).not.toHaveBeenCalled();
-    expect(detectPriceAnomalyMock).toHaveBeenCalledWith(100000, product.priceJpy);
   });
 
   it("records the just-published price as the new lastSyncedPriceJpy baseline", async () => {
@@ -1427,6 +1411,7 @@ describe("V15 profit guard in publish/update", () => {
     claimJobsMock.mockResolvedValueOnce([{ id: "job-1", payload: { type: "ebay_publish", tenantId: TENANT_ID, productId: "p1" }, attempts: 0 }]);
     const db = createFakeDb([[product], [{ productId: "p1", channel: "ebay", externalId: null, status: "pending_approval" }], [product], [draft], [listing], [inventory]]);
     handlerFakeDb = db;
+    resolveProductSyncErrorsMock.mockClear();
     completeJobMock.mockClear();
     failJobMock.mockClear();
     const result = await handler();

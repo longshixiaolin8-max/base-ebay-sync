@@ -6,6 +6,7 @@ import Link from "next/link";
 import { CONDITIONS, conditionInDescription, withCondition, withoutCondition } from "@/lib/new-listing";
 import { EnglishDescriptionField } from "./EnglishDescriptionField";
 import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
+import { farApart } from "./own-price";
 
 /** V2 一元管理: edit a product once here; it reaches BASE (Japanese) and eBay (English). */
 
@@ -241,7 +242,11 @@ export function ProductEditPanel({
   async function save() {
     if (changedKeys.length === 0) return;
     const targets = [writesBase ? "BASE" : null, writesEbay ? "eBay" : null].filter(Boolean).join(" と ");
-    if (targets && !window.confirm(`${targets} の商品ページを書き換えます。よろしいですか?\n\n変更: ${changedKeys.map((k) => FIELD_LABEL[k]).join("、")}`)) return;
+    const slip =
+      typeof edit.priceJpy === "number" && farApart(edit.priceJpy, product.priceJpy)
+        ? `\n\n価格が ¥${product.priceJpy.toLocaleString()} から ¥${edit.priceJpy.toLocaleString()} へ大きく変わります。打ち間違いがないか、確かめてください。`
+        : "";
+    if (targets && !window.confirm(`${targets} の商品ページを書き換えます。よろしいですか?\n\n変更: ${changedKeys.map((k) => FIELD_LABEL[k]).join("、")}${slip}`)) return;
     setSaving(true);
     setError(null);
     setResult(null);
