@@ -2,38 +2,24 @@
 
 import { useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
-import { type OrderShipToData, shipToCountryJa, shipToLines, shipToNotices } from "@/lib/order-ship-to";
+import { type OrderShipToData, shipToNotices } from "@/lib/order-ship-to";
+import { ShipToAddress } from "./ShipToAddress";
 
 /** Where to send an eBay order: read from eBay when pressed, and gone when the panel closes. */
 export function OrderShipTo({ orderId }: { orderId: string }) {
   const [shipTo, setShipTo] = useState<OrderShipToData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState<"yes" | "no" | null>(null);
 
   async function read() {
     setBusy(true);
     setError(null);
-    setCopied(null);
     try {
       setShipTo(await apiGet<OrderShipToData>(`/admin/orders/${orderId}/ship-to`));
     } catch (err) {
       setError(apiErrorText(err));
     } finally {
       setBusy(false);
-    }
-  }
-
-  const lines = shipTo ? shipToLines(shipTo) : [];
-  const phone = shipTo?.address?.phone;
-  const country = shipTo ? shipToCountryJa(shipTo) : null;
-
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText([...lines, ...(phone ? [`TEL: ${phone}`] : [])].join("\n"));
-      setCopied("yes");
-    } catch {
-      setCopied("no");
     }
   }
 
@@ -47,21 +33,7 @@ export function OrderShipTo({ orderId }: { orderId: string }) {
               {n.text}
             </p>
           ))}
-          {lines.length > 0 && (
-            <>
-              <address style={{ fontStyle: "normal", lineHeight: 1.6, overflowWrap: "anywhere", userSelect: "all", margin: "0.4rem 0" }}>
-                {lines.map((l, i) => (
-                  <div key={i}>{l}</div>
-                ))}
-                {phone && <div>TEL: {phone}</div>}
-              </address>
-              {country && <p className="inventory-detail-hint">送る国: {country}</p>}
-              <button type="button" className="secondary" onClick={() => void copy()}>
-                {copied === "yes" ? "コピーしました" : "住所をコピー"}
-              </button>
-              {copied === "no" && <p className="auth-error">コピーできませんでした。住所を選んでコピーしてください。</p>}
-            </>
-          )}
+          <ShipToAddress shipTo={shipTo} />
         </div>
       )}
       {error && (

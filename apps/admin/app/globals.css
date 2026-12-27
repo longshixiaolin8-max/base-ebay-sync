@@ -6719,3 +6719,76 @@ p.ebay-policy-detail {
 .watcher-offer > button {
   margin-top: 0.6rem;
 }
+
+/* 発送の作業リスト (V3 C4) */
+.parcels,
+.picks,
+.parcel-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.parcels {
+  display: grid;
+  gap: 0.8rem;
+  margin-top: 0.6rem;
+}
+.shipping-heading {
+  margin: 1.2rem 0 0;
+}
+.picks li + li {
+  border-top: 1px solid var(--border);
+}
+.parcel-check {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.5rem 0;
+}
+.parcel-check input {
+  flex: none;
+  width: 1.2rem;
+  height: 1.2rem;
+}
+.parcel-check > strong {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.parcel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.7rem;
+  font-size: 0.85rem;
+}
+.parcel p {
+  margin: 0.4rem 0;
+}
+.parcel-lines {
+  margin: 0.5rem 0;
+}
+.parcel-actions {
+  margin-top: 0.7rem;
+}
+.parcel-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+@media print {
+  .sidebar,
+  .app-topbar,
+  .mobile-bottom-nav,
+  .toast-viewport,
+  .no-print {
+    display: none !important;
+  }
+  .page {
+    padding: 0;
+  }
+  .parcel,
+  .picks li {
+    break-inside: avoid;
+  }
+}

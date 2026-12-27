@@ -276,7 +276,7 @@ import {
   memoizedLearned,
   newRuleRunStats,
 } from "@ai-ec/lambda-shared";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 
 const USD_PER_JPY_FALLBACK = 0.0067;
@@ -1898,6 +1898,37 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && /^\/admin\/products\/[^/]+\/changes$/.test(path)) {
       const id = path.split("/")[3]!;
       return json(200, { changes: await listProductChanges(db, tenantId, id) });
+    }
+
+    // The eBay orders still to be sent, for the shipping list: eBay's ship-by date and anything that
+    // stops the parcel; the buyers' addresses only when asked for (never stored, logged or cached).
+    if (method === "GET" && path === "/admin/orders/ebay-to-ship") {
+      const withAddresses = event.queryStringParameters?.addresses === "1";
+      const rows = await db
+        .select({ externalOrderId: orders.externalOrderId })
+        .from(orders)
+        .where(and(eq(orders.tenantId, tenantId), eq(orders.channel, "ebay"), orderStatusCondition("UNSHIPPED")))
+        .orderBy(asc(orders.placedAt))
+        .limit(1000);
+      const ids = [...new Set(rows.map((r) => r.externalOrderId))].slice(0, 200); // four calls at most
+      if (ids.length === 0) return json(200, { orders: {} });
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+      if (!accountId) return json(409, { error: "no_ebay_account_connected", message: "先に eBay をつないでください。" });
+      const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+      try {
+        const token = await getValidAccessToken(db, tenantId, adapter, accountId);
+        const found: Record<string, unknown> = {};
+        for (let i = 0; i < ids.length; i += 50) {
+          for (const [id, { address, referenceId, ...rest }] of await adapter.getOrdersToShip(token, ids.slice(i, i + 50))) {
+            found[id] = withAddresses ? { ...rest, address, referenceId } : rest;
+          }
+        }
+        const res = json(200, { orders: found }) as { headers: Record<string, string> };
+        return { ...res, headers: { ...res.headers, "Cache-Control": "no-store" } };
+      } catch (err) {
+        console.error("ebay orders to ship failed", { tenantId, error: err instanceof Error ? err.name : "unknown" });
+        return json(502, { error: "ebay_unavailable", message: "eBay から発送の期限と発送先を読めませんでした。時間をおいてもう一度お試しください。急ぐときは eBay の注文画面で確認できます。" });
+      }
     }
 
     // Where to send an eBay order, read live each time the seller opens it. The address is the
@@ -4477,6 +4508,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         trackingNumber?: string;
         shippingCarrierCode?: string;
         ddpConfirmed?: boolean;
+        /** Another product of the same parcel: the buyer was just told about it. */
+        buyerAlreadyTold?: boolean;
       };
       const parsedStatus = OrderStatus.safeParse(body.status);
       if (!parsedStatus.success) return json(400, { error: "invalid_status", validValues: OrderStatus.options });
@@ -4526,7 +4559,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         // above), a BASE buyer would otherwise never hear that their order shipped at all.
         // Best-effort, same reasoning as the eBay push: never blocks the status transition.
         let shippingNoticeEmailStatus: "sent" | "skipped" | "failed" = "skipped";
-        if (parsedStatus.data === "SHIPPED" && updated.channel === "base" && updated.buyerEmail) {
+        if (parsedStatus.data === "SHIPPED" && updated.channel === "base" && updated.buyerEmail && body.buyerAlreadyTold !== true) {
           try {
             const [tenant] = await db.select({ name: tenants.name }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
             const tenantName = tenant?.name ?? "ショップ";
