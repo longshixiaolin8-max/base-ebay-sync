@@ -216,7 +216,7 @@ describe.skipIf(!DATABASE_URL)("adding a photo to a product (real Postgres, fake
     await expect(addProductPhoto(deps(), id, { seen: B, path: uploaded(id, new TextEncoder().encode("<html>")) })).rejects.toThrow("読み取れません");
     await expect(addProductPhoto(deps(), id, { seen: B, path: uploaded(id, jpeg(499, 300)) })).rejects.toThrow("小さすぎます(499×300)");
     await untouched(id, B);
-    await expect(addProductPhoto({ ...deps(), tenantId: crypto.randomUUID() }, id, { seen: B, path: other })).rejects.toMatchObject({ code: "invalid_edit" });
+    await expect(addProductPhoto({ ...deps(), tenantId: crypto.randomUUID() }, id, { seen: B, path: other })).rejects.toMatchObject({ code: "product_not_found" });
   });
 
   it("an eBay-only product without eBay connected: says so, adds nothing", async () => {

@@ -45,13 +45,14 @@ export async function productPhotoSlots(deps: Pick<PhotoAddDeps, "db" | "tenantI
 
 export async function addProductPhoto(deps: PhotoAddDeps, productId: string, raw: unknown): Promise<{ images: string[]; ebay: "queued" | "not_listed" }> {
   const { db, tenantId } = deps;
+  // Whose product it is comes first: another shop's number is "not found", whatever is asked.
+  const product = await loadProduct(db, tenantId, productId);
   const body = (raw ?? {}) as Record<string, unknown>;
   const seen = urlList(body.seen);
   const path = body.path;
   if (!seen || typeof path !== "string" || !ownsPhotoPath(tenantId, productId, path)) {
     throw new ProductEditError("invalid_edit", "写真の指定が正しくありません。画面を読み込み直してから、もう一度お試しください。");
   }
-  const product = await loadProduct(db, tenantId, productId);
   const home = productHome(product);
   if (!home) throw new ProductEditError("not_a_base_product", "この商品の写真は、ここでは変更できません。");
   if (JSON.stringify(product.images) !== JSON.stringify(seen)) throw new ProductEditError("photos_changed", CHANGED);
