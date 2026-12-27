@@ -16,6 +16,7 @@ import { ProductPhotoDraftError, productPhotoDraftInput } from "./product-photo-
 import { addProductToBase, addProductToEbay, CrossListError } from "./cross-list.js";
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
+import { orderRange } from "./order-range.js";
 import { orderRestockState, restockOrder } from "./order-restock.js";
 import { refusedAspectsJa } from "./aspect-refusal.js";
 import { pushTrackingToEbay } from "./order-tracking.js";
@@ -269,7 +270,7 @@ import {
   memoizedLearned,
   newRuleRunStats,
 } from "@ai-ec/lambda-shared";
-import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 
 const USD_PER_JPY_FALLBACK = 0.0067;
@@ -3735,22 +3736,29 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     }
 
     // KPI row + charts for the redesigned 注文管理 page. Every card is a trailing-24h vs.
-    // previous-24h comparison (matching the "前日比" badges in the design), independent of
-    // the `days` window, which only scopes the two charts below -- same split dashboard/
-    // summary already uses (its own last24h vs. its calendar-day trend).
+    // previous-24h comparison (matching the "前日比" badges in the design), whatever days are
+    // chosen (?from=&to=): those scope the two charts below (orderRange).
     if (method === "GET" && path === "/admin/orders/summary") {
-      const days = Math.min(90, Math.max(1, Number(event.queryStringParameters?.days) || 30));
       const now = new Date();
-      const rangeStart = new Date(startOfJstDay(now).getTime() - (days - 1) * DAY_MS); // today is the last day
+      const range = orderRange(event.queryStringParameters ?? {}, now);
       const last24hStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
       const prev24hStart = new Date(now.getTime() - 48 * 60 * 60 * 1000);
-      const since = rangeStart < prev24hStart ? rangeStart : prev24hStart;
 
       const usdPerJpy = await currentFxRate();
       const placed = await db
         .select()
         .from(orders)
-        .where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, since)));
+        .where(
+          and(
+            eq(orders.tenantId, tenantId),
+            or(
+              and(gte(orders.placedAt, range.start), lt(orders.placedAt, range.end)),
+              gte(orders.placedAt, prev24hStart),
+              // A return is usually asked for long after the order was placed.
+              gte(orders.returnRequestedAt, prev24hStart),
+            ),
+          ),
+        );
       const relevantOrders = placed.filter(countsAsSale);
 
       function usdCentsToJpy(cents: number): number {
@@ -3811,26 +3819,35 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // plain integer difference for returnCount, since a relative "% change" of "2 vs 3
       // returns" reads as noise, not signal, at this small a scale.
 
-      const rangeOrders = relevantOrders.filter((o) => o.placedAt >= rangeStart);
+      const rangeOrders = relevantOrders.filter((o) => o.placedAt >= range.start && o.placedAt < range.end);
 
-      const trend: Array<{ date: string; baseRevenueJpy: number; ebayRevenueJpy: number; orderCount: number }> = [];
-      for (let i = 0; i < days; i++) {
-        const dayStart = new Date(rangeStart.getTime() + i * 24 * 60 * 60 * 1000);
-        const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
-        const dayOrders = rangeOrders.filter((o) => o.placedAt >= dayStart && o.placedAt < dayEnd);
-        let baseRevenueUsdCents = 0;
-        let ebayRevenueUsdCents = 0;
-        for (const o of dayOrders) {
-          const revenue = profitFor(o).revenueUsdCents;
-          if (o.channel === "ebay") ebayRevenueUsdCents += revenue;
-          else baseRevenueUsdCents += revenue;
-        }
-        trend.push({
-          date: jstDate(dayStart),
-          baseRevenueJpy: usdCentsToJpy(baseRevenueUsdCents),
-          ebayRevenueJpy: usdCentsToJpy(ebayRevenueUsdCents),
-          orderCount: dayOrders.length,
-        });
+      const byDay = new Map(
+        Array.from({ length: range.days }, (_, i) => [jstDate(new Date(range.start.getTime() + i * DAY_MS)), { base: 0, ebay: 0, orderCount: 0 }]),
+      );
+      for (const o of rangeOrders) {
+        const day = byDay.get(jstDate(o.placedAt))!;
+        day[o.channel === "ebay" ? "ebay" : "base"] += profitFor(o).revenueUsdCents;
+        day.orderCount += 1;
+      }
+      const trend = [...byDay].map(([date, d]) => ({ date, baseRevenueJpy: usdCentsToJpy(d.base), ebayRevenueJpy: usdCentsToJpy(d.ebay), orderCount: d.orderCount }));
+
+      // The note about orders without a cost opens the list of the whole period asked for, so it
+      // counts those before the charts start as well.
+      let costMissingBefore = 0;
+      if (range.askedFrom) {
+        const [before] = await db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(orders)
+          .where(
+            and(
+              eq(orders.tenantId, tenantId),
+              gte(orders.placedAt, range.askedFrom),
+              lt(orders.placedAt, range.start),
+              isNull(orders.costJpy),
+              ne(orders.status, "CANCELLED"), // isCostMissing
+            ),
+          );
+        costMissingBefore = before?.count ?? 0;
       }
 
       // 5-category channel breakdown chart. 利益 also reflects ad spend/FX cost/return
@@ -3862,7 +3879,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
 
       return json(200, {
-        days,
+        days: range.days,
+        from: range.from,
+        to: range.to,
+        /** The period asked for starts earlier than the charts do. */
+        shortened: range.askedFrom !== null,
         kpi: {
           orderCount: { value: last24h.orderCount, deltaPct: pctChange(last24h.orderCount, prev24h.orderCount) },
           revenueJpy: { value: last24h.revenueJpy, deltaPct: pctChange(last24h.revenueJpy, prev24h.revenueJpy) },
@@ -3879,7 +3900,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         },
         trend,
         channelBreakdown: { base: channelBreakdown("base"), ebay: channelBreakdown("ebay") },
-        costMissingOrders: { last24h: last24hOrders.filter(isCostMissing).length, range: rangeOrders.filter(isCostMissing).length },
+        costMissingOrders: { last24h: last24hOrders.filter(isCostMissing).length, range: rangeOrders.filter(isCostMissing).length + costMissingBefore },
       });
     }
 
