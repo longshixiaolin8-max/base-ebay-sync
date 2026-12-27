@@ -28,7 +28,7 @@ export interface TodaySummary {
   /** Recently cancelled orders whose stock was not put back yet; absent from an older API. */
   cancelledNotRestocked?: number;
   profitPolicySet: boolean;
-  /** Drafts waiting for review (the menu badge); absent from an older API. */
+  /** Ready to be approved; holds and what is already approved are not in it. Absent from an older API. */
   reviewPending?: number;
   setup?: SetupState;
 }
@@ -138,6 +138,11 @@ export function todayTasks(s: TodaySummary): TodayTask[] {
   }
   if (s.listingHolds > 0) {
     out.push({ key: "holds", label: `入力待ちの出品 ${s.listingHolds}件`, href: "/drafts/", urgent: false, hint: "カテゴリ・状態・必須項目の確認" });
+  }
+  const review = s.reviewPending ?? 0;
+  // Approving needs eBay; without it the setup list asks for the connection first.
+  if (review > 0 && s.setup?.ebayConnected !== false) {
+    out.push({ key: "review", label: `承認を待っている商品 ${review}件`, href: "/drafts/", urgent: false, hint: "英語の文と値段を見て、よければ「承認して出品」を押すと eBay に出ます" });
   }
   const otherErrors = s.syncErrors - doubleSales - cancelRequests;
   if (otherErrors > 0) {

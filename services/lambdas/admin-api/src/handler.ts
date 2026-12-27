@@ -166,6 +166,7 @@ import {
   listNewListings,
   unarchiveProduct,
   countProductsByStatus,
+  countWaitingForApproval,
   DEFAULT_NOTIFICATION_PREFERENCES,
   DdpConfirmationRequiredError,
   deletePendingTenant,
@@ -1239,9 +1240,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           .limit(1),
         getAutoPublishPolicy(db, tenantId),
         countManagedProducts(db, tenantId),
-        // The menu's 確認待ち badge (same number as /admin/drafts' kpi.reviewPending), so the
-        // badges need this one request per page view instead of also loading the drafts list.
-        countProductsByStatus(db, tenantId, "ai_generated"),
+        // For the menu's 確認待ち badge and the home's list. Holds are counted apart (listingHolds,
+        // priceHolds), and what is already approved is not waiting for the seller.
+        countWaitingForApproval(db, tenantId),
         hasListingTemplate(db, tenantId),
       ]);
       return json(200, {

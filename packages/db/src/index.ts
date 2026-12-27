@@ -50,6 +50,7 @@ export * from "./ebay-account-switch.js";
 export * from "./ebay-listing-setup.js";
 export * from "./approved-content.js";
 export * from "./scheduled-publish.js";
+export * from "./waiting-approval.js";
 export * from "./listing-status.js";
 export * from "./reconnect.js";
 export * from "./sandbox-photos.js";
