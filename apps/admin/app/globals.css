@@ -6767,6 +6767,20 @@ p.ebay-policy-detail {
 .parcel-lines {
   margin: 0.5rem 0;
 }
+.duty-note:not(.card) {
+  margin: 0.6rem 0;
+  padding: 0.7rem 0.9rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+}
+.duty-note {
+  font-size: 0.88rem;
+  overflow-wrap: anywhere;
+}
+.duty-note p,
+.duty-note ul {
+  margin: 0 0 0.5rem;
+}
 .buyer-wishes {
   margin: 0.6rem 0;
   padding: 0.6rem 0.8rem;
