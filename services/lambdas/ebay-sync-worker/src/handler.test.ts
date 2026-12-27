@@ -70,6 +70,7 @@ vi.mock("@ai-ec/db", async () => ({
   detectInventoryAnomaly: (...args: unknown[]) => detectInventoryAnomalyMock(...args),
   detectPriceAnomaly: (...args: unknown[]) => detectPriceAnomalyMock(...args),
   priceSetInThisService: async () => false,
+  englishRewriteState: async () => null,
   predictStockoutRisk: (...args: unknown[]) => predictStockoutRiskMock(...args),
   PREEMPTIVE_STOCKOUT_BUFFER: 1,
   isChannelIsolated: (...args: unknown[]) => isChannelIsolatedMock(...args),
@@ -625,7 +626,7 @@ describe("publish", () => {
     expect(adapter.createListing).not.toHaveBeenCalled();
     expect(enqueueMock).toHaveBeenCalledWith(
       "ai-generate-url",
-      { type: "ai_generate", tenantId: TENANT_ID, productId: "p1", retry: "stale:draft-1" },
+      { type: "ai_generate", tenantId: TENANT_ID, productId: "p1", reviewFirst: true, retry: "stale:draft-1" },
       `${TENANT_ID}:ai-generate:p1:hash-1`,
     );
     expect(recordAuditLogMock).toHaveBeenCalledWith(
@@ -1082,7 +1083,7 @@ describe("update", () => {
     expect(updateListing).not.toHaveBeenCalled();
     expect(enqueueMock).toHaveBeenCalledWith(
       "ai-generate-url",
-      { type: "ai_generate", tenantId: TENANT_ID, productId: "p1", retry: "stale:draft-1" },
+      { type: "ai_generate", tenantId: TENANT_ID, productId: "p1", reviewFirst: true, retry: "stale:draft-1" },
       `${TENANT_ID}:ai-generate:p1:hash-1`,
     );
     expect(recordAuditLogMock).toHaveBeenCalledWith(
