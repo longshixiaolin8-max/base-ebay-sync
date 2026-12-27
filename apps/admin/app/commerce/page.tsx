@@ -6,7 +6,9 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { PriceReview } from "@/components/products/PriceReview";
-import { COMMERCE_TABS, centsToYen, commerceCsv, costMissingText, marginText, overallMargin, stockCost, yenText, type CommerceRow, type CommerceTab } from "@/lib/commerce-copy";
+import { SellingSteps } from "@/components/products/SellingSteps";
+import { WatcherOffer } from "@/components/products/WatcherOffer";
+import { COMMERCE_TABS, centsToYen, commerceCsv, commerceTabRows, costMissingText, marginText, overallMargin, stockCost, yenText, type CommerceRow, type CommerceTab } from "@/lib/commerce-copy";
 import { COST_MISSING_ORDERS_HREF, costMissingNote } from "@/lib/cost-missing";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { matchesTyped } from "@/lib/search-text";
@@ -132,9 +134,7 @@ export default function CommercePage() {
   const cost = stockCost(rows);
   const costNote = costMissingNote(rows.reduce((sum, r) => sum + r.costMissingOrders, 0));
   const unsoldCount = rows.filter(COMMERCE_TABS[1]!.has).length;
-  const filtered = rows
-    .filter(COMMERCE_TABS.find((t) => t.id === tab)!.has)
-    .filter((r) => matchesTyped([r.title, r.sku], query));
+  const filtered = commerceTabRows(rows, tab).filter((r) => matchesTyped([r.title, r.sku], query));
   const partial = data !== null && data.total > rows.length;
   const syncOk = baseState?.state === "HEALTHY" && ebayState?.state === "HEALTHY";
 
@@ -284,6 +284,7 @@ export default function CommercePage() {
 
                           {expanded && (
                             <div style={{ marginTop: "0.9rem", borderTop: "1px solid var(--border)", paddingTop: "0.9rem" }}>
+                              {row.staleLevel !== "fresh" && <SellingSteps row={row} />}
                               <div className="section-eyebrow" style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
                                 価格の見直し
                               </div>
@@ -292,6 +293,8 @@ export default function CommercePage() {
                               ) : (
                                 <p className="inventory-detail-hint">まだ eBay に出ていません。出品すると、ここで価格を見直せます。</p>
                               )}
+
+                              {row.staleLevel !== "fresh" && row.channelStatus.ebay === "published" && <WatcherOffer productId={row.productId} />}
 
                               {row.staleLevel !== "fresh" && (
                                 <button

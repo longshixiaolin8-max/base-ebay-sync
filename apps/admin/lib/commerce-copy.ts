@@ -17,6 +17,7 @@ export interface CommerceRow {
   daysUnsold: number | null;
   staleLevel: "fresh" | "stale_30" | "stale_60" | "stale_90";
   snsScript: string | null;
+  english?: { title: string; emptyDetails: string[] } | null;
 }
 
 export type CommerceTab = "all" | "unsold" | "lowmargin" | "lowstock";
@@ -30,6 +31,12 @@ export const COMMERCE_TABS: Array<{ id: CommerceTab; label: string; has: (r: Com
   { id: "lowmargin", label: "利益が少ない", has: (r) => r.profitMarginBasisPoints !== null && r.profitMarginBasisPoints < LOW_MARGIN_BASIS_POINTS },
   { id: "lowstock", label: "売り切れ・残りわずか", has: (r) => r.inventory !== null && r.inventory.available <= r.inventory.safetyBuffer },
 ];
+
+/** The unsold ones with the longest first, so the top of the list is where to start. */
+export function commerceTabRows(rows: CommerceRow[], tab: CommerceTab): CommerceRow[] {
+  const own = rows.filter(COMMERCE_TABS.find((t) => t.id === tab)!.has);
+  return tab === "unsold" ? own.sort((a, b) => (b.daysUnsold ?? 0) - (a.daysUnsold ?? 0)) : own;
+}
 
 export function centsToYen(cents: number, usdPerJpy: number): number {
   return Math.round(cents / 100 / usdPerJpy);

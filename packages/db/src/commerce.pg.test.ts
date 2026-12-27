@@ -2,7 +2,7 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
 import { listCommerceProducts } from "./commerce.js";
-import { channelListings, inventoryMaster, orders, productMaster } from "./schema.js";
+import { aiListingDraft, channelListings, inventoryMaster, orders, productMaster } from "./schema.js";
 import { findStaleProducts } from "./stale-products.js";
 import { upsertSnsScript } from "./sns-content.js";
 
@@ -48,11 +48,17 @@ describe.skipIf(!DATABASE_URL)("listCommerceProducts (real Postgres)", () => {
       { tenantId, productId: ids["never-sold"]!, channel: "ebay", status: "published", lastSyncedPriceUsdCents: 5000, repricedUsdCents: 5500 },
       { tenantId, productId: ids["sold-lately"]!, channel: "ebay", status: "published", lastSyncedPriceUsdCents: 7000 },
     ]);
+    const draft = (tenant: string, sku: string, titleEn: string, itemSpecifics: Record<string, string | null>, daysOld: number) =>
+      db.insert(aiListingDraft).values({ tenantId: tenant, productId: ids[sku]!, sourceContentHash: "h", titleEn, descriptionHtmlEn: "<p>x</p>", categoryCandidates: [], itemSpecifics, condition: "USED_GOOD", confidenceFlags: {}, createdAt: ago(daysOld) });
+    await draft(tenantId, "never-sold", "Newest Title", { Brand: "Unbranded", Color: null, Material: "", Size: "Unknown", Style: null }, 1);
+    await draft(tenantId, "never-sold", "Older Title", { Era: null }, 9);
+    await draft(otherTenantId, "foreign", "Foreign", {}, 1);
+    await db.execute(sql`UPDATE product_master SET merchant_aspects = '{"Style":"Vintage"}'::jsonb WHERE id = ${ids["never-sold"]!}`);
     await upsertSnsScript(db, tenantId, ids["never-sold"]!, "見本の台本", "v1");
   });
 
   afterAll(async () => {
-    for (const t of ["sns_content", "orders", "channel_listings", "inventory_master", "product_master"]) {
+    for (const t of ["ai_listing_draft", "sns_content", "orders", "channel_listings", "inventory_master", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(t)} WHERE tenant_id IN (${tenantId}, ${otherTenantId})`);
     }
     await db.execute(sql`DELETE FROM tenants WHERE id IN (${tenantId}, ${otherTenantId})`);
@@ -83,6 +89,15 @@ describe.skipIf(!DATABASE_URL)("listCommerceProducts (real Postgres)", () => {
     expect(by["never-sold"]).toMatchObject({ channelStatus: { base: "published", ebay: "published" }, currentEbayPriceUsdCents: 5000, costJpy: 3000, snsScript: "見本の台本" });
     expect(by["sold-lately"]).toMatchObject({ currentEbayPriceUsdCents: 7000, costJpy: null, snsScript: null });
     expect(by["only-cancelled"]!.currentEbayPriceUsdCents).toBeNull();
+  });
+
+  it("gives the newest English title, and the details nobody has filled in", async () => {
+    const { by } = await load();
+    // Style is the seller's own answer, kept apart from the draft.
+    const english = by["never-sold"]!.english!;
+    expect(english.title).toBe("Newest Title");
+    expect(english.emptyDetails.sort()).toEqual(["Color", "Material", "Size"]);
+    expect(by["sold-lately"]!.english).toBeNull();
   });
 
   it("says how many products there are when only some are given, and never another shop's", async () => {

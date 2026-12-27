@@ -3765,6 +3765,17 @@ input.otp-digit {
   font-size: 1.35rem;
   color: var(--fg);
 }
+.selling-steps {
+  margin: 0.5rem 0 1.25rem;
+  padding-left: 1.3rem;
+  display: grid;
+  gap: 0.8rem;
+  font-size: 0.85rem;
+}
+.selling-steps p {
+  margin: 0.2rem 0;
+  color: var(--fg-muted);
+}
 .price-breakdown {
   font-size: 0.8rem;
   color: var(--fg-muted);

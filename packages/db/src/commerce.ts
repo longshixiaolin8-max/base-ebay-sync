@@ -1,10 +1,10 @@
-import { classifyStaleness, countsAsSale, daysWithoutSale, isCostMissing, type StaleLevel } from "@ai-ec/core";
-import { and, eq, inArray, max, ne } from "drizzle-orm";
+import { classifyStaleness, countsAsSale, daysWithoutSale, isCostMissing, mergeMerchantAspects, type StaleLevel } from "@ai-ec/core";
+import { and, desc, eq, inArray, max, ne } from "drizzle-orm";
 import type { Database } from "./client.js";
 import type { InventoryBreakdown } from "./inventory-breakdown.js";
 import { getLiveOrderProfit } from "./orders.js";
 import { listCatalogProducts } from "./product-catalog.js";
-import { channelListings, orders, snsContent } from "./schema.js";
+import { aiListingDraft, channelListings, orders, productMaster, snsContent } from "./schema.js";
 
 export interface CommerceProduct {
   productId: string;
@@ -26,7 +26,11 @@ export interface CommerceProduct {
   daysUnsold: number | null;
   staleLevel: StaleLevel;
   snsScript: string | null;
+  /** The newest English title, and the item details left empty or as "Unknown". Null before there is one. */
+  english: { title: string; emptyDetails: string[] } | null;
 }
+
+const isEmptyDetail = (value: string | null) => value === null || value.trim() === "" || value.trim().toLowerCase() === "unknown";
 
 /** When each product last sold. Cancelled orders are not sales (decision 147). */
 export async function lastSaleDates(db: Database, tenantId: string, productIds?: string[]): Promise<Map<string, Date>> {
@@ -41,7 +45,7 @@ export async function lastSaleDates(db: Database, tenantId: string, productIds?:
 
 /**
  * The 利益と売れ行き page: every product with its profit and how long it has gone unsold, in
- * four queries however many products there are (it was seven per product, see listCatalogProducts).
+ * five queries however many products there are (it was seven per product, see listCatalogProducts).
  */
 export async function listCommerceProducts(
   db: Database,
@@ -52,7 +56,7 @@ export async function listCommerceProducts(
   const { products, total, kpi } = await listCatalogProducts(db, tenantId, { limit, offset: 0 });
   if (products.length === 0) return { products: [], total, waitingApproval: kpi.draft };
   const ids = products.map((p) => p.id);
-  const [listings, sales, scripts] = await Promise.all([
+  const [listings, sales, scripts, drafts] = await Promise.all([
     db
       .select({
         productId: channelListings.productId,
@@ -67,6 +71,17 @@ export async function listCommerceProducts(
       .select({ productId: snsContent.productId, scriptText: snsContent.scriptText })
       .from(snsContent)
       .where(and(eq(snsContent.tenantId, tenantId), inArray(snsContent.productId, ids))),
+    db
+      .selectDistinctOn([aiListingDraft.productId], {
+        productId: aiListingDraft.productId,
+        titleEn: aiListingDraft.titleEn,
+        itemSpecifics: aiListingDraft.itemSpecifics,
+        merchantAspects: productMaster.merchantAspects,
+      })
+      .from(aiListingDraft)
+      .innerJoin(productMaster, eq(productMaster.id, aiListingDraft.productId))
+      .where(and(eq(aiListingDraft.tenantId, tenantId), inArray(aiListingDraft.productId, ids)))
+      .orderBy(aiListingDraft.productId, desc(aiListingDraft.createdAt)),
   ]);
 
   const sums = new Map<string, { revenue: number; profit: number; costMissing: number; last: Date | null }>();
@@ -82,6 +97,12 @@ export async function listCommerceProducts(
   const listingsOf = new Map<string, typeof listings>();
   for (const l of listings) listingsOf.set(l.productId, [...(listingsOf.get(l.productId) ?? []), l]);
   const scriptOf = new Map(scripts.map((s) => [s.productId, s.scriptText]));
+  const englishOf = new Map(
+    drafts.map((d) => {
+      const details = Object.entries(mergeMerchantAspects(d.itemSpecifics, d.merchantAspects));
+      return [d.productId, { title: d.titleEn, emptyDetails: details.filter(([, value]) => isEmptyDetail(value)).map(([name]) => name) }] as const;
+    }),
+  );
   const now = new Date();
 
   return {
@@ -109,6 +130,7 @@ export async function listCommerceProducts(
         daysUnsold,
         staleLevel: classifyStaleness(daysUnsold ?? 0),
         snsScript: scriptOf.get(p.id) ?? null,
+        english: englishOf.get(p.id) ?? null,
       };
     }),
   };
