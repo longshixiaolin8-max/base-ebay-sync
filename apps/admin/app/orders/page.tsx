@@ -22,6 +22,7 @@ import { Fold } from "@/components/drafts/Fold";
 import { EmptyState, SkeletonRows } from "@/components/Skeleton";
 import { Card } from "@/components/ui/Card";
 import { Pagination } from "@/components/ui/Pagination";
+import { japanDate } from "@/lib/japan-date";
 import { PHONE_QUERY, useIsPhone } from "@/lib/use-is-phone";
 import type { OrderRow, OrdersSummary } from "@/components/orders/types";
 
@@ -35,14 +36,6 @@ const EMPTY_EXTRA: ExtraFields = {
   trackingNumber: "",
   shippingCarrierCode: "",
 };
-
-function isoDate(d: Date): string {
-  return d.toISOString().slice(0, 10);
-}
-
-function daysAgo(days: number): string {
-  return isoDate(new Date(Date.now() - days * 24 * 60 * 60 * 1000));
-}
 
 function jpy(n: number): string {
   return `¥${n.toLocaleString()}`;
@@ -70,8 +63,8 @@ export default function OrdersPage() {
   const { notify } = useToast();
 
   const [summary, setSummary] = useState<OrdersSummary | null>(null);
-  const [from, setFrom] = useState(() => daysAgo(29));
-  const [to, setTo] = useState(() => isoDate(new Date()));
+  const [from, setFrom] = useState(() => japanDate(29));
+  const [to, setTo] = useState(() => japanDate());
 
   const [orders, setOrders] = useState<OrderRow[]>([]);
   const [total, setTotal] = useState(0);
@@ -91,11 +84,11 @@ export default function OrdersPage() {
       setStatus(fromLink);
       // A cancellation can come weeks after the order: look back further than the usual 30 days
       // (orders are checked for cancellation up to 60 days, and stay on やること 14 days more).
-      setFrom(daysAgo(fromLink === "UNSHIPPED" ? 364 : 89));
+      setFrom(japanDate(fromLink === "UNSHIPPED" ? 364 : 89));
     }
     if (params.get("profitStatus") === "cost_missing") {
       setProfitStatus("cost_missing");
-      setFrom(daysAgo(364));
+      setFrom(japanDate(364));
     }
   }, []);
   const [page, setPage] = useState(1);
@@ -223,7 +216,7 @@ export default function OrdersPage() {
     if (next.status !== undefined) {
       setStatus(next.status);
       // Whatever still has to be sent is shown however old it is.
-      if (next.status === "UNSHIPPED" && from > daysAgo(364)) setFrom(daysAgo(364));
+      if (next.status === "UNSHIPPED" && from > japanDate(364)) setFrom(japanDate(364));
     }
     setPage(1);
   }
@@ -240,8 +233,8 @@ export default function OrdersPage() {
 
   function clearFilters() {
     setQ("");
-    setFrom(daysAgo(29));
-    setTo(daysAgo(0));
+    setFrom(japanDate(29));
+    setTo(japanDate());
     setChannel("all");
     setStatus("all");
     setProfitStatus("all");

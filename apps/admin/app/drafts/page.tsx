@@ -88,8 +88,8 @@ export default function DraftsPage() {
       const params = new URLSearchParams();
       if (statusFilter) params.set("status", statusFilter);
       params.set("sort", sort);
-      if (from) params.set("from", new Date(from).toISOString());
-      if (to) params.set("to", new Date(to).toISOString());
+      if (from) params.set("from", from);
+      if (to) params.set("to", to);
       if (query.trim()) params.set("q", query.trim());
       const res = await apiGet<{ drafts: DraftListItem[]; kpi: DraftsKpi }>(`/admin/drafts?${params.toString()}`);
       setDrafts(res.drafts);

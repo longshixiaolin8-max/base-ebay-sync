@@ -113,6 +113,11 @@ import {
   PRICE_HOLD_LABELS,
   profitAtPrice,
   ProfitPolicy,
+  DAY_MS,
+  jstDate,
+  parseJstDate,
+  startOfJstDay,
+  startOfJstMonth,
 } from "@ai-ec/core";
 import {
   clearAutoReprice,
@@ -176,7 +181,6 @@ import {
   getLatestSyncedAt,
   getLiveOrderProfit,
   getAiUsage,
-  startOfJstDay,
   getMonthlyEbaySyncCount,
   getSnsContent,
   effectiveBillingStatus,
@@ -262,7 +266,7 @@ import {
   memoizedLearned,
   newRuleRunStats,
 } from "@ai-ec/lambda-shared";
-import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 
 const USD_PER_JPY_FALLBACK = 0.0067;
@@ -1629,14 +1633,14 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         );
       const trendByDay = new Map<string, { diffCount: number; possibleDoubleSaleCount: number }>();
       for (const row of trendRows) {
-        const day = row.createdAt.toISOString().slice(0, 10);
+        const day = jstDate(row.createdAt);
         const bucket = trendByDay.get(day) ?? { diffCount: 0, possibleDoubleSaleCount: 0 };
         if (row.errorCode === "possible_double_sale") bucket.possibleDoubleSaleCount += 1;
         else bucket.diffCount += 1;
         trendByDay.set(day, bucket);
       }
       const inventoryTrend = Array.from({ length: 7 }, (_, i) => {
-        const date = new Date(Date.now() - (6 - i) * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+        const date = jstDate(new Date(Date.now() - (6 - i) * DAY_MS));
         const bucket = trendByDay.get(date) ?? { diffCount: 0, possibleDoubleSaleCount: 0 };
         return { date, ...bucket };
       });
@@ -2437,10 +2441,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && path === "/admin/drafts") {
       const needsReviewOnly = event.queryStringParameters?.status === "needs_review";
       const sortAsc = event.queryStringParameters?.sort === "created_asc";
-      const fromRaw = event.queryStringParameters?.from;
-      const toRaw = event.queryStringParameters?.to;
-      const from = fromRaw ? new Date(fromRaw) : null;
-      const to = toRaw ? new Date(toRaw) : null;
+      const from = parseJstDate(event.queryStringParameters?.from);
+      const to = parseJstDate(event.queryStringParameters?.to);
       const q = event.queryStringParameters?.q?.trim().toLowerCase();
 
       // Bounded the same way /admin/products is (limit 200, no pagination) -- a review
@@ -2475,14 +2477,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
       if (needsReviewOnly) rows = rows.filter((r) => r.draft.needsHumanReview);
       if (from) rows = rows.filter((r) => r.draft.createdAt >= from);
-      if (to) rows = rows.filter((r) => r.draft.createdAt <= to);
+      if (to) rows = rows.filter((r) => r.draft.createdAt.getTime() < to.getTime() + DAY_MS);
       if (q) rows = rows.filter((r) => r.product.title.toLowerCase().includes(q) || r.product.sku.toLowerCase().includes(q));
       rows.sort((a, b) => (sortAsc ? 1 : -1) * (a.draft.createdAt.getTime() - b.draft.createdAt.getTime()));
 
       // KPI row: independent of the filters above, same "stays constant while the list
       // below is filtered" design as the products page's KPI row.
-      const todayStart = new Date();
-      todayStart.setUTCHours(0, 0, 0, 0);
+      const todayStart = startOfJstDay(new Date());
       const [reviewPending, needsFixRows, publishedTodayRow] = await Promise.all([
         countProductsByStatus(db, tenantId, "ai_generated"),
         Promise.resolve(latestDrafts.filter((d) => d.needsHumanReview).length),
@@ -3585,8 +3586,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && path === "/admin/orders") {
       const channelRaw = event.queryStringParameters?.channel;
       const channelFilter = channelRaw === "base" || channelRaw === "ebay" ? channelRaw : undefined;
-      const fromRaw = event.queryStringParameters?.from;
-      const toRaw = event.queryStringParameters?.to;
+      const from = parseJstDate(event.queryStringParameters?.from);
+      const to = parseJstDate(event.queryStringParameters?.to);
       const q = event.queryStringParameters?.q?.trim();
       const limit = Math.min(200, Math.max(1, Number(event.queryStringParameters?.limit) || 50));
       const offset = Math.max(0, Number(event.queryStringParameters?.offset) || 0);
@@ -3600,8 +3601,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const statusCondition = orderStatusCondition(event.queryStringParameters?.status);
       if (statusCondition) conditions.push(statusCondition);
       if (channelFilter) conditions.push(eq(orders.channel, channelFilter));
-      if (fromRaw) conditions.push(gte(orders.placedAt, new Date(fromRaw)));
-      if (toRaw) conditions.push(lte(orders.placedAt, new Date(`${toRaw}T23:59:59.999Z`)));
+      if (from) conditions.push(gte(orders.placedAt, from));
+      if (to) conditions.push(lt(orders.placedAt, new Date(to.getTime() + DAY_MS)));
       if (profitStatus === "finalized") conditions.push(isNotNull(orders.profitFinalizedAt));
       else if (profitStatus === "unfinalized") conditions.push(isNull(orders.profitFinalizedAt));
       else if (profitStatus === "cost_missing") conditions.push(isNull(orders.costJpy), ne(orders.status, "CANCELLED")); // isCostMissing
@@ -3734,7 +3735,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && path === "/admin/orders/summary") {
       const days = Math.min(90, Math.max(1, Number(event.queryStringParameters?.days) || 30));
       const now = new Date();
-      const rangeStart = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+      const rangeStart = new Date(startOfJstDay(now).getTime() - (days - 1) * DAY_MS); // today is the last day
       const last24hStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
       const prev24hStart = new Date(now.getTime() - 48 * 60 * 60 * 1000);
       const since = rangeStart < prev24hStart ? rangeStart : prev24hStart;
@@ -3823,7 +3824,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           else baseRevenueUsdCents += revenue;
         }
         trend.push({
-          date: dayStart.toISOString().slice(0, 10),
+          date: jstDate(dayStart),
           baseRevenueJpy: usdCentsToJpy(baseRevenueUsdCents),
           ebayRevenueJpy: usdCentsToJpy(ebayRevenueUsdCents),
           orderCount: dayOrders.length,
@@ -3900,17 +3901,20 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const HEATMAP_WEEKS = 8;
 
       const now = new Date();
-      const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-      const prevMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
-      const rangeStart = new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
-      const heatmapStart = new Date(now.getTime() - HEATMAP_WEEKS * 7 * 24 * 60 * 60 * 1000);
+      const monthStart = startOfJstMonth(now);
+      const prevMonthStart = startOfJstMonth(now, -1);
+      const rangeStart = new Date(startOfJstDay(now).getTime() - (days - 1) * DAY_MS); // today is the last day
+      const heatmapStart = new Date(startOfJstDay(now).getTime() - (HEATMAP_WEEKS * 7 - 1) * DAY_MS);
       const since = [rangeStart, prevMonthStart, heatmapStart].reduce((a, b) => (b < a ? b : a));
+      const monthsForChannelChart = 4;
+      const channelChartStart = startOfJstMonth(now, 1 - monthsForChannelChart);
+      const ordersSince = channelChartStart < since ? channelChartStart : since;
 
       const usdPerJpy = await currentFxRate();
 
       const [placedOrders, draftsInRange, approvalLogs, ebayPublishedCount, inventoryTotalRows, baseConfidence, ebayConfidence, syncErrorsInRange] =
         await Promise.all([
-          db.select().from(orders).where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, since))),
+          db.select().from(orders).where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, ordersSince))),
           db
             .select({ productId: aiListingDraft.productId, createdAt: aiListingDraft.createdAt, categoryCandidates: aiListingDraft.categoryCandidates })
             .from(aiListingDraft)
@@ -4040,31 +4044,32 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (granularity === "monthly") {
         const months = Math.max(1, Math.ceil(days / 30));
         for (let i = months - 1; i >= 0; i--) {
-          const bucketStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
-          const bucketEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i + 1, 1));
-          trend.push(trendPoint(`${bucketStart.getUTCFullYear()}/${bucketStart.getUTCMonth() + 1}`, rangeOrders.filter((o) => o.placedAt >= bucketStart && o.placedAt < bucketEnd)));
+          // Whole months, as in the chart beside it, also when the period starts within one.
+          const bucketStart = startOfJstMonth(now, -i);
+          const bucketEnd = startOfJstMonth(now, 1 - i);
+          const [year, month] = jstDate(bucketStart).split("-");
+          trend.push(trendPoint(`${year}/${Number(month)}`, relevantOrders.filter((o) => o.placedAt >= bucketStart && o.placedAt < bucketEnd)));
         }
       } else if (granularity === "weekly") {
         const weeks = Math.max(1, Math.ceil(days / 7));
         for (let i = 0; i < weeks; i++) {
           const bucketStart = new Date(rangeStart.getTime() + i * 7 * 24 * 60 * 60 * 1000);
           const bucketEnd = new Date(Math.min(bucketStart.getTime() + 7 * 24 * 60 * 60 * 1000, now.getTime()));
-          trend.push(trendPoint(bucketStart.toISOString().slice(0, 10), rangeOrders.filter((o) => o.placedAt >= bucketStart && o.placedAt < bucketEnd)));
+          trend.push(trendPoint(jstDate(bucketStart), rangeOrders.filter((o) => o.placedAt >= bucketStart && o.placedAt < bucketEnd)));
         }
       } else {
         for (let i = 0; i < days; i++) {
           const bucketStart = new Date(rangeStart.getTime() + i * 24 * 60 * 60 * 1000);
           const bucketEnd = new Date(bucketStart.getTime() + 24 * 60 * 60 * 1000);
-          trend.push(trendPoint(bucketStart.toISOString().slice(0, 10), rangeOrders.filter((o) => o.placedAt >= bucketStart && o.placedAt < bucketEnd)));
+          trend.push(trendPoint(jstDate(bucketStart), rangeOrders.filter((o) => o.placedAt >= bucketStart && o.placedAt < bucketEnd)));
         }
       }
 
       // --- チャネル別売上 (fixed monthly, independent of the granularity toggle above) ---
       const channelByMonth: Array<{ month: string; baseRevenueJpy: number; ebayRevenueJpy: number }> = [];
-      const monthsForChannelChart = 4;
       for (let i = monthsForChannelChart - 1; i >= 0; i--) {
-        const bucketStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
-        const bucketEnd = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i + 1, 1));
+        const bucketStart = startOfJstMonth(now, -i);
+        const bucketEnd = startOfJstMonth(now, 1 - i);
         const monthOrders = relevantOrders.filter((o) => o.placedAt >= bucketStart && o.placedAt < bucketEnd);
         let base = 0;
         let ebay = 0;
@@ -4073,7 +4078,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           if (o.channel === "ebay") ebay += revenue;
           else base += revenue;
         }
-        channelByMonth.push({ month: `${bucketStart.getUTCMonth() + 1}月`, baseRevenueJpy: usdCentsToJpy(base), ebayRevenueJpy: usdCentsToJpy(ebay) });
+        channelByMonth.push({ month: `${Number(jstDate(bucketStart).slice(5, 7))}月`, baseRevenueJpy: usdCentsToJpy(base), ebayRevenueJpy: usdCentsToJpy(ebay) });
       }
 
       // --- 利益構成ウォーターフォール (combined across channels, over the selected range) ---
@@ -4120,7 +4125,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       for (let w = 0; w < HEATMAP_WEEKS; w++) {
         const weekStart = new Date(heatmapStart.getTime() + w * 7 * 24 * 60 * 60 * 1000);
         const weekEnd = new Date(weekStart.getTime() + 7 * 24 * 60 * 60 * 1000);
-        weeks.push(`${weekStart.toISOString().slice(5, 10)}`);
+        weeks.push(jstDate(weekStart).slice(5));
         const weekOrders = heatmapOrders.filter((o) => o.placedAt >= weekStart && o.placedAt < weekEnd);
         heatmapCategories.forEach((cat, ci) => {
           const units = weekOrders.filter((o) => categoryFor(o.productId) === cat).reduce((s, o) => s + o.quantity, 0);
@@ -4234,7 +4239,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const sort = (["revenue", "profit", "orders", "turnover"] as const).find((s) => s === sortRaw) ?? "revenue";
       const limit = Math.min(50, Math.max(1, Number(event.queryStringParameters?.limit) || 10));
 
-      const rangeStart = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+      const rangeStart = new Date(startOfJstDay(new Date()).getTime() - (days - 1) * DAY_MS); // as in the summary above
       const usdPerJpy = await currentFxRate();
 
       const [placedOrders, ebayConfidence] = await Promise.all([
@@ -5089,10 +5094,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (productLimit === null) return json(400, { error: "invalid_product_limit" });
 
       const now = new Date();
-      const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-      const prevMonthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
-      const trendStart = new Date(now.getTime() - (TREND_DAYS - 1) * 24 * 60 * 60 * 1000);
-      trendStart.setUTCHours(0, 0, 0, 0);
+      const monthStart = startOfJstMonth(now);
+      const prevMonthStart = startOfJstMonth(now, -1);
+      const trendStart = new Date(startOfJstDay(now).getTime() - (TREND_DAYS - 1) * DAY_MS);
       const since = trendStart < prevMonthStart ? trendStart : prevMonthStart;
 
       const usdPerJpy = await currentFxRate();
@@ -5171,7 +5175,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           channelNetProfitUsdCents[order.channel] = (channelNetProfitUsdCents[order.channel] ?? 0) + p.netProfitUsdCents;
         }
         trend.push({
-          date: dayStart.toISOString().slice(0, 10),
+          date: jstDate(dayStart),
           revenueUsdCents,
           netProfitUsdCents,
           channelRevenueUsdCents,

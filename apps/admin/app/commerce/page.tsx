@@ -10,6 +10,7 @@ import { COMMERCE_TABS, centsToYen, commerceCsv, costMissingText, marginText, ov
 import { COST_MISSING_ORDERS_HREF, costMissingNote } from "@/lib/cost-missing";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { AUDIT_ACTION_LABEL } from "@/lib/audit-action-copy";
+import { japanDate } from "@/lib/japan-date";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
@@ -120,7 +121,7 @@ export default function CommercePage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `profit-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `profit-${japanDate()}.csv`;
     a.click();
     URL.revokeObjectURL(url);
   }

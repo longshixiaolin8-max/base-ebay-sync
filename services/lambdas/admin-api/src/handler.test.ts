@@ -274,7 +274,6 @@ vi.mock("@ai-ec/db", () => ({
   countChannelListingsByStatus: (...args: unknown[]) => countChannelListingsByStatusMock(...args),
   getMonthlyAiGenerationCount: (...args: unknown[]) => getMonthlyAiGenerationCountMock(...args),
   getAiUsage: (...args: unknown[]) => getAiUsageMock(...args),
-  startOfJstDay: (d: Date) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) - 9 * 3600_000),
   getMonthlyEbaySyncCount: (...args: unknown[]) => getMonthlyEbaySyncCountMock(...args),
   listTenantsOpsSummary: (...args: unknown[]) => listTenantsOpsSummaryMock(...args),
   deletePendingTenant: (...args: unknown[]) => deletePendingTenantMock(...args),
