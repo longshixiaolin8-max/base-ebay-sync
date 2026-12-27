@@ -3748,6 +3748,14 @@ input.otp-digit {
   background: var(--neutral-soft);
   overflow: hidden;
 }
+.photo-strip-wrap {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.photo-strip-wrap a {
+  flex-basis: 104px;
+  height: 104px;
+}
 .photo-strip img {
   width: 100%;
   height: 100%;

@@ -42,8 +42,9 @@ interface DraftEditorPanelProps {
   refusal?: string | null;
   /** What the description names, when it seems to be about another product than the title. */
   otherProductNames?: string[];
-  /** It has a BASE page, where photos can be added. */
+  /** Photos can be added to it (see ProductPhotoAdd), and the button that does. */
   onBase?: boolean;
+  photoAdd?: ReactNode;
   /** One product on a phone screen: the long parts are folded. */
   phone?: boolean;
   /** The English was made again from the current text (or needs the seller first). */
@@ -73,6 +74,7 @@ export function DraftEditorPanel({
   refusal = null,
   otherProductNames,
   onBase = false,
+  photoAdd,
   phone = false,
   onRedrafted,
   children,
@@ -210,11 +212,6 @@ export function DraftEditorPanel({
     <div className="draft-editor-panel">
       {phone && <PhotoStrip images={product.images} title={product.title} />}
       <div className="draft-editor-header">
-        {phone ? null : product.images[0] ? (
-          <img src={product.images[0]} alt="" className="draft-editor-thumb" />
-        ) : (
-          <div className="draft-editor-thumb draft-editor-thumb-empty" aria-hidden="true" />
-        )}
         <div className="draft-editor-header-body">
           <h2>{product.title}</h2>
           <div className="draft-editor-meta">
@@ -222,6 +219,8 @@ export function DraftEditorPanel({
           </div>
         </div>
       </div>
+      {!phone && <PhotoStrip images={product.images} title={product.title} wrap />}
+      {photoAdd}
 
       {(missingAspectsCount > 0 || conditionBlocked || draft.freshness === "price_changed") && (
         <div className="draft-editor-warnings">
