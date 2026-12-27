@@ -13,6 +13,7 @@ import {
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { buildSetupRequests, initialAutoPublishChoice, isAgreed, NEW_SETUP_FORM, setAgreement, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
 import { useRequireAuth } from "@/lib/use-require-auth";
+import { SameProfitChoice } from "@/components/settings/SameProfitChoice";
 import { EMPTY_FEE_ROW, policyToForm, type ProfitPolicyBody, type ProfitPolicyForm } from "@/components/settings/profit-policy-form";
 import type { PricingDefaults } from "@/components/settings/types";
 import { Topbar } from "@/components/Topbar";
@@ -109,10 +110,11 @@ export default function AutoPublishSetupPage() {
     setForm(key === "enableAutoPublish" ? setAgreement(next, false) : next);
     setError(null);
   };
-  const setProfit = <K extends keyof ProfitPolicyForm>(key: K, value: ProfitPolicyForm[K]) => {
-    setForm({ ...form, profit: { ...form.profit, [key]: value }, feesConfirmed: false });
+  const setProfitForm = (profit: ProfitPolicyForm) => {
+    setForm({ ...form, profit, feesConfirmed: false });
     setError(null);
   };
+  const setProfit = <K extends keyof ProfitPolicyForm>(key: K, value: ProfitPolicyForm[K]) => setProfitForm({ ...form.profit, [key]: value });
   const field = (label: string, value: string, onChange: (v: string) => void, placeholder = "未入力", hint?: string) => (
     <label className="settings-field">
       {label}
@@ -127,7 +129,7 @@ export default function AutoPublishSetupPage() {
     if (!built.ok) {
       setError(built.error);
       // A problem in a changeable value: show those fields.
-      if (!/海外送料|出品のしかた|同意します/.test(built.error)) setShowDetails(true);
+      if (!/海外送料|国内送料|BASEの|最低利益額|上乗せ率|出品のしかた|同意します/.test(built.error)) setShowDetails(true);
       return;
     }
     setSaving(true);
@@ -224,14 +226,30 @@ export default function AutoPublishSetupPage() {
           </section>
 
           <section className="card card-pad">
-            <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>③ おすすめの設定（このままで大丈夫です）</h2>
+            <h2 style={{ fontSize: "1rem", margin: "0 0 0.5rem" }}>③ eBay の価格</h2>
+            <SameProfitChoice form={p} onChange={setProfitForm}>
+            <label className="settings-field">
+              利益の基準
+              <select style={{ width: "100%", minWidth: 0 }} value={p.costBasis} onChange={(e) => setProfit("costBasis", e.target.value as ProfitPolicyForm["costBasis"])}>
+                <option value="base_price">BASEの価格で利益が出ている（BASEで売った場合の手取り以上で売る）</option>
+                <option value="product_cost">商品ごとの仕入価格から計算する（仕入価格がない商品は保留）</option>
+              </select>
+            </label>
+            {p.costBasis === "base_price" && (
+              <>
+                {field("BASEの手数料率(%・任意)", p.baseFeePercent, (v) => setProfit("baseFeePercent", v), "空欄なら0",
+                  "空欄でもかまいません。その場合はeBayの価格が少し高めになります（赤字にはなりません）。")}
+                {field("BASEの1注文の固定手数料(円・任意)", p.baseFeeFixedJpy, (v) => setProfit("baseFeeFixedJpy", v), "空欄なら0")}
+              </>
+            )}
+            {field("最低利益額(円)", p.minimumProfitJpy, (v) => setProfit("minimumProfitJpy", v), "例: 500",
+              p.costBasis === "base_price" ? "BASEで売った場合の手取りより、少なくともこれだけ多く残る価格にします。" : "仕入価格に対する利益です。これを下回る価格では出品しません。")}
+            {field("通常価格の上乗せ率(%)", p.targetMarkupPercent, (v) => setProfit("targetMarkupPercent", v), "例: 30", "eBayでの通常の価格を決めるための上乗せです。最低利益額より大きい場合は、こちらで価格を決めます。")}
+            </SameProfitChoice>
+            {p.costBasis === "base_price" &&
+              field("国内送料（BASEの価格に送料を含めている場合だけ・円）", form.domesticShippingJpy, (v) => set("domesticShippingJpy", v), "なければ空欄", "BASEで売れたときに、自分で払う送料です。BASEの手取りから引きます。")}
             <ul style={{ margin: "0 0 0.5rem 1rem", padding: 0, display: "grid", gap: "0.2rem" }}>
               <li>eBayの手数料: {form.feeMode === "ebay_standard" ? "eBay公式の標準手数料（入力不要・赤字にならない側で計算）" : "自分で入力した手数料"}</li>
-              <li>
-                最低利益: {p.minimumProfitJpy || "未入力"}円
-                {p.costBasis === "base_price" ? "（BASEで売った場合の手取りより、少なくともこれだけ多く残る価格にします）" : "（仕入価格に対して）"}
-              </li>
-              <li>通常の上乗せ: {p.targetMarkupPercent || "未入力"}%（最低利益より大きい場合はこちらで価格を決めます）</li>
             </ul>
             <details open={showDetails} onToggle={(e) => setShowDetails((e.target as HTMLDetailsElement).open)}>
               <summary style={{ cursor: "pointer" }}>設定を変更する</summary>
@@ -300,25 +318,7 @@ export default function AutoPublishSetupPage() {
             </div>
             )}
 
-            <label className="settings-field">
-              利益の基準
-              <select style={{ width: "100%", minWidth: 0 }} value={p.costBasis} onChange={(e) => setProfit("costBasis", e.target.value as ProfitPolicyForm["costBasis"])}>
-                <option value="base_price">BASEの価格で利益が出ている（BASEで売った場合の手取り以上で売る）</option>
-                <option value="product_cost">商品ごとの仕入価格から計算する（仕入価格がない商品は保留）</option>
-              </select>
-            </label>
-            {p.costBasis === "base_price" && (
-              <>
-                {field("BASEの手数料率(%・任意)", p.baseFeePercent, (v) => setProfit("baseFeePercent", v), "空欄なら0",
-                  "空欄でもかまいません。その場合はeBayの価格が少し高めになります（赤字にはなりません）。")}
-                {field("BASEの1注文の固定手数料(円・任意)", p.baseFeeFixedJpy, (v) => setProfit("baseFeeFixedJpy", v), "空欄なら0")}
-              </>
-            )}
-            {field("最低利益額(円)", p.minimumProfitJpy, (v) => setProfit("minimumProfitJpy", v), "例: 500", "これを下回る価格では出品しません。")}
-            {field("通常価格の上乗せ率(%)", p.targetMarkupPercent, (v) => setProfit("targetMarkupPercent", v), "例: 30", "eBayでの通常の価格を決めるための上乗せです。")}
             <p className="inventory-detail-hint">為替・送料の変化に合わせた自動の価格見直しは、あとから「プラン・各種設定」の「価格設定」でオンにできます。</p>
-            {p.costBasis === "base_price" &&
-              field("国内送料（BASEで売る場合の1商品あたり・円・任意）", form.domesticShippingJpy, (v) => set("domesticShippingJpy", v), "なければ空欄", "BASEで売った場合の手取りを計算するために使います。")}
             <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
               <div style={{ flex: "1 1 10rem" }}>{field("自動出品の最低価格(円・任意)", form.minPriceJpy, (v) => set("minPriceJpy", v), "制限なし")}</div>
               <div style={{ flex: "1 1 10rem" }}>{field("自動出品の最高価格(円・任意)", form.maxPriceJpy, (v) => set("maxPriceJpy", v), "制限なし")}</div>

@@ -22,6 +22,8 @@ describe("what a sale leaves at the price on the screen", () => {
     const onePrice = preview({ targetUsdCents: 40_000, atTarget: at(40_000, 50_500) });
     expect(takeHomeAt(onePrice, "400")).toEqual({ netJpy: 50_500, profitJpy: 500 });
     expect(takeHomeAt(onePrice, "450")).toBeNull();
+    // With the same profit as on BASE the lowest and the normal price are one: the second point is above.
+    expect(takeHomeAt(preview({ targetUsdCents: 40_000, atTarget: at(40_000, 50_500), atDouble: at(80_000, 102_500) }), "450")).toEqual({ netJpy: 57_000, profitJpy: 7_000 });
   });
 });
 

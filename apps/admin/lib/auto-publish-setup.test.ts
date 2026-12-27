@@ -38,8 +38,8 @@ describe("buildSetupRequests", () => {
     if (!r.ok) return;
     expect(r.requests.profitPolicy.ebayFees.map((f) => f.rateBps)).toEqual([1530, 135, 200]);
     expect(r.requests.profitPolicy.costBasis).toBe("base_price");
-    expect(r.requests.profitPolicy.minimumProfitJpy).toBe(500);
-    expect(r.requests.profitPolicy.targetMarkupBps).toBe(1000);
+    // The same profit as on BASE: its published fees off, nothing on top.
+    expect(r.requests.profitPolicy).toMatchObject({ minimumProfitJpy: 0, targetMarkupBps: 0, baseFeeRateBps: 660, baseFeeFixedJpy: 40, baseFeesSet: true });
     expect(r.requests.profitPolicy.repricing.enabled).toBe(false);
     expect(r.requests.autoPublish).toEqual({ enabled: true, acknowledgedListingFees: true, maxPerDay: AUTO_PUBLISH_POLICY_MAX_PER_DAY, minPriceJpy: null, maxPriceJpy: null });
   });
