@@ -49,6 +49,21 @@ describe("assessDdpRequirement", () => {
     expect(result.status).toBe("not_required");
   });
 
+  // eBay's Japan/Korea-to-EU policy: from 2026-10-01, item price of 150 euros or less, without shipping.
+  it("flags an EU-bound order of up to about 150 euros from October 2026", () => {
+    const eu = (salePriceUsdCents: number | null, over: { placedAt?: Date; shipToCountryCode?: string; quantity?: number } = {}) =>
+      assessDdpRequirement({ channel: "ebay", shipToCountryCode: "DE", salePriceUsdCents, quantity: 1, placedAt: new Date("2026-10-02T00:00:00Z"), ...over }).status;
+    expect(eu(15_000)).toBe("required");
+    expect(eu(30_000, { quantity: 2 })).toBe("required"); // by the price of one
+    expect(eu(16_500)).toBe("unknown"); // near 150 euros: the day's rate decides
+    expect(eu(null)).toBe("unknown");
+    expect(eu(25_000)).toBe("not_required");
+    expect(eu(15_000, { placedAt: new Date("2026-09-30T23:00:00Z") })).toBe("not_required");
+    expect(["GR", "IE", "HR"].map((c) => eu(5_000, { shipToCountryCode: c }))).toEqual(["required", "required", "required"]);
+    // In Europe, not in the EU.
+    expect(["GB", "CH", "NO"].map((c) => eu(5_000, { shipToCountryCode: c }))).toEqual(["not_required", "not_required", "not_required"]);
+  });
+
   it("does not flag an order at or above the $2,500 threshold", () => {
     const result = assessDdpRequirement({
       channel: "ebay",

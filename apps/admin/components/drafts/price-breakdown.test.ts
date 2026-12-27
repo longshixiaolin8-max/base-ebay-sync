@@ -42,7 +42,7 @@ function preview(over: Partial<ProfitPolicy> = {}, intlShipping: { jpy: number }
     current: null,
     pausedReason: null,
     fxRateDate: fx.rateDate,
-    rates: { jpyPerUsd: 154, payoutJpyPerUsd: payout, shippingJpy: Math.round((r.bands.intlShippingUsdCents * payout) / 100) },
+    rates: { usDutyBps: p.usDutyBps ?? null, jpyPerUsd: 154, payoutJpyPerUsd: payout, shippingJpy: Math.round((r.bands.intlShippingUsdCents * payout) / 100) },
     baseSale: base.ok ? { ok: true } : { ok: false, reasons: base.reasons },
   };
 }
@@ -59,6 +59,25 @@ describe("price breakdown", () => {
       // The fees of the settings: 16.65% and $0.40, in yen as they are paid out.
       expect(Math.abs(fee - (usd * 0.1665 + 0.4) * p.rates!.payoutJpyPerUsd)).toBeLessThan(5);
     }
+  });
+
+  it("puts the American duty into the price, so a sale there leaves what BASE leaves", () => {
+    const [plain, duty] = [preview(), preview({ usDutyBps: 1250 })];
+    expect(duty.targetUsdCents).toBeGreaterThan(plain.targetUsdCents);
+    const b = priceBreakdown(duty, price(duty))!;
+    expect(b.rows.reduce((s, r) => s + r.jpy, 0)).toBe(b.netJpy);
+    expect(b.netJpy).toBeGreaterThanOrEqual(52_264);
+    expect(b.netJpy).toBeLessThan(52_274);
+    const row = b.rows.find((r) => r.label === "アメリカの関税")!;
+    expect(Math.abs(-row.jpy - (duty.targetUsdCents / 100) * 0.125 * duty.rates!.payoutJpyPerUsd)).toBeLessThan(2);
+    expect(b.usDutyMissing).toBe(false);
+    // The fee row is eBay's alone.
+    const fee = -b.rows.find((r) => r.label === "eBay の手数料")!.jpy;
+    expect(Math.abs(fee - ((duty.targetUsdCents / 100) * 0.1665 + 0.4) * duty.rates!.payoutJpyPerUsd)).toBeLessThan(5);
+    // Without it, the price a seller gets today: the duty comes out of what is left.
+    expect(priceBreakdown(plain, price(plain))!.usDutyMissing).toBe(true);
+    // Stated as none is not a gap.
+    expect(priceBreakdown(preview({ usDutyBps: 0 }), "500")).toMatchObject({ usDutyMissing: false });
   });
 
   it("shows the shipping as it was entered, and what BASE leaves next to it", () => {

@@ -154,6 +154,8 @@ describe("proposeLayouts (for a shop with no layout yet)", () => {
       expect(p.closing).toMatch(/〔発送方法〕/);
       expect(checkLayout(`${p.layout}\n${p.closing}`)[0]).toMatch(/〔 〕/);
       expect(p.ebay).toMatch(/buyer's responsibility/);
+      // Not said of every country: eBay makes the seller prepay for some.
+      expect(p.ebay).toMatch(/prepa(y|id)/);
       expect(p.ebay).not.toMatch(/[^\x20-\x7e\n〔〕a-z]/i);
     }
   });

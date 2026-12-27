@@ -7,6 +7,7 @@ import { presetFeeRows } from "@/lib/auto-publish-setup";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { SameProfitChoice } from "./SameProfitChoice";
+import { UsDutyField } from "./UsDutyField";
 import {
   EMPTY_FEE_ROW,
   EMPTY_PROFIT_POLICY_FORM,
@@ -160,6 +161,7 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
           </button>
         </div>
         {text("payoutSpreadPercent", "ドル→円の受取時の為替差(%)", "なければ0")}
+        <UsDutyField value={form.usDutyPercent} onChange={(v) => set("usDutyPercent", v)} />
       </fieldset>
 
       <fieldset style={{ margin: "1rem 0", minWidth: 0 }}>

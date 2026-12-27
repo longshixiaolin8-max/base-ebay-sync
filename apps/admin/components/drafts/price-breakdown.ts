@@ -13,6 +13,8 @@ export interface PriceBreakdown {
   baseNetJpy: number | null;
   /** The BASE fees were never entered, so they count as 0 yen and the eBay price is higher. */
   baseFeesMissing: boolean;
+  /** The duty paid in advance on a sale to the United States was never stated, so it is not in the price. */
+  usDutyMissing: boolean;
   jpyPerUsd: number;
 }
 
@@ -24,21 +26,24 @@ export function priceBreakdown(p: ProfitPreviewData | null, priceInput: string):
   const left = takeHomeAt(p, priceInput);
   if (!p?.ok || !p.rates || !left) return null;
   const usd = Math.round(Number(priceInput) * 100) / 100;
-  const { jpyPerUsd, payoutJpyPerUsd, shippingJpy } = p.rates;
+  const { usDutyBps, jpyPerUsd, payoutJpyPerUsd, shippingJpy } = p.rates;
   const paid = Math.round(usd * jpyPerUsd);
   const exchange = paid - Math.round(usd * payoutJpyPerUsd);
-  const fees = paid - exchange - shippingJpy - left.netJpy;
+  const duty = Math.round((usd * payoutJpyPerUsd * (usDutyBps ?? 0)) / 10_000);
+  const fees = paid - exchange - shippingJpy - duty - left.netJpy;
   const fromBase = p.costBasis === "base_price";
   return {
     rows: [
       { label: "買い手が払う値段", jpy: paid },
       { label: "eBay の手数料", jpy: -fees },
       { label: "海外送料", jpy: -shippingJpy },
+      ...(duty > 0 ? [{ label: "アメリカの関税", jpy: -duty }] : []),
       ...(exchange > 0 ? [{ label: "ドルを円に替える費用", jpy: -exchange }] : []),
     ],
     netJpy: left.netJpy,
     baseNetJpy: fromBase ? (p.basisJpy ?? null) : null,
     baseFeesMissing: fromBase && (p.baseSale?.reasons?.includes("base_fees_unknown") ?? false),
+    usDutyMissing: usDutyBps === null || usDutyBps === undefined,
     jpyPerUsd,
   };
 }
