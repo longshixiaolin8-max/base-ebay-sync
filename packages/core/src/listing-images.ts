@@ -173,7 +173,7 @@ export function ebayImagePlanNote(plan: EbayImagePlan): string | undefined {
   const parts: string[] = [];
   if (plan.tooSmall.length > 0) {
     parts.push(
-      `写真${plan.tooSmall.length}枚は小さすぎるため(長い辺が${EBAY_MIN_IMAGE_LONG_SIDE_PX}ピクセル未満)eBayに載せていません。BASEで大きい写真(推奨1280×1280)に差し替えると、次の同期で載ります。`,
+      `写真${plan.tooSmall.length}枚は小さすぎるため(長い辺が${EBAY_MIN_IMAGE_LONG_SIDE_PX}ピクセル未満)eBayに載せていません。商品のページで大きい写真(推奨1280×1280)を足し、小さい写真を外してください。`,
     );
   }
   if (plan.overLimit.length > 0) parts.push(`写真${plan.overLimit.length}枚はeBayの上限(${EBAY_MAX_IMAGES}枚)を超えるため載せていません。`);

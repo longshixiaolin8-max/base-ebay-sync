@@ -230,7 +230,7 @@ export function ProductPhotoOrder({
 
   return (
     <div className="photo-order">
-      <p className="photo-order-help">写真を長押しすると持ち上がります。そのまま指を動かして、置きたい場所で離してください。いらない写真は「外す」を押してください。1枚目が一覧に出る写真です。写真の追加はここではできません。</p>
+      <p className="photo-order-help">写真を長押しすると持ち上がります。そのまま指を動かして、置きたい場所で離してください。いらない写真は「外す」を押してください。1枚目が一覧に出る写真です。</p>
       <ol ref={listRef} className="photo-order-list" onContextMenu={(e) => e.preventDefault()}>
         {order.map((src, i) => (
           <li

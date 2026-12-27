@@ -37,7 +37,7 @@ export interface PhotoOrderResult {
 
 const MAX_PHOTOS = 24;
 
-function urlList(value: unknown): string[] | null {
+export function urlList(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length > MAX_PHOTOS) return null;
   if (!value.every((v) => typeof v === "string" && /^https:\/\/\S+$/.test(v) && v.length <= 2048)) return null;
   return value as string[];
@@ -53,7 +53,7 @@ export function validatePhotoOrderEdit(raw: unknown): PhotoOrderEdit {
 
 function refusal(reason: "invalid" | "unchanged"): never {
   if (reason === "unchanged") throw new ProductEditError("invalid_edit", "写真の並びは変わっていません。");
-  throw new ProductEditError("invalid_edit", "写真は1枚以上残してください。追加はここではできません。");
+  throw new ProductEditError("invalid_edit", "写真は1枚以上残してください。足すときは「写真を足す」を押してください。");
 }
 
 export async function editProductPhotos(deps: PhotoReorderDeps, productId: string, edit: PhotoOrderEdit): Promise<PhotoOrderResult> {

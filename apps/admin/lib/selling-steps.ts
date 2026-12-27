@@ -22,8 +22,7 @@ export interface SellingStep {
   id: ListingGap["id"] | "approve";
   what: string;
   why: string;
-  /** Null when it is done outside this service. */
-  link: { label: string; href: string } | null;
+  link: { label: string; href: string };
 }
 
 export function isEmptyDetail(value: string | null | undefined): boolean {
@@ -47,7 +46,7 @@ export function wordsForTitle(title: string, details: Readonly<Record<string, st
 /** What the listing lacks, in the order to do it. Nothing is guessed about the market, and none of it stops a listing. */
 export function listingGaps(listing: {
   photos: number;
-  /** Photos are added on BASE: the product page here only reorders and removes them. */
+  /** Photos can be added from the product page (not for a product linked from eBay alone). */
   onBase: boolean;
   /** Null when there is no English text, or nobody reads it. */
   english: { title: string; emptyDetails: readonly string[]; titleWords?: readonly string[] } | null;
@@ -55,7 +54,7 @@ export function listingGaps(listing: {
   const gaps: ListingGap[] = [];
   if (listing.photos < PHOTOS_FEW && listing.onBase) {
     const now = listing.photos === 0 ? "写真がありません。" : `写真は${listing.photos}枚です。`;
-    gaps.push({ id: "photos", what: "写真を足す", why: `${now}いろいろな向きと、傷や汚れの写真があると、買い手が決めやすくなります。BASE の管理画面で足すと、このサービスが取り込みます。` });
+    gaps.push({ id: "photos", what: "写真を足す", why: `${now}いろいろな向きと、傷や汚れの写真があると、買い手が決めやすくなります。商品のページの「写真を足す」から足せます。` });
   }
   if (!listing.english) return gaps;
   const { title, emptyDetails, titleWords = [] } = listing.english;
@@ -86,7 +85,7 @@ export function sellingSteps(row: Pick<CommerceRow, "productId" | "images" | "ch
     onBase: row.channelStatus.base !== undefined,
     // The English text only matters where it is read: on eBay, or on its way there.
     english: ebay === "published" || ebay === "pending_approval" ? (row.english ?? null) : null,
-  }).map((g): SellingStep => ({ ...g, link: g.id === "photos" ? null : product }));
+  }).map((g): SellingStep => ({ ...g, link: product }));
   if (ebay !== "pending_approval") return gaps;
   return [
     { id: "approve", what: "eBay に出す", why: "英語の出品文はできていて、あなたの承認を待っています。", link: { label: "確認待ちを開く", href: `/drafts/?id=${row.productId}` } },

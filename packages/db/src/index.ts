@@ -55,4 +55,5 @@ export * from "./listing-status.js";
 export * from "./reconnect.js";
 export * from "./sandbox-photos.js";
 export * from "./product-photos.js";
+export * from "./product-photo-add.js";
 export * from "./base-photo-reorder.js";

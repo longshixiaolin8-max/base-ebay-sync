@@ -455,6 +455,13 @@ const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const sendEmailMock = vi.fn().mockResolvedValue(undefined);
 const resolveProductSyncErrorsMock = vi.fn().mockResolvedValue(1);
 const checkConditionMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ status: "ok", send: _args[3] }));
+const addProductPhotoMock = vi.fn();
+const productPhotoSlotsMock = vi.fn();
+vi.mock("./product-photo-add.js", () => ({
+  addProductPhoto: (...args: unknown[]) => addProductPhotoMock(...args),
+  productPhotoSlots: (...args: unknown[]) => productPhotoSlotsMock(...args),
+  ebayPhotoFailure: () => "",
+}));
 vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
   // Photo path rules are the real ones: they are what keeps one shop off another's photos.
   ...(({ ownsPhotoPath, newPhotoPath, photoPathPrefix }) => ({ ownsPhotoPath, newPhotoPath, photoPathPrefix }))(
@@ -468,6 +475,7 @@ vi.mock("@ai-ec/lambda-shared", async (importOriginal) => ({
   resolveOutdatedPhotoErrors: vi.fn(async () => 0),
   runWithApiQuota: async (_db: unknown, _scope: string, fn: () => Promise<unknown>) => ({ ran: true, value: await fn() }),
   supabasePhotoStorage: () => ({ signedReadUrls: signedReadUrlsMock }),
+  supabasePhotoCopies: () => ({}),
   admitAiProcessing: (...args: unknown[]) => admitAiProcessingMock(...args),
   releaseAiProcessing: (...args: unknown[]) => releaseAiProcessingMock(...args),
   settleAiCalls: (...args: unknown[]) => settleAiCallsMock(...args),
@@ -4909,6 +4917,29 @@ describe("admin-api handler", () => {
         expect((await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/publish/extra`))).statusCode).toBe(404);
         expect((await callHandler(makeEvent("DELETE", `/admin/new-listings/${ID}`))).statusCode).toBe(404);
       });
+    });
+
+    it("adds a photo to the shop's own product and records it, and passes a refusal on in the seller's words", async () => {
+      const { ProductEditError } = await import("./product-edit.js");
+      const at = (step: string, body: unknown) => callHandler(makeEvent("POST", `/admin/products/p1/photos/${step}`, {}, body));
+      productPhotoSlotsMock.mockResolvedValueOnce([{ path: "p", token: "t" }]);
+      expect(JSON.parse((await at("slots", { count: 2 })).body!)).toEqual({ slots: [{ path: "p", token: "t" }] });
+      expect(productPhotoSlotsMock).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_A }), "p1", 2);
+
+      const body = { seen: ["https://b/1.jpg"], path: "p" };
+      addProductPhotoMock.mockResolvedValueOnce({ images: ["https://b/1.jpg", "https://b/2.jpg"], ebay: "queued" });
+      expect((await at("add", body)).statusCode).toBe(200);
+      expect(addProductPhotoMock).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT_A }), "p1", body);
+      expect(recordAuditLogMock).toHaveBeenLastCalledWith(
+        expect.anything(),
+        expect.objectContaining({ tenantId: TENANT_A, action: "product_photo_added", entityId: "p1", before: { photos: 1 }, after: { photos: 2, ebay: "queued" } }),
+      );
+
+      addProductPhotoMock.mockRejectedValueOnce(new ProductEditError("photo_not_added", "BASE に写真を足せませんでした"));
+      const refused = await at("add", body);
+      expect(refused.statusCode).toBe(409);
+      expect(JSON.parse(refused.body!)).toEqual({ error: "photo_not_added", message: "BASE に写真を足せませんでした" });
+      expect(recordAuditLogMock.mock.calls.filter((c) => (c[1] as { action: string }).action === "product_photo_added")).toHaveLength(1);
     });
 
     it("archives a sold product and records it in the audit log", async () => {

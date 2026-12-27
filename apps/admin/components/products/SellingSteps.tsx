@@ -21,7 +21,7 @@ export function SellingSteps({ row }: { row: CommerceRow }) {
               <li key={s.id}>
                 <strong>{s.what}</strong>
                 <p>{s.why}</p>
-                {s.link && <Link href={s.link.href}>{s.link.label}</Link>}
+                <Link href={s.link.href}>{s.link.label}</Link>
               </li>
             ))}
           </ol>
