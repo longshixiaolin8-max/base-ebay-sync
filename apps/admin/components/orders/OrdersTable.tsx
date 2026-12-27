@@ -2,6 +2,7 @@ import { EmptyState, SkeletonRows } from "@/components/Skeleton";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Pagination } from "@/components/ui/Pagination";
 import { confirmWithoutCostNote } from "@/lib/cost-missing";
+import { orderDeductions } from "@/lib/order-deductions";
 import { ORDER_STATUS_BADGE, ORDER_STATUS_LABEL } from "@/lib/order-copy";
 import type { ReactNode } from "react";
 import { OrderFlags } from "./OrderFlags";
@@ -31,10 +32,6 @@ interface OrdersTableProps {
 
 function jpy(n: number): string {
   return `¥${n.toLocaleString()}`;
-}
-
-function feesJpy(order: OrderRow, usdPerJpy: number): number {
-  return Math.round(((order.ebayFeeUsdCents ?? 0) + (order.paymentFeeUsdCents ?? 0)) / 100 / usdPerJpy);
 }
 
 export function OrdersTable({
@@ -86,24 +83,17 @@ export function OrdersTable({
       ) : visibleOrders.length === 0 ? (
         <EmptyState>該当する注文はありません。</EmptyState>
       ) : (
-        <div className="table-wrapper">
+        <div className="table-wrapper orders-list">
           <table>
             <thead>
               <tr>
                 <th>
                   <Checkbox checked={allSelected} onChange={onToggleSelectAll} label="すべて選択" labelHidden />
                 </th>
-                <th>注文番号</th>
-                <th>商品</th>
+                <th>注文</th>
                 <th>状態</th>
-                <th>売れた場所</th>
-                <th>数量</th>
                 <th>売れた金額</th>
-                <th>仕入れ値</th>
-                <th>手数料</th>
-                <th>送料</th>
                 <th>利益</th>
-                <th>注文日時</th>
               </tr>
             </thead>
             <tbody>
@@ -113,34 +103,36 @@ export function OrdersTable({
                     <Checkbox checked={selectedIds.has(o.id)} onChange={() => onToggleSelect(o.id)} label={`${o.externalOrderId}を選択`} labelHidden />
                   </td>
                   <td>
-                    {o.externalOrderId}
-                    <div className="order-list-line">
-                      <OrderFlags order={o} />
-                    </div>
-                  </td>
-                  <td>
                     <div className="inventory-row-product">
                       {o.product?.images[0] ? <img src={o.product.images[0]} alt="" className="inventory-row-thumb" /> : <div className="inventory-row-thumb inventory-row-thumb-empty" aria-hidden="true" />}
                       <div>
-                        {o.product?.title ?? o.productId}
-                        <div className="job-queue-sku">{o.product?.sku ?? "—"}</div>
+                        {/* The row's own click does the opening; the button is what the keyboard reaches. */}
+                        <button type="button" className="orders-row-open" aria-expanded={o.id === selectedOrderId}>
+                          {o.product?.title ?? "(商品が見つかりません)"}
+                          {o.quantity > 1 && ` × ${o.quantity}個`}
+                        </button>
+                        <div className="job-queue-sku">
+                          {o.channel === "ebay" ? "eBay" : "BASE"} {o.externalOrderId}
+                        </div>
+                        <div className="job-queue-sku">{new Date(o.placedAt).toLocaleString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" })}</div>
+                        <div className="order-list-line">
+                          <OrderFlags order={o} />
+                        </div>
                       </div>
                     </div>
                   </td>
                   <td>
                     <span className={ORDER_STATUS_BADGE[o.status]}>{ORDER_STATUS_LABEL[o.status]}</span>
                   </td>
-                  <td>{o.channel === "ebay" ? "eBay" : "BASE"}</td>
-                  <td>{o.quantity}</td>
                   <td>{usdPerJpy ? jpy(Math.round(o.profit.revenueUsdCents / 100 / usdPerJpy)) : "—"}</td>
-                  <td>{o.costJpy != null ? jpy(o.costJpy * o.quantity) : o.profit.costMissing ? "未入力" : "—"}</td>
-                  <td>{usdPerJpy && (o.ebayFeeUsdCents !== null || o.paymentFeeUsdCents !== null) ? jpy(feesJpy(o, usdPerJpy)) : "—"}</td>
-                  <td>{o.shippingCostJpy != null ? jpy(o.shippingCostJpy) : "—"}</td>
                   <td>
                     {usdPerJpy && o.status !== "CANCELLED" ? jpy(Math.round(o.profit.netProfitUsdCents / 100 / usdPerJpy)) : "—"}
-                    {o.profit.costMissing && <div className="job-queue-sku" style={{ whiteSpace: "nowrap" }}>仕入れを引く前</div>}
+                    {orderDeductions(o, usdPerJpy).map((d) => (
+                      <div key={d} className="job-queue-sku" style={{ whiteSpace: "nowrap" }}>
+                        {d}
+                      </div>
+                    ))}
                   </td>
-                  <td>{new Date(o.placedAt).toLocaleString("ja-JP")}</td>
                 </tr>
               ))}
             </tbody>
