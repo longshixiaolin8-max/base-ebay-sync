@@ -376,21 +376,28 @@ export async function editProduct(deps: ProductEditDeps, productId: string, edit
       await deps.enqueueEbayUpdate(productId, null);
       result.ebay = { status: "regenerating" };
     }
-  } else if (japaneseApplied && (fields.titleJa || fields.descriptionJa) && deps.recheckHold && (await isHeld(db, tenantId, productId))) {
-    // Not on eBay because its draft was held (the first real listing: the description said 新品
-    // while the photos showed wear). The merchant fixed the Japanese here, so it is evaluated
-    // again from the new text, as BASE products are when their BASE text changes.
-    await deps.recheckHold(productId);
-    result.ebay = { status: "rechecking" };
-  } else if (japaneseApplied && (fields.titleJa || fields.descriptionJa) && draft && !englishChanged && deps.redraft) {
-    // Waiting for approval: the poll sees BASE holding exactly what this service saved, so
-    // nothing else would ever notice that the English still says the old thing.
-    await deps.redraft(productId);
-    result.ebay = { status: "redrafting" };
-  } else if (englishChanged) {
-    result.ebay = { status: "not_listed" };
+  } else {
+    const again = japaneseApplied && (fields.titleJa || fields.descriptionJa) ? await writeEnglishAgain(deps, productId, draft !== undefined && !englishChanged) : null;
+    if (again) result.ebay = { status: again };
+    else if (englishChanged) result.ebay = { status: "not_listed" };
   }
   return result;
+}
+
+/** The Japanese text of a product that is not on eBay was changed here: its English follows. */
+async function writeEnglishAgain(deps: ProductEditDeps, productId: string, outdatedDraft: boolean): Promise<"rechecking" | "redrafting" | null> {
+  if (deps.recheckHold && (await isHeld(deps.db, deps.tenantId, productId))) {
+    // Not on eBay because its draft was held (the first real listing: the description said 新品
+    // while the photos showed wear). The merchant fixed the Japanese here, so it is evaluated
+    // again from the new text.
+    await deps.recheckHold(productId);
+    return "rechecking";
+  }
+  if (!outdatedDraft || !deps.redraft) return null;
+  // Waiting for approval: the poll sees BASE holding exactly what this service saved, so
+  // nothing else would ever notice that the English still says the old thing.
+  await deps.redraft(productId);
+  return "redrafting";
 }
 
 async function isHeld(db: Database, tenantId: string, productId: string): Promise<boolean> {
@@ -437,6 +444,10 @@ export async function retryProductChange(deps: ProductEditDeps, changeId: string
       await sendToEbay(deps, product.id, changeId);
       result.ebay = { status: "queued" };
     }
+  } else if (base.status === "applied" && (fields.titleJa || fields.descriptionJa)) {
+    const [draft] = await db.select({ id: aiListingDraft.id }).from(aiListingDraft).where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, product.id))).limit(1);
+    const again = await writeEnglishAgain(deps, product.id, draft !== undefined);
+    if (again) result.ebay = { status: again };
   }
   return result;
 }

@@ -1,9 +1,11 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
-import { baseSideEdit, type ChannelType, type ExternalProduct, getPlanLimits, otherChannels, pickTemplate } from "@ai-ec/core";
+import { baseSideEdit, type ChannelType, draftFreshness, type ExternalProduct, getPlanLimits, otherChannels, pickTemplate } from "@ai-ec/core";
 import {
+  aiListingDraft,
   type ApplyBaseStockReportResult,
   applyBaseStockReport,
   channelListings,
+  clearListingHold,
   closeJobErrors,
   countManagedProducts,
   getTenantBillingStatus,
@@ -25,6 +27,7 @@ import {
   insertImportedBaseProduct,
   lockProductQuota,
   applyJapaneseEdit,
+  listingHolds,
   listListingTemplates,
 } from "@ai-ec/db";
 import {
@@ -46,7 +49,7 @@ import {
   type QuotaGrant,
   resolveOutdatedPhotoErrors,
 } from "@ai-ec/lambda-shared";
-import { and, eq, inArray, like } from "drizzle-orm";
+import { and, desc, eq, inArray, like } from "drizzle-orm";
 import { closeLeftOut, reportLeftOut } from "./limit-notice.js";
 import { reportLiveVariations } from "./live-variations.js";
 
@@ -160,6 +163,42 @@ async function propagateStockOnlyChangeToOtherChannels(
       { type: `${channel}_update`, tenantId, productId },
     );
   }
+}
+
+type ProductContent = Pick<typeof productMaster.$inferSelect, "title" | "descriptionJa" | "priceJpy" | "images" | "contentHash">;
+
+/**
+ * The seller changed a product on BASE's own screen (decision 179). One that is on eBay has its
+ * English seen to by its update; for one waiting for approval, or held for missing information,
+ * nothing was asked for, and its English went on saying the old thing. It is written again from
+ * the new text and waits for the seller's approval, also while auto-publish is on.
+ */
+async function rewriteEnglishAfterBaseEdit(
+  tx: Database,
+  tenantId: string,
+  product: { id: string; status: string } & ProductContent,
+  after: ProductContent,
+  changedAt: Date,
+): Promise<void> {
+  const sameText = product.title === after.title && product.descriptionJa === after.descriptionJa && JSON.stringify(product.images) === JSON.stringify(after.images);
+  if (sameText || product.status === "archived" || (await isListingPublished(tx, product.id, "ebay"))) return;
+  const [draft] = await tx.select().from(aiListingDraft).where(eq(aiListingDraft.productId, product.id)).orderBy(desc(aiListingDraft.createdAt)).limit(1);
+  const [hold] = await tx.select({ id: listingHolds.productId }).from(listingHolds).where(eq(listingHolds.productId, product.id)).limit(1);
+  if (draft && draftFreshness(draft, after) !== "stale") {
+    // Put back to the text the English was made from: what was missing was another text's.
+    if (hold) await clearListingHold(tx, product.id);
+    return;
+  }
+  // Never drafted: the first draft is still to come, and reads what is current then.
+  if (!draft && !hold) return;
+  const retry = `base:${changedAt.getTime()}`;
+  await insertOutboxJob(tx, tenantId, "ai_generate", `${tenantId}:ai-generate:${product.id}:${after.contentHash}:${retry}`, product.id, {
+    type: "ai_generate",
+    tenantId,
+    productId: product.id,
+    retry,
+    reviewFirst: true,
+  });
 }
 
 function queueUrlForJobType(queues: ReturnType<typeof getQueueUrls>, type: string): string | null {
@@ -574,6 +613,8 @@ export async function reconcileAppBaseItems(db: Database, tenantId: string, item
           productId: product.id,
         });
       }
+      const after = { title: edit.titleJa ?? product.title, descriptionJa: edit.descriptionJa ?? product.descriptionJa, priceJpy: edit.priceJpy ?? product.priceJpy, images: product.images, contentHash: hash };
+      await rewriteEnglishAfterBaseEdit(tx as unknown as Database, tenantId, product, after, item.updatedAt);
     });
     changed += 1;
   }
@@ -794,6 +835,8 @@ async function upsertKnownProduct(db: Database, tenantId: string, item: External
           productId: existing.id,
         });
       }
+      const after = { title: item.title, descriptionJa: item.descriptionHtml, priceJpy: item.priceJpy, images: item.images, contentHash: hash };
+      await rewriteEnglishAfterBaseEdit(tx as unknown as Database, tenantId, existing, after, item.updatedAt);
     });
     return null;
   }
