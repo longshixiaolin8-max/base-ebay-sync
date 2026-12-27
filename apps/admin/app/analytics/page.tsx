@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
+import Link from "next/link";
+import { COST_MISSING_ORDERS_HREF, costMissingNote } from "@/lib/cost-missing";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -90,6 +92,8 @@ export default function AnalyticsPage() {
   const approvalDelta = summary ? deltaText(summary.kpi.aiDraftApprovalRate.deltaPct, "pt") : null;
 
   const categorySegments = summary?.categoryRevenue.map((c, i) => ({ label: c.category, value: c.revenueJpy, colorVar: DONUT_COLORS[i % DONUT_COLORS.length]! })) ?? [];
+  // The figures above are this month's, the ones below the chosen period's: whichever holds more.
+  const costNote = costMissingNote(Math.max(summary?.costMissingOrders?.month ?? 0, summary?.costMissingOrders?.range ?? 0));
   const categoryTotal = categorySegments.reduce((s, c) => s + c.value, 0);
 
   return (
@@ -119,6 +123,12 @@ export default function AnalyticsPage() {
           <KpiCard icon={ShieldIcon} color="green" value={summary ? `${summary.kpi.syncSuccessRate.value}%` : "..."} label="同期成功率" />
           <KpiCard icon={SparkleIcon} color="purple" value={summary?.kpi.aiDraftApprovalRate.value != null ? `${summary.kpi.aiDraftApprovalRate.value}%` : "—"} label="AI下書き承認率" sub={approvalDelta ? <span className={approvalDelta.up ? "kpi-trend up" : "kpi-trend down"}>{approvalDelta.up ? "↑" : "↓"} {approvalDelta.text}</span> : undefined} />
         </div>
+        {costNote && (
+          <p className="inventory-detail-hint cost-missing-hint">
+            {costNote}
+            <Link href={COST_MISSING_ORDERS_HREF}>その注文を見る</Link>
+          </p>
+        )}
 
         <div className="inventory-charts-row">
           <div className="card card-pad">

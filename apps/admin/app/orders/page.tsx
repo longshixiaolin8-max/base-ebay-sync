@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { ORDER_STATUS_LABEL } from "@/lib/order-copy";
+import { costMissingNote } from "@/lib/cost-missing";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -81,17 +82,22 @@ export default function OrdersPage() {
   const [q, setQ] = useState("");
   const [channel, setChannel] = useState("all");
   const [status, setStatus] = useState("all");
+  const [profitStatus, setProfitStatus] = useState("all");
   // A link can open the list on one state (e.g. やること's "キャンセルされた注文" → ?status=CANCELLED).
   useEffect(() => {
-    const fromLink = new URLSearchParams(window.location.search).get("status");
+    const params = new URLSearchParams(window.location.search);
+    const fromLink = params.get("status");
     if (fromLink) {
       setStatus(fromLink);
       // A cancellation can come weeks after the order: look back further than the usual 30 days
       // (orders are checked for cancellation up to 60 days, and stay on やること 14 days more).
       setFrom(daysAgo(fromLink === "UNSHIPPED" ? 364 : 89));
     }
+    if (params.get("profitStatus") === "cost_missing") {
+      setProfitStatus("cost_missing");
+      setFrom(daysAgo(364));
+    }
   }, []);
-  const [profitStatus, setProfitStatus] = useState("all");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
 
@@ -134,6 +140,8 @@ export default function OrdersPage() {
       );
       if (seq !== loadSeq.current) return;
       setOrders(res.orders);
+      // Only what is in sight stays chosen: a profit is never confirmed for an order the list no longer shows.
+      setSelectedIds((prev) => new Set(res.orders.filter((o) => prev.has(o.id)).map((o) => o.id)));
       setTotal(res.total);
       setAvgProfitMarginBasisPoints(res.avgProfitMarginBasisPoints);
       setUsdPerJpy(res.usdPerJpy);
@@ -186,8 +194,8 @@ export default function OrdersPage() {
     setNextStatus(null);
     setExtra(EMPTY_EXTRA);
     setDdpConfirmed(false);
-    setActiveTab("info");
-  }, [selectedOrderId]);
+    setActiveTab(profitStatus === "cost_missing" ? "profit" : "info"); // where the cost is entered
+  }, [selectedOrderId, profitStatus]);
 
   function handleNextStatusChange(status: OrderStatus | null) {
     setNextStatus(status);
@@ -218,6 +226,16 @@ export default function OrdersPage() {
       if (next.status === "UNSHIPPED" && from > daysAgo(364)) setFrom(daysAgo(364));
     }
     setPage(1);
+  }
+
+  /** The orders the note next to the totals is about: nothing else may narrow the list. */
+  function showCostMissing() {
+    setQ("");
+    setChannel("all");
+    setStatus("all");
+    setProfitStatus("cost_missing");
+    setPage(1);
+    if (isPhone) window.scrollTo(0, 0);
   }
 
   function clearFilters() {
@@ -344,6 +362,12 @@ export default function OrdersPage() {
       onSubmitStatusChange={handleSubmitStatusChange}
       onFinalizeProfit={handleFinalizeProfit}
       onTrackingSent={() => void loadOrders()}
+      onCostSaved={() => {
+        notify("仕入れ値を保存しました。利益を計算し直しています。", "success");
+        void Promise.all([loadOrders(), loadSummary()]);
+        // It has just left the list of orders without a cost: on to the next one.
+        if (isPhone && profitStatus === "cost_missing") backToList();
+      }}
       busy={busy}
       onClose={isPhone ? undefined : () => setSelectedOrderId(null)}
     />
@@ -357,6 +381,15 @@ export default function OrdersPage() {
       <KpiCard icon={ClockIcon} color="orange" value={summary?.kpi.returnCount.value ?? "..."} label="返品" sub={summary ? <span className={summary.kpi.returnCount.deltaAbs <= 0 ? "kpi-trend up" : "kpi-trend down"}>{summary.kpi.returnCount.deltaAbs >= 0 ? "↑" : "↓"} {summary.kpi.returnCount.deltaAbs}(前日比)</span> : undefined} />
       <KpiCard icon={TrendUpIcon} color="green" value={summary?.kpi.profitMarginPct.value != null ? `${summary.kpi.profitMarginPct.value.toFixed(1)}%` : "..."} label="利益率" sub={marginDelta ? <span className={marginDelta.up ? "kpi-trend up" : "kpi-trend down"}>{marginDelta.up ? "↑" : "↓"} {marginDelta.text}</span> : undefined} />
     </div>
+  );
+  const costNote = costMissingNote(summary?.costMissingOrders?.range);
+  const costHint = costNote && profitStatus !== "cost_missing" && (
+    <p className="inventory-detail-hint cost-missing-hint">
+      {costNote}
+      <button type="button" className="secondary" onClick={showCostMissing}>
+        その注文を見る
+      </button>
+    </p>
   );
   const charts = (
     <div className="inventory-charts-row">
@@ -394,10 +427,15 @@ export default function OrdersPage() {
                   ["all", "すべて"],
                   ["UNSHIPPED", "これから発送"],
                 ].map(([value, label]) => (
-                  <button key={value} type="button" className="filter-tab" data-active={status === value} onClick={() => changeFilters({ status: value })}>
+                  <button key={value} type="button" className="filter-tab" data-active={status === value && profitStatus !== "cost_missing"} onClick={() => changeFilters({ status: value, profitStatus: "all" })}>
                     {label}
                   </button>
                 ))}
+                {profitStatus === "cost_missing" && (
+                  <button type="button" className="filter-tab" data-active="true">
+                    仕入れ値が未入力
+                  </button>
+                )}
               </div>
               {orders.length > 0 ? (
                 <PhoneOrderList orders={orders} usdPerJpy={usdPerJpy} onOpen={openOnPhone} />
@@ -410,6 +448,7 @@ export default function OrdersPage() {
               </Fold>
               <Fold title="売上と利益のまとめ">
                 {figures}
+                {costHint}
                 {charts}
               </Fold>
             </>
@@ -426,6 +465,7 @@ export default function OrdersPage() {
         <PageHeader title="注文" lead="注文を選ぶと、発送先を見て「発送した」を記録できます。" />
 
         {figures}
+        {costHint}
 
         <div className="inventory-main-layout">
           <div className="inventory-main-col">

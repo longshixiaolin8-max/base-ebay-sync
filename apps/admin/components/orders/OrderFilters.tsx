@@ -36,6 +36,7 @@ export function OrderFilters({ values, onChange, onClear }: { values: OrderFilte
         <option value="finalized">確定済み</option>
         <option value="unfinalized">まだ確定していない</option>
         <option value="below_average">利益率が低い</option>
+        <option value="cost_missing">仕入れ値が未入力</option>
       </Select>
       <button type="button" className="secondary" onClick={onClear}>
         元に戻す

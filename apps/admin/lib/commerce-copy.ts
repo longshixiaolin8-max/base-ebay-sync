@@ -12,6 +12,7 @@ export interface CommerceRow {
   currentEbayPriceUsdCents: number | null;
   revenueUsdCents: number;
   netProfitUsdCents: number;
+  costMissingOrders: number;
   profitMarginBasisPoints: number | null;
   daysUnsold: number | null;
   staleLevel: "fresh" | "stale_30" | "stale_60" | "stale_90";
@@ -58,6 +59,11 @@ export function overallMargin(rows: CommerceRow[]): number | null {
   return revenue > 0 ? Math.round((rows.reduce((sum, r) => sum + r.netProfitUsdCents, 0) / revenue) * 10_000) : null;
 }
 
+/** After a product's profit, when some of its orders have no purchase cost. */
+export function costMissingText(row: CommerceRow): string | null {
+  return row.costMissingOrders > 0 ? `${row.costMissingOrders}件は仕入れ値が未入力で、引いていません` : null;
+}
+
 /** Where the product is on one site, for the CSV. */
 function listedText(channel: string, status: string | undefined): string {
   return status === undefined ? "なし" : channelStatusView({ channel, status }).label;
@@ -80,6 +86,7 @@ export function commerceCsv(rows: CommerceRow[], usdPerJpy: number): string {
     centsToYen(r.netProfitUsdCents, usdPerJpy),
     r.profitMarginBasisPoints === null ? "" : r.profitMarginBasisPoints / 100,
     r.daysUnsold ?? "",
+    r.costMissingOrders,
   ]);
-  return [["商品番号", "商品名", "BASE", "eBay", "在庫", "売上(円)", "利益(円)", "利益率(%)", "売れていない日数"], ...lines].map((l) => l.map(csvCell).join(",")).join("\n");
+  return [["商品番号", "商品名", "BASE", "eBay", "在庫", "売上(円)", "利益(円)", "利益率(%)", "売れていない日数", "仕入れ値が未入力の注文数"], ...lines].map((l) => l.map(csvCell).join(",")).join("\n");
 }

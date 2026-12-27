@@ -5,6 +5,8 @@ export interface OrderProduct {
   sku: string;
   title: string;
   images: string[];
+  /** The product's cost now; the order's own is OrderRow.costJpy. */
+  costJpy: number | null;
 }
 
 export interface OrderProfit {
@@ -13,6 +15,8 @@ export interface OrderProfit {
   costUsdCents: number;
   netProfitUsdCents: number;
   profitMarginBasisPoints: number | null;
+  /** Nobody entered what the item cost: netProfitUsdCents is before paying for it. */
+  costMissing: boolean;
 }
 
 export type DdpComplianceStatus = "required" | "not_required" | "unknown";
@@ -98,4 +102,5 @@ export interface OrdersSummary {
   kpi: OrdersKpi;
   trend: TrendPoint[];
   channelBreakdown: { base: ChannelBreakdown; ebay: ChannelBreakdown };
+  costMissingOrders: { last24h: number; range: number };
 }

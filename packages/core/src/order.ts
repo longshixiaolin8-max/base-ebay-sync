@@ -60,6 +60,14 @@ export function countsAsSale(order: { status: string }): boolean {
   return order.status !== "CANCELLED";
 }
 
+/**
+ * Sold, but nobody entered what the item cost: its "profit" is what is left before paying for it,
+ * and says nothing about a profit rate. A cost of 0 yen was entered, so it is not missing (decision 165).
+ */
+export function isCostMissing(order: { status: string; costJpy: number | null }): boolean {
+  return countsAsSale(order) && order.costJpy === null;
+}
+
 /** Wire shape of an orders row, for admin-api responses and the admin frontend. */
 export const Order = z.object({
   id: z.string().uuid(),

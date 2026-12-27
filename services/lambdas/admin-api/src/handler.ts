@@ -72,6 +72,7 @@ import {
   assessDdpRequirement,
   classifyStaleness,
   countsAsSale,
+  isCostMissing,
   daysWithoutSale,
   computeDynamicPrice,
   computeLearnedTargetMargin,
@@ -183,6 +184,7 @@ import {
   getTenantMarginHistory,
   InvalidOrderTransitionError,
   setEbayOrderTracking,
+  setOrderCost,
   approvedContentKey,
   inventoryMaster,
   listOrdersForProduct,
@@ -260,7 +262,7 @@ import {
   memoizedLearned,
   newRuleRunStats,
 } from "@ai-ec/lambda-shared";
-import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, ilike, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 
 const USD_PER_JPY_FALLBACK = 0.0067;
@@ -3590,7 +3592,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const offset = Math.max(0, Number(event.queryStringParameters?.offset) || 0);
       const profitStatusRaw = event.queryStringParameters?.profitStatus;
       const profitStatus =
-        profitStatusRaw === "finalized" || profitStatusRaw === "unfinalized" || profitStatusRaw === "below_average"
+        profitStatusRaw === "finalized" || profitStatusRaw === "unfinalized" || profitStatusRaw === "below_average" || profitStatusRaw === "cost_missing"
           ? profitStatusRaw
           : undefined;
 
@@ -3602,6 +3604,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (toRaw) conditions.push(lte(orders.placedAt, new Date(`${toRaw}T23:59:59.999Z`)));
       if (profitStatus === "finalized") conditions.push(isNotNull(orders.profitFinalizedAt));
       else if (profitStatus === "unfinalized") conditions.push(isNull(orders.profitFinalizedAt));
+      else if (profitStatus === "cost_missing") conditions.push(isNull(orders.costJpy), ne(orders.status, "CANCELLED")); // isCostMissing
       if (q) {
         const searchCondition = or(ilike(productMaster.title, `%${q}%`), ilike(productMaster.sku, `%${q}%`), ilike(orders.externalOrderId, `%${q}%`));
         if (searchCondition) conditions.push(searchCondition);
@@ -3624,7 +3627,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // This lets a finalized order still get a real, consistent margin figure here (finalized_
       // net_profit_usd_cents / this same live revenue) instead of one being unavailable.
       function marginBasisPointsFor(order: typeof orders.$inferSelect): number | null {
-        if (!countsAsSale(order)) return null;
+        // Without the cost every order would look like 100%, and pull the average up for the rest.
+        if (!countsAsSale(order) || isCostMissing(order)) return null;
         const live = getLiveOrderProfit(order, usdPerJpy);
         if (!order.profitFinalizedAt) return live.profitMarginBasisPoints;
         return live.revenueUsdCents > 0 ? Math.round(((order.finalizedNetProfitUsdCents ?? 0) / live.revenueUsdCents) * 10000) : null;
@@ -3659,6 +3663,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             costUsdCents: sold ? live.costUsdCents : 0,
             netProfitUsdCents: !sold ? 0 : r.order.profitFinalizedAt ? (r.order.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents,
             profitMarginBasisPoints: marginBasisPoints,
+            costMissing: isCostMissing(r.order),
           },
           hasPossibleDoubleSale: doubleSaleProductIds.has(r.order.productId),
           belowAverageMargin:
@@ -3871,6 +3876,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         },
         trend,
         channelBreakdown: { base: channelBreakdown("base"), ebay: channelBreakdown("ebay") },
+        costMissingOrders: { last24h: last24hOrders.filter(isCostMissing).length, range: rangeOrders.filter(isCostMissing).length },
       });
     }
 
@@ -4213,6 +4219,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         trend,
         channelByMonth,
         profitWaterfall,
+        costMissingOrders: { month: currentMonthOrders.filter(isCostMissing).length, range: rangeOrders.filter(isCostMissing).length },
         categoryRevenue,
         turnoverHeatmap: { weeks, categories: heatmapCategories, cells: heatmapCells },
         funnel,
@@ -4235,15 +4242,16 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         computeSyncConfidence(db, tenantId, "ebay", days * 24),
       ]);
 
-      const byProduct = new Map<string, { revenueUsdCents: number; netProfitUsdCents: number; orderCount: number; unitsSold: number }>();
+      const byProduct = new Map<string, { revenueUsdCents: number; netProfitUsdCents: number; orderCount: number; unitsSold: number; costMissingOrders: number }>();
       for (const o of placedOrders.filter(countsAsSale)) {
         const live = getLiveOrderProfit(o, usdPerJpy);
         const netProfitUsdCents = o.profitFinalizedAt ? (o.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents;
-        const entry = byProduct.get(o.productId) ?? { revenueUsdCents: 0, netProfitUsdCents: 0, orderCount: 0, unitsSold: 0 };
+        const entry = byProduct.get(o.productId) ?? { revenueUsdCents: 0, netProfitUsdCents: 0, orderCount: 0, unitsSold: 0, costMissingOrders: 0 };
         entry.revenueUsdCents += live.revenueUsdCents;
         entry.netProfitUsdCents += netProfitUsdCents;
         entry.orderCount += 1;
         entry.unitsSold += o.quantity;
+        if (isCostMissing(o)) entry.costMissingOrders += 1;
         byProduct.set(o.productId, entry);
       }
 
@@ -4282,6 +4290,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           revenueJpy: usdCentsToJpy(stats.revenueUsdCents),
           profitJpy: usdCentsToJpy(stats.netProfitUsdCents),
           orderCount: stats.orderCount,
+          costMissingOrders: stats.costMissingOrders,
           turnoverRate,
           // Channel-level (eBay) confidence reused as a proxy -- computeSyncConfidence has no
           // per-product granularity anywhere in this codebase.
@@ -4456,6 +4465,19 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         after: { netProfitUsdCents: updated.finalizedNetProfitUsdCents },
       });
       return json(200, { order: updated });
+    }
+
+    // The purchase cost of an order sold before it was entered: the product's own cost is only
+    // copied to an order when it sells (decision 165).
+    if (method === "POST" && /^\/admin\/orders\/[^/]+\/cost$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const costJpy = amountOrNull((JSON.parse(event.body ?? "{}") as { costJpy?: unknown }).costJpy);
+      if (costJpy === undefined) return json(400, INVALID_AMOUNT);
+      const { before, order } = await setOrderCost(db, tenantId, id, costJpy);
+      if (before !== costJpy) {
+        await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "order_cost_changed", entityType: "order", entityId: id, before: { costJpy: before }, after: { costJpy } });
+      }
+      return json(200, { orderId: order.id, costJpy: order.costJpy });
     }
 
     // --- Commercial-features round: 仕入 (purchase cost entry, item #3/#4) ---

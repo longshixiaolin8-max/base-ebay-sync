@@ -1,4 +1,4 @@
-import { classifyStaleness, countsAsSale, daysWithoutSale, type StaleLevel } from "@ai-ec/core";
+import { classifyStaleness, countsAsSale, daysWithoutSale, isCostMissing, type StaleLevel } from "@ai-ec/core";
 import { and, eq, inArray, max, ne } from "drizzle-orm";
 import type { Database } from "./client.js";
 import type { InventoryBreakdown } from "./inventory-breakdown.js";
@@ -19,6 +19,8 @@ export interface CommerceProduct {
   currentEbayPriceUsdCents: number | null;
   revenueUsdCents: number;
   netProfitUsdCents: number;
+  /** Orders in these sums whose purchase cost nobody entered: it is not taken off the profit. */
+  costMissingOrders: number;
   profitMarginBasisPoints: number | null;
   /** Days since the last sale, or since it was registered; null when there is none left to sell. */
   daysUnsold: number | null;
@@ -68,12 +70,13 @@ export async function listCommerceProducts(
       .where(and(eq(snsContent.tenantId, tenantId), inArray(snsContent.productId, ids))),
   ]);
 
-  const sums = new Map<string, { revenue: number; profit: number; last: Date | null }>();
+  const sums = new Map<string, { revenue: number; profit: number; costMissing: number; last: Date | null }>();
   for (const order of sales.filter(countsAsSale)) {
-    const sum = sums.get(order.productId) ?? { revenue: 0, profit: 0, last: null };
+    const sum = sums.get(order.productId) ?? { revenue: 0, profit: 0, costMissing: 0, last: null };
     const live = getLiveOrderProfit(order, usdPerJpy);
     sum.revenue += live.revenueUsdCents;
     sum.profit += order.profitFinalizedAt ? (order.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents;
+    if (isCostMissing(order)) sum.costMissing += 1;
     if (!sum.last || order.placedAt > sum.last) sum.last = order.placedAt;
     sums.set(order.productId, sum);
   }
@@ -102,6 +105,7 @@ export async function listCommerceProducts(
         currentEbayPriceUsdCents: ebay?.repriced ?? ebay?.synced ?? null,
         revenueUsdCents: sum?.revenue ?? 0,
         netProfitUsdCents: sum?.profit ?? 0,
+        costMissingOrders: sum?.costMissing ?? 0,
         profitMarginBasisPoints: sum && sum.revenue > 0 ? Math.round((sum.profit / sum.revenue) * 10_000) : null,
         daysUnsold,
         staleLevel: classifyStaleness(daysUnsold ?? 0),

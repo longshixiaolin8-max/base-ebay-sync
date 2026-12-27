@@ -269,6 +269,23 @@ export async function transitionOrderStatus(
   return updated;
 }
 
+/**
+ * What one item of an order cost to buy, entered or corrected after the sale (null: not known).
+ * A profit already confirmed with another cost is no longer right: it goes back to unconfirmed.
+ */
+export async function setOrderCost(db: Database, tenantId: string, orderId: string, costJpy: number | null): Promise<{ before: number | null; order: OrderRow }> {
+  const current = await getOrderById(db, tenantId, orderId);
+  if (!current) throw new NotFoundError("order", orderId);
+  if (current.costJpy === costJpy) return { before: costJpy, order: current };
+  const [order] = await db
+    .update(orders)
+    .set({ costJpy, profitFinalizedAt: null, finalizedNetProfitUsdCents: null, updatedAt: new Date() })
+    .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)))
+    .returning();
+  if (!order) throw new NotFoundError("order", orderId);
+  return { before: current.costJpy, order };
+}
+
 /** Set once createShippingFulfillment has actually succeeded against eBay -- called by the
  *  admin-api route only after that call returns without throwing, never speculatively. */
 export async function markEbayTrackingSynced(db: Database, tenantId: string, orderId: string): Promise<void> {
