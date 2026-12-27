@@ -156,6 +156,12 @@ export function OrderDetailPanel({
               <dt>注文番号</dt>
               <dd>{order.externalOrderId}</dd>
             </div>
+            {order.product && (
+              <div>
+                <dt>商品コード</dt>
+                <dd>{order.product.sku}</dd>
+              </div>
+            )}
             <div>
               <dt>注文日時</dt>
               <dd>{new Date(order.placedAt).toLocaleString("ja-JP")}</dd>

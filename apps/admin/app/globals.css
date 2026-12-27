@@ -6767,6 +6767,24 @@ p.ebay-policy-detail {
 .parcel-lines {
   margin: 0.5rem 0;
 }
+.orders-list th,
+.orders-list td {
+  padding-left: 0.6rem;
+  padding-right: 0.6rem;
+}
+.orders-row-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.orders-row-open:hover {
+  background: none;
+  text-decoration: underline;
+}
 .duty-note:not(.card) {
   margin: 0.6rem 0;
   padding: 0.7rem 0.9rem;
