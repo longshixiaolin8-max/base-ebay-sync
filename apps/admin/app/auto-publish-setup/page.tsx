@@ -14,6 +14,7 @@ import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { buildSetupRequests, initialAutoPublishChoice, isAgreed, NEW_SETUP_FORM, setAgreement, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SameProfitChoice } from "@/components/settings/SameProfitChoice";
+import { BuyerShippingNote } from "@/components/settings/BuyerShippingNote";
 import { EMPTY_FEE_ROW, policyToForm, type ProfitPolicyBody, type ProfitPolicyForm } from "@/components/settings/profit-policy-form";
 import type { PricingDefaults } from "@/components/settings/types";
 import { Topbar } from "@/components/Topbar";
@@ -198,6 +199,8 @@ export default function AutoPublishSetupPage() {
               BASEの商品データには重さがないため、自動では計算できません。商品ごとの送料をBASE側で決めている商品は、そちらを使います。
             </p>
             {field("海外送料（1商品あたり・円）", form.intlShippingJpy, (v) => set("intlShippingJpy", v), "例: 2500")}
+            <p className="inventory-detail-hint">この送料は、eBay の価格に入れて計算します。</p>
+            <BuyerShippingNote />
           </section>
 
           <section className="card card-pad" role="radiogroup" aria-labelledby="publish-mode">

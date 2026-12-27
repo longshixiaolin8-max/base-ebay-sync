@@ -43,6 +43,23 @@ export function shippingLines(p: FulfillmentPolicyView): string[] {
   return lines;
 }
 
+/**
+ * Whether the buyer is charged for shipping besides the price, which has the shipping abroad in it
+ * already: then the seller gets it twice, and more is left than of a sale on BASE. Null when the
+ * setting has no way of sending to go by.
+ */
+export function buyerShippingNote(p: FulfillmentPolicyView): { ok: boolean; text: string } | null {
+  if (p.services.length === 0) return null;
+  const paid = p.services.filter((s) => !s.free && !(s.cost && Number(s.cost.value) === 0));
+  if (paid.length === 0) return { ok: true, text: "買い手には「送料無料」で見せます。送料は、商品の価格に入っています。" };
+  const dearest = paid.reduce((a, b) => (Number(b.cost?.value ?? 0) > Number(a.cost?.value ?? 0) ? b : a));
+  const what = dearest.cost ? `送料(最大 ${money(dearest.cost)})` : "eBay が計算した送料";
+  return {
+    ok: false,
+    text: `いま選んでいる eBay の配送の設定「${p.name}」では、買い手が価格のほかに${what}も払います。価格には海外送料がもう入っているので、送料を二重に受け取ることになり、BASE より高くなります。eBay のセラーハブで「送料無料」の配送の設定を作り、それを選んでください。`,
+  };
+}
+
 export function returnLine(p: ReturnPolicyView): string {
   if (!p.accepted) return "返品は受け付けない";
   const days = p.periodDays !== null ? `${p.periodDays}日以内` : "期間は eBay の設定どおり";

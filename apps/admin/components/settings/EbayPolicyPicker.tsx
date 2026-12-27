@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import {
+  buyerShippingNote,
   initialChoice,
   missingKinds,
   paymentLine,
@@ -108,6 +109,7 @@ export function EbayPolicyPicker({ onSaved }: { onSaved: () => void }) {
     setSaved(false);
   };
   const ship = data.fulfillment.find((x) => x.id === choice.fulfillment);
+  const shipNote = ship && buyerShippingNote(ship);
   const pay = data.payment.find((x) => x.id === choice.payment);
   const ret = data.return.find((x) => x.id === choice.return);
 
@@ -132,6 +134,7 @@ export function EbayPolicyPicker({ onSaved }: { onSaved: () => void }) {
             ))}
           </ul>
         )}
+        {shipNote && !shipNote.ok && <p className="ebay-policy-note error" role="status">{shipNote.text}</p>}
       </div>
       <div className="ebay-policy-row">
         <label className="ebay-policy-label" htmlFor="ebay-policy-payment">

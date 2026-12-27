@@ -1664,7 +1664,9 @@ export class EbayAdapter implements ChannelAdapter {
                   sortOrder: 1,
                   shippingCarrierCode: "USPS",
                   shippingServiceCode: "USPSPriority",
-                  shippingCost: { value: "15.00", currency: "USD" },
+                  // This service's prices have the seller's shipping cost in them (profit-guard).
+                  freeShipping: true,
+                  shippingCost: { value: "0.0", currency: "USD" },
                 },
               ],
             },

@@ -97,7 +97,8 @@ export default function OnboardingPage() {
     // steps (policies, location, linking) only apply once eBay is connected.
     if (!baseDone && !ebayDone) setStep(0);
     else if (!ebayDone) setStep(4);
-    else if (!policiesConfigured) setStep(1);
+    // ?step=shipping: straight to the shipping setting, to choose another one.
+    else if (!policiesConfigured || new URLSearchParams(window.location.search).get("step") === "shipping") setStep(1);
     else if (!locationConfigured) setStep(2);
     else setStep(3);
     setStepInitialized(true);
