@@ -1,140 +1,96 @@
 "use client";
 
-import type { AuditLogEntry, ProductMaster } from "@ai-ec/core";
+import type { AuditLogEntry } from "@ai-ec/core";
 import { useEffect, useMemo, useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { AUDIT_ACTION_LABEL } from "@/lib/audit-action-copy";
+import { auditActorText, auditEntryText } from "@/lib/audit-action-copy";
+import { auditDetails, type AuditDetail } from "@/lib/audit-details";
 import { japanDate } from "@/lib/japan-date";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { DownloadIcon } from "@/components/icons";
 
-const ENTITY_TYPE_LABEL: Record<string, string> = {
-  product: "商品",
-  order: "注文",
-  ai_listing_draft: "英語の下書き",
-  sync_error: "同期エラー",
-  tenant: "契約",
-  queue: "自動の作業",
-  ebay_location: "発送元の住所",
-  ebay_account: "eBayアカウント",
-  oauth_connection: "サイトとの接続",
-  channel: "出品先のサイト",
-};
+interface Row {
+  id: string;
+  what: string;
+  who: string;
+  product: string | null;
+  details: AuditDetail[];
+  day: string;
+  time: string;
+  /** YYYY-MM in Japan. */
+  month: string;
+}
+
+const TOKYO = { timeZone: "Asia/Tokyo" } as const;
+
+function toRow(e: AuditLogEntry): Row {
+  const at = new Date(e.createdAt);
+  return {
+    id: e.id,
+    what: auditEntryText(e),
+    who: auditActorText(e.actor),
+    product: e.productTitle ?? null,
+    details: auditDetails(e),
+    day: at.toLocaleDateString("ja-JP", { ...TOKYO, year: "numeric", month: "long", day: "numeric", weekday: "short" }),
+    time: at.toLocaleTimeString("ja-JP", { ...TOKYO, hour: "2-digit", minute: "2-digit" }),
+    month: at.toLocaleDateString("sv-SE", TOKYO).slice(0, 7),
+  };
+}
 
 function csvEscape(value: string): string {
   return /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
-function formatJsonValue(value: unknown): string {
-  if (value === null || value === undefined) return "—";
-  if (typeof value === "object") return JSON.stringify(value);
-  return String(value);
-}
-
-function DiffTable({ before, after }: { before: unknown; after: unknown }) {
-  const beforeObj = before && typeof before === "object" ? (before as Record<string, unknown>) : null;
-  const afterObj = after && typeof after === "object" ? (after as Record<string, unknown>) : null;
-  const keys = Array.from(new Set([...(beforeObj ? Object.keys(beforeObj) : []), ...(afterObj ? Object.keys(afterObj) : [])]));
-
-  if (keys.length === 0 && before === null && after === null) {
-    return <p style={{ fontSize: "0.82rem", color: "var(--fg-subtle)", margin: "0.4rem 0 0" }}>変更前後の記録はありません。</p>;
-  }
-
-  return (
-    <dl className="kv-list" style={{ marginTop: "0.5rem" }}>
-      {keys.length > 0 ? (
-        keys.map((key) => (
-          <div key={key}>
-            <dt>{key}</dt>
-            <dd>
-              {formatJsonValue(beforeObj?.[key])} → {formatJsonValue(afterObj?.[key])}
-            </dd>
-          </div>
-        ))
-      ) : (
-        <div>
-          <dt>変更後</dt>
-          <dd>{formatJsonValue(after)}</dd>
-        </div>
-      )}
-    </dl>
-  );
-}
+const uniqueSorted = (values: string[]) => [...new Set(values)].sort((a, b) => a.localeCompare(b, "ja"));
 
 export default function AuditLogPage() {
   const { ready } = useRequireAuth();
   const { notify } = useToast();
-  const [entries, setEntries] = useState<AuditLogEntry[]>([]);
-  const [productTitleById, setProductTitleById] = useState<Record<string, string>>({});
+  const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [periodFilter, setPeriodFilter] = useState<"all" | "this_month" | "last_month">("all");
-  const [actorFilter, setActorFilter] = useState<string>("all");
-  const [actionFilter, setActionFilter] = useState<string>("all");
+  const [period, setPeriod] = useState<"all" | "this_month" | "last_month">("all");
+  const [who, setWho] = useState("all");
+  const [what, setWhat] = useState("all");
 
   useEffect(() => {
     if (!ready) return;
-    Promise.all([
-      apiGet<{ auditLog: AuditLogEntry[] }>("/admin/audit-log"),
-      apiGet<{ products: ProductMaster[] }>("/admin/products").catch(() => ({ products: [] as ProductMaster[] })),
-    ])
-      .then(([logRes, productsRes]) => {
-        setEntries(logRes.auditLog);
-        setProductTitleById(Object.fromEntries(productsRes.products.map((p) => [p.id, p.title])));
-      })
+    apiGet<{ auditLog: AuditLogEntry[] }>("/admin/audit-log")
+      .then((res) => setRows(res.auditLog.map(toRow)))
       .catch((err) => notify(`操作の記録を読み込めませんでした: ${apiErrorText(err)}`))
       .finally(() => setLoading(false));
   }, [ready, notify]);
 
-  const actors = useMemo(() => Array.from(new Set(entries.map((e) => e.actor))).sort(), [entries]);
-  const actions = useMemo(() => Array.from(new Set(entries.map((e) => e.action))).sort(), [entries]);
-
-  const now = new Date();
-  const thisMonthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const lastMonthStart = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const people = useMemo(() => uniqueSorted(rows.map((r) => r.who)), [rows]);
+  const kinds = useMemo(() => uniqueSorted(rows.map((r) => r.what)), [rows]);
 
   const filtered = useMemo(() => {
-    return entries.filter((e) => {
-      if (actorFilter !== "all" && e.actor !== actorFilter) return false;
-      if (actionFilter !== "all" && e.action !== actionFilter) return false;
-      const created = new Date(e.createdAt);
-      if (periodFilter === "this_month" && created < thisMonthStart) return false;
-      if (periodFilter === "last_month" && (created < lastMonthStart || created >= thisMonthStart)) return false;
-      return true;
-    });
-  }, [entries, actorFilter, actionFilter, periodFilter]);
+    const thisMonth = japanDate().slice(0, 7);
+    const [y, m] = thisMonth.split("-").map(Number) as [number, number];
+    const lastMonth = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, "0")}`;
+    return rows.filter(
+      (r) =>
+        (who === "all" || r.who === who) &&
+        (what === "all" || r.what === what) &&
+        (period === "all" || r.month === (period === "this_month" ? thisMonth : lastMonth)),
+    );
+  }, [rows, who, what, period]);
 
-  const groups = useMemo(() => {
-    const map = new Map<string, AuditLogEntry[]>();
-    for (const entry of filtered) {
-      const key = new Date(entry.createdAt).toLocaleDateString("ja-JP", { year: "numeric", month: "long", day: "numeric", weekday: "short" });
-      if (!map.has(key)) map.set(key, []);
-      map.get(key)!.push(entry);
-    }
-    return Array.from(map.entries());
+  const days = useMemo(() => {
+    const map = new Map<string, Row[]>();
+    for (const r of filtered) map.set(r.day, [...(map.get(r.day) ?? []), r]);
+    return [...map.entries()];
   }, [filtered]);
 
-  function targetLabel(entry: AuditLogEntry): string {
-    if (entry.entityType === "product" && productTitleById[entry.entityId]) {
-      return productTitleById[entry.entityId];
-    }
-    const label = ENTITY_TYPE_LABEL[entry.entityType] ?? entry.entityType;
-    return `${label} (${entry.entityId.slice(0, 8)})`;
-  }
-
   function exportCsv() {
-    const header = ["日時", "実行者", "操作", "対象"];
-    const lines = filtered.map((e) =>
-      [new Date(e.createdAt).toLocaleString("ja-JP"), e.actor, AUDIT_ACTION_LABEL[e.action] ?? e.action, targetLabel(e)]
-        .map(csvEscape)
-        .join(","),
+    const lines = filtered.map((r) =>
+      [`${r.day} ${r.time}`, r.who, r.what, r.product ?? "", r.details.map((d) => `${d.label}: ${d.text}`).join(" / ")].map(csvEscape).join(","),
     );
-    const csv = [header.join(","), ...lines].join("\n");
-    const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
+    const csv = ["日時,だれが,したこと,商品,くわしく", ...lines].join("\n");
+    const url = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
     a.href = url;
     a.download = `audit-log-${japanDate()}.csv`;
@@ -149,32 +105,32 @@ export default function AuditLogPage() {
         <div className="page-header">
           <div>
             <h1>操作の記録</h1>
-            <p className="page-lead">アカウントの操作履歴を時系列で確認できます(直近200件)。</p>
+            <p className="page-lead">いつ、だれが、何をしたかを、新しい順に200件まで見られます。「自動」はこのサービスがした作業です。</p>
           </div>
           <button type="button" className="secondary" onClick={exportCsv} disabled={filtered.length === 0}>
-            <DownloadIcon /> CSV出力
+            <DownloadIcon /> 表計算用に保存(CSV)
           </button>
         </div>
 
-        <div className="filter-tabs" style={{ marginBottom: "1rem", flexWrap: "wrap", gap: "0.6rem" }}>
-          <select value={periodFilter} onChange={(e) => setPeriodFilter(e.target.value as typeof periodFilter)}>
+        <div className="audit-filters">
+          <select aria-label="期間" value={period} onChange={(e) => setPeriod(e.target.value as typeof period)}>
             <option value="all">すべての期間</option>
             <option value="this_month">今月</option>
             <option value="last_month">先月</option>
           </select>
-          <select value={actorFilter} onChange={(e) => setActorFilter(e.target.value)}>
-            <option value="all">すべての操作者</option>
-            {actors.map((a) => (
-              <option key={a} value={a}>
-                {a}
+          <select aria-label="だれが" value={who} onChange={(e) => setWho(e.target.value)}>
+            <option value="all">すべての人と自動</option>
+            {people.map((p) => (
+              <option key={p} value={p}>
+                {p}
               </option>
             ))}
           </select>
-          <select value={actionFilter} onChange={(e) => setActionFilter(e.target.value)}>
+          <select aria-label="したこと" value={what} onChange={(e) => setWhat(e.target.value)}>
             <option value="all">すべての操作</option>
-            {actions.map((a) => (
-              <option key={a} value={a}>
-                {AUDIT_ACTION_LABEL[a] ?? a}
+            {kinds.map((k) => (
+              <option key={k} value={k}>
+                {k}
               </option>
             ))}
           </select>
@@ -184,50 +140,61 @@ export default function AuditLogPage() {
           <SkeletonRows />
         ) : filtered.length === 0 ? (
           <div className="table-wrapper">
-            <EmptyState>{entries.length === 0 ? "ログはまだありません。" : "条件に一致するログがありません。"}</EmptyState>
+            <EmptyState>{rows.length === 0 ? "まだ記録がありません。" : "この条件に合う記録はありません。"}</EmptyState>
           </div>
         ) : (
           <div className="audit-timeline">
-            {groups.map(([dateLabel, dayEntries]) => (
-              <div key={dateLabel} className="audit-day-group">
-                <div className="audit-day-header">{dateLabel}</div>
-                {dayEntries.map((entry) => {
-                  const expanded = expandedId === entry.id;
-                  return (
-                    <div key={entry.id} className="audit-entry">
-                      <button
-                        type="button"
-                        className="audit-entry-main"
-                        onClick={() => setExpandedId(expanded ? null : entry.id)}
-                        aria-expanded={expanded}
-                      >
-                        <span className="avatar" aria-hidden="true">
-                          {entry.actor[0]?.toUpperCase() ?? "?"}
-                        </span>
-                        <span style={{ flex: 1, minWidth: 0 }}>
-                          <span style={{ display: "block", fontWeight: 600 }}>{entry.actor}</span>
-                          <span style={{ display: "block", fontSize: "0.82rem", color: "var(--fg-muted)" }}>
-                            {AUDIT_ACTION_LABEL[entry.action] ?? entry.action} — {targetLabel(entry)}
-                          </span>
-                        </span>
-                        <span style={{ fontSize: "0.78rem", color: "var(--fg-subtle)", flexShrink: 0 }}>
-                          {new Date(entry.createdAt).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" })}
-                        </span>
-                        <span style={{ color: "var(--fg-subtle)" }}>{expanded ? "▲" : "▼"}</span>
-                      </button>
-                      {expanded && (
-                        <div className="audit-entry-detail">
-                          <DiffTable before={entry.before} after={entry.after} />
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
+            {days.map(([day, dayRows]) => (
+              <div key={day} className="audit-day-group">
+                <div className="audit-day-header">{day}</div>
+                {dayRows.map((r) => (
+                  <EntryRow key={r.id} row={r} expanded={expandedId === r.id} onToggle={() => setExpandedId(expandedId === r.id ? null : r.id)} />
+                ))}
               </div>
             ))}
           </div>
         )}
       </div>
     </>
+  );
+}
+
+function EntryRow({ row, expanded, onToggle }: { row: Row; expanded: boolean; onToggle: () => void }) {
+  const opens = row.details.length > 0;
+  const body = (
+    <>
+      <span className="audit-entry-what">
+        <span className="audit-entry-title">{row.what}</span>
+        {row.product && <span className="audit-entry-sub">{row.product}</span>}
+        <span className="audit-entry-sub">{row.who}</span>
+      </span>
+      <span className="audit-entry-time">{row.time}</span>
+      <span className="audit-entry-mark" aria-hidden="true">
+        {opens ? (expanded ? "▲" : "▼") : ""}
+      </span>
+    </>
+  );
+  return (
+    <div className="audit-entry">
+      {opens ? (
+        <button type="button" className="audit-entry-main" onClick={onToggle} aria-expanded={expanded}>
+          {body}
+        </button>
+      ) : (
+        <div className="audit-entry-main">{body}</div>
+      )}
+      {expanded && opens && (
+        <div className="audit-entry-detail">
+          <dl className="kv-list">
+            {row.details.map((d) => (
+              <div key={d.label}>
+                <dt>{d.label}</dt>
+                <dd>{d.text}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      )}
+    </div>
   );
 }

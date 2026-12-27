@@ -1,4 +1,4 @@
-import { AUDIT_ACTION_LABEL } from "./audit-action-copy";
+import { auditEntryText } from "./audit-action-copy";
 import { ERROR_CODE_LABEL } from "./sync-error-copy";
 
 /** 在庫の監視: the words for GET /admin/products/list's per-row `diffStatus.code`. */
@@ -52,7 +52,7 @@ export function traceText(entry: TraceEntry): string {
   }
   if (entry.source === "audit_log") {
     // "<actor>: <action>": an actor may itself hold ": ".
-    return AUDIT_ACTION_LABEL[entry.summary.slice(entry.summary.lastIndexOf(": ") + 2)] ?? entry.summary;
+    return auditEntryText({ action: entry.summary.slice(entry.summary.lastIndexOf(": ") + 2) });
   }
   const code = Object.keys(ERROR_CODE_LABEL).find((c) => entry.summary.split(": ")[0]!.endsWith(` ${c}`));
   return code ? ERROR_CODE_LABEL[code]!.title : entry.summary;

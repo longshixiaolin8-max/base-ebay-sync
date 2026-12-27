@@ -2,8 +2,9 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { AUTO_PUBLISH_HOLD_LABELS, type AutoPublishHoldReason, type AutoPublishPolicy } from "@ai-ec/core/auto-publish";
+import type { AutoPublishPolicy } from "@ai-ec/core/auto-publish";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
+import { holdReasonText } from "@/lib/hold-reason";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Checkbox } from "@/components/ui/Checkbox";
@@ -13,15 +14,6 @@ interface AutoPublishState {
   policy: AutoPublishPolicy;
   publishedToday: number;
   recentHolds: Array<{ productId: string; after: { reasons?: string[]; matchedKeywords?: string[] } | null; createdAt: string }>;
-}
-
-const EXTRA_LABELS: Record<string, string> = {
-  daily_cap_reached: "1日の自動出品数の上限に達しました",
-  plan_limit_reached: "ご利用のプランの上限に達しました",
-};
-
-function reasonLabel(r: string): string {
-  return AUTO_PUBLISH_HOLD_LABELS[r as AutoPublishHoldReason] ?? EXTRA_LABELS[r] ?? r;
 }
 
 function toNumberOrNull(v: string): number | null {
@@ -142,7 +134,7 @@ export default function AutoPublishTab() {
             {state.recentHolds.map((h) => (
               <li key={`${h.productId}-${h.createdAt}`} style={{ marginBottom: "0.35rem" }}>
                 <Link href={`/products/detail?id=${encodeURIComponent(h.productId)}`}>商品を開く</Link>:{" "}
-                {(h.after?.reasons ?? []).map(reasonLabel).join("、")}
+                {[...new Set((h.after?.reasons ?? []).map((r) => holdReasonText(r) ?? "そのほかの理由"))].join("、")}
                 {h.after?.matchedKeywords?.length ? `(${h.after.matchedKeywords.join("、")})` : ""}
               </li>
             ))}

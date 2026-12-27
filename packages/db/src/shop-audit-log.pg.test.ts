@@ -42,4 +42,43 @@ describe.skipIf(!DATABASE_URL)("listShopAuditLog (real Postgres)", () => {
     expect((await listShopAuditLog(db, shop, 1)).map((e) => e.action)).toEqual(["second"]);
     expect(JSON.stringify(await listShopAuditLog(db, other))).not.toContain("someone@example.com");
   });
+
+  it("names the product an entry is about, only when it is this shop's own", async () => {
+    const product = async (tenantId: string, sku: string, title: string) =>
+      (await db.execute<{ id: string }>(sql`INSERT INTO product_master (tenant_id, sku, source_channel, title, price_jpy, content_hash) VALUES (${tenantId}, ${sku}, 'base', ${title}, 100, 'h') RETURNING id`))[0]!.id;
+    const mine = await product(shop, "base-100000001", "見本の腕輪");
+    const theirs = await product(other, "base-100000002", "ほかの店の品");
+    const order = (
+      await db.execute<{ id: string }>(
+        sql`INSERT INTO orders (tenant_id, product_id, channel, external_order_id, quantity, placed_at) VALUES (${shop}, ${mine}, 'base', ${NAME}, 1, now()) RETURNING id`,
+      )
+    )[0]!.id;
+    const at = (minutes: number) => new Date(Date.now() + minutes * 60_000);
+    const entry = (entityType: string, entityId: string, minutes: number, actor = "x") => ({ tenantId: shop, actor, action: entityType, entityType, entityId, createdAt: at(minutes) });
+    await db.insert(auditLog).values([
+      entry("product", mine, 5),
+      entry("order", order, 4),
+      entry("product", theirs, 3),
+      // Not an id of ours: must not break the query on uuid columns.
+      entry("product", "gone", 2),
+      entry("order", mine, 1, "operator:someone@example.com"),
+    ]);
+    try {
+      const got = await listShopAuditLog(db, shop, 5);
+      expect(got.map((e) => [e.action, e.productTitle])).toEqual([
+        ["product", "見本の腕輪"],
+        ["order", "見本の腕輪"],
+        ["product", null],
+        ["product", null],
+        ["order", null],
+      ]);
+      // The person who runs the service is not named to a shop.
+      expect(got[4]!.actor).toBe("operator:");
+      expect(got[0]!.actor).toBe("x");
+    } finally {
+      await db.delete(auditLog).where(inArray(auditLog.entityId, [mine, theirs, order, "gone"]));
+      await db.execute(sql`DELETE FROM orders WHERE id = ${order}`);
+      await db.execute(sql`DELETE FROM product_master WHERE id IN (${mine}, ${theirs})`);
+    }
+  });
 });
