@@ -175,7 +175,7 @@ vi.mock("@ai-ec/db", () => ({
   listNewListings: (...args: unknown[]) => listNewListingsMock(...args),
   clearAutoReprice: async () => undefined,
   detectPriceAnomaly: () => ({ anomalous: false }),
-  priceSetInThisService: async () => false,
+  priceSwingToAsk: async () => null,
   listProductCandidates: async () => ({ candidates: [{ sku: "base-1", title: "t", pinnedAt: null }], total: 1, pinned: 0 }),
   productSlots: async (_db: unknown, _t: string, limit: number) => ({ used: 20, limit, free: 0 }),
   setCandidatePinned: async (_db: unknown, _t: string, sku: string) => sku !== "base-404",

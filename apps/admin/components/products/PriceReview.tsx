@@ -91,6 +91,11 @@ export function PriceReview({ productId, listedUsdCents }: { productId: string; 
   const waiting = profit?.priceWaiting ?? null;
   return (
     <>
+      {profit?.ok && profit.pausedReason && (
+        <p className="auth-error" role="status">
+          赤字になるおそれがあるので、eBay では在庫を0個にして、売るのを止めています。下で価格を決めると、また売り始めます。
+        </p>
+      )}
       {waiting && (
         <p className="auth-error" role="status">
           BASE の価格が ¥{waiting.fromJpy.toLocaleString()} から ¥{waiting.toJpy.toLocaleString()} に大きく変わったので、eBay の価格は変えていません。BASE の価格が正しいか確かめて、下で eBay の価格を決めてください。

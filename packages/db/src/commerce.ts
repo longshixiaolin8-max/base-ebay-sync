@@ -58,7 +58,6 @@ export async function listCommerceProducts(
         productId: channelListings.productId,
         channel: channelListings.channel,
         status: channelListings.status,
-        repriced: channelListings.repricedUsdCents,
         synced: channelListings.lastSyncedPriceUsdCents,
       })
       .from(channelListings)
@@ -102,7 +101,7 @@ export async function listCommerceProducts(
         channelStatus: Object.fromEntries(own.map((l) => [l.channel, l.status])),
         inventory: p.inventory,
         costJpy: p.costJpy,
-        currentEbayPriceUsdCents: ebay?.repriced ?? ebay?.synced ?? null,
+        currentEbayPriceUsdCents: ebay?.synced ?? null,
         revenueUsdCents: sum?.revenue ?? 0,
         netProfitUsdCents: sum?.profit ?? 0,
         costMissingOrders: sum?.costMissing ?? 0,

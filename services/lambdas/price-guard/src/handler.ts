@@ -11,6 +11,7 @@ import {
   getProfitPolicy,
   getRepricesToday,
   listWorkerEligibleTenants,
+  priceSwingToAsk,
   productMaster,
   syncErrors,
   tenants,
@@ -77,6 +78,7 @@ async function runAll(db: Db, after: string | undefined, now: Date, stats: Repri
   const all = [...(await listWorkerEligibleTenants(db))].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   let fx: FxQuote | null | undefined;
   let budget = MAX_LISTINGS_PER_RUN;
+  await resumeUnwantedStops(db, new Set(all.map((t) => t.id)), stats);
   for (const tenant of all) {
     if (after && tenant.id < after) continue;
     const policy = await getProfitPolicy(db, tenant.id);
@@ -87,6 +89,41 @@ async function runAll(db: Db, after: string | undefined, now: Date, stats: Repri
     if (used.more) return { next: tenant.id };
   }
   return {};
+}
+
+/**
+ * Listings stopped as a loss in a shop that has since turned that off (or automatic repricing, or
+ * its price settings altogether): the daily check no longer looks at them, so they would show 0
+ * for good. They go back on sale.
+ */
+async function resumeUnwantedStops(db: Db, eligible: Set<string>, stats: RepriceStats): Promise<void> {
+  const stopped = and(eq(channelListings.channel, "ebay"), eq(channelListings.status, "published"), isNotNull(channelListings.pausedReason));
+  const shops = await db.selectDistinct({ tenantId: channelListings.tenantId }).from(channelListings).where(stopped);
+  let budget = MAX_LISTINGS_PER_RUN;
+  for (const { tenantId } of shops) {
+    if (budget <= 0) return; // the rest at the next run: these are no longer stopped by then
+    if (!eligible.has(tenantId)) continue;
+    const policy = await getProfitPolicy(db, tenantId);
+    if (policy?.repricing.enabled && policy.repricing.onLoss === "pause") continue;
+    const listings = await db
+      .select({ id: channelListings.id, productId: channelListings.productId })
+      .from(channelListings)
+      .where(and(stopped, eq(channelListings.tenantId, tenantId)))
+      .limit(budget);
+    budget -= listings.length;
+    for (const l of listings) {
+      await db.update(channelListings).set({ pausedReason: null, updatedAt: new Date() }).where(eq(channelListings.id, l.id));
+      await enqueueUpdate(tenantId, l.productId, new Date());
+      stats.unpaused++;
+      await recordAuditLog(db, {
+        tenantId,
+        actor: "system:price-guard",
+        action: "listing_unpaused_setting_off",
+        entityType: "product",
+        entityId: l.productId,
+      });
+    }
+  }
 }
 
 async function repriceTenant(
@@ -120,6 +157,7 @@ async function repriceTenant(
         listingId: channelListings.id,
         productId: channelListings.productId,
         lastSyncedPriceUsdCents: channelListings.lastSyncedPriceUsdCents,
+        lastSyncedPriceJpy: channelListings.lastSyncedPriceJpy,
         repricedUsdCents: channelListings.repricedUsdCents,
         repricedForPriceJpy: channelListings.repricedForPriceJpy,
         repricedAt: channelListings.repricedAt,
@@ -155,13 +193,17 @@ async function repriceTenant(
         stats.held++;
         continue;
       }
-      const pendingReprice = r.repricedUsdCents !== null && r.repricedForPriceJpy === r.priceJpy;
+      // eBay's price stays until the seller decides one: a new one made here would not be sent.
+      const waits = (await priceSwingToAsk(db, tenantId, { id: r.productId, priceJpy: r.priceJpy }, r.lastSyncedPriceJpy)) !== null;
+      const pendingReprice = !waits && r.repricedUsdCents !== null && r.repricedForPriceJpy === r.priceJpy;
       const current = pendingReprice ? r.repricedUsdCents : r.lastSyncedPriceUsdCents;
       const listed = r.publishedAt ?? r.createdAt;
       const sold = lastSale.get(r.productId);
 
       let decision: RepriceDecision | { action: "change"; reason: "baseline"; newUsdCents: number };
-      if (current === null) {
+      if (waits) {
+        decision = current !== null && current < bands.bands.floorUsdCents ? { action: "loss_risk", requiredUsdCents: bands.bands.floorUsdCents } : { action: "keep", reason: "within_band" };
+      } else if (current === null) {
         // Published before V15: the price on eBay is not on record. The merchant turned
         // automatic repricing on, so it is set to the formula's target once.
         decision = { action: "change", reason: "baseline", newUsdCents: bands.bands.targetUsdCents };
@@ -177,7 +219,7 @@ async function repriceTenant(
 
       if (decision.action === "loss_risk") {
         stats.lossRisk++;
-        await handleLossRisk(db, tenantId, policy, r, current!, decision.requiredUsdCents, stats);
+        await handleLossRisk(db, tenantId, policy, r, current!, decision.requiredUsdCents, stats, reported.has(r.productId));
         continue;
       }
 
@@ -260,6 +302,7 @@ async function handleLossRisk(
   currentUsdCents: number,
   requiredUsdCents: number,
   stats: RepriceStats,
+  alreadySaid: boolean,
 ): Promise<void> {
   if (policy.repricing.onLoss === "pause" && !r.pausedReason) {
     await db.update(channelListings).set({ pausedReason: "loss_risk", updatedAt: new Date() }).where(eq(channelListings.id, r.listingId));
@@ -275,13 +318,13 @@ async function handleLossRisk(
     });
     return;
   }
-  if (r.pausedReason) return; // already paused: nothing new to say
+  if (r.pausedReason || alreadySaid) return; // already paused, or on the error list: nothing new to say
   await recordSyncError(db, {
     tenantId,
     channel: "ebay",
     productId: r.productId,
     errorCode: PRICE_BELOW_FLOOR,
-    errorMessage: `eBay price ${currentUsdCents / 100} USD is below the profit floor ${requiredUsdCents / 100} USD and the automatic increase cap does not allow fixing it`,
+    errorMessage: `eBay の価格 $${(currentUsdCents / 100).toFixed(2)} が、利益の出る一番低い価格 $${(requiredUsdCents / 100).toFixed(2)} を下回っています。`,
     payload: { currentUsdCents, requiredUsdCents },
   });
 }

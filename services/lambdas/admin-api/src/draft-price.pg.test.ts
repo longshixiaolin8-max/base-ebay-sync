@@ -136,6 +136,21 @@ describe.skipIf(!DATABASE_URL)("the eBay price after a BASE price change (real P
       expect(await waiting()).toBeNull();
     });
 
+    it("goes back on sale when the seller decides a price for one stopped as a loss", async () => {
+      await live();
+      await db.execute(sql`UPDATE channel_listings SET paused_reason = 'loss_risk' WHERE product_id = ${product}`);
+      expect((await apply({ ownUsdCents: 15000 })).status).toBe(202);
+      expect(await one(sql`SELECT paused_reason AS r FROM channel_listings WHERE product_id = ${product}`)).toEqual({ r: null });
+    });
+
+    it("stays off sale while the English has to be written again: the old price would sell at a loss", async () => {
+      await live();
+      await db.execute(sql`UPDATE channel_listings SET paused_reason = 'loss_risk' WHERE product_id = ${product}`);
+      await baseChanges(10500, "別の見本の腕輪");
+      expect((await apply({ ownUsdCents: 15000 })).status).toBe(202);
+      expect(await one(sql`SELECT paused_reason AS r FROM channel_listings WHERE product_id = ${product}`)).toEqual({ r: "loss_risk" });
+    });
+
     it("stays held while the English has to be written again: the price would move once more", async () => {
       await live();
       await baseChanges(20000, "別の見本の腕輪");

@@ -36,9 +36,8 @@ import {
   computeDynamicSafetyStock,
   computeSyncConfidence,
   detectInventoryAnomaly,
-  detectPriceAnomaly,
   englishRewriteState,
-  priceSetInThisService,
+  priceSwingToAsk,
   getOrderById,
   getPricingDefaults,
   getProfitPolicy,
@@ -619,8 +618,8 @@ async function recordPause(db: ReturnType<typeof getDb>, tenantId: string, produ
  * service is their decision already.
  */
 async function holdPriceSwing(db: ReturnType<typeof getDb>, tenantId: string, product: ProductRow, listing: ListingRow | undefined): Promise<boolean> {
-  const { reason } = detectPriceAnomaly(listing?.lastSyncedPriceJpy ?? null, product.priceJpy);
-  if (!reason || (await priceSetInThisService(db, tenantId, product.id, product.priceJpy))) return false;
+  const reason = await priceSwingToAsk(db, tenantId, product, listing?.lastSyncedPriceJpy ?? null);
+  if (!reason) return false;
   await recordPause(db, tenantId, product.id, [reason]);
   return true;
 }

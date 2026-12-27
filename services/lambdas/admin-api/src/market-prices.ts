@@ -64,11 +64,11 @@ export async function marketPrices(db: Database, tenantId: string, productId: st
   const categoryId = draft!.categoryCandidates[0]?.ebayCategoryId ?? null;
 
   const [listing] = await db
-    .select({ last: channelListings.lastSyncedPriceUsdCents, repriced: channelListings.repricedUsdCents })
+    .select({ last: channelListings.lastSyncedPriceUsdCents })
     .from(channelListings)
     .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
     .limit(1);
-  const ownCents = listing?.repriced ?? listing?.last ?? draftPriceCents(draft!, product);
+  const ownCents = listing?.last ?? draftPriceCents(draft!, product);
 
   const key = marketCacheKey(q, categoryId);
   let found = await readTaxonomyCache<CachedSearch & { at: string }>(db, key, now, MARKET_CACHE_MAX_AGE_MS);

@@ -48,7 +48,7 @@ describe.skipIf(!DATABASE_URL)("price-guard (real Postgres)", () => {
   async function cleanup() {
     const t = sql`(SELECT id FROM tenants WHERE name = ${TENANT_NAME})`;
     await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (SELECT id::text FROM tenants WHERE name = ${TENANT_NAME})`);
-    for (const table of ["audit_log", "sync_errors", "usage_counters", "inventory_events", "channel_listings", "inventory_master", "product_master"]) {
+    for (const table of ["audit_log", "sync_errors", "usage_counters", "inventory_events", "product_changes", "channel_listings", "inventory_master", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id IN ${t}`);
     }
     await db.execute(sql`DELETE FROM job_cursors WHERE job = 'price-guard'`);
@@ -180,6 +180,56 @@ describe.skipIf(!DATABASE_URL)("price-guard (real Postgres)", () => {
     await db.execute(sql`UPDATE product_master SET cost_jpy = NULL WHERE id = ${still}`);
     await handler({ now: new Date(NOW.getTime() + DAY) });
     expect(await open()).toEqual([still]);
+  });
+
+  it("says it once while it stays true, not once a day", async () => {
+    await setProfitPolicy(db, tenantId, policyWith({ onLoss: "hold" }));
+    await listing("pg-loss", { lastUsdCents: Math.floor(bands.floorUsdCents / 2), publishedDaysAgo: 3 });
+    await handler({ now: NOW });
+    await handler({ now: new Date(NOW.getTime() + DAY) });
+    const notices = await db.execute<{ m: string }>(sql`SELECT error_message AS m FROM sync_errors WHERE tenant_id = ${tenantId} AND error_code = 'price_below_floor'`);
+    expect(notices).toHaveLength(1);
+    expect(notices[0]!.m).toContain("下回っています");
+  });
+
+  it("puts back on sale what it stopped, once the shop no longer wants that", async () => {
+    const stopped = async () => {
+      const id = await listing(`pg-loss-${Math.random()}`, { lastUsdCents: Math.floor(bands.floorUsdCents / 2), publishedDaysAgo: 3 });
+      await setProfitPolicy(db, tenantId, policyWith());
+      await handler({ now: NOW });
+      expect((await row(id)).paused_reason).toBe("loss_risk");
+      return id;
+    };
+    for (const next of [policyWith({ enabled: false }), policyWith({ onLoss: "hold" }), null]) {
+      const id = await stopped();
+      const before = await updateJobs();
+      await setProfitPolicy(db, tenantId, next);
+      const { stats } = await handler({ now: NOW });
+      expect(stats.unpaused).toBe(1);
+      expect((await row(id)).paused_reason).toBeNull();
+      expect(await updateJobs()).toBe(before + 1);
+      await handler({ now: NOW }); // and only once
+      expect(await updateJobs()).toBe(before + 1);
+      await db.execute(sql`DELETE FROM sync_errors WHERE tenant_id = ${tenantId}`);
+      await db.execute(sql`DELETE FROM channel_listings WHERE tenant_id = ${tenantId}`);
+    }
+  });
+
+  it("changes no price that waits for the seller after a big change on BASE, but still stops a loss", async () => {
+    const swung = async (sku: string, lastUsdCents: number) => {
+      const id = await listing(sku, { lastUsdCents, publishedDaysAgo: 40 });
+      await db.execute(sql`UPDATE channel_listings SET last_synced_price_jpy = 4000 WHERE product_id = ${id}`); // BASE has 9,800 now
+      return id;
+    };
+    const waiting = await swung("pg-waiting", bands.targetUsdCents * 2);
+    const loss = await swung("pg-waiting-loss", bands.floorUsdCents - 100);
+    const own = await swung("pg-own", bands.floorUsdCents - 100);
+    await db.execute(sql`INSERT INTO product_changes (tenant_id, product_id, source, actor, fields) VALUES (${tenantId}, ${own}, 'admin', 'u', '{"priceJpy":{"before":4000,"after":9800}}'::jsonb)`);
+    await handler({ now: NOW });
+    expect(await row(waiting)).toMatchObject({ repriced_usd_cents: null, paused_reason: null });
+    expect(await row(loss)).toMatchObject({ repriced_usd_cents: null, paused_reason: "loss_risk" });
+    expect(await row(own)).toMatchObject({ repriced_usd_cents: bands.floorUsdCents });
+    expect(await getRepricesToday(db, tenantId, NOW)).toBe(1);
   });
 
   it("stops at the daily change cap and leaves the rest for tomorrow", async () => {

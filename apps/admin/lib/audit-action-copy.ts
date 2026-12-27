@@ -45,6 +45,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   prices_auto_changed: "eBay の価格を自動で変えました",
   listing_paused_for_loss: "赤字になるので、eBay で売るのを止めました",
   listing_unpaused_profit_restored: "利益が出るようになったので、eBay でまた売り始めました",
+  listing_unpaused_setting_off: "赤字のときに止める設定がオフになったので、eBay でまた売り始めました",
   product_price_changed: "価格を変えました",
   pricing_config_updated: "この商品の送料と利益の設定を変えました",
   pricing_defaults_updated: "送料と利益のふだんの設定を変えました",
