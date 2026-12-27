@@ -894,6 +894,14 @@ a.stat-card:hover {
 .dashboard-sync-row:last-child {
   border-bottom: none;
 }
+.product-order-row {
+  min-height: 44px;
+  color: var(--fg);
+  text-decoration: none;
+}
+.product-order-row > span:first-child {
+  text-decoration: underline;
+}
 
 /* ---------- Commerce page: status bar, connection badges, master-detail ---------- */
 
@@ -1086,7 +1094,6 @@ a.stat-card:hover {
 .section-eyebrow {
   font-size: 0.72rem;
   letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--fg-subtle);
   font-weight: 600;
 }
@@ -1464,7 +1471,6 @@ thead th {
   color: var(--fg-subtle);
   font-size: 0.72rem;
   font-weight: 700;
-  text-transform: uppercase;
   letter-spacing: 0.04em;
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
@@ -3738,6 +3744,9 @@ input.otp-digit {
 }
 .fold-body > * {
   min-width: 0;
+}
+.fold-body > p {
+  margin: 0;
 }
 .order-list-line {
   display: flex;
