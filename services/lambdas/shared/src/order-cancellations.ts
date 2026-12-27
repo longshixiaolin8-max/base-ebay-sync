@@ -13,7 +13,7 @@
  * item is really in hand.
  */
 import { channelListings, orders, productMaster, syncErrors, transitionOrderStatus, auditLog, type Database } from "@ai-ec/db";
-import { and, eq, gte, inArray, sql } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { ChannelAdapter } from "@ai-ec/core";
 import { baseQuotaScope, runWithApiQuota } from "./api-quota.js";
 import { recordSyncError } from "./observability.js";
@@ -44,6 +44,8 @@ export interface MarketplaceOrderState {
   shippedAt?: Date;
   /** Items sent out of an order: BASE item ids, or eBay line item ids. */
   shippedItemIds?: string[];
+  /** eBay: what it takes off for each line item, in US cents (absent while not known). */
+  feeUsdCentsByItem?: Record<string, number>;
 }
 
 export interface OrderCheckCounts {
@@ -71,6 +73,33 @@ export async function openOrderIds(db: Database, tenantId: string, channel: "bas
   return [...new Set(rows.map((r) => r.id))];
 }
 
+/** An eBay order sent this lately is still looked up for its fees, when they are not known yet. */
+export const EBAY_FEE_MAX_AGE_DAYS = 14;
+
+/**
+ * eBay orders already sent whose fees eBay has not told us: sent within minutes of the sale, before
+ * the first check. A profit the seller confirmed without them stays as confirmed.
+ */
+export async function sentOrderIdsWithoutFee(db: Database, tenantId: string, limit: number): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ id: orders.externalOrderId, placedAt: orders.placedAt })
+    .from(orders)
+    .where(
+      and(
+        eq(orders.tenantId, tenantId),
+        eq(orders.channel, "ebay"),
+        inArray(orders.status, ["SHIPPED", "DELIVERED"]),
+        isNull(orders.ebayFeeUsdCents),
+        isNull(orders.profitFinalizedAt),
+        isNotNull(orders.ebayLineItemId),
+        gte(orders.placedAt, new Date(Date.now() - EBAY_FEE_MAX_AGE_DAYS * 24 * 60 * 60 * 1000)),
+      ),
+    )
+    .orderBy(sql`${orders.placedAt} DESC`)
+    .limit(limit);
+  return [...new Set(rows.map((r) => r.id))];
+}
+
 /** Whether this shop's open orders are due for a look this minute (each shop at its own minute). */
 export function cancelCheckDue(tenantId: string, minuteIndex: number): boolean {
   let h = 0x811c9dc5;
@@ -91,7 +120,8 @@ function cancelRequestMessage(externalOrderId: string): string {
 /**
  * Records what BASE or eBay said about this shop's orders: cancelled orders (or BASE items)
  * become CANCELLED; an eBay cancellation request is put on やること once, and taken off when it
- * is decided. What was sent there becomes SHIPPED. Orders already shipped or closed are left alone.
+ * is decided. What was sent there becomes SHIPPED. Orders already shipped or closed are left alone,
+ * but for the fees eBay takes, which are filled in once where nobody entered any.
  */
 export async function applyOrderStates(
   db: Database,
@@ -104,7 +134,7 @@ export async function applyOrderStates(
   let shipped = 0;
   for (const [externalOrderId, state] of states) {
     const rows = await db
-      .select({ id: orders.id, productId: orders.productId, status: orders.status, lineItemId: orders.ebayLineItemId, sku: productMaster.sku })
+      .select({ id: orders.id, productId: orders.productId, status: orders.status, lineItemId: orders.ebayLineItemId, fee: orders.ebayFeeUsdCents, sku: productMaster.sku })
       .from(orders)
       .innerJoin(productMaster, eq(productMaster.id, orders.productId))
       .where(and(eq(orders.tenantId, tenantId), eq(orders.channel, channel), eq(orders.externalOrderId, externalOrderId)));
@@ -148,6 +178,14 @@ export async function applyOrderStates(
         after: { externalOrderId, productId: row.productId },
       });
       shipped++;
+    }
+    for (const row of state.cancelled ? [] : rows) {
+      const fee = row.lineItemId ? state.feeUsdCentsByItem?.[row.lineItemId] : undefined;
+      if (fee === undefined || row.fee !== null || row.status === "CANCELLED") continue;
+      await db
+        .update(orders)
+        .set({ ebayFeeUsdCents: fee, updatedAt: new Date() })
+        .where(and(eq(orders.tenantId, tenantId), eq(orders.id, row.id), isNull(orders.ebayFeeUsdCents), isNull(orders.profitFinalizedAt)));
     }
     const waiting = open.filter((r) => !hit.includes(r) && !sent.includes(r));
 
@@ -211,7 +249,9 @@ export async function checkOrderCancellations(
   };
 
   if (sites.ebay) {
-    const ids = await openOrderIds(db, tenantId, "ebay", EBAY_ORDER_IDS_PER_CALL * 2);
+    const most = EBAY_ORDER_IDS_PER_CALL * 2;
+    const open = await openOrderIds(db, tenantId, "ebay", most);
+    const ids = open.length < most ? [...new Set([...open, ...(await sentOrderIdsWithoutFee(db, tenantId, most))])].slice(0, most) : open;
     const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
     if (ids.length > 0 && accountId && canFetch()) {
       try {

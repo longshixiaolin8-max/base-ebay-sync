@@ -3,7 +3,7 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./observability.js", async (orig) => ({ ...(await orig<typeof import("./observability.js")>()), emitSyncErrorMetric: () => undefined }));
-const { applyOrderStates, cancelCheckDue, CANCEL_CHECK_INTERVAL_MINUTES, EBAY_CANCEL_REQUEST_CODE, openOrderIds } = await import("./order-cancellations.js");
+const { applyOrderStates, cancelCheckDue, CANCEL_CHECK_INTERVAL_MINUTES, EBAY_CANCEL_REQUEST_CODE, openOrderIds, sentOrderIdsWithoutFee } = await import("./order-cancellations.js");
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const NAME = "order-cancellations-test";
@@ -55,6 +55,56 @@ describe.skipIf(!DATABASE_URL)("orders cancelled on BASE or eBay (real Postgres)
     }
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
     await db.$client.end();
+  });
+
+  describe("the fees eBay takes", () => {
+    const feeOf = async (id: string) => (await db.select({ fee: orders.ebayFeeUsdCents }).from(orders).where(eq(orders.id, id)))[0]!.fee;
+    const set = (id: string, values: Partial<typeof orders.$inferInsert>) => db.update(orders).set(values).where(eq(orders.id, id));
+    const said = (fees: Record<string, number>, more = {}) => new Map([["E-F", { cancelled: false, feeUsdCentsByItem: fees, ...more }]]);
+
+    it("are filled in for each item, also when it is found sent at the same time", async () => {
+      const [a, b] = [await order("ebay", "E-F", bracelet), await order("ebay", "E-F", ring)];
+      await set(a, { ebayLineItemId: "li-a" });
+      await set(b, { ebayLineItemId: "li-b" });
+      await applyOrderStates(db, tenantId, "ebay", said({ "li-a": 900, "li-b": 100, "li-other": 5 }, { shippedItemIds: ["li-a"] }));
+      expect([await feeOf(a), await feeOf(b), (await statusOf(a)).s]).toEqual([900, 100, "SHIPPED"]);
+    });
+
+    it("never replace what the seller entered (0 too), a confirmed profit, a cancelled order or another shop's", async () => {
+      const entered = await order("ebay", "E-F", bracelet);
+      const confirmed = await order("ebay", "E-F", ring);
+      const cancelled = await order("ebay", "E-F", await product(tenantId, "app-3"), "CANCELLED");
+      const foreign = await order("ebay", "E-F", await product(otherTenantId, "app-4"), "PAID", otherTenantId);
+      await set(entered, { ebayLineItemId: "li", ebayFeeUsdCents: 0 });
+      await set(confirmed, { ebayLineItemId: "li", profitFinalizedAt: new Date(), finalizedNetProfitUsdCents: 5 });
+      await set(cancelled, { ebayLineItemId: "li" });
+      await set(foreign, { ebayLineItemId: "li" });
+      await applyOrderStates(db, tenantId, "ebay", said({ li: 900 }));
+      expect([await feeOf(entered), await feeOf(confirmed), await feeOf(cancelled), await feeOf(foreign)]).toEqual([0, null, null, null]);
+    });
+
+    it("are not taken for an order without its item number, or one cancelled as a whole", async () => {
+      const id = await order("ebay", "E-F", bracelet);
+      await applyOrderStates(db, tenantId, "ebay", said({ li: 900 }));
+      expect(await feeOf(id)).toBeNull();
+      await set(id, { ebayLineItemId: "li" });
+      await applyOrderStates(db, tenantId, "ebay", said({ li: 900 }, { cancelled: true }));
+      expect(await feeOf(id)).toBeNull();
+    });
+
+    it("are still asked for after a quick shipment, until known, confirmed or 14 days old", async () => {
+      const sent = async (name: string, values: Partial<typeof orders.$inferInsert> = {}, days = 1) =>
+        set(await order("ebay", name, bracelet, "SHIPPED", tenantId, new Date(Date.now() - days * 24 * 60 * 60 * 1000)), { ebayLineItemId: "li", ...values });
+      await sent("S-ASK");
+      await sent("S-KNOWN", { ebayFeeUsdCents: 1 });
+      await sent("S-CONFIRMED", { profitFinalizedAt: new Date() });
+      await sent("S-OLD", {}, 15);
+      await sent("S-NO-ITEM", { ebayLineItemId: null });
+      await order("base", "S-BASE", bracelet, "SHIPPED");
+      await order("ebay", "S-OPEN", bracelet);
+      await set(await order("ebay", "S-OTHER", await product(otherTenantId, "app-5"), "SHIPPED", otherTenantId), { ebayLineItemId: "li" });
+      expect(await sentOrderIdsWithoutFee(db, tenantId, 100)).toEqual(["S-ASK"]);
+    });
   });
 
   it("lists only this shop's unshipped orders of the last 60 days, once each", async () => {

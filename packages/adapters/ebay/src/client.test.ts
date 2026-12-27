@@ -1523,6 +1523,35 @@ describe("EbayAdapter.getOrderCancelStates", () => {
   });
 });
 
+describe("the fees eBay takes off an order", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+  const usd = (value: string) => ({ value, currency: "USD" });
+  const fees = async (order: Record<string, unknown>) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ orders: [{ orderId: "o-1", creationDate: "x", ...order }] })));
+    return (await new EbayAdapter(config).getOrderCancelStates("tok", ["o-1"])).get("o-1")!.feeUsdCentsByItem;
+  };
+  const item = (lineItemId: string, total?: unknown) => ({ lineItemId, quantity: 1, total });
+
+  it("belong whole to the only item, and are shared by price among several, to the last cent", async () => {
+    expect(await fees({ totalMarketplaceFee: usd("13.45"), lineItems: [item("a")] })).toEqual({ a: 1345 });
+    expect(await fees({ totalMarketplaceFee: usd("10.00"), lineItems: [item("a", usd("30")), item("b", usd("30")), item("c", usd("30"))] })).toEqual({ a: 333, b: 334, c: 333 });
+    expect(await fees({ totalMarketplaceFee: usd("10.00"), lineItems: [item("a", usd("90")), item("b", usd("10"))] })).toEqual({ a: 900, b: 100 });
+  });
+
+  it("are read in dollars where eBay converted them for the seller", async () => {
+    expect(await fees({ totalMarketplaceFee: { value: "2000", currency: "JPY", convertedFromValue: "13.45", convertedFromCurrency: "USD" }, lineItems: [item("a")] })).toEqual({ a: 1345 });
+  });
+
+  it("stay unknown, never 0, when eBay does not say or they cannot be shared out", async () => {
+    for (const totalMarketplaceFee of [undefined, usd("0.0"), usd(""), usd("x"), { value: "2000", currency: "JPY" }]) {
+      expect(await fees({ totalMarketplaceFee, lineItems: [item("a")] }), JSON.stringify(totalMarketplaceFee)).toBeUndefined();
+    }
+    expect(await fees({ totalMarketplaceFee: usd("10"), lineItems: [item("a", usd("30")), item("b")] })).toBeUndefined();
+    expect(await fees({ totalMarketplaceFee: usd("10"), lineItems: [item("a", usd("0")), item("b", usd("0"))] })).toBeUndefined();
+    expect(await fees({ totalMarketplaceFee: usd("10"), lineItems: [] })).toBeUndefined();
+  });
+});
+
 describe("EbayAdapter.getOrderShipTo", () => {
   beforeEach(() => vi.unstubAllGlobals());
   const read = async (order: unknown) => {

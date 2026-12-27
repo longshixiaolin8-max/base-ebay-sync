@@ -134,7 +134,7 @@ export function OrdersTable({
                   <td>{o.quantity}</td>
                   <td>{usdPerJpy ? jpy(Math.round(o.profit.revenueUsdCents / 100 / usdPerJpy)) : "—"}</td>
                   <td>{o.costJpy != null ? jpy(o.costJpy * o.quantity) : o.profit.costMissing ? "未入力" : "—"}</td>
-                  <td>{usdPerJpy ? jpy(feesJpy(o, usdPerJpy)) : "—"}</td>
+                  <td>{usdPerJpy && (o.ebayFeeUsdCents !== null || o.paymentFeeUsdCents !== null) ? jpy(feesJpy(o, usdPerJpy)) : "—"}</td>
                   <td>{o.shippingCostJpy != null ? jpy(o.shippingCostJpy) : "—"}</td>
                   <td>
                     {usdPerJpy && o.status !== "CANCELLED" ? jpy(Math.round(o.profit.netProfitUsdCents / 100 / usdPerJpy)) : "—"}
