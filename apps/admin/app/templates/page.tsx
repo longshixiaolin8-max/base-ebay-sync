@@ -8,6 +8,8 @@ import { Topbar } from "@/components/Topbar";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { type ListingTemplate } from "@/lib/new-listing";
 import { EbayLearnButton, WritingStyleSection } from "@/components/templates/WritingStyleSection";
+import { DutyWordingHint } from "@/components/templates/DutyWordingNote";
+import { withDutyWording } from "@/lib/duty-wording";
 import { blankHint } from "@/lib/seller-blank";
 
 /**
@@ -68,6 +70,7 @@ function TemplateEditor({
       <p className="inventory-detail-hint">{hint}</p>
       {children?.(setBody)}
       <textarea rows={6} value={body} placeholder={placeholder} onChange={(e) => setBody(e.target.value)} aria-label={title} />
+      <DutyWordingHint body={body} onFix={() => setBody(withDutyWording(body))} />
       {blankHint(body) && <p className="inventory-detail-hint">{blankHint(body)}</p>}
       {error && (tried === null || tried === body) && (
         <p className="new-listing-field-error" role="alert">

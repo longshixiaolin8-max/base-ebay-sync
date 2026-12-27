@@ -10,6 +10,7 @@ import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { LastRefusal, OtherProduct } from "@/components/products/DraftChecks";
 import { Fold } from "./Fold";
 import { ListingCheck } from "./ListingCheck";
+import { DutyWordingCheck } from "@/components/templates/DutyWordingNote";
 import { MakeEnglishDraft } from "@/components/products/MakeEnglishDraft";
 import { guessedAspects, guessWords } from "./guessed-aspects";
 import { PhotoStrip } from "./PhotoStrip";
@@ -271,6 +272,7 @@ export function DraftEditorPanel({
       {part("英語の説明", description)}
       {!specificsFirst && part("商品の詳細項目", specifics)}
       {part("カテゴリ", category)}
+      {!outdated && <DutyWordingCheck descriptionHtml={draft.descriptionHtmlEn} categoryId={preflight?.categoryId ?? null} />}
       {!outdated && (
         <ListingCheck
           photos={product.images.length}
