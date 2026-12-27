@@ -4,19 +4,21 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import Link from "next/link";
+import { monthChange } from "@/lib/analytics-view";
 import { COST_MISSING_ORDERS_HREF, costMissingNote } from "@/lib/cost-missing";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { Fold } from "@/components/drafts/Fold";
 import { KpiCard } from "@/components/ui/KpiCard";
 import { ChartIcon, CoinIcon, RefreshIcon, ShieldIcon, SparkleIcon, TagIcon, TrendUpIcon } from "@/components/icons";
 import { DonutChart } from "@/components/dashboard/DonutChart";
 import { RevenueTrendChart3Series } from "@/components/analytics/RevenueTrendChart3Series";
 import { StackedChannelBarChart } from "@/components/analytics/StackedChannelBarChart";
-import { WaterfallChartView } from "@/components/analytics/WaterfallChart";
-import { TurnoverHeatmap } from "@/components/analytics/TurnoverHeatmap";
+import { ProfitBreakdown } from "@/components/analytics/ProfitBreakdown";
+import { WeeklyUnits } from "@/components/analytics/WeeklyUnits";
 import { InsightsPanel } from "@/components/analytics/InsightsPanel";
-import { FunnelChartView } from "@/components/analytics/FunnelChart";
+import { ListingSteps } from "@/components/analytics/ListingSteps";
 import { ProductRankingTable } from "@/components/analytics/ProductRankingTable";
 import { LocalRevenueTools } from "@/components/analytics/LocalRevenueTools";
 import type { AnalyticsSummary, RankedProduct } from "@/components/analytics/types";
@@ -24,12 +26,15 @@ import type { AnalyticsSummary, RankedProduct } from "@/components/analytics/typ
 const DONUT_COLORS = ["--donut-a", "--donut-b", "--donut-c", "--donut-d", "--donut-e", "--donut-f", "--donut-g", "--donut-h"];
 
 function jpy(n: number): string {
-  return `¥${n.toLocaleString()}`;
+  // U+2060 keeps the sign on the line of its amount.
+  return `${n < 0 ? "−\u2060" : ""}¥${Math.abs(n).toLocaleString()}`;
 }
 
-function deltaText(deltaPct: number | null, unit = "%"): { text: string; up: boolean } | null {
-  if (deltaPct === null) return null;
-  return { text: `${deltaPct > 0 ? "+" : ""}${deltaPct}${unit}(前月比)`, up: deltaPct >= 0 };
+/** The line under a figure: how it compares with last month. */
+function change(delta: number | null | undefined, unit = "%") {
+  const c = monthChange(delta ?? null, unit);
+  if (!c) return undefined;
+  return c.tone === "same" ? c.text : <span className={`kpi-trend ${c.tone}`}>{c.tone === "up" ? "↑" : "↓"} {c.text}</span>;
 }
 
 export default function AnalyticsPage() {
@@ -85,12 +90,7 @@ export default function AnalyticsPage() {
     if (ready) void loadRanking();
   }, [ready, loadRanking]);
 
-  const revenueDelta = summary ? deltaText(summary.kpi.monthlyRevenueJpy.deltaPct) : null;
-  const profitDelta = summary ? deltaText(summary.kpi.monthlyProfitJpy.deltaPct) : null;
-  const conversionDelta = summary ? deltaText(summary.kpi.ebayListingConversionRate.deltaPct, "pt") : null;
-  const turnoverDelta = summary ? deltaText(summary.kpi.turnoverRate.deltaPct, "回") : null;
-  const approvalDelta = summary ? deltaText(summary.kpi.aiDraftApprovalRate.deltaPct, "pt") : null;
-
+  const kpi = summary?.kpi;
   const categorySegments = summary?.categoryRevenue.map((c, i) => ({ label: c.category, value: c.revenueJpy, colorVar: DONUT_COLORS[i % DONUT_COLORS.length]! })) ?? [];
   // The figures above are this month's, the ones below the chosen period's: whichever holds more.
   const costNote = costMissingNote(Math.max(summary?.costMissingOrders?.month ?? 0, summary?.costMissingOrders?.range ?? 0));
@@ -102,7 +102,7 @@ export default function AnalyticsPage() {
       <div className="page">
         <PageHeader
           title="売上・分析"
-          lead="売上・商品パフォーマンス・同期品質・運用のインサイトを一目で把握し、よりよい意思決定をサポートします。"
+          lead="売上と利益の動き、よく売れている商品を見られます。"
           actions={
             <div className="draft-date-range">
               <label>集計期間 <select value={days} onChange={(e) => setDays(Number(e.target.value))}>
@@ -116,12 +116,28 @@ export default function AnalyticsPage() {
         />
 
         <div className="kpi-grid">
-          <KpiCard icon={CoinIcon} color="green" value={summary ? jpy(summary.kpi.monthlyRevenueJpy.value ?? 0) : "..."} label="月間売上" sub={revenueDelta ? <span className={revenueDelta.up ? "kpi-trend up" : "kpi-trend down"}>{revenueDelta.up ? "↑" : "↓"} {revenueDelta.text}</span> : undefined} />
-          <KpiCard icon={TrendUpIcon} color="green" value={summary ? jpy(summary.kpi.monthlyProfitJpy.value ?? 0) : "..."} label="月間利益" sub={profitDelta ? <span className={profitDelta.up ? "kpi-trend up" : "kpi-trend down"}>{profitDelta.up ? "↑" : "↓"} {profitDelta.text}</span> : undefined} />
-          <KpiCard icon={TagIcon} color="orange" value={summary?.kpi.ebayListingConversionRate.value != null ? `${summary.kpi.ebayListingConversionRate.value}%` : "—"} label="eBay出品成約率" sub={conversionDelta ? <span className={conversionDelta.up ? "kpi-trend up" : "kpi-trend down"}>{conversionDelta.up ? "↑" : "↓"} {conversionDelta.text}</span> : undefined} />
-          <KpiCard icon={ChartIcon} color="blue" value={summary?.kpi.turnoverRate.value != null ? `${summary.kpi.turnoverRate.value}回/月` : "—"} label="商品回転率" sub={turnoverDelta ? <span className={turnoverDelta.up ? "kpi-trend up" : "kpi-trend down"}>{turnoverDelta.up ? "↑" : "↓"} {turnoverDelta.text}</span> : undefined} />
-          <KpiCard icon={ShieldIcon} color="green" value={summary ? `${summary.kpi.syncSuccessRate.value}%` : "..."} label="同期成功率" />
-          <KpiCard icon={SparkleIcon} color="purple" value={summary?.kpi.aiDraftApprovalRate.value != null ? `${summary.kpi.aiDraftApprovalRate.value}%` : "—"} label="AI下書き承認率" sub={approvalDelta ? <span className={approvalDelta.up ? "kpi-trend up" : "kpi-trend down"}>{approvalDelta.up ? "↑" : "↓"} {approvalDelta.text}</span> : undefined} />
+          <KpiCard icon={CoinIcon} color="green" value={kpi ? jpy(kpi.monthlyRevenueJpy.value ?? 0) : "..."} label="今月の売上" sub={change(kpi?.monthlyRevenueJpy.deltaPct)} />
+          <KpiCard icon={TrendUpIcon} color="green" value={kpi ? jpy(kpi.monthlyProfitJpy.value ?? 0) : "..."} label="今月の利益" sub={change(kpi?.monthlyProfitJpy.deltaPct)} />
+          <KpiCard icon={TagIcon} color="orange" value={kpi?.ebayListingConversionRate.value != null ? `${kpi.ebayListingConversionRate.value}%` : "—"} label="eBayで売れた割合" sub={change(kpi?.ebayListingConversionRate.deltaPct, "ポイント")} />
+          <KpiCard icon={ChartIcon} color="blue" value={kpi?.turnoverRate.value != null ? `${kpi.turnoverRate.value}回` : "—"} label="在庫の入れかわり" sub={change(kpi?.turnoverRate.deltaPct, "回")} />
+          <KpiCard icon={ShieldIcon} color="green" value={kpi ? `${kpi.syncSuccessRate.value}%` : "..."} label="BASE・eBayとの連携" />
+          <KpiCard icon={SparkleIcon} color="purple" value={kpi?.aiDraftApprovalRate.value != null ? `${kpi.aiDraftApprovalRate.value}%` : "—"} label="承認した出品文" sub={change(kpi?.aiDraftApprovalRate.deltaPct, "ポイント")} />
+        </div>
+        <div className="analytics-block">
+        <Fold title="数字の見かた">
+          <dl className="analytics-help">
+            <dt>先月より</dt>
+            <dd>先月の1か月分と比べています。今月はまだ途中なので、月のはじめは少なく出ます。</dd>
+            <dt>eBayで売れた割合</dt>
+            <dd>今月の eBay の注文の数を、いま eBay に出ている商品の数で割ったものです。</dd>
+            <dt>在庫の入れかわり</dt>
+            <dd>今月売れた数を、いまの在庫の数で割ったものです。1回なら、いまの在庫と同じ数が売れています。</dd>
+            <dt>BASE・eBayとの連携</dt>
+            <dd>選んだ集計期間に、BASE や eBay とのやりとりがうまくいった割合の目安です。</dd>
+            <dt>承認した出品文</dt>
+            <dd>今月できた出品文のうち、今月あなたが承認した割合です。</dd>
+          </dl>
+        </Fold>
         </div>
         {costNote && (
           <p className="inventory-detail-hint cost-missing-hint">
@@ -132,45 +148,45 @@ export default function AnalyticsPage() {
 
         <div className="inventory-charts-row">
           <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>売上推移</h2>
+            <h2 style={{ marginBottom: "0.75rem" }}>売上の動き</h2>
             {summary && <RevenueTrendChart3Series data={summary.trend} granularity={granularity} onGranularityChange={setGranularity} formatJpy={jpy} />}
           </div>
           <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>チャネル別売上</h2>
+            <h2 style={{ marginBottom: "0.75rem" }}>BASEとeBayの売上</h2>
             {summary && <StackedChannelBarChart data={summary.channelByMonth} formatJpy={jpy} />}
           </div>
         </div>
 
         <div className="analytics-tri-row">
           <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>利益構成(ウォーターフォール)</h2>
-            {summary && <WaterfallChartView data={summary.profitWaterfall} formatJpy={jpy} />}
+            <h2 style={{ marginBottom: "0.75rem" }}>売上から利益まで</h2>
+            {summary && <ProfitBreakdown data={summary.profitWaterfall} missing={{ cost: summary.costMissingOrders?.range ?? 0, fees: summary.feesMissingOrders ?? 0 }} />}
           </div>
           <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>カテゴリ別売上</h2>
+            <h2 style={{ marginBottom: "0.75rem" }}>カテゴリごとの売上</h2>
             {summary && (
               <>
-                <DonutChart segments={categorySegments} centerLabel="合計" centerValue={jpy(categoryTotal)} />
-                {summary.categoryRevenue.length === 0 && <p className="inventory-detail-hint">この期間のカテゴリ別データがありません。</p>}
+                <DonutChart segments={categorySegments} centerLabel="合計" centerValue={jpy(categoryTotal)} formatValue={jpy} />
+                {summary.categoryRevenue.length === 0 && <p className="inventory-detail-hint">この期間はまだ売れた商品がありません。</p>}
               </>
             )}
           </div>
           <div className="card card-pad">
             <h2 style={{ marginBottom: "0.75rem" }}>
-              在庫回転ヒートマップ<span className="section-subtitle">(過去8週間・週次販売数)</span>
+              週ごとに売れた数<span className="section-subtitle">(8週間)</span>
             </h2>
-            {summary && <TurnoverHeatmap data={summary.turnoverHeatmap} />}
+            {summary && <WeeklyUnits data={summary.turnoverHeatmap} />}
           </div>
         </div>
 
         <div className="analytics-bottom-row">
           <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>運用インサイト</h2>
+            <h2 style={{ marginBottom: "0.75rem" }}>最近変わったこと</h2>
             {summary && <InsightsPanel insights={summary.insights} />}
           </div>
           <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>AI出品 → 公開 → 受注ファネル</h2>
-            {summary && <FunnelChartView funnel={summary.funnel} />}
+            <h2 style={{ marginBottom: "0.75rem" }}>出品文から注文まで</h2>
+            {summary && <ListingSteps funnel={summary.funnel} />}
           </div>
         </div>
 
