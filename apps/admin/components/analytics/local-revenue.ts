@@ -18,8 +18,8 @@ function validMoney(n: number): boolean {
   return Number.isSafeInteger(n) && n >= 0;
 }
 
-/** Forecast from the latest 2-4 complete seven-day blocks in the existing
- * rolling daily API series. Zero-sale days count. Historical range is not a
+/** Forecast from the latest 2-4 complete seven-day blocks of a daily series
+ * without today (withoutToday): the day is not over. Zero-sale days count. Historical range is not a
  * confidence interval. Do not extrapolate sparse or malformed observations. */
 export function forecastWeeklyRevenue(points: readonly RevenuePoint[]): RevenueForecast | null {
   if (points.length < 14 || points.length > 90) return null;
@@ -53,6 +53,9 @@ export function forecastWeeklyRevenue(points: readonly RevenuePoint[]): RevenueF
   };
 }
 
+/** The API's daily series ends with today, whose sales are still coming in. */
+export const withoutToday = (points: readonly RevenuePoint[]) => points.slice(0, -1);
+
 /** Export only the already loaded chart series; never request additional
  * records. Protect text cells against spreadsheet formula injection. */
 function csvCell(value: string | number): string {
@@ -76,7 +79,7 @@ function csvCell(value: string | number): string {
 export function revenueTrendCsv(points: readonly RevenuePoint[]): string {
   if (points.length > 90) throw new Error("too many revenue buckets");
   const rows = [
-    ["期間（UTC）", "合計売上（円）", "BASE売上（円）", "eBay売上（円）"],
+    ["期間（日本時間）", "合計売上（円）", "BASE売上（円）", "eBay売上（円）"],
     ...points.map((p) => [p.period, p.totalRevenueJpy, p.baseRevenueJpy, p.ebayRevenueJpy]),
   ];
   return "\uFEFF" + rows.map((row) => row.map(csvCell).join(",")).join("\r\n") + "\r\n";

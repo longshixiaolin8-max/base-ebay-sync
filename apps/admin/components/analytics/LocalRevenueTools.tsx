@@ -1,6 +1,6 @@
 "use client";
 
-import { forecastWeeklyRevenue, revenueTrendCsv } from "./local-revenue";
+import { forecastWeeklyRevenue, revenueTrendCsv, withoutToday } from "./local-revenue";
 import type { AnalyticsSummary } from "./types";
 
 export function LocalRevenueTools({ summary, loading, formatJpy, onError }: {
@@ -9,7 +9,7 @@ export function LocalRevenueTools({ summary, loading, formatJpy, onError }: {
   formatJpy: (value: number) => string;
   onError: (message: string) => void;
 }) {
-  const forecast = !loading && summary?.granularity === "daily" ? forecastWeeklyRevenue(summary.trend) : null;
+  const forecast = !loading && summary?.granularity === "daily" ? forecastWeeklyRevenue(withoutToday(summary.trend)) : null;
 
   function download() {
     if (loading || !summary || summary.trend.length === 0) return;
@@ -41,9 +41,9 @@ export function LocalRevenueTools({ summary, loading, formatJpy, onError }: {
             <p>過去の7日間売上の最小〜最大：{formatJpy(forecast.historicalWeeklyLowJpy)}〜{formatJpy(forecast.historicalWeeklyHighJpy)}</p>
             <p className="inventory-detail-hint">直近{forecast.observedDays}日（売上のある日：{forecast.observedSalesDays}日）の週平均。過去の実績範囲であり、予測区間や売上保証ではありません。注文同期遅延・季節性・為替変動は考慮していません。</p>
           </>
-        ) : <p>連続14日以上、2週間以上にまたがる3日以上の売上実績が必要です。データ不足または不整合のため予測を表示しません。</p>}
+        ) : <p>まだ目安を出せません。きょうを除く直近28日のうち、2つ以上の週にまたがって、合わせて3日以上の売上が必要です。集計期間は30日以上を選んでください。</p>}
       <button type="button" className="secondary" onClick={download} disabled={loading || !summary || summary.trend.length === 0}>表示中の売上推移をCSV保存</button>
-      <p className="inventory-detail-hint">表示中の集計のみ（UTC・円）。注文の個人情報は含みません。</p>
+      <p className="inventory-detail-hint">表示中の集計のみ（日本時間・円）。注文の個人情報は含みません。</p>
     </div>
   );
 }

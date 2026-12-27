@@ -1,3 +1,4 @@
+import { startOfJstDay } from "@ai-ec/core";
 import { and, eq, gt, ne, or, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { inventoryMaster, productMaster, usageCounters } from "./schema.js";
@@ -156,13 +157,7 @@ export async function releaseMonthlyEbaySyncReservation(db: Database, tenantId: 
 
 const AI_DAILY_METRIC = "ai_generation_daily";
 const AI_COST_METRIC = "ai_cost_mjpy";
-const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
-
-/** Start of the Japan-time calendar day containing `now`, as an instant. */
-export function startOfJstDay(now: Date): Date {
-  const jst = new Date(now.getTime() + JST_OFFSET_MS);
-  return new Date(Date.UTC(jst.getUTCFullYear(), jst.getUTCMonth(), jst.getUTCDate()) - JST_OFFSET_MS);
-}
+export { startOfJstDay };
 
 /** When a refused reservation can next succeed: the next JST day for the daily limit, the
  *  next (UTC) month for the monthly count and budget -- the periods the counters reset on. */
