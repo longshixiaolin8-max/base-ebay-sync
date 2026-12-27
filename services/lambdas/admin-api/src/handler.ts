@@ -117,6 +117,7 @@ import {
   jstDate,
   matchesSearch,
   parseJstDate,
+  parsePublishAt,
   searchWords,
   startOfJstDay,
   startOfJstMonth,
@@ -196,6 +197,9 @@ import {
   setEbayOrderTracking,
   setOrderCost,
   approvedContentKey,
+  cancelScheduledPublish,
+  scheduledPublishes,
+  schedulePublish,
   inventoryMaster,
   listOrdersForProduct,
   listTenantsOpsSummary,
@@ -1726,6 +1730,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .from(listingHolds)
         .where(and(eq(listingHolds.tenantId, tenantId), eq(listingHolds.productId, id)))
         .limit(1);
+      const reserved = (await scheduledPublishes(db, tenantId, [id])).get(id);
       // "price_changed" is not a mismatch: the draft's text still fits and the sync workers
       // reprice it on the way out (draftFreshness). Only "stale" needs a regenerated draft.
       return json(200, {
@@ -1741,6 +1746,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
               reasons: hold.gaps.map((g) => RULE_GAP_LABELS[g as RuleGap] ?? g),
               missingAspects: hold.missingAspects,
             }
+          : null,
+        // Approved for a time to come; "changed" = it will not go out then, but ask again.
+        scheduledPublish: reserved
+          ? { at: reserved.at.toISOString(), changed: reserved.approvedContent !== (await approvedContentKey(db, tenantId, id)) }
           : null,
         // The description seems to be about another product: the approval screens ask to look.
         otherProductNames: otherProductNames(product.title, product.descriptionJa),
@@ -2182,6 +2191,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!ebayListing) return json(404, { error: "no_ebay_draft_for_product" });
       if (ebayListing.status === "published") return json(409, { error: "already_published" });
+      const when = parsePublishAt((JSON.parse(event.body || "{}") as { publishAt?: unknown } | null)?.publishAt, new Date());
+      if (!when.ok) return json(400, { error: "invalid_publish_at", message: when.message });
 
       // Without profit settings the screens have no price to show unless the draft holds one:
       // nothing goes on eBay at a price nobody saw (decision 172).
@@ -2225,17 +2236,33 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const approvedContent = await approvedContentKey(db, tenantId, id);
       // It was waiting with this fee shown: approving it accepts that amount, and no more.
       const acceptedFee = listingFeeAskedAbout(ebayListing.lastError);
-      await enqueue(queues.ebaySync, { type: "ebay_publish", tenantId, productId: id, ...(approvedContent ? { approvedContent } : {}), ...(acceptedFee !== null ? { acceptedFeeUsdCents: acceptedFee } : {}) }, `${tenantId}:ebay-publish:${id}`);
+      const publish = { type: "ebay_publish" as const, tenantId, productId: id, ...(approvedContent ? { approvedContent } : {}), ...(acceptedFee !== null ? { acceptedFeeUsdCents: acceptedFee } : {}) };
+      if (when.at) {
+        await schedulePublish(db, publish, when.at);
+      } else {
+        await enqueue(queues.ebaySync, publish, `${tenantId}:ebay-publish:${id}`);
+        await cancelScheduledPublish(db, tenantId, id); // now takes the place of a time chosen before
+      }
 
       await recordAuditLog(db, {
         tenantId,
         actor: actorFromEvent(event),
-        action: "ebay_listing_publish_approved",
+        action: when.at ? "ebay_listing_publish_scheduled" : "ebay_listing_publish_approved",
         entityType: "product",
         entityId: id,
+        ...(when.at ? { after: { publishAt: when.at.toISOString() } } : {}),
       });
 
-      return json(202, { status: "publish_queued" });
+      return json(202, when.at ? { status: "publish_scheduled", publishAt: when.at.toISOString() } : { status: "publish_queued" });
+    }
+
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/cancel-scheduled-listing$/.test(path)) {
+      const id = path.split("/")[3]!;
+      if (!(await cancelScheduledPublish(db, tenantId, id))) {
+        return json(409, { error: "not_scheduled", message: "この予約はもうありません。eBay に出し始めたかもしれません。画面を読み込み直してください。" });
+      }
+      await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "ebay_listing_schedule_canceled", entityType: "product", entityId: id });
+      return json(200, { status: "schedule_canceled" });
     }
 
     if (method === "POST" && /^\/admin\/products\/[^/]+\/approve-shopify-listing$/.test(path)) {
@@ -2556,8 +2583,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             ) / 10
           : 0;
 
+      const reserved = await scheduledPublishes(db, tenantId, rows.map((r) => r.product.id));
       return json(200, {
         drafts: rows.map(({ draft, product }) => ({
+          publishAt: reserved.get(product.id)?.at.toISOString() ?? null,
           id: draft.id,
           productId: product.id,
           title: product.title,

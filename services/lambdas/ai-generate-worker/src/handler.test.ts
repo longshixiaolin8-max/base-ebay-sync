@@ -41,6 +41,7 @@ vi.mock("./rule-draft.js", () => ({
 const OFF_POLICY = { enabled: false, acknowledgedListingFees: false, minPriceJpy: null, maxPriceJpy: null, maxPerDay: 50, allowSellerStatedBrands: false };
 const ON_POLICY = { ...OFF_POLICY, enabled: true, acknowledgedListingFees: true };
 const getAutoPublishPolicyMock = vi.fn().mockResolvedValue(OFF_POLICY);
+const settleScheduledPublishMock = vi.fn().mockResolvedValue("none");
 const tryReserveAutoPublishSlotMock = vi.fn().mockResolvedValue(true);
 const enqueueMock = vi.fn().mockResolvedValue(undefined);
 const getServiceStateMock = vi.fn().mockResolvedValue({ serviceMode: "normal", signupsOpen: true, reason: null });
@@ -61,6 +62,7 @@ const getFxQuoteMock = vi.fn();
 
 vi.mock("@ai-ec/db", async (importOriginal) => ({
   approvedContentKey: async () => "approved-1",
+  settleScheduledPublish: (...args: unknown[]) => settleScheduledPublishMock(...args),
   sellerMustConfirm: (await importOriginal<typeof import("@ai-ec/db")>()).sellerMustConfirm,
   // The real rule for keeping the merchant's English through a regeneration.
   keptHumanEnglish: (await importOriginal<typeof import("@ai-ec/db")>()).keptHumanEnglish,
@@ -782,6 +784,17 @@ describe("ai-generate-worker handler", () => {
         fakeDb,
         expect.objectContaining({ actor: "system:auto-publish", action: "ebay_listing_publish_approved", after: expect.objectContaining({ auto: true }) }),
       );
+    });
+
+    it("does not go ahead of the time the seller chose, even with auto-publish on", async () => {
+      getAutoPublishPolicyMock.mockResolvedValue(ON_POLICY);
+      for (const reservation of ["kept", "dropped"]) {
+        settleScheduledPublishMock.mockResolvedValueOnce(reservation);
+        generateEbayListingMock.mockResolvedValue(cleanDraft);
+        expect(await handler()).toMatchObject({ processed: 1, failed: 0 });
+      }
+      expect(tryReserveAutoPublishSlotMock).not.toHaveBeenCalled();
+      expect(enqueueMock).not.toHaveBeenCalled();
     });
 
     it("waits for approval when the seller asked to read the text first, even with auto-publish on", async () => {

@@ -163,6 +163,9 @@ const getServiceStateMock = vi.fn().mockResolvedValue(SERVICE_NORMAL);
 const getScalingPolicyMock = vi.fn();
 const setScalingPolicyMock = vi.fn();
 const getScalingHistoryMock = vi.fn().mockResolvedValue([]);
+const cancelScheduledPublishMock = vi.fn().mockResolvedValue(false);
+const scheduledPublishesMock = vi.fn().mockResolvedValue(new Map());
+const schedulePublishMock = vi.fn().mockResolvedValue(undefined);
 const hasListingTemplateMock = vi.fn().mockResolvedValue(false);
 vi.mock("@ai-ec/db", () => ({
   isEbaySandboxImage: (url: string) => url.startsWith("https://i.sandbox.ebayimg.com/"),
@@ -287,6 +290,9 @@ vi.mock("@ai-ec/db", () => ({
   getTenantMarginHistory: (...args: unknown[]) => getTenantMarginHistoryMock(...args),
   markEbayTrackingSynced: (...args: unknown[]) => markEbayTrackingSyncedMock(...args),
   approvedContentKey: async () => "approved-1",
+  cancelScheduledPublish: (...args: unknown[]) => cancelScheduledPublishMock(...args),
+  scheduledPublishes: (...args: unknown[]) => scheduledPublishesMock(...args),
+  schedulePublish: (...args: unknown[]) => schedulePublishMock(...args),
   setEbayOrderTracking: (...args: unknown[]) => setEbayOrderTrackingMock(...args),
   setOrderCost: vi.fn(),
   resolveTrackingErrors: (...args: unknown[]) => resolveTrackingErrorsMock(...args),
@@ -1088,8 +1094,19 @@ describe("admin-api handler", () => {
       inventory: { quantity: 3 },
       draft: null,
       hold: null,
+      scheduledPublish: null,
       otherProductNames: [],
     });
+  });
+
+  it("GET /admin/products/{id} says when it goes to eBay, and whether what was approved still holds", async () => {
+    const at = new Date("2026-12-30T12:00:00Z");
+    for (const [approvedContent, changed] of [["approved-1", false], ["approved-0", true]] as const) {
+      scheduledPublishesMock.mockResolvedValueOnce(new Map([["p1", { at, approvedContent }]]));
+      fakeDb = createFakeDb([[{ id: "p1", title: "指輪", descriptionJa: "" }], [{ channel: "ebay" }], [{ quantity: 3 }], [], []]);
+      const res = await callHandler(makeEvent("GET", "/admin/products/p1"));
+      expect(JSON.parse(res.body!).scheduledPublish).toEqual({ at: at.toISOString(), changed });
+    }
   });
 
   it("GET /admin/products/{id} says why the English draft is held, in Japanese (the first real listing)", async () => {
@@ -1275,6 +1292,36 @@ describe("admin-api handler", () => {
       fakeDb,
       expect.objectContaining({ actor: "admin@example.com", action: "ebay_listing_publish_approved" }),
     );
+  });
+
+  it("approve-ebay-listing for a chosen time queues nothing now, and a time it cannot read is never now", async () => {
+    const approve = async (publishAt: unknown) => {
+      fakeDb = createFakeDb([[{ status: "pending_approval" }], [{ sku: "base-1", images: [] }]]);
+      return callHandler(makeEvent("POST", "/admin/products/p1/approve-ebay-listing", undefined, { publishAt }));
+    };
+    const at = new Date(Date.now() + 3 * 86_400_000).toISOString();
+    getProfitPolicyMock.mockResolvedValueOnce({ ebayFees: [] });
+    const res = await approve(at);
+    expect([res.statusCode, JSON.parse(res.body!)]).toEqual([202, { status: "publish_scheduled", publishAt: at }]);
+    expect(schedulePublishMock).toHaveBeenCalledWith(fakeDb, { type: "ebay_publish", tenantId: TENANT_A, productId: "p1", approvedContent: "approved-1" }, new Date(at));
+    expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "ebay_listing_publish_scheduled", after: { publishAt: at } }));
+    schedulePublishMock.mockClear();
+    for (const bad of ["2026-12-30T21:00", "", new Date(Date.now() - 1000).toISOString(), new Date(Date.now() + 15 * 86_400_000).toISOString()]) {
+      expect((await approve(bad)).statusCode).toBe(400);
+    }
+    expect(schedulePublishMock).not.toHaveBeenCalled();
+    expect(enqueueMock).not.toHaveBeenCalled();
+  });
+
+  it("approving for now takes the place of a chosen time, which can also be taken back", async () => {
+    getProfitPolicyMock.mockResolvedValueOnce({ ebayFees: [] });
+    fakeDb = createFakeDb([[{ status: "pending_approval" }], [{ sku: "base-1", images: [] }]]);
+    await callHandler(makeEvent("POST", "/admin/products/p1/approve-ebay-listing"));
+    expect(cancelScheduledPublishMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "p1");
+    const cancel = () => callHandler(makeEvent("POST", "/admin/products/p1/cancel-scheduled-listing"));
+    expect((await cancel()).statusCode).toBe(409);
+    cancelScheduledPublishMock.mockResolvedValueOnce(true);
+    expect((await cancel()).statusCode).toBe(200);
   });
 
   it("approve-ebay-listing never sends a product at a price nobody saw", async () => {

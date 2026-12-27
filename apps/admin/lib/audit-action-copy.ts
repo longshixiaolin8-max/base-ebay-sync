@@ -21,6 +21,9 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   listing_layout_deleted: "説明文の並べ方を元に戻しました",
   // eBay
   ebay_listing_publish_approved: "eBay への出品を承認しました",
+  ebay_listing_publish_scheduled: "eBay に出す日時を予約しました",
+  ebay_listing_schedule_canceled: "eBay に出す予約を取り消しました",
+  ebay_scheduled_publish_held: "予約の時刻に出せない理由があったので、確認待ちに戻しました",
   ebay_listing_published: "eBay に出品しました",
   ebay_listing_updated: "eBay の出品を新しくしました",
   ebay_auto_publish_held: "自動では出さず、確認待ちにしました",

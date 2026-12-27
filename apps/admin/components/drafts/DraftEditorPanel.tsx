@@ -1,6 +1,6 @@
 import { EBAY_ITEM_CONDITIONS, ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
-import type { AiListingDraftRow, PreflightCheck, ProductDetailRow } from "./types";
+import type { AiListingDraftRow, PreflightCheck, ProductDetailRow, ScheduledPublish } from "./types";
 import { Badge } from "@/components/ui/Badge";
 import { priceFollowedNote } from "./price-to-send";
 import { TakeHomeLine, type ProfitPreviewData } from "./ProfitPreview";
@@ -13,6 +13,8 @@ import { ListingCheck } from "./ListingCheck";
 import { MakeEnglishDraft } from "@/components/products/MakeEnglishDraft";
 import { guessedAspects, guessWords } from "./guessed-aspects";
 import { PhotoStrip } from "./PhotoStrip";
+import { PublishWhen, ReservedPublish } from "./PublishWhen";
+import { japanInputToIso, japanTimeText, scheduleProblem } from "@/lib/publish-schedule";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
 
@@ -28,7 +30,10 @@ interface DraftEditorPanelProps {
   onPriceChange: (value: string) => void;
   profitPreview: ProfitPreviewData | null;
   onSave: () => void;
-  onApprove: () => void;
+  /** With a time (an instant), approved for then; null = now. */
+  onApprove: (publishAt: string | null) => void;
+  scheduled?: ScheduledPublish | null;
+  onScheduleCanceled?: () => void;
   saving: boolean;
   approving: boolean;
   dirty: boolean;
@@ -59,6 +64,8 @@ export function DraftEditorPanel({
   profitPreview,
   onSave,
   onApprove,
+  scheduled = null,
+  onScheduleCanceled,
   saving,
   approving,
   dirty,
@@ -70,6 +77,8 @@ export function DraftEditorPanel({
   children,
 }: DraftEditorPanelProps) {
   const [confirming, setConfirming] = useState(false);
+  const [when, setWhen] = useState<string | null>(null);
+  const [whenProblem, setWhenProblem] = useState<string | null>(null);
   const outdated = draft.freshness === "stale";
   const missingAspectsCount = preflight?.missingAspects.length ?? 0;
   // About the saved condition: once another is picked, saving checks that one.
@@ -221,6 +230,7 @@ export function DraftEditorPanel({
         </div>
       )}
 
+      {scheduled && <ReservedPublish productId={product.id} reserved={scheduled} onCanceled={() => onScheduleCanceled?.()} />}
       {outdated && <MakeEnglishDraft productId={product.id} held={false} outdated onReady={() => onRedrafted?.()} />}
       <LastRefusal reason={refusal} />
       <OtherProduct names={otherProductNames} />
@@ -274,7 +284,17 @@ export function DraftEditorPanel({
       {children}
       {confirming ? (
         <div className={`draft-action-bar${phone ? " review-action-bar" : ""}`}>
-          <p className="review-confirm">{priceInput.trim() ? `約$${priceInput} で ` : ""}eBay に出します。よろしいですか？
+          <PublishWhen
+            value={when}
+            onChange={(v) => {
+              setWhen(v);
+              setWhenProblem(null);
+            }}
+          />
+          {whenProblem && <p className="auth-error" role="alert">{whenProblem}</p>}
+          <p className="review-confirm">
+            {when !== null && japanInputToIso(when) ? `${japanTimeText(japanInputToIso(when)!)}（日本時間）に、` : ""}
+            {priceInput.trim() ? `約$${priceInput} で ` : ""}eBay に出します。よろしいですか？
             {guesses.length > 0 && ` 推測のままの内容: ${guesses.map((g) => `${aspectWord(g.name)} ${guessWords(g)}`).join("、")}`}
           </p>
           <button type="button" className="secondary" onClick={() => setConfirming(false)} disabled={approving}>
@@ -284,11 +304,14 @@ export function DraftEditorPanel({
             type="button"
             className="button"
             onClick={() => {
+              const problem = when === null ? null : scheduleProblem(when, Date.now());
+              setWhenProblem(problem);
+              if (problem) return;
               setConfirming(false);
-              onApprove();
+              onApprove(when === null ? null : japanInputToIso(when));
             }}
           >
-            出品する
+            {when === null ? "出品する" : "予約する"}
           </button>
         </div>
       ) : (

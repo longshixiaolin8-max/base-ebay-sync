@@ -13,6 +13,14 @@ export interface DraftListItem {
   /** V14.4: "rules" = written by the rule engine without AI. */
   generationSource?: "rules" | "translation" | "ai";
   createdAt: string;
+  /** Approved for this time to come. */
+  publishAt?: string | null;
+}
+
+/** An approval that waits for its time. "changed": the content is no longer what was approved. */
+export interface ScheduledPublish {
+  at: string;
+  changed: boolean;
 }
 
 export interface DraftsKpi {

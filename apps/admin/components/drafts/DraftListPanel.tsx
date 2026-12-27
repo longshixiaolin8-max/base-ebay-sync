@@ -1,5 +1,6 @@
 import type { DraftListItem } from "./types";
 import { Badge } from "@/components/ui/Badge";
+import { japanTimeText } from "@/lib/publish-schedule";
 import { EmptyState } from "@/components/Skeleton";
 
 const dateFormatter = new Intl.DateTimeFormat("ja-JP", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
@@ -28,6 +29,7 @@ export function DraftListPanel({ drafts, selectedProductId, onSelect }: DraftLis
               <div className="draft-list-title">{d.title}</div>
               <div className="draft-list-badges">
                 {d.needsHumanReview && <Badge tone="warn">要確認</Badge>}
+                {d.publishAt && <Badge tone="info">{japanTimeText(d.publishAt)} に出す予約</Badge>}
                 {d.sourceMismatch && <Badge tone="error">BASEの内容が変わりました</Badge>}
               </div>
               {d.categoryLabel && <div className="draft-list-category">{d.categoryLabel}</div>}

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { aspectWord } from "@/lib/aspect-label";
 import { lastEbayRefusal } from "@/lib/channel-status";
+import { japanTimeText } from "@/lib/publish-schedule";
 import { PHONE_QUERY, useIsPhone } from "@/lib/use-is-phone";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -32,6 +33,7 @@ import type {
   InventoryBreakdown,
   PreflightCheck,
   ProductDetailRow,
+  ScheduledPublish,
 } from "@/components/drafts/types";
 
 interface DraftDetail {
@@ -39,6 +41,7 @@ interface DraftDetail {
   listings: ChannelListingRow[];
   draft: AiListingDraftRow;
   otherProductNames?: string[];
+  scheduledPublish?: ScheduledPublish | null;
 }
 
 function initialPrice(draft: AiListingDraftRow, profit: ProfitPreviewData | null): string {
@@ -160,7 +163,7 @@ export default function DraftsPage() {
       setDetailLoading(true);
       try {
         const [d, inv, pre, profit] = await Promise.all([
-          apiGet<{ product: ProductDetailRow; listings: ChannelListingRow[]; draft: AiListingDraftRow | null; otherProductNames?: string[] }>(
+          apiGet<{ product: ProductDetailRow; listings: ChannelListingRow[]; draft: AiListingDraftRow | null; otherProductNames?: string[]; scheduledPublish?: ScheduledPublish | null }>(
             `/admin/products/${productId}`,
           ),
           apiGet<InventoryBreakdown | null>(`/admin/products/${productId}/inventory-breakdown`).catch(() => null),
@@ -171,7 +174,7 @@ export default function DraftsPage() {
           setDetail(null);
           return;
         }
-        setDetail({ product: d.product, listings: d.listings, draft: d.draft, otherProductNames: d.otherProductNames });
+        setDetail({ product: d.product, listings: d.listings, draft: d.draft, otherProductNames: d.otherProductNames, scheduledPublish: d.scheduledPublish });
         setItemSpecifics(d.draft.itemSpecifics);
         setCondition(d.draft.condition);
         // The price eBay gets unless the seller saved one: the price settings' target (fees,
@@ -253,7 +256,7 @@ export default function DraftsPage() {
     void loadDrafts();
   }
 
-  async function handleApprove() {
+  async function handleApprove(publishAt: string | null) {
     if (!selectedProductId) return;
     if (priceInput.trim() === "" && initialPriceInput !== "") {
       notify("eBay で売る値段を入れてください。まだ出品していません。");
@@ -283,10 +286,11 @@ export default function DraftsPage() {
         );
         return;
       }
-      await apiPost(`/admin/products/${selectedProductId}/approve-ebay-listing`, {});
+      await apiPost(`/admin/products/${selectedProductId}/approve-ebay-listing`, publishAt ? { publishAt } : {});
       // On a phone the next product follows at once; the last one ends at the list.
       const next = open ? neighbours(reviewRows(drafts, holds.holds), open).next : null;
-      notify(next ? "eBayへの出品を承認しました。次の商品を表示します。" : "eBayへの出品を承認しました。", "success");
+      const done = publishAt ? `${japanTimeText(publishAt)} に eBay に出す予約をしました。` : "eBayへの出品を承認しました。";
+      notify(next ? `${done}次の商品を表示します。` : done, "success");
       setSelectedProductId(null);
       if (next) moveTo(next);
       else if (open) backToList();
@@ -320,6 +324,12 @@ export default function DraftsPage() {
         profitPreview={profitPreview}
         onSave={handleSave}
         onApprove={handleApprove}
+        scheduled={detail.scheduledPublish}
+        onScheduleCanceled={() => {
+          notify("予約を取り消しました。eBay には出ません。", "success");
+          void loadDrafts();
+          if (selectedProductId) void loadDetail(selectedProductId);
+        }}
         saving={saving}
         approving={approving}
         dirty={dirty}
