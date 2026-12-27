@@ -18,7 +18,7 @@ import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { orderRange } from "./order-range.js";
 import { orderRestockState, restockOrder } from "./order-restock.js";
-import { refusedAspectsJa } from "./aspect-refusal.js";
+import { changeLiveDetails, DetailsRefused, planAspects, saveAspects, saveCondition } from "./live-details.js";
 import { pushTrackingToEbay } from "./order-tracking.js";
 import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
 import { ebaySiteListings } from "./ebay-site-listings.js";
@@ -83,13 +83,10 @@ import {
   ebayImagePlan,
   ebayImagePlanNote,
   findMissingRequiredAspects,
-  withConditionLine,
   otherProductNames,
   toEbayCarrierCode,
   toEbayTrackingNumber,
-  aspectCorrections,
   oldValuesInText,
-  withCorrectedAspectLines,
   withoutKeywordLinesHtml,
   getPlanLimits,
   autoPublishLimit,
@@ -221,7 +218,6 @@ import {
   isUndefinedTable,
   upsertSnsScript,
   replaceAppProductImages,
-  withConditionChoice,
 } from "@ai-ec/db";
 import {
   baseQuotaScope,
@@ -2302,22 +2298,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!draft) return json(404, { error: "no_draft_for_product" });
 
-      await db.update(aiListingDraft).set({
-          condition: parsed.data,
-          descriptionHtmlEn: withConditionLine(draft.descriptionHtmlEn, parsed.data),
-          // Kept when the English is written again (keptSellerChoices).
-          humanCorrectedFields: withConditionChoice(draft.humanCorrectedFields, draft.condition, parsed.data),
-        }).where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
-
-      await recordAuditLog(db, {
-        tenantId,
-        actor: actorFromEvent(event),
-        action: "ai_draft_condition_corrected",
-        entityType: "ai_listing_draft",
-        entityId: draft.id,
-        before: { condition: draft.condition },
-        after: { condition: parsed.data },
-      });
+      await saveCondition(db, tenantId, actorFromEvent(event), draft, parsed.data);
 
       return json(200, { productId: id, condition: parsed.data });
     }
@@ -2346,39 +2327,53 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!draft) return json(404, { error: "no_draft_for_product" });
 
-      const [owner] = await db
-        .select({ merchantAspects: productMaster.merchantAspects })
-        .from(productMaster)
-        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
+      try {
+        const plan = await planAspects(db, tenantId, id, draft, body.itemSpecifics);
+        await saveAspects(db, tenantId, actorFromEvent(event), id, draft, plan);
+        return json(200, { productId: id, itemSpecifics: plan.itemSpecifics, stillInText: oldValuesInText(draft.titleEn ?? "", plan.descriptionHtmlEn, plan.corrections) });
+      } catch (err) {
+        if (err instanceof DetailsRefused) return json(err.status, err.body);
+        throw err;
+      }
+    }
+
+    // The same two for a listing that is on eBay: saved and sent there together (decision 178).
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/live-details$/.test(path)) {
+      const id = path.split("/")[3]!;
+      const body = (JSON.parse(event.body || "{}") ?? {}) as { itemSpecifics?: unknown; condition?: unknown };
+      if (!(await isEbayPublished(db, tenantId, id))) {
+        return json(409, { error: "not_on_ebay", message: "この商品は、今 eBay に出ていません。画面を読み込み直してください。" });
+      }
+      const [draft] = await db
+        .select()
+        .from(aiListingDraft)
+        .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, id)))
+        .orderBy(desc(aiListingDraft.createdAt))
         .limit(1);
-      const before = mergeMerchantAspects(draft.itemSpecifics, owner?.merchantAspects);
-      const typed = Object.fromEntries(Object.entries(body.itemSpecifics).map(([k, v]) => [k, typeof v === "string" ? v : null]));
-      const changed = aspectCorrections(before, typed);
-      const categoryId = draft.categoryCandidates?.[0]?.ebayCategoryId;
-      const specs = changed.length > 0 && categoryId ? ((await readTaxonomyCache<ItemAspectSpec[]>(db, aspectSpecsCacheKey(categoryId))) ?? null) : null;
-      const check = validateMerchantAspects(Object.fromEntries(changed.map((c) => [c.name, c.after ?? ""])), specs);
-      if (!check.ok) return json(400, { error: "invalid_aspects", details: check.errors, message: refusedAspectsJa(changed, specs) });
+      if (!draft) return json(404, { error: "no_draft_for_product", message: "この商品の英語の出品文がこのサービスに無いため、ここからは変えられません。eBay の画面で変えてください。" });
 
-      const corrections = aspectCorrections(before, check.aspects);
-      if (corrections.length > 0) await setMerchantAspects(db, tenantId, id, check.aspects);
-      const merged = { ...before, ...Object.fromEntries(corrections.map((c) => [c.name, c.after])) };
-      const descriptionHtmlEn = withCorrectedAspectLines(draft.descriptionHtmlEn ?? "", corrections);
-      await db
-        .update(aiListingDraft)
-        .set({ itemSpecifics: merged, ...(descriptionHtmlEn !== draft.descriptionHtmlEn && descriptionHtmlEn ? { descriptionHtmlEn } : {}) })
-        .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
-
-      await recordAuditLog(db, {
-        tenantId,
-        actor: actorFromEvent(event),
-        action: "ai_draft_item_specifics_corrected",
-        entityType: "ai_listing_draft",
-        entityId: draft.id,
-        before: { itemSpecifics: draft.itemSpecifics },
-        after: { itemSpecifics: merged },
-      });
-
-      return json(200, { productId: id, itemSpecifics: merged, stillInText: oldValuesInText(draft.titleEn ?? "", descriptionHtmlEn, corrections) });
+      const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+      try {
+        const saved = await changeLiveDetails(
+          db,
+          {
+            tenantId,
+            actor: actorFromEvent(event),
+            rules: {
+              requiredAspects: async (categoryId) => adapter.getRequiredItemAspects(await adapter.getApplicationAccessToken(), categoryId),
+              checkCondition: (categoryId, condition) => checkConditionForCategory(db, adapter, categoryId, condition),
+            },
+          },
+          id,
+          draft,
+          body,
+        );
+        await productEditDeps(db, tenantId, actorFromEvent(event)).enqueueEbayUpdate(id, null);
+        return json(202, { status: "update_queued", ...saved });
+      } catch (err) {
+        if (err instanceof DetailsRefused) return json(err.status, err.body);
+        throw err;
+      }
     }
 
     // --- AI出品下書き画面: the review queue's own list + KPI row. Scoped to products still
