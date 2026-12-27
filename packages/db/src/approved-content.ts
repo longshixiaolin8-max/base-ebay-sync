@@ -13,6 +13,10 @@ export const CHANGED_AFTER_APPROVAL =
 export const REWRITING_AFTER_APPROVAL =
   "承認したあとに商品の内容が変わったため、eBay の英語の文を作り直しています。英語の文が変わったときは、もう一度確認をお願いします。変わらなければ、自動で出品します。";
 
+/** Said instead of listing, when the reserved time comes. */
+export const SOLD_OUT_AT_SCHEDULE = "予約の時刻に在庫が無かったため、eBay に出していません。在庫を戻してから、もう一度承認してください。";
+export const PLAN_STOPPED_AT_SCHEDULE = "予約の時刻に、このサービスのプランが使えない状態だったため、eBay に出していません。プランを確かめてから、もう一度承認してください。";
+
 /**
  * This eBay listing is not out yet and the seller was asked to look at it first: eBay did not
  * take it, its content changed after the approval, it costs a fee to list, or the eBay account changed. A draft made
@@ -22,7 +26,7 @@ export const REWRITING_AFTER_APPROVAL =
 export function sellerMustConfirm(listing: { status: string; lastError: string | null } | undefined): boolean {
   if (!listing) return false;
   const { status, lastError } = listing;
-  return status === "error" || [EBAY_ACCOUNT_SWITCH_NOTE, CHANGED_AFTER_APPROVAL, REWRITING_AFTER_APPROVAL].includes(lastError ?? "") || listingFeeAskedAbout(lastError) !== null;
+  return status === "error" || [EBAY_ACCOUNT_SWITCH_NOTE, CHANGED_AFTER_APPROVAL, REWRITING_AFTER_APPROVAL, SOLD_OUT_AT_SCHEDULE, PLAN_STOPPED_AT_SCHEDULE].includes(lastError ?? "") || listingFeeAskedAbout(lastError) !== null;
 }
 
 /**

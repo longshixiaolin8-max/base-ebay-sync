@@ -18,6 +18,8 @@ import { typedNumber } from "@/lib/typed-number";
 import { ebayConditionLabel, type ConditionCheck } from "@/lib/ai-draft-copy";
 import { DraftChecks, LastRefusal, OtherProduct, RefusalText } from "@/components/products/DraftChecks";
 import { LiveDetailsSend } from "@/components/products/LiveDetailsSend";
+import { ReservedPublish } from "@/components/drafts/PublishWhen";
+import type { ScheduledPublish } from "@/components/drafts/types";
 import { PriceReview } from "@/components/products/PriceReview";
 import { priceFollowedNote, priceToSendCents } from "@/components/drafts/price-to-send";
 import { TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
@@ -153,6 +155,7 @@ function ProductDetailInner() {
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnosticsLoaded, setDiagnosticsLoaded] = useState(false);
   const [otherNames, setOtherNames] = useState<string[]>([]);
+  const [scheduled, setScheduled] = useState<ScheduledPublish | null>(null);
   const [hold, setHold] = useState<{ reasons: string[] } | null>(null);
   const [safetyStock, setSafetyStock] = useState<SafetyStockRecommendation | null>(null);
   const [syncTrace, setSyncTrace] = useState<SyncTraceEntry[] | null>(null);
@@ -165,13 +168,14 @@ function ProductDetailInner() {
     setLoadError(null);
     try {
       const [detail, breakdown] = await Promise.all([
-        apiGet<{ product: ProductMasterRow; listings: ChannelListing[]; draft: AiListingDraft | null; hold?: { reasons: string[] } | null; otherProductNames?: string[] }>(
+        apiGet<{ product: ProductMasterRow; listings: ChannelListing[]; draft: AiListingDraft | null; hold?: { reasons: string[] } | null; otherProductNames?: string[]; scheduledPublish?: ScheduledPublish | null }>(
           `/admin/products/${id}`,
         ),
         apiGet<InventoryBreakdown | null>(`/admin/products/${id}/inventory-breakdown`).catch(() => null),
       ]);
       setProduct(detail.product);
       setListings(detail.listings);
+      setScheduled(detail.scheduledPublish ?? null);
       setDraft(detail.draft);
       setHold(detail.hold ?? null);
       setOtherNames(detail.otherProductNames ?? []);
@@ -696,6 +700,16 @@ function ProductDetailInner() {
                 </section>
 
                 {/* 8. 保存・確認・承認操作 */}
+                {!approved && scheduled && (
+                  <ReservedPublish
+                    productId={product.id}
+                    reserved={scheduled}
+                    onCanceled={() => {
+                      notify("予約を取り消しました。eBay には出ません。", "success");
+                      void load();
+                    }}
+                  />
+                )}
                 {!approved && product.status === "ai_generated" && <OtherProduct names={otherNames} />}
                 {!approved && product.status === "ai_generated" && <LastRefusal reason={lastEbayRefusal(listings)} />}
                 {listings.some((l) => canRelistOnEbay(l, product.status)) ? (

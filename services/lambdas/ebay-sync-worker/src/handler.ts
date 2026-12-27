@@ -53,6 +53,9 @@ import {
   approvedContentKey,
   CHANGED_AFTER_APPROVAL,
   REWRITING_AFTER_APPROVAL,
+  SOLD_OUT_AT_SCHEDULE,
+  PLAN_STOPPED_AT_SCHEDULE,
+  effectiveBillingStatus,
   predictStockoutRisk,
   PREEMPTIVE_STOCKOUT_BUFFER,
   productMaster,
@@ -260,6 +263,8 @@ interface EbaySyncMessage {
   approvedContent?: string;
   /** ebay_publish: the listing fee the seller was shown and approved (listingFeeAskedAbout). */
   acceptedFeeUsdCents?: number;
+  /** ebay_publish: the time the seller chose (schedulePublish). Absent when approved for now. */
+  scheduledFor?: string;
 }
 
 /**
@@ -429,6 +434,18 @@ class EbaySyncQuotaExceededError extends Error {
     super(`Tenant has reached its plan's monthly eBay sync limit (${limit})`);
     this.name = "EbaySyncQuotaExceededError";
   }
+}
+
+/**
+ * What was true when the seller approved may not be days later: their plan may have ended (the
+ * approval itself would be refused then), or the last one was sold on BASE. The reason, or null.
+ */
+async function scheduleMissed(db: ReturnType<typeof getDb>, tenantId: string, productId: string): Promise<string | null> {
+  const billing = await getTenantBillingStatus(db, tenantId);
+  const status = billing ? effectiveBillingStatus(billing) : "unknown";
+  if (status !== "active" && status !== "trialing") return PLAN_STOPPED_AT_SCHEDULE;
+  const [stock] = await db.select({ quantity: inventoryMaster.quantity }).from(inventoryMaster).where(eq(inventoryMaster.productId, productId)).limit(1);
+  return (stock?.quantity ?? 0) > 0 ? null : SOLD_OUT_AT_SCHEDULE;
 }
 
 /** Shared by publish() and update(): reserves one unit of this tenant's monthly eBay-sync
@@ -779,6 +796,24 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
           action: "ebay_publish_held_changed_after_approval",
           entityType: "product",
           entityId: product.id,
+        });
+        await completeJob(db, job.id);
+        processed++;
+        continue;
+      }
+      const missed = message.type === "ebay_publish" && !alreadyLive && message.scheduledFor ? await scheduleMissed(db, message.tenantId, product.id) : null;
+      if (missed) {
+        await db
+          .update(channelListings)
+          .set({ lastError: missed, updatedAt: new Date() })
+          .where(and(eq(channelListings.productId, product.id), eq(channelListings.channel, "ebay")));
+        await recordAuditLog(db, {
+          tenantId: message.tenantId,
+          actor: "system:ebay-sync-worker",
+          action: "ebay_scheduled_publish_held",
+          entityType: "product",
+          entityId: product.id,
+          after: { reason: missed },
         });
         await completeJob(db, job.id);
         processed++;

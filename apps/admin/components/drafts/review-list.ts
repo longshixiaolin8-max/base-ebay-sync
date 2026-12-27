@@ -1,3 +1,4 @@
+import { japanTimeText } from "../../lib/publish-schedule";
 import type { ListingHold } from "./ListingHoldsPanel";
 import type { DraftListItem } from "./types";
 
@@ -25,7 +26,7 @@ export function reviewRows(drafts: readonly DraftListItem[], holds: readonly Lis
         productId: d.productId,
         title: d.title,
         image: d.images[0] ?? null,
-        todo: d.sourceMismatch ? "BASE の内容が変わりました" : "内容を見て承認",
+        todo: d.sourceMismatch ? "BASE の内容が変わりました" : d.publishAt ? `${japanTimeText(d.publishAt)} に出す予約` : "内容を見て承認",
         tone: d.sourceMismatch ? "warn" : "info",
       }),
     ),

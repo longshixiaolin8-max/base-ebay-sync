@@ -1,6 +1,6 @@
 import type { EbayAdapter } from "@ai-ec/adapter-ebay";
 import { contentHash } from "@ai-ec/core";
-import { approvedContentKey, CHANGED_AFTER_APPROVAL, createDbClient, upsertListingHold, type Database } from "@ai-ec/db";
+import { approvedContentKey, CHANGED_AFTER_APPROVAL, createDbClient, PLAN_STOPPED_AT_SCHEDULE, SOLD_OUT_AT_SCHEDULE, upsertListingHold, type Database } from "@ai-ec/db";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -76,6 +76,20 @@ describe.skipIf(!DATABASE_URL)("a product changed on BASE between the approval a
     if (!db) return;
     await clear();
     await db.$client.end();
+  });
+
+  it("at the reserved time, lists what is still in stock on a running plan, and says why otherwise", async () => {
+    job.payload = { ...(job.payload as object), scheduledFor: new Date().toISOString() };
+    await db.execute(sql`UPDATE inventory_master SET quantity = 0 WHERE product_id = ${product}`);
+    expect([await run(), await listing()]).toEqual(["completed", { status: "pending_approval", error: SOLD_OUT_AT_SCHEDULE }]);
+    await db.execute(sql`UPDATE inventory_master SET quantity = 8 WHERE product_id = ${product}`);
+    await db.execute(sql`UPDATE tenants SET status = 'canceled_grace' WHERE id = ${tenant}`);
+    expect([await run(), await listing()]).toEqual(["completed", { status: "pending_approval", error: PLAN_STOPPED_AT_SCHEDULE }]);
+    expect(createListing).not.toHaveBeenCalled();
+    await db.execute(sql`UPDATE tenants SET status = 'active' WHERE id = ${tenant}`);
+    await run();
+    expect(createListing).toHaveBeenCalledOnce();
+    expect(await listing()).toEqual({ status: "published", error: null });
   });
 
   it("asks for new English once, for the seller to look at, and says so", async () => {

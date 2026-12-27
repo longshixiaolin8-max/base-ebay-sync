@@ -36,6 +36,7 @@ import {
   channelListings,
   clearListingHold,
   approvedContentKey,
+  settleScheduledPublish,
   getAutoPublishPolicy,
   getProfitPolicy,
   getServiceState,
@@ -316,6 +317,8 @@ async function saveDraftAndAdvance(db: Db, tenantId: string, product: ProductRow
 async function afterDraft(db: Db, message: AiGenerateMessage, product: ProductRow, listing: AIGeneratedListing, firstDraft: boolean, categoryFromShop = false): Promise<void> {
   const { tenantId } = message;
   if (!draftChannels(product.sourceChannel as ChannelType).includes("ebay")) return;
+  // Approved for a time to come: auto-publish neither goes ahead of it nor replaces it.
+  if ((await settleScheduledPublish(db, tenantId, product.id, "system:ai-generate-worker")) !== "none") return;
   const ebay = await onEbay(db, product.id);
   if (ebay === "live") {
     if (firstDraft) {
