@@ -9,6 +9,7 @@ import { PriceReview } from "@/components/products/PriceReview";
 import { COMMERCE_TABS, centsToYen, commerceCsv, costMissingText, marginText, overallMargin, stockCost, yenText, type CommerceRow, type CommerceTab } from "@/lib/commerce-copy";
 import { COST_MISSING_ORDERS_HREF, costMissingNote } from "@/lib/cost-missing";
 import { useRequireAuth } from "@/lib/use-require-auth";
+import { matchesTyped } from "@/lib/search-text";
 import { auditEntryText } from "@/lib/audit-action-copy";
 import { japanDate } from "@/lib/japan-date";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -131,10 +132,9 @@ export default function CommercePage() {
   const cost = stockCost(rows);
   const costNote = costMissingNote(rows.reduce((sum, r) => sum + r.costMissingOrders, 0));
   const unsoldCount = rows.filter(COMMERCE_TABS[1]!.has).length;
-  const q = query.trim().toLowerCase();
   const filtered = rows
     .filter(COMMERCE_TABS.find((t) => t.id === tab)!.has)
-    .filter((r) => !q || r.title.toLowerCase().includes(q) || r.sku.toLowerCase().includes(q));
+    .filter((r) => matchesTyped([r.title, r.sku], query));
   const partial = data !== null && data.total > rows.length;
   const syncOk = baseState?.state === "HEALTHY" && ebayState?.state === "HEALTHY";
 

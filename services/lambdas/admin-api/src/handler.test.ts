@@ -225,6 +225,8 @@ vi.mock("@ai-ec/db", () => ({
   oauthConnections: { updatedAt: "updatedAt" },
   getLatestSyncedAt: (...args: unknown[]) => getLatestSyncedAtMock(...args),
   listShopAuditLog: (...args: unknown[]) => listShopAuditLogMock(...args),
+  // The searches themselves are checked in search.pg.test.ts.
+  searchCondition: () => undefined,
   getShopHealth: (...args: unknown[]) => getShopHealthMock(...args),
   computeSyncConfidence: (...args: unknown[]) => computeSyncConfidenceMock(...args),
   computeDynamicSafetyStock: (...args: unknown[]) => computeDynamicSafetyStockMock(...args),

@@ -4,11 +4,12 @@ import { calculateChannelAvailableQuantity } from "./inventory.js";
 import type { InventoryBreakdown } from "./inventory-breakdown.js";
 import { RESERVED_ORDER_STATUSES } from "./orders.js";
 import { inventoryMaster } from "./schema.js";
+import { searchCondition } from "./search.js";
 
 export interface CatalogFilter {
   limit: number;
   offset: number;
-  /** Matches title or SKU (case-insensitive substring), like the full list. */
+  /** Every word in the title or the SKU (searchCondition). */
   q?: string;
   status?: string;
   sourceChannel?: string;
@@ -125,10 +126,8 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
     );
   }
   if (filter.soldOutOnly) conditions.push(sql`i.sold_out = true`);
-  if (filter.q) {
-    const pattern = `%${filter.q}%`;
-    conditions.push(sql`(p.title ILIKE ${pattern} OR p.sku ILIKE ${pattern})`);
-  }
+  const typed = searchCondition([sql`p.title`, sql`p.sku`], filter.q);
+  if (typed) conditions.push(typed);
   const where = sql.join(conditions, sql` AND `);
   const reservedStatuses = sql.join(
     RESERVED_ORDER_STATUSES.map((s) => sql`${s}`),
