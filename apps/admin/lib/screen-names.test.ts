@@ -48,11 +48,16 @@ describe("names in the guidance", () => {
   });
 
   it("do without words only a developer knows", () => {
-    const jargon = /SKU|紐付|手持在庫|引当|セーフティ在庫|同期ステータス|元チャネル|未生成|DLQ|不整合\(|TODO|未実装|失敗ジョブ|目標利益率|プラットフォーム既定値|チャネル|インサイト|ファネル|ウォーターフォール|ヒートマップ|成約率|同期成功率|同期信頼度|[日週月]次/;
-    // The operator's own screen, the public pages, and the plan's usage table (its rows are the plan's terms).
-    const known = /app\/(ops|terms|privacy)\/|app\/page\.tsx|settings\/PlanTab\.tsx/;
+    const jargon = /SKU|紐付|手持在庫|引当|セーフティ在庫|同期ステータス|元チャネル|未生成|DLQ|不整合\(|TODO|未実装|失敗ジョブ|目標利益率|プラットフォーム既定値|チャネル|インサイト|ファネル|ウォーターフォール|ヒートマップ|成約率|同期成功率|同期信頼度|[日週月]次|原価|冪等|楽観ロック|OAuth|MFA/;
+    // The operator's own screen, the two legal pages, and the plan's usage table (its rows are the plan's terms).
+    const known = /app\/(ops|terms|privacy)\/|settings\/PlanTab\.tsx/;
     const shown = (f: string) => text(f).split("\n").filter((line) => /[ぁ-んァ-ヶ一-龠]|>\s*SKU/.test(line) && jargon.test(line));
     expect(SCREENS.filter((f) => !known.test(f)).flatMap((f) => shown(f).map((line) => `${f}: ${line.trim()}`))).toEqual([]);
+  });
+
+  it("call what the seller paid for a product by one name", () => {
+    const other = /仕入(原価|価格|れ価格)/;
+    expect([...SCREENS, ...SERVER].filter((f) => other.test(text(f)))).toEqual([]);
   });
 
   it("are the same in the menu and at the top of the page", () => {

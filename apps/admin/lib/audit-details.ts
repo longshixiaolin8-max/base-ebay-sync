@@ -108,7 +108,7 @@ const FIELDS: Record<string, Field> = {
   maxPerDay: { label: "1日に出す数", text: count("件") },
   minPriceJpy: { label: "自動で出す価格の下限", text: yen, none: "なし" },
   maxPriceJpy: { label: "自動で出す価格の上限", text: yen, none: "なし" },
-  costBasis: { label: "利益の計算のもと", text: oneOf({ product_cost: "仕入価格", base_price: "BASE の価格" }) },
+  costBasis: { label: "利益の計算のもと", text: oneOf({ product_cost: "仕入れ値", base_price: "BASE の価格" }) },
   minimumProfitJpy: { label: "最低利益額", text: yen },
   targetMarkupBps: { label: "上乗せする割合", text: share },
   defaultShippingCostJpyDomestic: { label: "国内の送料", text: yen, none: "設定なし" },

@@ -141,7 +141,7 @@ export function aiRefusalMessage(reason: "monthly_limit" | "daily_limit" | "cost
     case "monthly_limit":
       return "今月のAI処理件数が上限に達しました。来月1日に自動で再開します。上位プランへの変更で上限を増やせます。";
     case "cost_budget":
-      return "今月のAI利用枠(原価予算)に達しました。来月1日に自動で再開します。在庫・注文の同期は止まりません。";
+      return "今月のAIの利用上限に達しました。来月1日に自動で再開します。在庫・注文の同期は止まりません。";
   }
 }
 

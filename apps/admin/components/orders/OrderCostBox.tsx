@@ -38,7 +38,7 @@ export function OrderCostBox({ orderId, quantity, costJpy, productCostJpy, onSav
         <span>{quantity > 1 ? "1点の仕入れ値(円)" : "仕入れ値(円)"}</span>
         <input type="text" inputMode="numeric" value={text} onChange={(e) => setText(e.target.value)} />
       </label>
-      {missing && productCostJpy !== null && <p className="order-restock-note">商品のページに入っている仕入原価です。違うときは直してください。</p>}
+      {missing && productCostJpy !== null && <p className="order-restock-note">商品のページに入っている仕入れ値です。違うときは直してください。</p>}
       {!missing && <p className="order-restock-note">空にして保存すると、未入力に戻ります。</p>}
       {error && (
         <p className="error" role="alert">

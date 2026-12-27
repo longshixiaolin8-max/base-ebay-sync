@@ -63,11 +63,11 @@ export function ProfitParitySimulator() {
         </fieldset>
       ))}
       <label className="settings-field">
-        共通仕入原価（円、任意）
+        仕入れ値（円、任意）
         <input type="text" inputMode="numeric" maxLength={12} value={form.acquisitionCost}
           onChange={(event) => change("acquisitionCost", event.target.value)} placeholder="未入力なら手取りのみ比較" />
       </label>
-      <p className="inventory-detail-hint">単品販売・同一の仕入原価・共通の手数料対象額と固定料率を仮定した簡易試算です。段階料率、料率ごとに異なる課税対象、返品・為替変動などは別途確認が必要です。</p>
+      <p className="inventory-detail-hint">単品販売・同一の仕入れ値・共通の手数料対象額と固定料率を仮定した簡易試算です。段階料率、料率ごとに異なる課税対象、返品・為替変動などは別途確認が必要です。</p>
       <button type="button" onClick={calculate}>試算する</button>
       {error && <p className="auth-error" role="alert">{error}</p>}
       {result && (
@@ -75,14 +75,14 @@ export function ProfitParitySimulator() {
           <h3>eBayの商品価格目安</h3>
           <p style={{ fontSize: "1.5rem", fontWeight: 700 }}>${(result.ebayItemPriceUsdCents / 100).toFixed(2)}</p>
           <dl>
-            <dt>BASE推定手取り（原価控除前）</dt><dd>{yen(result.baseNetJpy)}</dd>
-            <dt>eBay推定手取り（原価控除前・円換算）</dt><dd>{yen(result.estimatedEbayNetJpy)}</dd>
+            <dt>BASEの手取りの目安（仕入れ値を引く前）</dt><dd>{yen(result.baseNetJpy)}</dd>
+            <dt>eBayの手取りの目安（仕入れ値を引く前・円）</dt><dd>{yen(result.estimatedEbayNetJpy)}</dd>
             <dt>手取り差額</dt><dd>{yen(result.estimatedEbayNetJpy - result.baseNetJpy)}</dd>
             <dt>eBay推定手数料</dt><dd>${(result.ebayFeeUsdCents / 100).toFixed(2)}</dd>
             {result.baseProfitJpy !== null && result.ebayProfitJpy !== null && (
               <>
-                <dt>BASE推定利益（共通原価控除後）</dt><dd>{yen(result.baseProfitJpy)}</dd>
-                <dt>eBay推定利益（共通原価控除後）</dt><dd>{yen(result.ebayProfitJpy)}</dd>
+                <dt>BASEの利益の目安（仕入れ値を引いたあと）</dt><dd>{yen(result.baseProfitJpy)}</dd>
+                <dt>eBayの利益の目安（仕入れ値を引いたあと）</dt><dd>{yen(result.ebayProfitJpy)}</dd>
               </>
             )}
           </dl>

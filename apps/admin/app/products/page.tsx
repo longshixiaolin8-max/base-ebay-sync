@@ -394,7 +394,7 @@ function ProductsPageInner() {
                         <th>商品</th>
                         <th>登録したサイト</th>
                         <th>価格</th>
-                        <th>原価</th>
+                        <th>仕入れ値</th>
                         <th>在庫</th>
                         <th>eBay の状態</th>
                         <th>英語の出品文</th>

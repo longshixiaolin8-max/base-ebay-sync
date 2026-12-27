@@ -170,7 +170,7 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
         <label className="settings-field">
           下限価格の基準
           <select value={form.costBasis} onChange={(e) => set("costBasis", e.target.value as ProfitPolicyForm["costBasis"])}>
-            <option value="product_cost">商品の仕入価格（仕入価格がない商品は保留）</option>
+            <option value="product_cost">商品の仕入れ値（仕入れ値がない商品は保留）</option>
             <option value="base_price">BASEで売った場合の手取り</option>
           </select>
         </label>

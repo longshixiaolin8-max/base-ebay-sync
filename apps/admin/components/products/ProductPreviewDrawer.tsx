@@ -190,7 +190,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                   <thead>
                     <tr>
                       <th>販売価格</th>
-                      <th>原価</th>
+                      <th>仕入れ値</th>
                       <th>差額(手数料・送料を引く前)</th>
                     </tr>
                   </thead>
@@ -201,7 +201,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                       <td>
                         {product.costJpy != null
                           ? `${formatJpy(product.priceJpy - product.costJpy)} (${Math.round(((product.priceJpy - product.costJpy) / product.priceJpy) * 1000) / 10}%)`
-                          : "原価未登録"}
+                          : "仕入れ値が未入力"}
                       </td>
                     </tr>
                   </tbody>

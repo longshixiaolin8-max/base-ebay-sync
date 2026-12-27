@@ -54,7 +54,7 @@ export function SameProfitChoice({ form, onChange, children }: { form: ProfitPol
         <input type="radio" name="priceRule" checked={!same} onChange={() => setOwn(true)} />
         <span>
           <strong>自分で決める</strong>
-          <span className="inventory-detail-hint" style={{ display: "block" }}>BASE より多く残したいときや、仕入価格から計算したいとき。</span>
+          <span className="inventory-detail-hint" style={{ display: "block" }}>BASE より多く残したいときや、仕入れ値から計算したいとき。</span>
         </span>
       </label>
       {!same && <div style={{ marginLeft: "1.5rem", minWidth: 0 }}>{children}</div>}

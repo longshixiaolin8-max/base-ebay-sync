@@ -134,7 +134,7 @@ export function todayTasks(s: TodaySummary): TodayTask[] {
     out.push({ key: "policy", label: "赤字防止の設定（eBay手数料・最低利益）", href: "/auto-publish-setup/", urgent: false, hint: "未設定の間は自動出品が止まっています" });
   }
   if (s.priceHolds > 0) {
-    out.push({ key: "priceHolds", label: `価格の条件不足で保留中の出品 ${s.priceHolds}件`, href: "/drafts/", urgent: false, hint: "仕入価格・送料・手数料の入力で出品できます" });
+    out.push({ key: "priceHolds", label: `価格の条件不足で保留中の出品 ${s.priceHolds}件`, href: "/drafts/", urgent: false, hint: "仕入れ値・送料・手数料の入力で出品できます" });
   }
   if (s.listingHolds > 0) {
     out.push({ key: "holds", label: `入力待ちの出品 ${s.listingHolds}件`, href: "/drafts/", urgent: false, hint: "カテゴリ・状態・必須項目の確認" });

@@ -3492,7 +3492,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
         .limit(1);
       if (!product) return json(404, { error: "product_not_found" });
-      // computeDynamicPrice marks up the product's own acquisition cost (仕入価格), never its
+      // computeDynamicPrice marks up the product's own acquisition cost (仕入れ値), never its
       // BASE selling price -- a product synced before cost entry existed, or one whose cost
       // simply hasn't been entered yet, has no meaningful markup to compute until it is.
       if (product.costJpy === null) return json(409, { error: "cost_not_set" });

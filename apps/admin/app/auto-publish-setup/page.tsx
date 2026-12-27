@@ -237,7 +237,7 @@ export default function AutoPublishSetupPage() {
               利益の基準
               <select style={{ width: "100%", minWidth: 0 }} value={p.costBasis} onChange={(e) => setProfit("costBasis", e.target.value as ProfitPolicyForm["costBasis"])}>
                 <option value="base_price">BASEの価格で利益が出ている（BASEで売った場合の手取り以上で売る）</option>
-                <option value="product_cost">商品ごとの仕入価格から計算する（仕入価格がない商品は保留）</option>
+                <option value="product_cost">商品ごとの仕入れ値から計算する（仕入れ値がない商品は保留）</option>
               </select>
             </label>
             {p.costBasis === "base_price" && (
@@ -248,7 +248,7 @@ export default function AutoPublishSetupPage() {
               </>
             )}
             {field("最低利益額(円)", p.minimumProfitJpy, (v) => setProfit("minimumProfitJpy", v), "例: 500",
-              p.costBasis === "base_price" ? "BASEで売った場合の手取りより、少なくともこれだけ多く残る価格にします。" : "仕入価格に対する利益です。これを下回る価格では出品しません。")}
+              p.costBasis === "base_price" ? "BASEで売った場合の手取りより、少なくともこれだけ多く残る価格にします。" : "仕入れ値に対する利益です。これを下回る価格では出品しません。")}
             {field("通常価格の上乗せ率(%)", p.targetMarkupPercent, (v) => setProfit("targetMarkupPercent", v), "例: 30", "eBayでの通常の価格を決めるための上乗せです。最低利益額より大きい場合は、こちらで価格を決めます。")}
             </SameProfitChoice>
             {p.costBasis === "base_price" &&

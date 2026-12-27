@@ -66,7 +66,7 @@ export const ProfitPolicy = z
      */
     usDutyBps: z.number().int().min(0).max(5000).optional(),
     /**
-     * product_cost: floor = the product's 仕入価格 + minimum profit (a product without a cost is held).
+     * product_cost: floor = the product's 仕入れ値 + minimum profit (a product without a cost is held).
      * base_price:   floor = what a sale on BASE would leave (price - BASE fees - domestic shipping);
      *               the merchant states that their BASE price is already profitable.
      */
@@ -140,9 +140,9 @@ export type PriceHoldReason =
 export const PRICE_HOLD_MESSAGE_PREFIX = "赤字防止のため出品を保留しました";
 
 export const PRICE_HOLD_LABELS: Record<PriceHoldReason, string> = {
-  profit_policy_missing: "利益設定(eBay手数料・為替手数料・原価の考え方)が未設定です",
+  profit_policy_missing: "利益設定(eBay手数料・為替手数料・何をもとに利益を出すか)が未設定です",
   fx_unavailable: "最新の為替レートを取得できませんでした",
-  cost_unknown: "仕入価格が未入力です",
+  cost_unknown: "仕入れ値が未入力です",
   shipping_unknown: "海外送料が未入力です",
   base_net_not_positive: "BASEの手数料・送料を引くと手取りが0円以下です",
   price_out_of_range: "価格を計算できませんでした(入力値の範囲外)",
@@ -165,7 +165,7 @@ export type BaseSaleReason = "profit_policy_missing" | "base_fees_unknown" | "co
 export const BASE_SALE_REASON_LABELS: Record<BaseSaleReason, string> = {
   profit_policy_missing: "利益の設定がありません",
   base_fees_unknown: "BASEの手数料が未入力です",
-  cost_unknown: "仕入価格が未入力です",
+  cost_unknown: "仕入れ値が未入力です",
   domestic_shipping_unknown: "国内送料が未入力です",
 };
 
@@ -186,7 +186,7 @@ export function baseFeesKnown(policy: ProfitPolicy | null): boolean {
 
 /**
  * V2 9章: what one sale of the product on BASE leaves, from the merchant's own numbers only:
- * BASE price − 仕入価格 − BASE fees (rate rounded up, plus the fixed fee) − the domestic
+ * BASE price − 仕入れ値 − BASE fees (rate rounded up, plus the fixed fee) − the domestic
  * shipping the merchant pays. Any unknown value is reported, never filled in.
  */
 export function baseSaleProfit(policy: ProfitPolicy | null, product: Pick<GuardProduct, "priceJpy" | "costJpy" | "domesticShippingJpy">): BaseSaleProfit {
