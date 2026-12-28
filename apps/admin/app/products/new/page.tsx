@@ -25,6 +25,7 @@ import {
   partialLines,
   photoDraftCacheKey,
   type NewListing,
+  problemsText,
   type PublishResult,
   publishProgressText,
   shrinkPhoto,
@@ -129,6 +130,11 @@ function NewListingPage() {
   const dirty = useRef(false);
   /** The listing already on screen: the id in the address changing to it reloads nothing. */
   const shownId = useRef<string | null>(null);
+  /** The draft being made (or made) for this form: typing and choosing photos at once make only one. */
+  const creating = useRef<Promise<NewListing> | null>(null);
+  /** What is on screen now: a save that was under way meanwhile did not cover it. */
+  const onScreen = useRef({ fields, photos });
+  onScreen.current = { fields, photos };
   const listingId = listing?.id ?? null;
 
   // Load the listing being worked on, or the unfinished ones to carry on with.
@@ -137,6 +143,7 @@ function NewListingPage() {
     if (idParam && idParam === shownId.current) return;
     shownId.current = idParam;
     let cancelled = false;
+    creating.current = null;
     setLoading(true);
     setError(null);
     (async () => {
@@ -209,21 +216,41 @@ function NewListingPage() {
         return null;
       }
       const { listing: saved } = await apiPost<{ listing: NewListing }>(`/admin/new-listings/${id}`, patchOf(f, ph));
-      dirty.current = false;
+      dirty.current = onScreen.current.fields !== f || onScreen.current.photos !== ph;
       setListing(saved);
       return saved;
     },
     [],
   );
 
+  /** The draft on screen, made by the first photo or the first words, whichever comes first. */
+  const ensureListing = useCallback(async (): Promise<NewListing> => {
+    if (listing) return listing;
+    creating.current ??= apiPost<{ listing: NewListing }>("/admin/new-listings").then(
+      ({ listing: created }) => {
+        shownId.current = created.id;
+        setListing(created);
+        router.replace(`/products/new?id=${created.id}`, { scroll: false });
+        return created;
+      },
+      (err: unknown) => {
+        creating.current = null;
+        throw err;
+      },
+    );
+    return creating.current;
+  }, [listing, router]);
+
   // Saved as the seller goes, so nothing typed is lost if the tab closes.
   useEffect(() => {
-    if (!listingId || !editable || !dirty.current || uploading || publishing) return;
+    if (!editable || !dirty.current || uploading || publishing) return;
     const timer = setTimeout(() => {
-      save(listingId, fields, photos).catch(() => undefined);
+      ensureListing()
+        .then((l) => save(l.id, fields, photos))
+        .catch(() => undefined);
     }, 1200);
     return () => clearTimeout(timer);
-  }, [listingId, editable, fields, photos, uploading, publishing, save]);
+  }, [ensureListing, editable, fields, photos, uploading, publishing, save]);
 
   function change<K extends keyof Fields>(key: K, value: Fields[K]) {
     dirty.current = true;
@@ -294,15 +321,6 @@ function NewListingPage() {
     }
   }
 
-  async function ensureListing(): Promise<string> {
-    if (listing) return listing.id;
-    const { listing: created } = await apiPost<{ listing: NewListing }>("/admin/new-listings");
-    shownId.current = created.id;
-    setListing(created);
-    router.replace(`/products/new?id=${created.id}`, { scroll: false });
-    return created.id;
-  }
-
   async function addFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
     setError(null);
@@ -311,7 +329,7 @@ function NewListingPage() {
     if (chosen.length < files.length) setError(`写真は${MAX_PHOTOS}枚までです。最初の${chosen.length}枚を追加します。`);
     if (chosen.length === 0) return;
     try {
-      const id = await ensureListing();
+      const { id } = await ensureListing();
       const { slots } = await apiPost<{ slots: UploadSlot[] }>(`/admin/new-listings/${id}/photos`, { count: chosen.length });
       const added: Photo[] = slots.map((s, i) => ({ key: s.path, path: s.path, preview: URL.createObjectURL(chosen[i]!), state: "uploading" }));
       setPhotos((ps) => [...ps, ...added]);
@@ -349,19 +367,28 @@ function NewListingPage() {
     setPhotos((ps) => ps.filter((p) => p.key !== key));
   }
 
+  /** What stopped the listing is brought on screen: the button sits far below it on a phone. */
+  function bringUp(selector: string) {
+    setTimeout(() => document.querySelector(selector)?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
+  }
+
+  function showProblems(found: ListingProblem[]) {
+    setProblems(found);
+    bringUp("[data-problem]");
+  }
+
   async function publish() {
-    if (!listing) return;
     setError(null);
+    if (!listing && !dirty.current) return showProblems([{ field: "photos", message: "写真を選んでください。商品名から書き始めてもかまいません。" }]);
     setPublishing(true);
     setProgress(null);
+    let opened: NewListing | null = listing;
     try {
+      const listing = (opened = await ensureListing());
       if (listing.editable) {
         const saved = await save(listing.id, fields, photos);
-        if (!saved) return;
-        if (saved.problems.length > 0) {
-          setProblems(saved.problems);
-          return;
-        }
+        if (!saved) return bringUp("[data-problem]");
+        if (saved.problems.length > 0) return showProblems(saved.problems);
       }
       // Each call goes as far as it can; carry on until the item is listed.
       for (let round = 0; round < 12; round++) {
@@ -376,19 +403,25 @@ function NewListingPage() {
           setError(`一部のサイトだけ出品できました。${partialLines(result).join(" ")} 「続きから出品する」で、止まったサイトだけをやり直します。`);
           const r = await apiGet<{ listing: NewListing }>(`/admin/new-listings/${listing.id}`);
           setListing(r.listing);
+          bringUp(".new-listing-error");
           return;
         }
       }
+      bringUp(".new-listing-error");
       setError("時間がかかっています。少し待ってからもう一度「出品する」を押すと続きから再開します。");
     } catch (err) {
       const message = apiErrorText(err);
+      bringUp(".new-listing-error");
       try {
         const parsed = JSON.parse((err as Error).message) as { error?: string; problems?: ListingProblem[] };
         if (parsed.problems?.length) setProblems(parsed.problems);
         // eBay still needs something: show the questions right away.
-        if (parsed.error === "ebay_info_needed") {
-          apiGet<{ readiness: EbayReadiness }>(`/admin/new-listings/${listing.id}/ebay-check`)
-            .then((r) => setEbayReady(r.readiness))
+        if (opened && parsed.error === "ebay_info_needed") {
+          apiGet<{ readiness: EbayReadiness }>(`/admin/new-listings/${opened.id}/ebay-check`)
+            .then((r) => {
+              setEbayReady(r.readiness);
+              bringUp(".ebay-questions");
+            })
             .catch(() => undefined);
         }
       } catch {
@@ -396,9 +429,10 @@ function NewListingPage() {
       }
       setError(message);
       // The listing may now be on BASE (frozen) or failed: show it as it is.
-      apiGet<{ listing: NewListing }>(`/admin/new-listings/${listing.id}`)
-        .then((r) => setListing(r.listing))
-        .catch(() => undefined);
+      if (opened)
+        apiGet<{ listing: NewListing }>(`/admin/new-listings/${opened.id}`)
+          .then((r) => setListing(r.listing))
+          .catch(() => undefined);
     } finally {
       setPublishing(false);
     }
@@ -451,6 +485,7 @@ function NewListingPage() {
 
   const readyCount = photos.filter((p) => p.state === "ready").length;
   const failedCount = photos.filter((p) => p.state === "failed").length;
+  const heldBack = uploading ? null : failedCount > 0 ? "送れなかった写真があります。上の「写真」で外して、選び直してください。" : problemsText(problems);
 
   return (
     <>
@@ -533,7 +568,7 @@ function NewListingPage() {
             </ol>
           )}
           {failedCount > 0 && <p className="new-listing-field-error">送れなかった写真が{failedCount}枚あります。外してから選び直してください。</p>}
-          {problemFor("photos") && <p className="new-listing-field-error">{problemFor("photos")}</p>}
+          {problemFor("photos") && <p className="new-listing-field-error" data-problem="">{problemFor("photos")}</p>}
         </section>
 
         {editable && (
@@ -558,7 +593,7 @@ function NewListingPage() {
             商品名
             <input type="text" value={fields.titleJa} disabled={!editable} onChange={(e) => change("titleJa", e.target.value)} placeholder="例: PS4 ストリートファイター6" />
           </label>
-          {problemFor("titleJa") && <p className="new-listing-field-error">{problemFor("titleJa")}</p>}
+          {problemFor("titleJa") && <p className="new-listing-field-error" data-problem="">{problemFor("titleJa")}</p>}
 
           <fieldset disabled={!editable}>
             <legend>商品の状態</legend>
@@ -576,7 +611,7 @@ function NewListingPage() {
                 </button>
               ))}
             </div>
-            {problemFor("conditionKey") && <p className="new-listing-field-error">{problemFor("conditionKey")}</p>}
+            {problemFor("conditionKey") && <p className="new-listing-field-error" data-problem="">{problemFor("conditionKey")}</p>}
           </fieldset>
 
           <div className="new-listing-row">
@@ -589,13 +624,13 @@ function NewListingPage() {
               <input type="text" inputMode="numeric" value={fields.stock} disabled={!editable} onChange={(e) => change("stock", e.target.value)} />
             </label>
           </div>
-          {(problemFor("priceJpy") || problemFor("stock")) && <p className="new-listing-field-error">{problemFor("priceJpy") ?? problemFor("stock")}</p>}
+          {(problemFor("priceJpy") || problemFor("stock")) && <p className="new-listing-field-error" data-problem="">{problemFor("priceJpy") ?? problemFor("stock")}</p>}
 
           <label>
             商品説明(任意)
             <textarea rows={4} value={fields.descriptionJa} disabled={!editable} onChange={(e) => change("descriptionJa", e.target.value)} placeholder="付属品、動作確認の有無、気になる点など" />
           </label>
-          {problemFor("descriptionJa") && <p className="new-listing-field-error">{problemFor("descriptionJa")}</p>}
+          {problemFor("descriptionJa") && <p className="new-listing-field-error" data-problem="">{problemFor("descriptionJa")}</p>}
           {hasLayout ? (
             <div className="new-listing-tidy">
               <button type="button" className="secondary" disabled={!editable || tidying || !fields.descriptionJa.trim()} onClick={() => void tidy()}>
@@ -684,10 +719,17 @@ function NewListingPage() {
               {publishProgressText(progress, readyCount, fields.target)}
             </p>
           )}
-          <button type="button" disabled={!listing || publishing || uploading || failedCount > 0} onClick={() => void publish()}>
-            {publishing ? "出品しています…" : listing && !listing.editable ? "続きから出品する" : "出品する"}
+          {!publishing && heldBack && (
+            <p className="new-listing-field-error" role="status">
+              {heldBack}
+            </p>
+          )}
+          <button type="button" disabled={publishing || uploading || failedCount > 0} onClick={() => void publish()}>
+            {publishing ? "出品しています…" : uploading ? "写真を送っています…" : listing && !listing.editable ? "続きから出品する" : "出品する"}
           </button>
         </div>
+
+        {editable && <p className="inventory-detail-hint">入れた内容は自動で保存されます。途中で閉じても、「出品する」を開くと下の「書きかけの出品」から続けられます。</p>}
 
         {listing?.editable && (
           <button type="button" className="ghost new-listing-discard" disabled={publishing} onClick={() => void discard()}>
