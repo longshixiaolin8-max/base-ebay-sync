@@ -5,6 +5,14 @@ import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { handler } from "./handler.js";
 
+// The job goes through every shop, and other packages' tests keep theirs in this database at the
+// same time: without this, their stopped listings are changed and counted here.
+const own = vi.hoisted(() => ({ tenantId: "" }));
+vi.mock("@ai-ec/db", async (original) => {
+  const actual = await original<typeof import("@ai-ec/db")>();
+  return { ...actual, listWorkerEligibleTenants: async (db: Parameters<typeof actual.listWorkerEligibleTenants>[0]) => (await actual.listWorkerEligibleTenants(db)).filter((t) => t.id === own.tenantId) };
+});
+
 /**
  * V15 automatic repricing on a real Postgres: one tenant with repricing on, one listing per
  * case. Skipped without DATABASE_URL. Fee values below are test inputs, not eBay's fees.
@@ -88,6 +96,7 @@ describe.skipIf(!DATABASE_URL)("price-guard (real Postgres)", () => {
       sql`INSERT INTO tenants (name, default_shipping_cost_jpy_intl, default_shipping_cost_jpy_domestic) VALUES (${TENANT_NAME}, 2000, 600) RETURNING id`,
     );
     tenantId = t!.id;
+    own.tenantId = tenantId;
     await setProfitPolicy(db, tenantId, policyWith());
     await writeFxQuote(db, fx, "test");
     const r = computePriceBands(policyWith(), toGuardProduct({ priceJpy: 9800, costJpy: 5000, shippingCostUsdCents: null }, { intl: 2000, domestic: 600 }), fx, NOW);
