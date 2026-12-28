@@ -14,7 +14,7 @@ import { useRequireAuth } from "@/lib/use-require-auth";
 import { matchesTyped } from "@/lib/search-text";
 import { auditEntryText } from "@/lib/audit-action-copy";
 import { japanDate } from "@/lib/japan-date";
-import { SkeletonRows, EmptyState } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { CheckIcon, ClockIcon, CoinIcon, DownloadIcon, RefreshIcon } from "@/components/icons";
@@ -51,8 +51,10 @@ export default function CommercePage() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [baseState, setBaseState] = useState<ChannelSyncState | null>(null);
   const [ebayState, setEbayState] = useState<ChannelSyncState | null>(null);
-  const [errorCount, setErrorCount] = useState(0);
-  const [recentAudit, setRecentAudit] = useState<AuditLogEntry[]>([]);
+  /** Null until it is known: an unread number is not zero. */
+  const [errorCount, setErrorCount] = useState<number | null>(null);
+  const [recentAudit, setRecentAudit] = useState<AuditLogEntry[] | null>(null);
+  const [auditFailed, setAuditFailed] = useState(false);
 
   async function load() {
     setLoading(true);
@@ -67,16 +69,21 @@ export default function CommercePage() {
     }
   }
 
+  function loadAudit() {
+    setAuditFailed(false);
+    apiGet<{ auditLog: AuditLogEntry[] }>("/admin/audit-log")
+      .then((res) => setRecentAudit(res.auditLog.slice(0, 5)))
+      .catch(() => setAuditFailed(true));
+  }
+
   useEffect(() => {
     if (!ready) return;
     void load();
+    loadAudit();
     apiGet<ChannelSyncState>("/admin/sync/state?channel=base").then(setBaseState).catch(() => {});
     apiGet<ChannelSyncState>("/admin/sync/state?channel=ebay").then(setEbayState).catch(() => {});
     apiGet<{ syncErrors: unknown[] }>("/admin/sync-errors?resolved=false")
       .then((res) => setErrorCount(res.syncErrors.length))
-      .catch(() => {});
-    apiGet<{ auditLog: AuditLogEntry[] }>("/admin/audit-log")
-      .then((res) => setRecentAudit(res.auditLog.slice(0, 5)))
       .catch(() => {});
   }, [ready]);
 
@@ -159,6 +166,10 @@ export default function CommercePage() {
 
         {!ready || loading ? (
           <SkeletonRows count={3} />
+        ) : loadError && !data ? (
+          <div className="table-wrapper">
+            <LoadFailed onRetry={() => void load()} />
+          </div>
         ) : (
           <>
             {baseState && ebayState && !syncOk && (
@@ -208,19 +219,10 @@ export default function CommercePage() {
 
             {rows.length === 0 ? (
               <div className="table-wrapper" style={{ marginTop: "1.25rem" }}>
-                {loadError ? (
-                  <EmptyState>
-                    商品を読み込めませんでした。
-                    <button type="button" className="secondary" onClick={() => void load()} style={{ marginLeft: "0.6rem" }}>
-                      再読み込み
-                    </button>
-                  </EmptyState>
-                ) : (
-                  <EmptyState>
-                    商品がまだありません。BASEの商品は自動で取り込まれます(最短15分ごと)。まだつないでいない場合は
-                    <Link href="/onboarding">BASE・eBayの接続</Link>からつないでください。
-                  </EmptyState>
-                )}
+                <EmptyState>
+                  商品がまだありません。BASEの商品は自動で取り込まれます(最短15分ごと)。まだつないでいない場合は
+                  <Link href="/onboarding">BASE・eBayの接続</Link>からつないでください。
+                </EmptyState>
               </div>
             ) : (
               <>
@@ -350,12 +352,16 @@ export default function CommercePage() {
                   確認待ちの商品 <span className="badge warn">{data?.waitingApproval ?? 0}件</span>
                 </Link>
                 <Link href="/sync-errors" className="attention-item">
-                  同期エラー <span className="badge error">{errorCount}件</span>
+                  同期エラー <span className={errorCount === null ? "badge" : "badge error"}>{errorCount === null ? "—" : `${errorCount}件`}</span>
                 </Link>
               </div>
               <div className="card card-pad">
                 <h2 style={{ marginBottom: "0.5rem" }}>最近の操作</h2>
-                {recentAudit.length === 0 ? (
+                {auditFailed ? (
+                  <LoadFailed onRetry={loadAudit} />
+                ) : recentAudit === null ? (
+                  <SkeletonRows count={3} />
+                ) : recentAudit.length === 0 ? (
                   <EmptyState>まだ記録がありません。</EmptyState>
                 ) : (
                   recentAudit.map((entry) => (

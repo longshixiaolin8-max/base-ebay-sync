@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { LoadFailed } from "@/components/Skeleton";
 import { Tabs } from "@/components/ui/Tabs";
 import { LinkIcon } from "@/components/icons";
 import { EventTimeline } from "./EventTimeline";
@@ -9,10 +10,14 @@ interface ProductDetailPanelProps {
   row: InventoryProductRow;
   detail: ProductDetail | null;
   loading: boolean;
+  failed: boolean;
+  onRetry: () => void;
   activeTab: "overview" | "history";
   onTabChange: (tab: "overview" | "history") => void;
   syncTrace: SyncTraceEntry[];
   syncTraceLoading: boolean;
+  syncTraceFailed: boolean;
+  onRetryTrace: () => void;
   onExpandHistory: () => void;
   historyExpanded: boolean;
   onNotify: (message: string, kind?: "success") => void;
@@ -27,10 +32,14 @@ export function ProductDetailPanel({
   row,
   detail,
   loading,
+  failed,
+  onRetry,
   activeTab,
   onTabChange,
   syncTrace,
   syncTraceLoading,
+  syncTraceFailed,
+  onRetryTrace,
   onExpandHistory,
   historyExpanded,
   onNotify,
@@ -71,7 +80,9 @@ export function ProductDetailPanel({
       />
 
       {activeTab === "overview" ? (
-        loading || !detail ? (
+        failed && !detail ? (
+          <LoadFailed onRetry={onRetry} />
+        ) : loading || !detail ? (
           <p className="inventory-detail-loading">読み込み中...</p>
         ) : (
           <div className="inventory-detail-overview">
@@ -113,6 +124,8 @@ export function ProductDetailPanel({
         <div className="inventory-detail-history">
           {syncTraceLoading ? (
             <p className="inventory-detail-loading">読み込み中...</p>
+          ) : syncTraceFailed ? (
+            <LoadFailed onRetry={onRetryTrace} />
           ) : (
             <>
               <EventTimeline entries={syncTrace} />

@@ -10,7 +10,7 @@ import { EbaySandboxNotice } from "@/components/EbaySandboxNotice";
 import { homeStatus, homeTodo, ordersByShopText, yenFromUsdCents, type HomeTodo } from "@/lib/home";
 import { useNavCounts } from "@/lib/use-nav-counts";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { SkeletonRows, EmptyState } from "@/components/Skeleton";
+import { LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { TrendChart } from "@/components/TrendChart";
@@ -117,12 +117,7 @@ export default function HomePage() {
           <SkeletonRows count={4} />
         ) : loadError && !summary ? (
           <div className="table-wrapper">
-            <EmptyState>
-              読み込みに失敗しました。
-              <button type="button" className="secondary" style={{ marginLeft: "0.6rem" }} onClick={() => load()}>
-                もう一度読み込む
-              </button>
-            </EmptyState>
+            <LoadFailed onRetry={() => void load()} />
           </div>
         ) : (
           <div className="home">

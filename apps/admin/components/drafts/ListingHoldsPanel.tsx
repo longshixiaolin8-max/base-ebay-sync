@@ -47,6 +47,8 @@ export function aspectOnlyHolds(holds: readonly ListingHold[]): ListingHold[] {
 export function useListingHolds(enabled: boolean, onNotify: (message: string) => void) {
   const [holds, setHolds] = useState<ListingHold[]>([]);
   const [loaded, setLoaded] = useState(false);
+  /** The list could not be read: an empty one says nothing then. */
+  const [failed, setFailed] = useState(false);
   const [retrying, setRetrying] = useState<string | null>(null);
   const [estimateOn, setEstimateOn] = useState<boolean | null>(null);
   const [enabling, setEnabling] = useState(false);
@@ -54,7 +56,9 @@ export function useListingHolds(enabled: boolean, onNotify: (message: string) =>
   const load = useCallback(async () => {
     try {
       setHolds((await apiGet<{ holds: ListingHold[] }>("/admin/listing-holds")).holds);
+      setFailed(false);
     } catch (err) {
+      setFailed(true);
       onNotify(`確認待ち一覧を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       setLoaded(true);
@@ -108,7 +112,7 @@ export function useListingHolds(enabled: boolean, onNotify: (message: string) =>
       setRetrying(null);
     }
   }
-  return { holds, loaded, retrying, estimateOn, enabling, enableEstimates, retry, saveAspects };
+  return { holds, loaded, failed, load, retrying, estimateOn, enabling, enableEstimates, retry, saveAspects };
 }
 
 export type ListingHolds = ReturnType<typeof useListingHolds>;

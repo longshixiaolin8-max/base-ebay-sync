@@ -8,7 +8,8 @@ const dateFormatter = new Intl.DateTimeFormat("ja-JP", { month: "2-digit", day: 
  *  of these actions -- this just filters that same log to the entries relevant to the
  *  currently-selected product/draft (recordAuditLog logs some actions against entityType
  *  "product" and others against "ai_listing_draft", so both ids are checked). */
-export function DraftHistoryPanel({ entries, productId, draftId }: { entries: AuditLogEntry[]; productId: string; draftId: string }) {
+export function DraftHistoryPanel({ entries, productId, draftId }: { entries: AuditLogEntry[] | null; productId: string; draftId: string }) {
+  if (entries === null) return <EmptyState>履歴を読み込めませんでした。</EmptyState>;
   const relevant = entries
     .filter(
       (e) =>

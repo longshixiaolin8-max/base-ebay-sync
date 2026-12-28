@@ -10,7 +10,7 @@ import { relativeTime } from "@/lib/format";
 import { chosenProducts, ebayBadge, EBAY_FILTER_LABEL, PRODUCT_STATUS_LABEL } from "@/lib/product-list";
 import { useIsPhone } from "@/lib/use-is-phone";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { SkeletonRows, EmptyState } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { MoreIcon } from "@/components/icons";
@@ -343,12 +343,7 @@ function ProductsPageInner() {
           <SkeletonRows count={4} />
         ) : loadError ? (
           <div className="table-wrapper">
-            <EmptyState>
-              読み込みに失敗しました。
-              <button type="button" className="secondary" style={{ marginLeft: "0.6rem" }} onClick={() => void load()}>
-                再試行
-              </button>
-            </EmptyState>
+            <LoadFailed onRetry={() => void load()} />
           </div>
         ) : (
           data && (

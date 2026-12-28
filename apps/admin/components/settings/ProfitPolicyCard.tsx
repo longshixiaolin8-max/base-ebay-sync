@@ -5,6 +5,7 @@ import { EBAY_FEE_PRESET_CHECKED_ON } from "@ai-ec/core/ebay-fee-preset";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { presetFeeRows } from "@/lib/auto-publish-setup";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
+import { LoadFailed } from "@/components/Skeleton";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { SameProfitChoice } from "./SameProfitChoice";
@@ -41,11 +42,14 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
   const [savedForm, setSavedForm] = useState(form);
   const unsaved = JSON.stringify(form) !== JSON.stringify(savedForm);
   useUnsavedGuard(unsaved);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    setFailed(false);
     apiGet<ProfitPolicyResponse>("/admin/tenant/profit-policy")
       .then((res) => {
         setData(res);
@@ -55,8 +59,11 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
         setForm(read);
         setSavedForm(read);
       })
-      .catch((err) => notify(`赤字防止の設定を読み込めませんでした: ${apiErrorText(err)}`));
-  }, []);
+      .catch((err) => {
+        setFailed(true);
+        notify(`赤字防止の設定を読み込めませんでした: ${apiErrorText(err)}`);
+      });
+  }, [attempt]);
 
   const set = <K extends keyof ProfitPolicyForm>(key: K, value: ProfitPolicyForm[K]) => {
     setForm((f) => ({ ...f, [key]: value }));
@@ -111,7 +118,7 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
     }
   }
 
-  if (!data) return <Card>読み込み中...</Card>;
+  if (!data) return <Card>{failed ? <LoadFailed what="赤字防止の設定を" onRetry={() => setAttempt((n) => n + 1)} /> : "読み込み中..."}</Card>;
 
   return (
     <Card>

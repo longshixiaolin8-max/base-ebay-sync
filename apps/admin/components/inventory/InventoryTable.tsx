@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { EmptyState, SkeletonRows } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Badge } from "@/components/ui/Badge";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Pagination } from "@/components/ui/Pagination";
@@ -12,8 +12,11 @@ import type { InventoryProductRow } from "./types";
 
 interface InventoryTableProps {
   products: InventoryProductRow[];
-  total: number;
+  /** Null while it is not known. */
+  total: number | null;
   loading: boolean;
+  failed: boolean;
+  onRetry: () => void;
   q: string;
   onQChange: (v: string) => void;
   diffStatus: string;
@@ -37,6 +40,8 @@ export function InventoryTable({
   products,
   total,
   loading,
+  failed,
+  onRetry,
   q,
   onQChange,
   diffStatus,
@@ -62,7 +67,7 @@ export function InventoryTable({
   return (
     <div className="card card-pad">
       <div className="inventory-table-toolbar">
-        <h2>商品一覧({total.toLocaleString()}件)</h2>
+        <h2>商品一覧{total !== null && `(${total.toLocaleString()}件)`}</h2>
         <div className="inventory-table-filters">
           <input type="text" className="inventory-search-input" placeholder="商品名・商品番号で検索" value={q} onChange={(e) => onQChange(e.target.value)} />
           <Select label="状態" value={diffStatus} onChange={onDiffStatusChange}>
@@ -88,7 +93,7 @@ export function InventoryTable({
         </div>
       )}
 
-      {isPhone && products.length > 0 && selectedIds.size === 0 && (
+      {isPhone && !failed && products.length > 0 && selectedIds.size === 0 && (
         <button type="button" className="secondary" style={{ marginBottom: "0.75rem" }} onClick={() => setChoosing(!choosing)}>
           {choosing ? "選ぶのをやめる" : "まとめて選ぶ"}
         </button>
@@ -96,6 +101,8 @@ export function InventoryTable({
 
       {loading ? (
         <SkeletonRows />
+      ) : failed ? (
+        <LoadFailed onRetry={onRetry} />
       ) : products.length === 0 ? (
         <EmptyState>該当する商品はありません。</EmptyState>
       ) : isPhone ? (
@@ -152,7 +159,7 @@ export function InventoryTable({
         </div>
       )}
 
-      <Pagination page={page} totalPages={Math.max(1, Math.ceil(total / pageSize))} onPageChange={onPageChange} pageSize={pageSize} onPageSizeChange={onPageSizeChange} totalCount={total} />
+      {total !== null && <Pagination page={page} totalPages={Math.max(1, Math.ceil(total / pageSize))} onPageChange={onPageChange} pageSize={pageSize} onPageSizeChange={onPageSizeChange} totalCount={total} />}
     </div>
   );
 }

@@ -7,7 +7,7 @@ import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { autosaveFailure, autosaveText, type Autosave } from "@/lib/autosave";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { SkeletonRows } from "@/components/Skeleton";
+import { LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { CameraIcon } from "@/components/icons";
@@ -111,6 +111,9 @@ function NewListingPage() {
   const [problems, setProblems] = useState<ListingProblem[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  /** The draft named in the address could not be read: its form is not shown empty, or typing in it would start another draft. */
+  const [openFailed, setOpenFailed] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [publishing, setPublishing] = useState(false);
   const [progress, setProgress] = useState<PublishResult | null>(null);
   const [done, setDone] = useState<Extract<PublishResult, { status: "published" }> | null>(null);
@@ -152,6 +155,7 @@ function NewListingPage() {
     setAutosave(null);
     setLoading(true);
     setError(null);
+    setOpenFailed(null);
     (async () => {
       try {
         if (idParam) {
@@ -172,7 +176,9 @@ function NewListingPage() {
           if (!cancelled) setUnfinished(listings.filter((l) => l.status !== "published"));
         }
       } catch (err) {
-        if (!cancelled) setError(apiErrorText(err));
+        if (cancelled) return;
+        if (idParam) setOpenFailed(apiErrorText(err));
+        else setError(apiErrorText(err));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -180,7 +186,7 @@ function NewListingPage() {
     return () => {
       cancelled = true;
     };
-  }, [ready, idParam]);
+  }, [ready, idParam, attempt]);
 
   // Which channels are connected: a BASE-only or eBay-only seller starts on their own channel,
   // and a choice that needs an unconnected one says so before publishing.
@@ -482,6 +488,29 @@ function NewListingPage() {
         <Topbar />
         <div className="page">
           <SkeletonRows count={4} />
+        </div>
+      </>
+    );
+  }
+
+  if (openFailed) {
+    return (
+      <>
+        <Topbar />
+        <div className="page new-listing">
+          <PageHeader title="出品する" lead="書きかけの出品の続きです。" />
+          <div className="card card-pad">
+            <LoadFailed
+              what="書きかけの出品を"
+              onRetry={() => {
+                shownId.current = null;
+                setAttempt((n) => n + 1);
+              }}
+            />
+            <p className="inventory-detail-hint">
+              {openFailed} <Link href="/products/new">新しく書き始める</Link>
+            </p>
+          </div>
         </div>
       </>
     );

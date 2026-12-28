@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
+import { LoadFailed } from "@/components/Skeleton";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Switch } from "@/components/ui/Switch";
@@ -33,9 +34,11 @@ export default function NotificationsTab() {
   const [prefs, setPrefs] = useState<NotificationPreferences | null>(null);
   const [mail, setMail] = useState<MailState>({});
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
   const [savingKey, setSavingKey] = useState<string | null>(null);
 
   useEffect(() => {
+    setLoading(true);
     apiGet<NotificationPreferences & MailState>("/admin/tenant/notification-preferences")
       .then((res) => {
         setPrefs(res);
@@ -43,7 +46,7 @@ export default function NotificationsTab() {
       })
       .catch((err) => notify(`通知設定を読み込めませんでした: ${apiErrorText(err)}`))
       .finally(() => setLoading(false));
-  }, [notify]);
+  }, [notify, attempt]);
 
   async function toggle(key: keyof NotificationPreferences, next: boolean) {
     if (!prefs) return;
@@ -62,7 +65,12 @@ export default function NotificationsTab() {
   }
 
   if (loading) return <div className="card card-pad">読み込み中...</div>;
-  if (!prefs) return null;
+  if (!prefs)
+    return (
+      <div className="card card-pad">
+        <LoadFailed what="通知の設定を" onRetry={() => setAttempt((n) => n + 1)} />
+      </div>
+    );
 
   return (
     <Card style={{ maxWidth: 640 }}>

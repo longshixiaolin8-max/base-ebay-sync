@@ -8,6 +8,7 @@ import { PLAN_CATALOG, productLimitNoticeLevel, sellablePlanIds } from "@ai-ec/c
 import { likelyAddress } from "@/lib/email-typo";
 import { formatStripeAmount, planLabel } from "@/lib/format";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
+import { LoadFailed } from "@/components/Skeleton";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
@@ -107,6 +108,7 @@ export default function PlanTab() {
   const [details, setDetails] = useState<BillingDetails | null>(null);
   const [tenant, setTenant] = useState<TenantInfo | null>(null);
   const [tenantForm, setTenantForm] = useState<TenantForm | null>(null);
+  const [tenantFailed, setTenantFailed] = useState(false);
   const [savingTenant, setSavingTenant] = useState(false);
   const unsaved = tenant !== null && tenantForm !== null && TENANT_FIELDS.some((k) => (tenantForm[k] ?? "") !== (tenant[k] ?? ""));
   useUnsavedGuard(unsaved);
@@ -118,6 +120,19 @@ export default function PlanTab() {
   const [confirmingCancel, setConfirmingCancel] = useState(false);
   const [changingPlan, setChangingPlan] = useState<string | null>(null);
 
+  function loadTenant() {
+    setTenantFailed(false);
+    apiGet<TenantInfo>("/admin/tenant")
+      .then((res) => {
+        setTenant(res);
+        setTenantForm(formOf(res));
+      })
+      .catch((err) => {
+        setTenantFailed(true);
+        notify(`テナント情報を読み込めませんでした: ${apiErrorText(err)}`);
+      });
+  }
+
   useEffect(() => {
     apiGet<BillingStatus>("/admin/billing/status")
       .then(setBilling)
@@ -128,12 +143,7 @@ export default function PlanTab() {
     // status card above already explains why access is blocked.
     apiGet<UsageStatus>("/admin/usage").then(setUsage).catch(() => undefined);
     apiGet<BillingDetails>("/admin/billing/details").then(setDetails).catch(() => undefined);
-    apiGet<TenantInfo>("/admin/tenant")
-      .then((res) => {
-        setTenant(res);
-        setTenantForm(formOf(res));
-      })
-      .catch((err) => notify(`テナント情報を読み込めませんでした: ${apiErrorText(err)}`));
+    loadTenant();
   }, []);
 
   async function openPortal() {
@@ -217,6 +227,11 @@ export default function PlanTab() {
 
   return (
     <div className="settings-grid">
+      {tenantFailed && !tenant && (
+        <Card>
+          <LoadFailed what="テナント情報を" onRetry={loadTenant} />
+        </Card>
+      )}
       {tenant && tenantForm && (
         <Card>
           <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.75rem" }}>テナント情報</h2>

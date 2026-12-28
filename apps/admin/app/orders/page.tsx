@@ -20,7 +20,7 @@ import { OrderDetailPanel, type ExtraFields } from "@/components/orders/OrderDet
 import { OrderFilters, type OrderFilterValues } from "@/components/orders/OrderFilters";
 import { PhoneOrderList } from "@/components/orders/PhoneOrderList";
 import { Fold } from "@/components/drafts/Fold";
-import { EmptyState, SkeletonRows } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Card } from "@/components/ui/Card";
 import { Pagination } from "@/components/ui/Pagination";
 import { japanDate, shortDate } from "@/lib/japan-date";
@@ -61,6 +61,9 @@ export default function OrdersPage() {
   const [avgProfitMarginBasisPoints, setAvgProfitMarginBasisPoints] = useState<number | null>(null);
   const [usdPerJpy, setUsdPerJpy] = useState<number | null>(null);
   const [listLoading, setListLoading] = useState(true);
+  /** What was asked for could not be read: an older list stays out of sight, and nothing says "0件". */
+  const [listFailed, setListFailed] = useState(false);
+  const [summaryFailed, setSummaryFailed] = useState(false);
 
   const [q, setQ] = useState("");
   const [channel, setChannel] = useState("all");
@@ -111,8 +114,12 @@ export default function OrdersPage() {
       if (from) params.set("from", from);
       if (to) params.set("to", to);
       const res = await apiGet<OrdersSummary>(`/admin/orders/summary?${params.toString()}`);
-      if (seq === summarySeq.current) setSummary(res);
+      if (seq !== summarySeq.current) return;
+      setSummary(res);
+      setSummaryFailed(false);
     } catch (err) {
+      if (seq !== summarySeq.current) return;
+      setSummaryFailed(true);
       notify(`売上と利益のまとめを読み込めませんでした: ${apiErrorText(err)}`);
     }
   }, [from, to, notify]);
@@ -132,6 +139,7 @@ export default function OrdersPage() {
         `/admin/orders?${params.toString()}`,
       );
       if (seq !== loadSeq.current) return;
+      setListFailed(false);
       setOrders(res.orders);
       // Only what is in sight stays chosen: a profit is never confirmed for an order the list no longer shows.
       setSelectedIds((prev) => new Set(res.orders.filter((o) => prev.has(o.id)).map((o) => o.id)));
@@ -139,6 +147,9 @@ export default function OrdersPage() {
       setAvgProfitMarginBasisPoints(res.avgProfitMarginBasisPoints);
       setUsdPerJpy(res.usdPerJpy);
     } catch (err) {
+      if (seq !== loadSeq.current) return;
+      setListFailed(true);
+      setSelectedIds(new Set()); // chosen in a list that is no longer shown
       notify(`注文一覧を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       if (seq === loadSeq.current) setListLoading(false);
@@ -328,14 +339,16 @@ export default function OrdersPage() {
       onClose={isPhone ? undefined : () => setSelectedOrderId(null)}
     />
   );
+  const shownTotal = listFailed || (listLoading && orders.length === 0) ? null : total;
+  const waiting = summaryFailed ? "—" : "...";
   const figures = (
     <div className="kpi-grid">
-      <KpiCard icon={CartIcon} color="blue" value={summary?.kpi.orderCount.value ?? "..."} label="24時間の注文" sub={orderCountDelta ? <span className={orderCountDelta.up ? "kpi-trend up" : "kpi-trend down"}>{orderCountDelta.up ? "↑" : "↓"} {orderCountDelta.text}</span> : undefined} />
-      <KpiCard icon={CoinIcon} color="green" value={summary ? jpy(summary.kpi.revenueJpy.value) : "..."} label="24時間の売上" sub={revenueDelta ? <span className={revenueDelta.up ? "kpi-trend up" : "kpi-trend down"}>{revenueDelta.up ? "↑" : "↓"} {revenueDelta.text}</span> : undefined} />
-      <KpiCard icon={TagIcon} color="orange" value={summary ? jpy(summary.kpi.ebayRevenueJpy.value) : "..."} label="うち eBay" sub={ebayRevenueDelta ? <span className={ebayRevenueDelta.up ? "kpi-trend up" : "kpi-trend down"}>{ebayRevenueDelta.up ? "↑" : "↓"} {ebayRevenueDelta.text}</span> : undefined} />
-      <KpiCard icon={TrendUpIcon} color="green" value={summary ? jpy(summary.kpi.netProfitJpy.value) : "..."} label="24時間の利益" sub={profitDelta ? <span className={profitDelta.up ? "kpi-trend up" : "kpi-trend down"}>{profitDelta.up ? "↑" : "↓"} {profitDelta.text}</span> : undefined} />
-      <KpiCard icon={ClockIcon} color="orange" value={summary?.kpi.returnCount.value ?? "..."} label="24時間の返品" sub={summary && summary.kpi.returnCount.deltaAbs !== 0 ? <span className={summary.kpi.returnCount.deltaAbs < 0 ? "kpi-trend up" : "kpi-trend down"}>{summary.kpi.returnCount.deltaAbs > 0 ? "↑" : "↓"} {Math.abs(summary.kpi.returnCount.deltaAbs)}件(前日比)</span> : undefined} />
-      <KpiCard icon={TrendUpIcon} color="green" value={summary?.kpi.profitMarginPct.value != null ? `${summary.kpi.profitMarginPct.value.toFixed(1)}%` : summary ? "—" : "..."} label="24時間の利益率" sub={marginDelta ? <span className={marginDelta.up ? "kpi-trend up" : "kpi-trend down"}>{marginDelta.up ? "↑" : "↓"} {marginDelta.text}</span> : undefined} />
+      <KpiCard icon={CartIcon} color="blue" value={summary?.kpi.orderCount.value ?? waiting} label="24時間の注文" sub={orderCountDelta ? <span className={orderCountDelta.up ? "kpi-trend up" : "kpi-trend down"}>{orderCountDelta.up ? "↑" : "↓"} {orderCountDelta.text}</span> : undefined} />
+      <KpiCard icon={CoinIcon} color="green" value={summary ? jpy(summary.kpi.revenueJpy.value) : waiting} label="24時間の売上" sub={revenueDelta ? <span className={revenueDelta.up ? "kpi-trend up" : "kpi-trend down"}>{revenueDelta.up ? "↑" : "↓"} {revenueDelta.text}</span> : undefined} />
+      <KpiCard icon={TagIcon} color="orange" value={summary ? jpy(summary.kpi.ebayRevenueJpy.value) : waiting} label="うち eBay" sub={ebayRevenueDelta ? <span className={ebayRevenueDelta.up ? "kpi-trend up" : "kpi-trend down"}>{ebayRevenueDelta.up ? "↑" : "↓"} {ebayRevenueDelta.text}</span> : undefined} />
+      <KpiCard icon={TrendUpIcon} color="green" value={summary ? jpy(summary.kpi.netProfitJpy.value) : waiting} label="24時間の利益" sub={profitDelta ? <span className={profitDelta.up ? "kpi-trend up" : "kpi-trend down"}>{profitDelta.up ? "↑" : "↓"} {profitDelta.text}</span> : undefined} />
+      <KpiCard icon={ClockIcon} color="orange" value={summary?.kpi.returnCount.value ?? waiting} label="24時間の返品" sub={summary && summary.kpi.returnCount.deltaAbs !== 0 ? <span className={summary.kpi.returnCount.deltaAbs < 0 ? "kpi-trend up" : "kpi-trend down"}>{summary.kpi.returnCount.deltaAbs > 0 ? "↑" : "↓"} {Math.abs(summary.kpi.returnCount.deltaAbs)}件(前日比)</span> : undefined} />
+      <KpiCard icon={TrendUpIcon} color="green" value={summary?.kpi.profitMarginPct.value != null ? `${summary.kpi.profitMarginPct.value.toFixed(1)}%` : summary ? "—" : waiting} label="24時間の利益率" sub={marginDelta ? <span className={marginDelta.up ? "kpi-trend up" : "kpi-trend down"}>{marginDelta.up ? "↑" : "↓"} {marginDelta.text}</span> : undefined} />
     </div>
   );
   const shippingLink = (
@@ -358,7 +371,11 @@ export default function OrdersPage() {
       {summary.shortened && `（選んだ期間が長いので、最後の${summary.days}日分です）`}
     </p>
   );
-  const charts = (
+  const charts = summaryFailed && !summary ? (
+    <Card>
+      <LoadFailed what="売上と利益のまとめを" onRetry={() => void loadSummary()} />
+    </Card>
+  ) : (
     <div className="inventory-charts-row">
       <div className="card card-pad">
         <h2>日ごとの売上</h2>
@@ -385,11 +402,11 @@ export default function OrdersPage() {
                   ← 一覧に戻る
                 </button>
               </div>
-              {detail ?? <Card>{listLoading ? <SkeletonRows count={3} /> : <EmptyState>この注文は、いまの一覧にありません。</EmptyState>}</Card>}
+              {detail ?? <Card>{listLoading ? <SkeletonRows count={3} /> : listFailed ? <LoadFailed onRetry={() => void loadOrders()} /> : <EmptyState>この注文は、いまの一覧にありません。</EmptyState>}</Card>}
             </>
           ) : (
             <>
-              <PageHeader title={`注文（${total.toLocaleString()}件）`} lead="注文をタップすると、発送先を見て「発送した」を記録できます。" actions={shippingLink} />
+              <PageHeader title={shownTotal === null ? "注文" : `注文（${shownTotal.toLocaleString()}件）`} lead="注文をタップすると、発送先を見て「発送した」を記録できます。" actions={shippingLink} />
               <input type="text" className="inventory-search-input" aria-label="注文を探す" placeholder="注文番号・商品名で探す" value={q} onChange={(e) => changeSearch(e.target.value)} />
               <div className="filter-tabs" style={{ margin: "0.75rem 0" }}>
                 {[
@@ -406,12 +423,16 @@ export default function OrdersPage() {
                   </button>
                 )}
               </div>
-              {orders.length > 0 ? (
+              {listFailed ? (
+                <Card>
+                  <LoadFailed onRetry={() => void loadOrders()} />
+                </Card>
+              ) : orders.length > 0 ? (
                 <PhoneOrderList orders={orders} usdPerJpy={usdPerJpy} onOpen={openOnPhone} />
               ) : (
                 <Card>{!ready || listLoading ? <SkeletonRows count={3} /> : <EmptyState>{status === "UNSHIPPED" ? "これから発送する注文はありません。" : "あてはまる注文はありません。"}</EmptyState>}</Card>
               )}
-              {total > pageSize && <Pagination page={page} totalPages={Math.max(1, Math.ceil(total / pageSize))} onPageChange={setPage} pageSize={pageSize} onPageSizeChange={changePageSize} totalCount={total} />}
+              {!listFailed && total > pageSize && <Pagination page={page} totalPages={Math.max(1, Math.ceil(total / pageSize))} onPageChange={setPage} pageSize={pageSize} onPageSizeChange={changePageSize} totalCount={total} />}
               <Fold title="絞り込み">
                 <div className="orders-table-filters">{filters}</div>
               </Fold>
@@ -440,8 +461,10 @@ export default function OrdersPage() {
           <div className="inventory-main-col">
             <OrdersTable
               orders={orders}
-              total={total}
+              total={shownTotal}
               loading={listLoading}
+              failed={listFailed}
+              onRetry={() => void loadOrders()}
               usdPerJpy={usdPerJpy}
               q={q}
               onQChange={changeSearch}

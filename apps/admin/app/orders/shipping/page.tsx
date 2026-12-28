@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { EmptyState, SkeletonRows } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { ParcelCard } from "@/components/orders/ParcelCard";
 import type { OrderRow } from "@/components/orders/types";
 import { Topbar } from "@/components/Topbar";
@@ -59,12 +59,16 @@ export default function ShippingListPage() {
     }
   }, []);
 
-  useEffect(() => {
-    if (!ready) return;
+  const open = useCallback(() => {
+    setLoadError(null);
     void load().then((all) => {
       if (all.some((o) => o.channel === "ebay")) void readEbay(false);
     });
-  }, [ready, load, readEbay]);
+  }, [load, readEbay]);
+
+  useEffect(() => {
+    if (ready) open();
+  }, [ready, open]);
 
   const parcels = useMemo(() => parcelsOf(orders ?? [], ebay, base), [orders, ebay, base]);
   const picks = picksOf(parcels);
@@ -114,15 +118,11 @@ export default function ShippingListPage() {
             )
           }
         />
-        {loadError && <p className="auth-error" role="alert">{loadError}</p>}
+        {loadError && orders !== null && <p className="auth-error" role="alert">{loadError}</p>}
         {ebayError && <p className="auth-error" role="alert">{ebayError}</p>}
         {baseError && <p className="auth-error" role="alert">{baseError}</p>}
         {orders === null ? (
-          !loadError && (
-            <Card>
-              <SkeletonRows count={3} />
-            </Card>
-          )
+          <Card>{loadError ? <LoadFailed onRetry={open} /> : <SkeletonRows count={3} />}</Card>
         ) : parcels.length === 0 ? (
           <Card>
             <EmptyState>これから発送する注文はありません。</EmptyState>

@@ -11,7 +11,7 @@ import { lastEbayRefusal } from "@/lib/channel-status";
 import { japanTimeText } from "@/lib/publish-schedule";
 import { PHONE_QUERY, useIsPhone } from "@/lib/use-is-phone";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { SkeletonRows, EmptyState } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -67,6 +67,8 @@ export default function DraftsPage() {
   const [drafts, setDrafts] = useState<DraftListItem[]>([]);
   const [kpi, setKpi] = useState<DraftsKpi | null>(null);
   const [listLoading, setListLoading] = useState(true);
+  const [listFailed, setListFailed] = useState(false);
+  const listRequest = useRef(0);
   const [statusFilter, setStatusFilter] = useState("");
   const [sort, setSort] = useState<"created_desc" | "created_asc">("created_desc");
   const [from, setFrom] = useState("");
@@ -74,13 +76,21 @@ export default function DraftsPage() {
   const [query, setQuery] = useState("");
 
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
-  const [detail, setDetail] = useState<DraftDetail | null>(null);
+  const [loadedDetail, setDetail] = useState<DraftDetail | null>(null);
+  // Only the chosen product's: while another one is read, or could not be, nothing of the one before
+  // may be edited or saved under the new choice.
+  const detail = loadedDetail?.product.id === selectedProductId ? loadedDetail : null;
+  const selectedNow = useRef<string | null>(null);
+  selectedNow.current = selectedProductId;
+  const detailRequest = useRef(0);
+  const [detailFailed, setDetailFailed] = useState(false);
   const [inventory, setInventory] = useState<InventoryBreakdown | null>(null);
   const [preflight, setPreflight] = useState<PreflightCheck | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   /** What stopped adding photos part way. */
   const [photoStop, setPhotoStop] = useState<{ id: string; text: string } | null>(null);
-  const [auditLog, setAuditLog] = useState<AuditLogEntry[]>([]);
+  /** Null when it could not be read. */
+  const [auditLog, setAuditLog] = useState<AuditLogEntry[] | null>([]);
 
   const [itemSpecifics, setItemSpecifics] = useState<Record<string, string | null>>({});
   const [condition, setCondition] = useState("");
@@ -96,6 +106,7 @@ export default function DraftsPage() {
   const unsaved = useRef(false);
 
   const loadDrafts = useCallback(async () => {
+    const request = ++listRequest.current;
     setListLoading(true);
     try {
       const params = new URLSearchParams();
@@ -105,7 +116,9 @@ export default function DraftsPage() {
       if (to) params.set("to", to);
       if (query.trim()) params.set("q", query.trim());
       const res = await apiGet<{ drafts: DraftListItem[]; kpi: DraftsKpi }>(`/admin/drafts?${params.toString()}`);
+      if (request !== listRequest.current) return;
       setDrafts(res.drafts);
+      setListFailed(false);
       setKpi(res.kpi);
       setSelectedProductId((current) => {
         // Something typed and not saved: narrowing the list does not close it.
@@ -114,9 +127,11 @@ export default function DraftsPage() {
         return window.matchMedia(PHONE_QUERY).matches ? null : (res.drafts[0]?.productId ?? null);
       });
     } catch (err) {
+      if (request !== listRequest.current) return;
+      setListFailed(true);
       notify(`下書き一覧を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
-      setListLoading(false);
+      if (request === listRequest.current) setListLoading(false);
     }
   }, [statusFilter, sort, from, to, query, notify]);
 
@@ -179,13 +194,17 @@ export default function DraftsPage() {
     if (ready) {
       apiGet<{ auditLog: AuditLogEntry[] }>("/admin/audit-log")
         .then((res) => setAuditLog(res.auditLog))
-        .catch(() => {});
+        .catch(() => setAuditLog(null));
     }
   }, [ready]);
 
   const loadDetail = useCallback(
     async (productId: string) => {
+      // Asked again after a save, when another product was chosen meanwhile: that one stays.
+      if (productId !== selectedNow.current) return;
+      const request = ++detailRequest.current;
       setDetailLoading(true);
+      setDetailFailed(false);
       try {
         const [d, inv, pre, profit] = await Promise.all([
           apiGet<{ product: ProductDetailRow; listings: ChannelListingRow[]; draft: AiListingDraftRow | null; otherProductNames?: string[]; scheduledPublish?: ScheduledPublish | null }>(
@@ -195,6 +214,8 @@ export default function DraftsPage() {
           apiGet<PreflightCheck>(`/admin/products/${productId}/preflight-check`).catch(() => null),
           apiGet<ProfitPreviewData>(`/admin/products/${productId}/profit-preview`).catch(() => null),
         ]);
+        // A slower answer about the product before must not replace the one chosen since.
+        if (request !== detailRequest.current) return;
         if (!d.draft) {
           setDetail(null);
           return;
@@ -214,9 +235,11 @@ export default function DraftsPage() {
         setInventory(inv);
         setPreflight(pre);
       } catch (err) {
+        if (request !== detailRequest.current) return;
+        setDetailFailed(true);
         notify(`下書きを読み込めませんでした: ${apiErrorText(err)}`);
       } finally {
-        setDetailLoading(false);
+        if (request === detailRequest.current) setDetailLoading(false);
       }
     },
     [notify],
@@ -224,7 +247,10 @@ export default function DraftsPage() {
 
   useEffect(() => {
     if (!selectedProductId) {
+      detailRequest.current++; // an answer still under way belongs to nothing now
       setDetail(null);
+      setDetailLoading(false);
+      setDetailFailed(false);
       return;
     }
     void loadDetail(selectedProductId);
@@ -312,7 +338,7 @@ export default function DraftsPage() {
       // checks them again.
       const check = await apiGet<PreflightCheck>(`/admin/products/${selectedProductId}/preflight-check`).catch(() => null);
       if (check && (check.missingAspects.length > 0 || (check.condition && check.condition.status !== "ok"))) {
-        setPreflight(check);
+        if (selectedNow.current === selectedProductId) setPreflight(check);
         if (edited) void loadDetail(selectedProductId);
         notify(
           check.missingAspects.length > 0
@@ -323,12 +349,15 @@ export default function DraftsPage() {
       }
       await apiPost(`/admin/products/${selectedProductId}/approve-ebay-listing`, { ...(publishAt ? { publishAt } : {}), ...(detail ? { draftId: detail.draft.id } : {}) });
       // On a phone the next product follows at once; the last one ends at the list.
-      const next = open ? neighbours(reviewRows(drafts, holds.holds), open).next : null;
+      const stayed = selectedNow.current === selectedProductId; // not when another product was opened meanwhile
+      const next = open && stayed ? neighbours(reviewRows(drafts, holds.holds), open).next : null;
       const done = publishAt ? `${japanTimeText(publishAt)} に eBay に出す予約をしました。` : "eBayへの出品を承認しました。";
       notify(next ? `${done}次の商品を表示します。` : done, "success");
-      setSelectedProductId(null);
-      if (next) moveTo(next);
-      else if (open) backToList();
+      if (stayed) {
+        setSelectedProductId(null);
+        if (next) moveTo(next);
+        else if (open) backToList();
+      }
       void loadDrafts();
     } catch (err) {
       notify(isDraftChanged(err) ? apiErrorText(err) : `承認に失敗しました: ${apiErrorText(err)}`);
@@ -435,8 +464,15 @@ export default function DraftsPage() {
     </div>
   );
 
+  const someFailed = listFailed || holds.failed;
+  const reloadFailed = () => {
+    if (listFailed) void loadDrafts();
+    if (holds.failed) void holds.load();
+  };
+
   if (isPhone && ready && kpi) {
-    const rows = reviewRows(drafts, holds.holds);
+    // The rows of a list that could not be read again are the ones of an earlier search.
+    const rows = reviewRows(listFailed ? [] : drafts, holds.holds);
     const openHold = open?.kind === "hold" ? holds.holds.find((h) => h.productId === open.productId) : undefined;
     const openDraft = open?.kind === "draft" && detail?.product.id === open.productId && !detailLoading;
     const around = open ? neighbours(rows, open) : null;
@@ -479,14 +515,33 @@ export default function DraftsPage() {
                   </>,
                 )
               ) : (
-                <Card>{loadingOpen ? <SkeletonRows count={3} /> : <EmptyState>この商品は、もう確認待ちではありません。</EmptyState>}</Card>
+                <Card>
+                  {loadingOpen ? (
+                    <SkeletonRows count={3} />
+                  ) : open.kind === "draft" && detailFailed ? (
+                    <LoadFailed onRetry={() => void loadDetail(open.productId)} />
+                  ) : open.kind === "hold" && holds.failed ? (
+                    <LoadFailed onRetry={() => void holds.load()} />
+                  ) : (
+                    <EmptyState>この商品は、もう確認待ちではありません。</EmptyState>
+                  )}
+                </Card>
               )}
             </>
           ) : (
             <>
-              <PageHeader title={`確認待ち（${rows.length}件）`} lead="商品をタップすると、内容を見て承認や入力ができます。" />
+              <PageHeader title={someFailed ? "確認待ち" : `確認待ち（${rows.length}件）`} lead="商品をタップすると、内容を見て承認や入力ができます。" />
               <HoldsEstimateCallout state={holds} />
-              {rows.length > 0 ? <PhoneReviewList rows={rows} onOpen={openReview} /> : <Card>{listLoading || !holds.loaded ? <SkeletonRows count={3} /> : <EmptyState>いま確認が必要な商品はありません。</EmptyState>}</Card>}
+              {someFailed && (
+                <Card>
+                  <LoadFailed what="確認待ちの商品の一部を" onRetry={reloadFailed} />
+                </Card>
+              )}
+              {rows.length > 0 ? (
+                <PhoneReviewList rows={rows} onOpen={openReview} />
+              ) : (
+                !someFailed && <Card>{listLoading || !holds.loaded ? <SkeletonRows count={3} /> : <EmptyState>いま確認が必要な商品はありません。</EmptyState>}</Card>
+              )}
               {showDraftTools && <Fold title="検索・並び替え">{filters}</Fold>}
             </>
           )}
@@ -506,9 +561,18 @@ export default function DraftsPage() {
 
         {!ready || (listLoading && !kpi) ? (
           <SkeletonRows count={4} />
+        ) : !kpi ? (
+          <Card>
+            <LoadFailed onRetry={() => void Promise.all([loadDrafts(), holds.load()])} />
+          </Card>
         ) : (
           kpi && (
             <>
+              {holds.failed && (
+                <Card>
+                  <LoadFailed what="情報が足りない商品を" onRetry={() => void holds.load()} />
+                </Card>
+              )}
               <ListingHoldsPanel state={holds} />
 
               <div className="drafts-section-head">
@@ -536,14 +600,26 @@ export default function DraftsPage() {
               <div className="drafts-layout">
                 <Card className="drafts-list-card">
                   {filters}
-                  <div className="drafts-list-count">商品（{drafts.length}件）</div>
-                  <DraftListPanel drafts={drafts} selectedProductId={selectedProductId} onSelect={selectDraft} />
+                  {listFailed ? (
+                    <LoadFailed onRetry={() => void loadDrafts()} />
+                  ) : (
+                    <>
+                      <div className="drafts-list-count">商品（{drafts.length}件）</div>
+                      <DraftListPanel drafts={drafts} selectedProductId={selectedProductId} onSelect={selectDraft} />
+                    </>
+                  )}
                 </Card>
 
                 <div className="drafts-main-col">
                   {detailLoading || !detail ? (
                     <Card>
-                      {detailLoading ? <SkeletonRows count={3} /> : <EmptyState>左の一覧から商品を選んでください。</EmptyState>}
+                      {detailLoading ? (
+                        <SkeletonRows count={3} />
+                      ) : detailFailed && selectedProductId ? (
+                        <LoadFailed onRetry={() => void loadDetail(selectedProductId)} />
+                      ) : (
+                        <EmptyState>左の一覧から商品を選んでください。</EmptyState>
+                      )}
                     </Card>
                   ) : (
                     editor()
@@ -571,7 +647,7 @@ export default function DraftsPage() {
                       </Card>
                     </>
                   )}
-                  {inventory && (
+                  {detail && inventory && (
                     <Card>
                       <div className="section-eyebrow">在庫</div>
                       <p style={{ fontSize: "0.85rem" }}>

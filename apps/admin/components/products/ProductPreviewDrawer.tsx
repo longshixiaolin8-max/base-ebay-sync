@@ -9,7 +9,7 @@ import { ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { ebayUpdateRefused, productOriginLabel } from "@/lib/channel-status";
 import { ebayBadge, PRODUCT_STATUS_LABEL } from "@/lib/product-list";
 import { useToast } from "@/components/Toast";
-import { SkeletonRows } from "@/components/Skeleton";
+import { LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Drawer } from "@/components/ui/Drawer";
 import { Tabs } from "@/components/ui/Tabs";
 import { Badge } from "@/components/ui/Badge";
@@ -67,6 +67,8 @@ function formatJpy(value: number | null): string {
 export function ProductPreviewDrawer({ productId, onClose }: { productId: string | null; onClose: () => void }) {
   const { notify } = useToast();
   const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [product, setProduct] = useState<ProductMasterRow | null>(null);
   const [listings, setListings] = useState<ChannelListingRow[]>([]);
   const [draft, setDraft] = useState<AiListingDraftRow | null>(null);
@@ -76,7 +78,11 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
 
   useEffect(() => {
     if (!productId) return;
+    // Closed, or another row opened: this answer is not wanted any more.
+    let left = false;
     setLoading(true);
+    setFailed(false);
+    setProduct(null);
     setTab("basic");
     Promise.all([
       apiGet<{ product: ProductMasterRow; listings: ChannelListingRow[]; draft: AiListingDraftRow | null; hold?: { reasons: string[] } | null }>(
@@ -85,15 +91,25 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
       apiGet<InventoryBreakdown | null>(`/admin/products/${productId}/inventory-breakdown`).catch(() => null),
     ])
       .then(([detail, inv]) => {
+        if (left) return;
         setProduct(detail.product);
         setListings(detail.listings);
         setDraft(detail.draft);
         setHold(detail.hold ?? null);
         setInventory(inv);
       })
-      .catch((err) => notify(`商品情報を読み込めませんでした: ${apiErrorText(err)}`))
-      .finally(() => setLoading(false));
-  }, [productId, notify]);
+      .catch((err) => {
+        if (left) return;
+        setFailed(true);
+        notify(`商品情報を読み込めませんでした: ${apiErrorText(err)}`);
+      })
+      .finally(() => {
+        if (!left) setLoading(false);
+      });
+    return () => {
+      left = true;
+    };
+  }, [productId, attempt, notify]);
 
   const ebayListing = listings.find((l) => l.channel === "ebay");
   const ebay = ebayBadge({ ebayListingStatus: ebayListing?.status ?? null, ebayListingError: ebayListing?.lastError ?? null });
@@ -102,7 +118,9 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
 
   return (
     <Drawer open={productId !== null} onClose={onClose} title={product?.title ?? "商品プレビュー"}>
-      {loading || !product ? (
+      {failed ? (
+        <LoadFailed onRetry={() => setAttempt((n) => n + 1)} />
+      ) : loading || !product ? (
         <SkeletonRows count={4} />
       ) : (
         <>

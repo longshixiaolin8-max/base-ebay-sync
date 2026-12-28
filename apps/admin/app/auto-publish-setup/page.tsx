@@ -29,6 +29,7 @@ import { BuyerShippingNote } from "@/components/settings/BuyerShippingNote";
 import { UsDutyField } from "@/components/settings/UsDutyField";
 import { EMPTY_FEE_ROW, policyToForm, type ProfitPolicyBody, type ProfitPolicyForm } from "@/components/settings/profit-policy-form";
 import type { PricingDefaults } from "@/components/settings/types";
+import { LoadFailed } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 
@@ -68,6 +69,9 @@ export default function AutoPublishSetupPage() {
   const unsaved = form !== null && saved !== null && hasUnsaved(form, saved.form);
   useUnsavedGuard(unsaved);
   const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
+  const [failed, setFailed] = useState(false);
+  /** Raised to read everything again. */
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showDetails, setShowDetails] = useState(false);
@@ -82,6 +86,7 @@ export default function AutoPublishSetupPage() {
 
   useEffect(() => {
     if (!authReady) return;
+    setFailed(false);
     void loadReadiness();
     Promise.all([
       apiGet<PricingDefaults>("/admin/tenant/pricing-defaults"),
@@ -106,15 +111,18 @@ export default function AutoPublishSetupPage() {
         // Fees the merchant typed are shown open, so they see what is saved.
         if (profit.policy && !isStandardPreset(profit.policy)) setShowDetails(true);
       })
-      .catch((err) => notify(`設定を取得できませんでした: ${apiErrorText(err)}`));
-  }, [authReady]);
+      .catch((err) => {
+        setFailed(true);
+        notify(`設定を取得できませんでした: ${apiErrorText(err)}`);
+      });
+  }, [authReady, attempt]);
 
   if (!form) {
     return (
       <>
         <Topbar />
         <div className="page">
-          <div className="card card-pad">読み込み中...</div>
+          <div className="card card-pad">{failed ? <LoadFailed what="自動出品の設定を" onRetry={() => setAttempt((n) => n + 1)} /> : "読み込み中..."}</div>
         </div>
       </>
     );
