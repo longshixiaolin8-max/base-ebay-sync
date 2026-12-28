@@ -25,9 +25,10 @@ description: Opens the admin screens of this repo locally in a real browser with
    });
    ```
    答えの形は、その画面が呼ぶ `services/lambdas/admin-api/src` の処理と試験で確かめる。
-3. 実行: `timeout 100 node <台本>.cjs`。`warn` の行(画面のエラー、同じ `key`、答えのない GET、横はみ出し)が無いことを確かめ、**撮った写真を実際に見る**。
+3. 実行: `timeout 100 node <台本>.cjs`。`warn` の行(画面のエラー、同じ `key`、答えのない GET、横はみ出し、`squeezed` = 文字が縦に並ぶ、`moves sideways` = 横に動かす表)が無いことを確かめ、**撮った写真を実際に見る**。
 4. 終了: `bash .claude/skills/ui-preview/scripts/stop.sh`
 
+- 狭いスマホは `PHONE_WIDTH=360` を付けて実行する。
 - 書き込みは台本の中ですべて止まり、`sent` に残るだけ。本番の URL を開かない。
 - `ship-pr` の手元の確認と同時に動かさない(`.next` を取り合う)。
 - 確かめたのは見本のデータでの動き。「本番の画面で確認した」とは書かない。

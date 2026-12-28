@@ -2,7 +2,7 @@ import { NEW_LISTING_CONDITIONS, NEW_LISTING_MAX_PHOTOS, NEW_LISTING_TARGETS } f
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./supabase-client", () => ({ getSupabaseClient: () => ({}) }));
-const { partialLines, answerLines, appendAnswers, CONDITIONS, CONDITION_PHRASES, conditionInDescription, withCondition, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, publishProgressText, TARGETS } = await import(
+const { partialLines, answerLines, appendAnswers, CONDITIONS, CONDITION_PHRASES, conditionInDescription, withCondition, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, problemsText, publishProgressText, TARGETS } = await import(
   "./new-listing"
 );
 
@@ -134,5 +134,13 @@ describe("the condition line, changed from the product page", () => {
     expect(conditionInDescription(fixed)).toBe("minor_marks");
     expect(withCondition(fixed, "minor_marks")).toBe(fixed);
     expect(withCondition("説明だけ", "marks")).toBe("説明だけ\n\n【商品の状態】傷や汚れあり");
+  });
+});
+
+describe("what stops a listing, said next to the button", () => {
+  it("names each place once, from the top of the form down, and nothing when all is well", () => {
+    const p = (field: "photos" | "titleJa" | "conditionKey" | "priceJpy") => ({ field, message: "x" });
+    expect(problemsText([p("priceJpy"), p("conditionKey"), p("conditionKey"), p("photos")])).toBe("まだ出品していません。ここを確かめてください: 写真・商品の状態・価格");
+    expect(problemsText([])).toBeNull();
   });
 });

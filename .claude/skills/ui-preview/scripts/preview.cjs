@@ -15,7 +15,28 @@ function demoSession() {
 
 /** Read by the frame around every screen; answered 404 without a warning unless the script answers them. */
 const FRAME = /\/admin\/(sync\/state|usage|billing\/status|today|oauth\/status)$/;
-const SIZES = { phone: { width: 390, height: 844 }, desktop: { width: 1280, height: 800 } };
+const SIZES = { phone: { width: Number(process.env.PHONE_WIDTH) || 390, height: 844 }, desktop: { width: 1280, height: 800 } };
+
+/** Words broken into a column of one or two letters, and tables to be pushed sideways: what a screenshot shows but nothing measures. */
+function squeezedHere() {
+  const found = [];
+  const say = (text) => found.includes(text) || found.push(text);
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+    const text = node.data.trim(), box = node.parentElement;
+    if (text.length < 4 || !box.checkVisibility() || box.closest("script,style,svg,option,pre,nextjs-portal")) continue;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const lines = new Set([...range.getClientRects()].filter((r) => r.width > 0).map((r) => Math.round(r.top))).size;
+    if (lines >= 3 && text.length / lines < 3) say(`squeezed into ${lines} lines: ${text.slice(0, 30)}`);
+  }
+  for (const table of document.querySelectorAll("table")) {
+    const el = table.parentElement;
+    const side = getComputedStyle(el).overflowX;
+    if ((side === "auto" || side === "scroll") && el.checkVisibility() && el.scrollWidth > el.clientWidth + 8) say(`moves sideways by ${el.scrollWidth - el.clientWidth}px: ${el.className || el.tagName}`);
+  }
+  return found;
+}
 
 /** @param {{path:string,out:string,get?:Record<string,any>,run?:Function,sizes?:string[],waitFor?:string}} o */
 async function preview({ path, out, get = {}, run, sizes = ["phone", "desktop"], waitFor }) {
@@ -45,9 +66,12 @@ async function preview({ path, out, get = {}, run, sizes = ["phone", "desktop"],
       if (waitFor) await page.locator(waitFor).first().waitFor({ timeout: 60_000 });
       await page.waitForLoadState("networkidle", { timeout: 30_000 }).catch(() => warn("still loading after 30 s"));
       await page.waitForTimeout(500);
-      const shot = async (name) => { const file = `${out}/${size}-${name}.png`; await page.screenshot({ path: file, fullPage: true }); console.log(file); };
+      const told = new Set();
+      const look = async () => { for (const text of await page.evaluate(squeezedHere)) if (!told.has(text)) { told.add(text); warn(text); } };
+      const shot = async (name) => { await look(); const file = `${out}/${size}-${name}.png`; await page.screenshot({ path: file, fullPage: true }); console.log(file); };
       await shot("open");
       if (run) await run({ page, shot, sent, size });
+      await look();
       if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)) warn("wider than the screen");
       await ctx.close();
     }

@@ -130,6 +130,22 @@ export interface NewListing {
   updatedAt: string;
 }
 
+const FIELD_NAME: Record<ListingProblem["field"], string> = {
+  photos: "写真",
+  titleJa: "商品名",
+  conditionKey: "商品の状態",
+  priceJpy: "価格",
+  stock: "在庫数",
+  descriptionJa: "商品説明",
+  target: "出品先",
+};
+
+/** Next to the button: which places on the form to see to, from the top of the form down. */
+export function problemsText(problems: ListingProblem[]): string | null {
+  const places = (Object.keys(FIELD_NAME) as Array<ListingProblem["field"]>).filter((f) => problems.some((p) => p.field === f));
+  return places.length > 0 ? `まだ出品していません。ここを確かめてください: ${places.map((f) => FIELD_NAME[f]).join("・")}` : null;
+}
+
 /** The shop's fixed text (専用テンプレート), as /admin/templates returns it. */
 export interface ListingTemplate {
   id: string;
