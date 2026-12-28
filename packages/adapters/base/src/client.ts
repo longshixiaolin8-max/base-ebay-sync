@@ -9,7 +9,7 @@ import type {
   SaleEvent,
   UpdateListingInput,
 } from "@ai-ec/core";
-import { fetchWithRetry } from "@ai-ec/core";
+import { failsForAll, fetchWithRetry } from "@ai-ec/core";
 import { BASE_API_DEFAULT_HOST, BASE_OAUTH_SCOPES, type BaseAdapterConfig } from "./config.js";
 
 interface BaseTokenResponse {
@@ -561,6 +561,28 @@ export class BaseAdapter implements ChannelAdapter {
     // pattern listProducts already uses for `modified` above.
     const sales: SaleEvent[] = [];
     const seen = new Set<string>();
+    const { unread } = options;
+    const passOver = new Set(unread?.known);
+    let failedInARow = 0;
+    /** Returns false when nothing more is to be read. */
+    const readOne = async (key: string): Promise<boolean> => {
+      try {
+        sales.push(...(await this.salesOfOrder(accessToken, key)));
+        failedInARow = 0;
+        if (passOver.has(key)) unread?.onRead(key);
+        return true;
+      } catch (err) {
+        if (!unread) throw err;
+        if (failsForAll(err)) {
+          unread.onStopped(err as Error);
+          return false;
+        }
+        unread.onFailed(key);
+        if (passOver.has(key) || ++failedInARow < FAILED_IN_A_ROW) return true;
+        unread.onStopped(err as Error);
+        return false;
+      }
+    };
     for (let page = 0; page < MAX_ORDER_PAGES; page++) {
       if (page > 0 && options.canFetchMore && !options.canFetchMore()) break;
       const search = new URLSearchParams({
@@ -585,35 +607,44 @@ export class BaseAdapter implements ChannelAdapter {
         ? await options.knownOrderIds(recentOrders.map((o) => o.unique_key))
         : new Set<string>();
       for (const orderSummary of recentOrders) {
-        if (known.has(orderSummary.unique_key)) continue;
+        if (known.has(orderSummary.unique_key) || passOver.has(orderSummary.unique_key)) continue;
         if (options.canFetchMore && !options.canFetchMore()) return sales;
-        const detailRes = await this.authedFetch(accessToken, `/1/orders/detail/${orderSummary.unique_key}`);
-        const { order } = (await detailRes.json()) as BaseOrderDetailResponse;
-        if (order.dispatch_status === "cancelled") continue;
-        const buyerName = [order.last_name, order.first_name].filter(Boolean).join(" ") || undefined;
-        for (const item of order.order_items) {
-          if (item.status === "cancelled") continue;
-          sales.push({
-            channel: "base",
-            externalProductId: String(item.item_id),
-            externalOrderId: order.unique_key,
-            quantitySold: item.amount,
-            occurredAt: new Date(order.ordered * 1000),
-            salePriceJpy: item.total,
-            buyerEmail: order.mail_address || undefined,
-            buyerName,
-          });
-        }
+        if (!(await readOne(orderSummary.unique_key))) return sales;
       }
       // A short page is the last one; one that reaches past the period has nothing after it.
       if (orders.length < ORDERS_PER_PAGE || inPeriod.length < orders.length) break;
     }
+    for (const key of unread?.again ?? []) {
+      if (options.canFetchMore && !options.canFetchMore()) break;
+      if (!(await readOne(key))) break;
+    }
     return sales;
+  }
+
+  private async salesOfOrder(accessToken: string, uniqueKey: string): Promise<SaleEvent[]> {
+    const res = await this.authedFetch(accessToken, `/1/orders/detail/${encodeURIComponent(uniqueKey)}`);
+    const { order } = (await res.json()) as BaseOrderDetailResponse;
+    if (order.dispatch_status === "cancelled") return [];
+    const buyerName = [order.last_name, order.first_name].filter(Boolean).join(" ") || undefined;
+    return order.order_items
+      .filter((item) => item.status !== "cancelled")
+      .map((item) => ({
+        channel: "base",
+        externalProductId: String(item.item_id),
+        externalOrderId: order.unique_key,
+        quantitySold: item.amount,
+        occurredAt: new Date(order.ordered * 1000),
+        salePriceJpy: item.total,
+        buyerEmail: order.mail_address || undefined,
+        buyerName,
+      }));
   }
 }
 
 /** BASE's documented maximum for GET /1/orders (its default is only 20). */
 const ORDERS_PER_PAGE = 100;
+/** This many orders in a row that cannot be read: BASE itself may be down. */
+const FAILED_IN_A_ROW = 3;
 /** Safety stop: 5,000 orders in one poll. */
 const MAX_ORDER_PAGES = 50;
 

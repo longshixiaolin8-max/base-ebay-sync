@@ -14,7 +14,7 @@
  */
 import { channelListings, orders, productMaster, syncErrors, transitionOrderStatus, auditLog, type Database } from "@ai-ec/db";
 import { and, eq, gte, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import { ebayLineItems, type ChannelAdapter } from "@ai-ec/core";
+import { ebayLineItems, failsForAll, type ChannelAdapter } from "@ai-ec/core";
 import { baseQuotaScope, runWithApiQuota } from "./api-quota.js";
 import { recordSyncError } from "./observability.js";
 import { getValidAccessToken, listConnectedAccountIds } from "./secrets.js";
@@ -306,6 +306,16 @@ export async function checkOrderCancellations(
     total.requested += r.requested;
     total.shipped += r.shipped;
   };
+  // One order at a time: one that cannot be recorded must not hold back the others' cancellations.
+  const apply = async (channel: "base" | "ebay", states: ReadonlyMap<string, MarketplaceOrderState>) => {
+    for (const state of states) {
+      try {
+        add(await applyOrderStates(db, tenantId, channel, new Map([state])));
+      } catch (err) {
+        console.error(`${channel} order state not recorded`, (err as Error).message);
+      }
+    }
+  };
 
   if (sites.ebay) {
     const most = EBAY_ORDER_IDS_PER_CALL * 2;
@@ -318,7 +328,7 @@ export async function checkOrderCancellations(
       try {
         const token = await getValidAccessToken(db, tenantId, sites.ebay.adapter, accountId);
         for (let i = 0; i < ids.length && canFetch(); i += EBAY_ORDER_IDS_PER_CALL) {
-          add(await applyOrderStates(db, tenantId, "ebay", await sites.ebay.adapter.getOrderCancelStates(token, ids.slice(i, i + EBAY_ORDER_IDS_PER_CALL))));
+          await apply("ebay", await sites.ebay.adapter.getOrderCancelStates(token, ids.slice(i, i + EBAY_ORDER_IDS_PER_CALL)));
         }
       } catch (err) {
         console.error("ebay order cancellation check", (err as Error).message);
@@ -340,12 +350,15 @@ export async function checkOrderCancellations(
           baseQuotaScope(accountId),
           async (grant) => {
             const token = await getValidAccessToken(db, tenantId, sites.base!.adapter, accountId);
-            const states = new Map<string, MarketplaceOrderState>();
             for (const id of batch) {
               if (!grant.canCall() || !canFetch()) break;
-              states.set(id, await sites.base!.adapter.getOrderCancelState(token, id));
+              try {
+                await apply("base", new Map([[id, await sites.base!.adapter.getOrderCancelState(token, id)]]));
+              } catch (err) {
+                if (failsForAll(err)) throw err;
+                console.error("base order cancellation check: one order", (err as Error).message);
+              }
             }
-            add(await applyOrderStates(db, tenantId, "base", states));
           },
           { share: 1, minCalls: 2 },
         );

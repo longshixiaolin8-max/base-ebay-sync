@@ -22,6 +22,8 @@ vi.mock("@ai-ec/db", () => ({
   saveJobCursor: async (_db: unknown, job: string, cursor: string) => void cursors.set(job, cursor),
 }));
 vi.mock("./api-quota.js", () => ({ runWithApiQuota: (...args: unknown[]) => runWithApiQuotaMock(...args) }));
+const openUnreadMock = vi.fn(async (..._args: unknown[]) => ({ all: [] as string[], now: [] as string[] }));
+vi.mock("./unread-orders.js", () => ({ openUnreadOrders: (...args: unknown[]) => openUnreadMock(...args), saveUnreadOrders: async () => undefined }));
 vi.mock("./secrets.js", () => ({
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),

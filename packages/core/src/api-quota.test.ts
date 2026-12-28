@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BASE_API_QUOTA, backgroundAllowance, hourWindowStart, jstDayWindowStart, quotaErrorKind } from "./api-quota.js";
+import { BASE_API_QUOTA, backgroundAllowance, failsForAll, hourWindowStart, jstDayWindowStart, quotaErrorKind } from "./api-quota.js";
 
 describe("api quota", () => {
   it("lets background work use 80% of the tighter window", () => {
@@ -20,5 +20,13 @@ describe("api quota", () => {
     expect(quotaErrorKind('BASE API error 400: {"error":"hour_api_limit"}')).toBe("hour");
     expect(quotaErrorKind('BASE API error 400: {"error":"day_api_limit"}')).toBe("day");
     expect(quotaErrorKind("BASE API error 500: oops")).toBeNull();
+  });
+});
+
+describe("failsForAll", () => {
+  const err = (message: string, status?: number) => Object.assign(new Error(message), { status });
+  it("is true only for what every other request would meet too", () => {
+    for (const e of [err("x", 401), err("x", 403), err("x", 429), err('BASE API error 400: {"error":"hour_api_limit"}', 400), err("アクセストークンが無効です。", 400), new Error("access token expired and no refresh token is stored")]) expect(failsForAll(e), e.message).toBe(true);
+    for (const e of [err("x", 404), err("x", 400), err("x", 500), err("x", 503), new Error("timed out"), new TypeError("Cannot read properties of undefined"), null]) expect(failsForAll(e), String(e)).toBe(false);
   });
 });

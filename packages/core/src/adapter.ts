@@ -111,4 +111,19 @@ export interface ListRecentSalesOptions {
   knownOrderIds?: (externalOrderIds: string[]) => Promise<Set<string>>;
   /** Asked before each per-order call; false stops fetching further orders this time. */
   canFetchMore?: () => boolean;
+  /**
+   * With this, an order whose details cannot be read is reported and the others are read all the
+   * same. Without it, such an order throws.
+   */
+  unread?: {
+    /** Orders that could not be read before: passed over in the list. */
+    known: readonly string[];
+    /** Of those, the ones to read now, after the list, whether or not they are in it. */
+    again: readonly string[];
+    onFailed: (externalOrderId: string) => void;
+    /** One of `again` was read. */
+    onRead: (externalOrderId: string) => void;
+    /** Nothing more could be read (signed out, quota spent, one failure after another): what was read until then is returned. */
+    onStopped: (error: Error) => void;
+  };
 }
