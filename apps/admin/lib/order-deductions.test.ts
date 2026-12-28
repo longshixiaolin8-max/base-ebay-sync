@@ -15,8 +15,9 @@ describe("what was taken from a sale", () => {
     expect(orderDeductions(order(), 0.01)).toEqual([]);
     expect(orderDeductions(order({ profit: { costMissing: true } }), 0.01)).toEqual(["仕入れを引く前"]);
   });
-  it("adds up the rest: advertising, exchange, money given back", () => {
-    expect(orderDeductions(order({ adSpendUsdCents: 100, returnAmountUsdCents: 200 }), 0.01)).toEqual(["ほか ¥300"]);
+  it("names the money given back, and adds up the rest", () => {
+    expect(orderDeductions(order({ adSpendUsdCents: 100, fxCostUsdCents: 50, returnAmountUsdCents: 200 }), 0.01)).toEqual(["返金 ¥200", "ほか ¥150"]);
+    expect(orderDeductions(order({ returnAmountUsdCents: 0 }), 0.01)).toEqual([]);
   });
   it("says nothing it cannot work out: no rate, or no sale", () => {
     expect(orderDeductions(order({ ebayFeeUsdCents: 1200, fxCostUsdCents: 10, shippingCostJpy: 500 }), null)).toEqual(["送料 ¥500"]);
