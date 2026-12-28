@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { EMPTY_PROFIT_POLICY_FORM } from "../components/settings/profit-policy-form";
-import { buildSetupRequests, initialAutoPublishChoice, isAgreed, NEW_SETUP_FORM, setAgreement, AUTO_PUBLISH_POLICY_MAX_PER_DAY, type AutoPublishSetupForm } from "./auto-publish-setup";
+import { toSameProfit } from "../components/settings/same-profit";
+import { buildSetupRequests, errorPlace, hasUnsaved, initialAutoPublishChoice, isAgreed, NEW_SETUP_FORM, priceRuleText, setAgreement, AUTO_PUBLISH_POLICY_MAX_PER_DAY, type AutoPublishSetupForm } from "./auto-publish-setup";
 
 const filled: AutoPublishSetupForm = {
   feeMode: "custom",
@@ -115,5 +116,37 @@ describe("buildSetupRequests", () => {
     expect(buildSetupRequests({ ...filled, maxPriceJpy: "0" }).ok).toBe(false);
     const r = buildSetupRequests({ ...filled, minPriceJpy: "1000", maxPriceJpy: "30000" });
     expect(r.ok && r.requests.autoPublish).toMatchObject({ minPriceJpy: 1000, maxPriceJpy: 30000 });
+  });
+});
+
+describe("what is saved and what is not", () => {
+  const own = { ...EMPTY_PROFIT_POLICY_FORM, costBasis: "base_price" as const, minimumProfitJpy: "500", targetMarkupPercent: "10" };
+  const saved: AutoPublishSetupForm = { ...NEW_SETUP_FORM, intlShippingJpy: "2500", enableAutoPublish: true, profit: own };
+
+  it("a choice made and not saved counts; the agreement alone does not, nor does taking the choice back", () => {
+    const chosen = { ...saved, profit: toSameProfit(own) };
+    expect(hasUnsaved(chosen, saved)).toBe(true);
+    expect(hasUnsaved({ ...chosen, profit: own }, saved)).toBe(false);
+    expect(hasUnsaved(setAgreement(saved, true), saved)).toBe(false);
+    expect(hasUnsaved({ ...saved, enableAutoPublish: false }, saved)).toBe(true);
+  });
+
+  it("says the saved rule in the words of the page", () => {
+    expect(priceRuleText(toSameProfit(own))).toBe("BASE と同じ利益にする");
+    expect(priceRuleText(own)).toBe("自分で決める(BASE の手取りより ¥500 以上多く・上乗せ 10%)");
+    // Nothing kept on top of the purchase cost is not 「BASE と同じ」.
+    expect(priceRuleText({ ...toSameProfit(own), costBasis: "product_cost" })).toBe("自分で決める(商品ごとの仕入れ値から計算)");
+  });
+
+  it("points each error at its part of the page", () => {
+    const place = (f: AutoPublishSetupForm) => {
+      const r = buildSetupRequests(f);
+      return r.ok ? "ok" : errorPlace(r.error);
+    };
+    expect(place(saved)).toBe("setup-agree");
+    expect(place({ ...saved, intlShippingJpy: "" })).toBe("setup-shipping");
+    expect(place({ ...saved, enableAutoPublish: null })).toBe("setup-mode");
+    expect(place({ ...saved, profit: { ...own, usDutyPercent: "x" } })).toBe("setup-shipping");
+    expect(place({ ...saved, profit: { ...own, minimumProfitJpy: "" } })).toBe("setup-price");
   });
 });

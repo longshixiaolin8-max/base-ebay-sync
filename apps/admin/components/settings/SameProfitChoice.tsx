@@ -17,7 +17,7 @@ export function SameProfitChoice({ form, onChange, children }: { form: ProfitPol
     </label>
   );
   return (
-    <div role="radiogroup" aria-label="eBay の価格の決め方" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "0.75rem" }}>
+    <div role="radiogroup" aria-label="eBay の価格の決め方" style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr)", gap: "0.75rem", marginBottom: "0.75rem" }}>
       <label className="ui-checkbox">
         <input type="radio" name="priceRule" checked={same} onChange={() => { setOwn(false); onChange(toSameProfit(form)); }} />
         <span>

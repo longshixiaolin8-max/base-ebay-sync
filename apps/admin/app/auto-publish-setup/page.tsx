@@ -11,7 +11,18 @@ import {
   EBAY_STANDARD_FEES_JP,
 } from "@ai-ec/core/ebay-fee-preset";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
-import { buildSetupRequests, initialAutoPublishChoice, isAgreed, NEW_SETUP_FORM, setAgreement, type AutoPublishSetupForm } from "@/lib/auto-publish-setup";
+import {
+  buildSetupRequests,
+  errorPlace,
+  hasUnsaved,
+  initialAutoPublishChoice,
+  isAgreed,
+  NEW_SETUP_FORM,
+  priceRuleText,
+  setAgreement,
+  type AutoPublishSetupForm,
+} from "@/lib/auto-publish-setup";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SameProfitChoice } from "@/components/settings/SameProfitChoice";
 import { BuyerShippingNote } from "@/components/settings/BuyerShippingNote";
@@ -52,6 +63,10 @@ export default function AutoPublishSetupPage() {
   const { ready: authReady } = useRequireAuth();
   const { notify } = useToast();
   const [form, setForm] = useState<AutoPublishSetupForm | null>(null);
+  /** The values as they are saved (or, before a first save, as the page opened). */
+  const [saved, setSaved] = useState<{ form: AutoPublishSetupForm; setUp: boolean } | null>(null);
+  const unsaved = form !== null && saved !== null && hasUnsaved(form, saved.form);
+  useUnsavedGuard(unsaved);
   const [readiness, setReadiness] = useState<ReadinessResponse | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -74,7 +89,7 @@ export default function AutoPublishSetupPage() {
       apiGet<AutoPublishResponse>("/admin/tenant/auto-publish"),
     ])
       .then(([pricing, profit, auto]) => {
-        setForm({
+        const opened: AutoPublishSetupForm = {
           ...NEW_SETUP_FORM,
           intlShippingJpy: pricing.defaultShippingCostJpyIntl?.toString() ?? "",
           domesticShippingJpy: pricing.defaultShippingCostJpyDomestic?.toString() ?? "",
@@ -85,7 +100,9 @@ export default function AutoPublishSetupPage() {
           acknowledgedListingFees: auto.policy.acknowledgedListingFees,
           minPriceJpy: auto.policy.minPriceJpy?.toString() ?? "",
           maxPriceJpy: auto.policy.maxPriceJpy?.toString() ?? "",
-        });
+        };
+        setForm(opened);
+        setSaved({ form: opened, setUp: profit.policy !== null });
         // Fees the merchant typed are shown open, so they see what is saved.
         if (profit.policy && !isStandardPreset(profit.policy)) setShowDetails(true);
       })
@@ -131,7 +148,8 @@ export default function AutoPublishSetupPage() {
     if (!built.ok) {
       setError(built.error);
       // A problem in a changeable value: show those fields.
-      if (!/海外送料|国内送料|BASEの|最低利益額|上乗せ率|出品のしかた|同意します/.test(built.error)) setShowDetails(true);
+      if (!/海外送料|アメリカの関税|国内送料|BASEの|最低利益額|上乗せ率|出品のしかた|同意します/.test(built.error)) setShowDetails(true);
+      setTimeout(() => document.getElementById(errorPlace(built.error))?.scrollIntoView({ block: "center", behavior: "smooth" }), 50);
       return;
     }
     setSaving(true);
@@ -140,6 +158,7 @@ export default function AutoPublishSetupPage() {
       await apiPatch("/admin/tenant/pricing-defaults", built.requests.pricingDefaults);
       await apiPatch("/admin/tenant/profit-policy", built.requests.profitPolicy);
       await apiPatch("/admin/tenant/auto-publish", built.requests.autoPublish);
+      setSaved({ form, setUp: true });
       notify(built.requests.autoPublish.enabled ? "保存しました。条件を満たす新しい商品から自動で出品されます。" : "保存しました（自動出品はオフのままです）。", "success");
       await loadReadiness();
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -185,6 +204,11 @@ export default function AutoPublishSetupPage() {
                   </li>
                 ))}
               </ul>
+              {saved?.setUp && (
+                <p style={{ margin: "0.6rem 0 0" }}>
+                  eBay の価格の決め方(保存済み): <strong>{priceRuleText(saved.form.profit)}</strong>
+                </p>
+              )}
               {readiness.fx && (
                 <p className="inventory-detail-hint" style={{ marginTop: "0.5rem" }}>
                   為替: 1ドル = {(1 / readiness.fx.usdPerJpy).toFixed(2)}円（ECB {readiness.fx.rateDate}）
@@ -193,7 +217,7 @@ export default function AutoPublishSetupPage() {
             </div>
           )}
 
-          <section className="card card-pad">
+          <section id="setup-shipping" className="card card-pad">
             <h2 style={{ fontSize: "1rem", margin: "0 0 0.25rem" }}>① 海外送料と関税</h2>
             <p className="inventory-detail-hint">
               海外へ1商品を送るのにかかる、だいたいの送料です（日本郵便などの料金表で、よく送る大きさ・重さの料金）。
@@ -205,7 +229,7 @@ export default function AutoPublishSetupPage() {
             <UsDutyField value={p.usDutyPercent} onChange={(v) => setProfit("usDutyPercent", v)} />
           </section>
 
-          <section className="card card-pad" role="radiogroup" aria-labelledby="publish-mode">
+          <section id="setup-mode" className="card card-pad" role="radiogroup" aria-labelledby="publish-mode">
             <h2 id="publish-mode" style={{ fontSize: "1rem", margin: "0 0 0.5rem" }}>② 出品のしかた</h2>
             <div style={{ display: "grid", gap: "0.75rem" }}>
               <label className="ui-checkbox">
@@ -230,7 +254,7 @@ export default function AutoPublishSetupPage() {
             {form.enableAutoPublish && planCanExceedFree && <p className="inventory-detail-hint ebay-fee-notice">{EBAY_INSERTION_FEE_NOTICE}</p>}
           </section>
 
-          <section className="card card-pad">
+          <section id="setup-price" className="card card-pad">
             <h2 style={{ fontSize: "1rem", margin: "0 0 0.5rem" }}>③ eBay の価格</h2>
             <SameProfitChoice form={p} onChange={setProfitForm}>
             <label className="settings-field">
@@ -332,7 +356,7 @@ export default function AutoPublishSetupPage() {
             </details>
           </section>
 
-          <section className="card card-pad">
+          <section id="setup-agree" className="card card-pad">
             <label className="ui-checkbox">
               <input type="checkbox" checked={isAgreed(form)} onChange={(e) => { setForm(setAgreement(form, e.target.checked)); setError(null); }} />
               <span>
@@ -346,10 +370,10 @@ export default function AutoPublishSetupPage() {
             </label>
           </section>
 
-          {error && <p className="auth-error" role="alert">{error}</p>}
-          <div className="settings-form-actions">
+          <div className={`settings-form-actions setup-save${unsaved || error ? " is-unsaved" : ""}`}>
+            {error ? <p className="auth-error" role="alert">{error}</p> : unsaved && <p role="status">変更はまだ保存していません。</p>}
             <button type="button" onClick={() => void save()} disabled={saving}>
-              {saving ? "保存中..." : form.enableAutoPublish ? "保存して自動出品を始める" : "保存する"}
+              {saving ? "保存中..." : form.enableAutoPublish && !saved?.form.enableAutoPublish ? "保存して自動出品を始める" : "保存する"}
             </button>
           </div>
         </div>
