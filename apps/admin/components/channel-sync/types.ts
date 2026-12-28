@@ -29,3 +29,11 @@ export interface SyncJobRow {
   createdAt: string;
   updatedAt: string;
 }
+
+/** Of everything sent, however many of them the list holds. */
+export interface SyncJobCounts {
+  all: number;
+  pending: number;
+  completed: number;
+  failed: number;
+}

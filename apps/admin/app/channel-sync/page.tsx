@@ -11,7 +11,7 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { ConnectionCard } from "@/components/channel-sync/ConnectionCard";
 import { JobDetailDrawer } from "@/components/channel-sync/JobDetailDrawer";
 import { JobList } from "@/components/channel-sync/JobList";
-import type { ConnectionsResponse, SyncJobRow } from "@/components/channel-sync/types";
+import type { ConnectionsResponse, SyncJobCounts, SyncJobRow } from "@/components/channel-sync/types";
 
 /** 同期の状況: is each site connected, and what was sent to it. Errors have their own page. */
 export default function ChannelSyncPage() {
@@ -22,13 +22,16 @@ export default function ChannelSyncPage() {
   const [redirecting, setRedirecting] = useState<"base" | "ebay" | null>(null);
   const [errorCount, setErrorCount] = useState<number | null>(null);
   const [jobs, setJobs] = useState<SyncJobRow[] | null>(null);
+  const [counts, setCounts] = useState<SyncJobCounts | null>(null);
   const [jobsError, setJobsError] = useState<string | null>(null);
   const [detailJob, setDetailJob] = useState<SyncJobRow | null>(null);
   const [retrying, setRetrying] = useState(false);
 
   const loadJobs = useCallback(async () => {
     try {
-      setJobs((await apiGet<{ jobs: SyncJobRow[] }>("/admin/sync/jobs")).jobs);
+      const res = await apiGet<{ jobs: SyncJobRow[]; counts: SyncJobCounts }>("/admin/sync/jobs");
+      setJobs(res.jobs);
+      setCounts(res.counts);
       setJobsError(null);
     } catch (err) {
       setJobsError(apiErrorText(err));
@@ -99,7 +102,7 @@ export default function ChannelSyncPage() {
         {jobsError ? (
           <p role="alert">作業の記録を読み込めませんでした: {jobsError}</p>
         ) : (
-          <JobList jobs={jobs ?? []} loading={jobs === null} ebayConnected={ebayConnected} onRetryAll={(ids) => void retry(ids)} retrying={retrying} onOpen={setDetailJob} />
+          <JobList jobs={jobs ?? []} counts={counts} loading={jobs === null} ebayConnected={ebayConnected} onRetryAll={(ids) => void retry(ids)} retrying={retrying} onOpen={setDetailJob} />
         )}
       </div>
 

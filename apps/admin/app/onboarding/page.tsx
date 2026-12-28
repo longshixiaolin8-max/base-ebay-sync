@@ -113,8 +113,8 @@ export default function OnboardingPage() {
 
   useEffect(() => {
     if (step !== 4 || !ready) return;
-    apiGet<{ products: Array<{ status: string }> }>("/admin/products")
-      .then((res) => setPendingApprovalCount(res.products.filter((p) => p.status === "ai_generated").length))
+    apiGet<{ total: number }>("/admin/products/list?view=catalog&status=ai_generated&limit=1")
+      .then((res) => setPendingApprovalCount(res.total))
       .catch(() => setPendingApprovalCount(null));
   }, [step, ready]);
 

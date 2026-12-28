@@ -1,6 +1,6 @@
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, lte, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
-import { syncJobs } from "./schema.js";
+import { productMaster, syncJobs } from "./schema.js";
 
 export type SyncJobRow = typeof syncJobs.$inferSelect;
 
@@ -55,4 +55,53 @@ export async function markSyncJobCompleted(db: Database, id: string): Promise<vo
 
 export async function markSyncJobFailed(db: Database, id: string, attempts: number): Promise<void> {
   await db.update(syncJobs).set({ status: "failed", attempts: attempts + 1, updatedAt: new Date() }).where(eq(syncJobs.id, id));
+}
+
+/** The most of one status (failed, waiting, done) that 同期の状況 lists. The counts are of all. */
+export const SYNC_JOBS_MAX = 200;
+
+/**
+ * What was sent to the sites, newest first: up to SYNC_JOBS_MAX of each status, so a piece of
+ * work that failed is not pushed off the list by newer ones that went through (decision 246).
+ */
+export async function listSyncJobs(db: Database, tenantId: string) {
+  const { id, type, productId, status, attempts, idempotencyKey, payload, createdAt, updatedAt } = getTableColumns(syncJobs);
+  const j = db
+    .select({
+      id, type, productId, status, attempts, idempotencyKey, payload, createdAt, updatedAt,
+      place: sql<number>`(row_number() over (partition by ${status} order by ${updatedAt} desc, ${id}))::int`.as("place"),
+      ofStatus: sql<number>`(count(*) over (partition by ${status}))::int`.as("of_status"),
+    })
+    .from(syncJobs)
+    .where(eq(syncJobs.tenantId, tenantId))
+    .as("j");
+  const rows = await db
+    .select({
+      id: j.id,
+      type: j.type,
+      productId: j.productId,
+      productTitle: productMaster.title,
+      productSku: productMaster.sku,
+      status: j.status,
+      attempts: j.attempts,
+      idempotencyKey: j.idempotencyKey,
+      payload: j.payload,
+      createdAt: j.createdAt,
+      updatedAt: j.updatedAt,
+      ofStatus: j.ofStatus,
+    })
+    .from(j)
+    .leftJoin(productMaster, and(eq(productMaster.id, j.productId), eq(productMaster.tenantId, tenantId)))
+    .where(lte(j.place, SYNC_JOBS_MAX))
+    .orderBy(desc(j.updatedAt), j.id);
+  const byStatus = new Map(rows.map((r) => [r.status, r.ofStatus]));
+  return {
+    jobs: rows.map(({ ofStatus: _, ...job }) => job),
+    counts: {
+      all: [...byStatus.values()].reduce((sum, n) => sum + n, 0),
+      pending: byStatus.get("pending") ?? 0,
+      completed: byStatus.get("completed") ?? 0,
+      failed: byStatus.get("failed") ?? 0,
+    },
+  };
 }
