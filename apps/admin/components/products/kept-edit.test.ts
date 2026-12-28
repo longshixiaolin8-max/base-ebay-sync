@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NOTHING_KEPT, stockShown, typedText, withKept, type EditText } from "./kept-edit";
+import { changedMeanwhile, JAPANESE_KEYS, NOTHING_KEPT, stockShown, typedOver, typedText, withKept, withoutSaved, type EditText } from "./kept-edit";
 
 const saved: EditText = { titleJa: "見本の腕輪", descriptionJa: "見本です。", price: "20000", titleEn: "Sample Bracelet", descriptionEn: "<p>A sample.</p>" };
 
@@ -8,7 +8,7 @@ describe("what is typed on the product page and not saved", () => {
     const text = typedText({ ...saved, descriptionJa: "書きかけ" }, saved);
     expect(text).toEqual({ descriptionJa: "書きかけ" });
     // BASE's price moved meanwhile: the new one is shown, the typed text stays.
-    expect(withKept({ ...saved, price: "21000" }, { text, stock: null })).toEqual({ ...saved, price: "21000", descriptionJa: "書きかけ" });
+    expect(withKept({ ...saved, price: "21000" }, { text })).toEqual({ ...saved, price: "21000", descriptionJa: "書きかけ" });
   });
 
   it("keeps a field emptied on purpose, and nothing when only a space was added to a title", () => {
@@ -18,9 +18,36 @@ describe("what is typed on the product page and not saved", () => {
   });
 
   it("drops a typed stock figure once the stock has moved", () => {
-    const kept = { text: {}, stock: { seen: 3, typed: "5" } };
+    const kept = { stock: { seen: 3, typed: "5" } };
     expect(stockShown(3, kept)).toBe("5");
     expect(stockShown(2, kept)).toBe("2");
     expect(stockShown(null, kept)).toBe("");
+  });
+
+  it("says which typed fields changed elsewhere meanwhile, and no others", () => {
+    const text = { descriptionJa: "書きかけ", price: "25000" };
+    const over = typedOver(text, {}, saved);
+    expect(over).toEqual({ descriptionJa: "見本です。", price: "20000" });
+    expect(changedMeanwhile({ text, over }, saved)).toEqual([]);
+    const now = { ...saved, descriptionJa: "BASE で直した", titleJa: "BASE で直した名前" };
+    expect(changedMeanwhile({ text, over }, now)).toEqual(["descriptionJa"]);
+    // Drawn again with the new text under it: still the one the typing began over.
+    expect(changedMeanwhile({ text, over: typedOver(text, over, now) }, now)).toEqual(["descriptionJa"]);
+    // A field that was empty before the typing counts as well.
+    const empty = { ...saved, descriptionJa: "" };
+    expect(changedMeanwhile({ text, over: typedOver(text, typedOver(text, {}, empty), saved) }, saved)).toEqual(["descriptionJa"]);
+  });
+
+  it("forgets what a field was typed over once it is saved or put back", () => {
+    const over = typedOver({ price: "25000" }, {}, saved);
+    expect(typedOver({}, over, saved)).toEqual({});
+    expect(typedOver({ price: "26000" }, {}, { ...saved, price: "25000" })).toEqual({ price: "25000" });
+  });
+
+  it("keeps the Japanese BASE refused, and lets go of the English that was saved with it", () => {
+    const text = { descriptionJa: "長い説明", price: "25000", titleEn: "Better" };
+    const all = Object.keys(saved) as Array<keyof EditText>;
+    expect(withoutSaved(text, all.filter((k) => !(JAPANESE_KEYS as readonly string[]).includes(k)))).toEqual({ descriptionJa: "長い説明", price: "25000" });
+    expect(withoutSaved(text, all)).toEqual({});
   });
 });

@@ -492,6 +492,7 @@ function ProductDetailInner() {
               baseListed={listings.some((l) => l.channel === "base" && l.status === "published" && Boolean(l.externalId))}
               stock={inventory?.onHand ?? null}
               kept={keptEdit}
+              onReread={() => void load()}
               onSaved={(message, ok, redrafting) => {
                 notify(message, ok ? "success" : undefined);
                 setRedrafting(redrafting === true);
