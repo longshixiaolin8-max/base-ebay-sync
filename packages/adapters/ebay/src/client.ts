@@ -1586,13 +1586,9 @@ export class EbayAdapter implements ChannelAdapter {
       if (order.cancelStatus?.cancelledDate) return [];
       const shipToCountryCode = order.fulfillmentStartInstructions?.[0]?.shippingStep?.shipTo?.contactAddress?.countryCode;
       return order.lineItems.map((lineItem) => {
-        // USD is this platform's only supported eBay marketplace currency today (see
-        // pricing.ts) -- a line item settled in another currency is left unpriced here
-        // rather than silently treated as USD.
-        const salePriceUsdCents =
-          lineItem.total && lineItem.total.currency === "USD"
-            ? Math.round(Number(lineItem.total.value) * 100)
-            : undefined;
+        // Without the tax eBay collects: that is only in it when TAX_BREAKDOWN is asked for. A sale
+        // in another currency is left unpriced rather than silently treated as USD.
+        const salePriceUsdCents = usdCentsOf(lineItem.total) ?? undefined;
         return {
           channel: "ebay" as const,
           externalProductId: lineItem.sku,

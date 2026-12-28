@@ -17,6 +17,8 @@ export interface OrderProfit {
   profitMarginBasisPoints: number | null;
   /** Nobody entered what the item cost: netProfitUsdCents is before paying for it. */
   costMissing: boolean;
+  /** Nobody knows what it sold for: no profit, and no loss either. Absent from an older API. */
+  priceMissing?: boolean;
 }
 
 export type DdpComplianceStatus = "required" | "not_required" | "unknown";

@@ -152,6 +152,7 @@ class DdpConfirmationRequiredErrorFake extends Error {
   }
 }
 class OrderStatusConflictErrorFake extends Error {}
+class OrderPriceUnknownErrorFake extends Error {}
 
 const AP_OFF = { enabled: false, acknowledgedListingFees: false, minPriceJpy: null, maxPriceJpy: null, maxPerDay: 50, allowSellerStatedBrands: false };
 const getAutoPublishPolicyMock = vi.fn().mockResolvedValue(AP_OFF);
@@ -260,6 +261,7 @@ vi.mock("@ai-ec/db", () => ({
   InvalidOrderTransitionError: InvalidOrderTransitionErrorFake,
   DdpConfirmationRequiredError: DdpConfirmationRequiredErrorFake,
   OrderStatusConflictError: OrderStatusConflictErrorFake,
+  OrderPriceUnknownError: OrderPriceUnknownErrorFake,
   PROFIT_AFFECTING_EXTRA_KEYS: [
     "returnAmountUsdCents",
     "ebayFeeUsdCents",
@@ -2894,7 +2896,7 @@ describe("admin-api handler", () => {
         expect.objectContaining({
           id: "o1",
           product: { id: "p1", sku: "SKU-1", title: "Product One", images: [] },
-          profit: { finalized: false, revenueUsdCents: 3600, costUsdCents: 2000, netProfitUsdCents: 1600, profitMarginBasisPoints: 4444, costMissing: false },
+          profit: { finalized: false, revenueUsdCents: 3600, costUsdCents: 2000, netProfitUsdCents: 1600, profitMarginBasisPoints: 4444, costMissing: false, priceMissing: false },
           hasPossibleDoubleSale: false,
           belowAverageMargin: false,
         }),
@@ -3496,6 +3498,14 @@ describe("admin-api handler", () => {
         expect.anything(),
         expect.objectContaining({ action: "order_profit_finalized", entityId: "o1" }),
       );
+    });
+
+    it("POST /admin/orders/{id}/finalize-profit refuses an order nobody knows the price of, and records nothing", async () => {
+      finalizeOrderProfitMock.mockRejectedValueOnce(new OrderPriceUnknownErrorFake("o1"));
+      const res = await callHandler(makeEvent("POST", "/admin/orders/o1/finalize-profit"));
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body!)).toMatchObject({ error: "sale_price_unknown", message: expect.stringContaining("分からない") });
+      expect(recordAuditLogMock).not.toHaveBeenCalled();
     });
 
     it("POST /admin/products/{id}/purchase-info requires costJpy", async () => {

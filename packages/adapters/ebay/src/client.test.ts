@@ -1229,6 +1229,17 @@ describe("EbayAdapter", () => {
     expect(sales.map((s) => s.externalOrderId)).toEqual(["asked", "normal", "silent"]);
   });
 
+  it("listRecentSales reads the dollars of a sale eBay converted to the seller's currency, and never another currency as dollars", async () => {
+    const price = async (total: object) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(jsonResponse({ orders: [{ orderId: "o", creationDate: "2026-08-01T00:00:00.000Z", lineItems: [{ lineItemId: "li", sku: "S", quantity: 1, total }] }] })));
+      return (await new EbayAdapter(config).listRecentSales("token", new Date()))[0]!.salePriceUsdCents;
+    };
+    expect(await price({ value: "14850", currency: "JPY", convertedFromValue: "99.00", convertedFromCurrency: "USD" })).toBe(9900);
+    expect(await price({ value: "14850", currency: "JPY", convertedFromValue: "75.00", convertedFromCurrency: "GBP" })).toBeUndefined();
+    expect(await price({ value: "14850", currency: "JPY" })).toBeUndefined();
+    expect(await price({ value: "n/a", currency: "USD" })).toBeUndefined();
+  });
+
   it("listRecentSales leaves salePriceUsdCents undefined for a non-USD line item, rather than misreporting it", async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       jsonResponse({

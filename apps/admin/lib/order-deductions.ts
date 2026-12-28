@@ -1,12 +1,12 @@
 import type { OrderRow } from "../components/orders/types";
 
 type Costs = Pick<OrderRow, "status" | "quantity" | "costJpy" | "shippingCostJpy" | "ebayFeeUsdCents" | "paymentFeeUsdCents" | "adSpendUsdCents" | "fxCostUsdCents" | "returnAmountUsdCents"> & {
-  profit: Pick<OrderRow["profit"], "costMissing">;
+  profit: Pick<OrderRow["profit"], "costMissing" | "priceMissing">;
 };
 
 /** What was taken from the sale to get the profit shown, as far as anybody entered it. */
 export function orderDeductions(o: Costs, usdPerJpy: number | null): string[] {
-  if (o.status === "CANCELLED") return [];
+  if (o.status === "CANCELLED" || o.profit.priceMissing) return [];
   const yen = (n: number) => `¥${n.toLocaleString("ja-JP")}`;
   const usd = (cents: number) => Math.round(cents / 100 / usdPerJpy!);
   const out: string[] = [];

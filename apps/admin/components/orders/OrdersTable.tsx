@@ -124,9 +124,9 @@ export function OrdersTable({
                   <td>
                     <span className={ORDER_STATUS_BADGE[o.status]}>{ORDER_STATUS_LABEL[o.status]}</span>
                   </td>
-                  <td>{usdPerJpy ? jpy(Math.round(o.profit.revenueUsdCents / 100 / usdPerJpy)) : "—"}</td>
+                  <td>{o.profit.priceMissing ? "不明" : usdPerJpy ? jpy(Math.round(o.profit.revenueUsdCents / 100 / usdPerJpy)) : "—"}</td>
                   <td>
-                    {usdPerJpy && o.status !== "CANCELLED" ? jpy(Math.round(o.profit.netProfitUsdCents / 100 / usdPerJpy)) : "—"}
+                    {usdPerJpy && o.status !== "CANCELLED" && !o.profit.priceMissing ? jpy(Math.round(o.profit.netProfitUsdCents / 100 / usdPerJpy)) : "—"}
                     {orderDeductions(o, usdPerJpy).map((d) => (
                       <div key={d} className="job-queue-sku" style={{ whiteSpace: "nowrap" }}>
                         {d}

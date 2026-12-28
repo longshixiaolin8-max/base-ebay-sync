@@ -19,6 +19,9 @@ describe("what was taken from a sale", () => {
     expect(orderDeductions(order({ adSpendUsdCents: 100, fxCostUsdCents: 50, returnAmountUsdCents: 200 }), 0.01)).toEqual(["返金 ¥200", "ほか ¥150"]);
     expect(orderDeductions(order({ returnAmountUsdCents: 0 }), 0.01)).toEqual([]);
   });
+  it("takes nothing from a price nobody knows", () => {
+    expect(orderDeductions(order({ costJpy: 3000, ebayFeeUsdCents: 1200, profit: { costMissing: false, priceMissing: true } }), 0.01)).toEqual([]);
+  });
   it("says nothing it cannot work out: no rate, or no sale", () => {
     expect(orderDeductions(order({ ebayFeeUsdCents: 1200, fxCostUsdCents: 10, shippingCostJpy: 500 }), null)).toEqual(["送料 ¥500"]);
     expect(orderDeductions(order({ status: "CANCELLED", costJpy: 3000 }), 0.01)).toEqual([]);

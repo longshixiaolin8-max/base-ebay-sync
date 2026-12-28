@@ -20,7 +20,7 @@ export function PhoneOrderList({ orders, usdPerJpy, onOpen }: { orders: OrderRow
               <span className="order-list-line">
                 <span>{o.channel === "ebay" ? "eBay" : "BASE"}</span>
                 <span>{new Date(o.placedAt).toLocaleDateString("ja-JP")}</span>
-                {usdPerJpy && <span>¥{Math.round(o.profit.revenueUsdCents / 100 / usdPerJpy).toLocaleString()}</span>}
+                {o.profit.priceMissing ? <span>金額不明</span> : usdPerJpy && <span>¥{Math.round(o.profit.revenueUsdCents / 100 / usdPerJpy).toLocaleString()}</span>}
                 {o.quantity > 1 && <strong>{o.quantity}個</strong>}
               </span>
             </span>
