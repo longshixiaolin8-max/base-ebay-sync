@@ -1,8 +1,9 @@
 "use client";
 
-import { INTERNAL_ERROR_MESSAGE, OFFLINE_MESSAGE } from "./api-error-text";
-import { isConnectionLost } from "./return-to";
+import { INTERNAL_ERROR_MESSAGE, MAYBE_DONE_MESSAGE, OFFLINE_MESSAGE } from "./api-error-text";
+import { CONNECTION_ERROR, isConnectionLost } from "./return-to";
 import { getApiBaseUrl, getCurrentSession } from "./supabase-client";
+import { TimedOut, within } from "./within";
 
 export { apiErrorText, INTERNAL_ERROR_MESSAGE } from "./api-error-text";
 
@@ -39,29 +40,41 @@ export function toApiError(status: number, body: string, statusText = ""): ApiEr
   return new ApiError(status, body || statusText);
 }
 
-async function authorizedFetch(path: string, init?: RequestInit): Promise<Response> {
-  const session = await getCurrentSession().catch((err: unknown) => {
-    throw isConnectionLost(err) ? new Error(OFFLINE_MESSAGE) : err;
-  });
-  const accessToken = session?.access_token;
-  if (!accessToken) {
-    throw new ApiError(401, "");
-  }
+/** Waiting longer than this for something to show helps nobody. */
+export const READ_WAIT_MS = 60_000;
+/** Longer: sending an item with its photos to BASE and eBay takes a while, and stopping half way is worse. */
+export const WRITE_WAIT_MS = 120_000;
 
-  const res = await fetch(`${getApiBaseUrl()}${path}`, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-      ...init?.headers,
-    },
-  });
-
-  if (!res.ok) {
-    throw toApiError(res.status, await res.text(), res.statusText);
-  }
-  return res;
+/** The connection failed. The message is ready to be shown. */
+export class ConnectionError extends Error {
+  readonly name = CONNECTION_ERROR;
 }
+
+/** One request and its whole answer. A lost connection says which it was: nothing read, or a change that may be done. */
+async function answer<T>(url: string, init: RequestInit & { method: string }, signedIn: boolean): Promise<T> {
+  const reads = init.method === "GET";
+  let sent = false;
+  try {
+    return await within(reads ? READ_WAIT_MS : WRITE_WAIT_MS, async (signal) => {
+      let headers: Record<string, string> = reads && !signedIn ? {} : { "Content-Type": "application/json" };
+      if (signedIn) {
+        const accessToken = (await getCurrentSession())?.access_token;
+        if (!accessToken) throw new ApiError(401, "");
+        headers = { Authorization: `Bearer ${accessToken}`, ...headers };
+      }
+      if (signal.aborted) throw new TimedOut(); // given up while the sign-in was renewed: nothing may be sent any more
+      sent = typeof navigator === "undefined" || navigator.onLine !== false;
+      const res = await fetch(url, { ...init, headers, signal });
+      if (!res.ok) throw toApiError(res.status, await res.text(), res.statusText);
+      return (await res.json()) as T;
+    });
+  } catch (err) {
+    if (!(err instanceof TimedOut) && !isConnectionLost(err)) throw err;
+    throw new ConnectionError(sent && !reads ? MAYBE_DONE_MESSAGE : OFFLINE_MESSAGE);
+  }
+}
+
+const authorized = <T>(path: string, init: RequestInit & { method: string }) => answer<T>(`${getApiBaseUrl()}${path}`, init, true);
 
 /**
  * Opening a page mounts several parts at once (the menu, the top bar, the access check and
@@ -84,19 +97,17 @@ export async function apiGet<T>(path: string): Promise<T> {
   if (hit && (hit.at === null || Date.now() - hit.at <= SHARE_GET_MS)) return copy((await hit.promise) as T);
 
   const entry: { at: number | null; promise: Promise<unknown> } = { at: null, promise: Promise.resolve() };
-  entry.promise = authorizedFetch(path, { method: "GET" })
-    .then((res) => res.json() as Promise<unknown>)
-    .then(
-      (value) => {
-        entry.at = Date.now();
-        return value;
-      },
-      (err: unknown) => {
-        // A failure is never shared beyond the callers already waiting on it.
-        if (sharedGets.get(path) === entry) sharedGets.delete(path);
-        throw err;
-      },
-    );
+  entry.promise = authorized<unknown>(path, { method: "GET" }).then(
+    (value) => {
+      entry.at = Date.now();
+      return value;
+    },
+    (err: unknown) => {
+      // A failure is never shared beyond the callers already waiting on it.
+      if (sharedGets.get(path) === entry) sharedGets.delete(path);
+      throw err;
+    },
+  );
   sharedGets.set(path, entry);
   return copy((await entry.promise) as T);
 }
@@ -106,44 +117,21 @@ function copy<T>(value: T): T {
   return typeof structuredClone === "function" ? structuredClone(value) : (JSON.parse(JSON.stringify(value)) as T);
 }
 
-export async function apiPost<T>(path: string, body?: unknown): Promise<T> {
+async function write<T>(path: string, init: RequestInit & { method: string }): Promise<T> {
   forgetSharedGets();
-  const res = await authorizedFetch(path, { method: "POST", body: body ? JSON.stringify(body) : undefined });
-  forgetSharedGets();
-  return res.json() as Promise<T>;
-}
-
-export async function apiPatch<T>(path: string, body: unknown): Promise<T> {
-  forgetSharedGets();
-  const res = await authorizedFetch(path, { method: "PATCH", body: JSON.stringify(body) });
-  forgetSharedGets();
-  return res.json() as Promise<T>;
-}
-
-export async function apiDelete<T>(path: string): Promise<T> {
-  forgetSharedGets();
-  const res = await authorizedFetch(path, { method: "DELETE" });
-  forgetSharedGets();
-  return res.json() as Promise<T>;
-}
-
-export async function publicApiGet<T>(path: string): Promise<T> {
-  const res = await fetch(`${getApiBaseUrl()}${path}`, { method: "GET" });
-  if (!res.ok) {
-    throw toApiError(res.status, await res.text(), res.statusText);
+  try {
+    return await authorized<T>(path, init);
+  } finally {
+    forgetSharedGets(); // also after a failure: the change may be done all the same
   }
-  return res.json() as Promise<T>;
 }
+
+export const apiPost = <T>(path: string, body?: unknown): Promise<T> => write<T>(path, { method: "POST", body: body ? JSON.stringify(body) : undefined });
+export const apiPatch = <T>(path: string, body: unknown): Promise<T> => write<T>(path, { method: "PATCH", body: JSON.stringify(body) });
+export const apiDelete = <T>(path: string): Promise<T> => write<T>(path, { method: "DELETE" });
+
+export const publicApiGet = <T>(path: string): Promise<T> => answer<T>(`${getApiBaseUrl()}${path}`, { method: "GET" }, false);
 
 /** For /signup, the one route with no session to attach -- it's what creates one. */
-export async function publicApiPost<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(`${getApiBaseUrl()}${path}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
-    throw toApiError(res.status, await res.text(), res.statusText);
-  }
-  return res.json() as Promise<T>;
-}
+export const publicApiPost = <T>(path: string, body: unknown): Promise<T> =>
+  answer<T>(`${getApiBaseUrl()}${path}`, { method: "POST", body: JSON.stringify(body) }, false);

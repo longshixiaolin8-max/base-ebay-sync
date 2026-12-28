@@ -24,8 +24,11 @@ export function returnTo(search: string): string {
   }
 }
 
+/** The name of api-client's own error for it. */
+export const CONNECTION_ERROR = "ConnectionError";
+
 /** The sign-in could not be renewed for want of a connection: it still holds, unlike one that ended. */
 export function isConnectionLost(err: unknown): boolean {
   const name = (err as { name?: unknown } | null | undefined)?.name;
-  return name === "AuthRetryableFetchError" || (err instanceof TypeError && /fetch|network|load failed/i.test(err.message));
+  return name === "AuthRetryableFetchError" || name === CONNECTION_ERROR || (err instanceof TypeError && /fetch|network|load failed/i.test(err.message));
 }
