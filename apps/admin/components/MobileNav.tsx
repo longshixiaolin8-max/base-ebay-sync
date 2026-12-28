@@ -1,5 +1,6 @@
 "use client";
 
+import "@/lib/use-unsaved-guard"; // on every page, before the router: see there
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 
 interface MobileNavContextValue {
