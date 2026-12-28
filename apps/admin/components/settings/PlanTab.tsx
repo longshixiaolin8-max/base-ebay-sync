@@ -37,7 +37,7 @@ const STATUS_MESSAGE: Record<BillingStatus["status"], string | null> = {
   // canceled_grace's message is built dynamically below (it needs the actual end date);
   // this entry is unused but kept so the Record stays exhaustive over the status union.
   canceled_grace: null,
-  canceled: "サブスクリプションが解約されています。継続するには再度お手続きください。",
+  canceled: "契約は終わっています。もう一度使うには、下のボタンから契約し直してください。",
 };
 
 /** Whole days left in a trial, rounded up so the last partial day still reads "1日". */
@@ -201,6 +201,9 @@ export default function PlanTab() {
 
   if (loading) return <div className="card card-pad">読み込み中...</div>;
 
+  const cameBack = billing?.status === "canceled" || billing?.status === "canceled_grace";
+  const canStartContract = cameBack || billing?.status === "pending_payment" || billing?.status === "trialing" || billing?.status === "trial_expired";
+
   return (
     <div className="settings-grid">
       {tenant && tenantForm && (
@@ -291,7 +294,7 @@ export default function PlanTab() {
             <div className="auth-callout warn" style={{ marginTop: "1rem" }}>
               <span>
                 契約は終了しています。データの閲覧・CSVエクスポートは{new Date(billing.gracePeriodEndsAt).toLocaleDateString("ja-JP")}
-                まで可能です。それ以降はアクセスできなくなります。
+                まで可能です。それ以降はアクセスできなくなります。もう一度使うには、下のボタンから契約し直してください。
               </span>
             </div>
           )}
@@ -316,13 +319,15 @@ export default function PlanTab() {
           {STATUS_MESSAGE[billing.status] && (
             <p style={{ marginTop: "1rem", fontSize: "0.85rem", color: "var(--fg-muted)" }}>{STATUS_MESSAGE[billing.status]}</p>
           )}
-          {billing.status === "pending_payment" || billing.status === "trialing" || billing.status === "trial_expired" ? (
+          {canStartContract ? (
             <button type="button" onClick={resumeCheckout} disabled={openingCheckout} style={{ marginTop: "1.25rem", width: "100%" }}>
               {openingCheckout
                 ? "開いています..."
                 : billing.status === "pending_payment"
                   ? "Stripeでお支払い設定を続ける"
-                  : "お支払い方法を登録する"}
+                  : cameBack
+                    ? "もう一度契約する"
+                    : "お支払い方法を登録する"}
             </button>
           ) : (
             <button type="button" onClick={openPortal} disabled={openingPortal} style={{ marginTop: "1.25rem", width: "100%" }}>
@@ -374,7 +379,8 @@ export default function PlanTab() {
                     {details.subscription.currentPeriodEnd
                       ? `次回更新日(${new Date(details.subscription.currentPeriodEnd).toLocaleDateString("ja-JP")})`
                       : "次回更新日"}
-                    にご利用が終了します。それまでは引き続きご利用いただけます。
+                    にご利用が終了します。それまでは引き続きご利用いただけます。終わったあと、このサービスから eBay
+                    に出した商品は順に取り下げます。BASE のお店と商品はそのままです。
                   </p>
                   <div style={{ display: "flex", gap: "0.6rem" }}>
                     <button type="button" className="secondary" onClick={() => setConfirmingCancel(false)} style={{ flex: 1 }}>

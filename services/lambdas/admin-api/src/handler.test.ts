@@ -374,13 +374,16 @@ const subscriptionsUpdateMock = vi.fn().mockResolvedValue({
   items: { data: [{ current_period_end: 1735689600 }] },
 });
 const checkoutSessionsCreateMock = vi.fn().mockResolvedValue({ url: "https://checkout.stripe.example/session" });
+const checkoutSessionsListMock = vi.fn().mockResolvedValue({ data: [] as Array<{ id: string }> });
+const checkoutSessionsExpireMock = vi.fn().mockResolvedValue({});
+const subscriptionsListMock = vi.fn().mockResolvedValue({ data: [] as Array<{ status: string }> });
 const customersCreateMock = vi.fn().mockResolvedValue({ id: "cus_new" });
 const createStripeClientMock = vi.fn(() => ({
   billingPortal: { sessions: { create: billingPortalSessionsCreateMock } },
   customers: { retrieve: customersRetrieveMock, create: customersCreateMock },
   invoices: { list: invoicesListMock },
-  subscriptions: { retrieve: subscriptionsRetrieveMock, update: subscriptionsUpdateMock },
-  checkout: { sessions: { create: checkoutSessionsCreateMock } },
+  subscriptions: { retrieve: subscriptionsRetrieveMock, update: subscriptionsUpdateMock, list: subscriptionsListMock },
+  checkout: { sessions: { create: checkoutSessionsCreateMock, list: checkoutSessionsListMock, expire: checkoutSessionsExpireMock } },
 }));
 const resolvePlanPriceIdsMock = vi.fn().mockReturnValue({ standard: "price_standard" });
 const listConnectedAccountIdsMock = vi.fn().mockResolvedValue(["acct-1"]);
@@ -4399,6 +4402,42 @@ describe("admin-api handler", () => {
 
       expect(res.statusCode).toBe(200);
       expect(checkoutSessionsCreateMock).toHaveBeenCalledWith(expect.objectContaining({ subscription_data: undefined }));
+    });
+
+    it("POST /admin/billing/checkout-session lets a shop that cancelled come back, charged at once", async () => {
+      for (const status of ["canceled_grace", "canceled"]) {
+        checkoutSessionsCreateMock.mockClear();
+        subscriptionsListMock.mockResolvedValueOnce({ data: [{ status: "canceled" }, { status: "incomplete_expired" }] });
+        getTenantBillingStatusMock.mockResolvedValue({ plan: "standard", status, stripeCustomerId: "cus_1", trialEndsAt: null });
+        getAppCredentialsMock.mockResolvedValueOnce({ secretKey: "sk_test_abc123", priceId: "price_standard" });
+        const res = await callHandler(makeEvent("POST", "/admin/billing/checkout-session"));
+        expect(res.statusCode).toBe(200);
+        expect(checkoutSessionsCreateMock).toHaveBeenCalledWith(expect.objectContaining({ customer: "cus_1", subscription_data: undefined }));
+      }
+    });
+
+    it("POST /admin/billing/checkout-session still refuses a shop whose payment failed: it has a subscription to repair", async () => {
+      for (const status of ["active", "past_due"]) {
+        getTenantBillingStatusMock.mockResolvedValue({ plan: "standard", status, stripeCustomerId: "cus_1" });
+        expect((await callHandler(makeEvent("POST", "/admin/billing/checkout-session"))).statusCode).toBe(409);
+      }
+      expect(checkoutSessionsCreateMock).not.toHaveBeenCalled();
+    });
+
+    it("POST /admin/billing/checkout-session closes older payment pages before it looks for a subscription", async () => {
+      const order: string[] = [];
+      checkoutSessionsListMock.mockResolvedValueOnce({ data: [{ id: "cs_1" }, { id: "cs_2" }] });
+      checkoutSessionsExpireMock.mockImplementationOnce(async () => void order.push("closed cs_1")).mockRejectedValueOnce(new Error("already complete"));
+      subscriptionsListMock.mockImplementationOnce(async () => (order.push("looked"), { data: [{ status: "trialing" }] }));
+      getTenantBillingStatusMock.mockResolvedValue({ plan: "standard", status: "trialing", stripeCustomerId: "cus_1", trialEndsAt: new Date(Date.now() + 864e5) });
+      getAppCredentialsMock.mockResolvedValueOnce({ secretKey: "sk_test_abc123", priceId: "price_standard" });
+
+      const res = await callHandler(makeEvent("POST", "/admin/billing/checkout-session"));
+
+      expect(order).toEqual(["closed cs_1", "looked"]);
+      expect(res.statusCode).toBe(409);
+      expect(JSON.parse(res.body!)).toEqual({ error: "already_subscribed" });
+      expect(checkoutSessionsCreateMock).not.toHaveBeenCalled();
     });
 
     it("POST /admin/billing/checkout-session defaults to the standard plan's price when no plan is specified", async () => {
