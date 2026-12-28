@@ -1,3 +1,9 @@
+/** eBay sells it at another price than the one this service sent last (decision 203). */
+export interface PriceChanged {
+  ebayUsdCents: number;
+  sentUsdCents: number;
+}
+
 /** Response of GET /admin/products/{id}/ebay-page. */
 export type EbayPageInfo =
   | { linked: false }
@@ -11,6 +17,7 @@ export type EbayPageInfo =
       ebayImageCount: number;
       baseImageCount: number;
       photosMatchBase: boolean;
+      priceChanged?: PriceChanged | null;
       /** BASE photos the sync leaves off eBay (too small, or over eBay's 24). Absent from older servers. */
       skippedImageCount?: number;
       skippedImagesNote?: string | null;

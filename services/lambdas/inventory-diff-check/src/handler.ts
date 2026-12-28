@@ -17,6 +17,7 @@ import { and, asc, eq, gt, inArray, isNotNull, type SQL } from "drizzle-orm";
 import { CHECK_FAILED, openCheckFailures } from "./check-failures.js";
 import { markListingEnded } from "./ended-listing.js";
 import { closeHold, reportHold, standingHolds } from "./listing-hold.js";
+import { checkPrice, closePriceChange, toldPrices, type ToldPrices } from "./price-change.js";
 import { closeMismatch, type OpenMismatches, openMismatches, reportMismatch } from "./stock-mismatch.js";
 
 type Db = ReturnType<typeof getDb>;
@@ -186,6 +187,7 @@ async function checkByListing(
   if (!hasSubrequestBudget(MIN_FETCHES_TO_START)) return position;
   const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
   const held = adapter.getListingState ? await standingHolds(db, tenantId) : new Set<string>();
+  const told: ToldPrices = adapter.getListingState ? await toldPrices(db, tenantId) : new Map();
   const open = await openMismatches(db, tenantId, channel);
   const failing = await openCheckFailures(db, tenantId, channel);
   const answered = async (productId: string) => {
@@ -204,15 +206,17 @@ async function checkByListing(
       const asks = adapter.getListingState !== undefined && row.quantity > 0;
       if (!hasSubrequestBudget(asks ? 2 : 1)) return afterId;
       try {
-        const state = asks ? await adapter.getListingState!(accessToken, row.externalId!) : "live";
+        const { state, priceUsdCents } = asks ? await adapter.getListingState!(accessToken, row.externalId!) : { state: "live" as const, priceUsdCents: null };
         if (state === "on_hold" && !held.has(row.productId)) await reportHold(db, tenantId, row.productId);
         if (state !== "on_hold" && state !== "unknown" && asks && held.has(row.productId)) await closeHold(db, tenantId, row.productId);
         if (state === "ended_by_seller" || state === "ended_by_ebay") {
           await markListingEnded(db, tenantId, { listingId: row.listingId, productId: row.productId, externalId: row.externalId! }, state);
+          if (told.has(row.productId)) await closePriceChange(db, tenantId, row.productId);
           await answered(row.productId);
           afterId = row.listingId;
           continue;
         }
+        await checkPrice(db, tenantId, row, priceUsdCents, told);
         await compare(db, tenantId, row, await adapter.getInventory(accessToken, row.externalId!), open);
         await answered(row.productId);
       } catch (err) {

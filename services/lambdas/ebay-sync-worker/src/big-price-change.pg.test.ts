@@ -122,6 +122,18 @@ describe.skipIf(!DATABASE_URL)("a big change on BASE to a product on eBay (real 
     expect(await notices()).toEqual([]);
   });
 
+  it("ends the notice of another price on eBay only when a price went with the update (decision 203)", async () => {
+    await db.execute(sql`INSERT INTO sync_errors (tenant_id, product_id, channel, error_code, error_message) VALUES (${tenant}, ${product}, 'ebay', 'ebay_price_changed', 'x')`);
+    await baseChanges(20000); // the price is held back
+    await run();
+    expect(sent()!.priceUsd).toBeUndefined();
+    expect((await notices()).map((n) => n.c)).toContain("ebay_price_changed");
+    await baseChanges(10000);
+    await run();
+    expect(sent()!.priceUsd).toBe(100);
+    expect(await notices()).toEqual([]);
+  });
+
   it("waits for unusual sales to pass instead of giving up, with the stock sent", async () => {
     for (let i = 0; i < 6; i++) {
       await db.execute(sql`INSERT INTO inventory_events (tenant_id, product_id, channel, event_type, quantity_delta, sequence_at, applied) VALUES (${tenant}, ${product}, 'base', 'sale', 1, now(), true)`);

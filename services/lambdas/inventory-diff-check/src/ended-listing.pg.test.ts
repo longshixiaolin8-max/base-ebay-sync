@@ -19,8 +19,9 @@ describe.skipIf(!DATABASE_URL)("listings ended on eBay (real Postgres)", () => {
   let tenantId: string;
   let productId: string;
   let state: ChannelListingState;
+  let priceUsdCents: number | null;
   const getInventory = vi.fn(async () => 2);
-  const getListingState = vi.fn(async () => state);
+  const getListingState = vi.fn(async () => ({ state, priceUsdCents }));
   const ebay = { getInventory, getListingState } as unknown as ChannelAdapter;
 
   const check = () => checkTenant(db, tenantId, { ebay });
@@ -40,6 +41,7 @@ describe.skipIf(!DATABASE_URL)("listings ended on eBay (real Postgres)", () => {
     await clear();
     vi.clearAllMocks();
     state = "live";
+    priceUsdCents = 5000;
     const [p] = await db
       .insert(productMaster)
       .values({ tenantId, sku: "base-1", sourceChannel: "base", title: "リング", descriptionJa: "", priceJpy: 5000, images: [], contentHash: "h", status: "active" })
@@ -135,6 +137,72 @@ describe.skipIf(!DATABASE_URL)("listings ended on eBay (real Postgres)", () => {
     state = "ended_by_ebay";
     await check();
     expect((await errors()).filter((e) => !e.resolved).map((e) => e.errorCode)).toEqual(["ebay_listing_ended"]);
+  });
+
+  describe("another price on eBay than the one sent (decision 203)", () => {
+    const told = async () => (await errors()).map((e) => ({ code: e.errorCode, resolved: e.resolved, payload: e.payload }));
+    const change = (ebayUsdCents: number, resolved = false) => ({ code: "ebay_price_changed", resolved, payload: { ebayUsdCents, sentUsdCents: 5000 } });
+    const over = { code: "ebay_price_changed", resolved: true, payload: { over: "true" } };
+
+    it("is told once, follows eBay's price, and closes when the two agree", async () => {
+      await check();
+      expect(await told()).toEqual([]);
+      priceUsdCents = 4000;
+      await check();
+      await check();
+      expect(await told()).toEqual([change(4000)]);
+      expect((await errors())[0]!.errorMessage).toBe("eBay の価格が $40.00 になっています。このサービスから送った価格は $50.00 です。");
+      priceUsdCents = 3500;
+      await check();
+      expect(await told()).toEqual([change(3500)]);
+      priceUsdCents = 5000;
+      await check();
+      expect(await told()).toEqual([over]);
+      // The same change made again later is news.
+      priceUsdCents = 3500;
+      await check();
+      expect(await told()).toEqual(expect.arrayContaining([over, change(3500)]));
+      // Nothing on either side is changed, and the stock is still compared.
+      expect(await listing()).toMatchObject({ status: "published", lastSyncedPriceUsdCents: 5000 });
+      expect(getInventory).toHaveBeenCalledTimes(6);
+    });
+
+    it("is not repeated once the seller closed it, unless the price moves again", async () => {
+      priceUsdCents = 4000;
+      await check();
+      await db.update(syncErrors).set({ resolved: true }).where(eq(syncErrors.tenantId, tenantId));
+      await check();
+      expect(await told()).toEqual([change(4000, true)]);
+      priceUsdCents = 3000;
+      await check();
+      expect(await told()).toEqual(expect.arrayContaining([change(4000, true), change(3000)]));
+    });
+
+    it("concludes nothing without a clear price, or for a listing whose price was never sent from here", async () => {
+      priceUsdCents = null;
+      await check();
+      await db.update(channelListings).set({ lastSyncedPriceUsdCents: null }).where(eq(channelListings.productId, productId));
+      priceUsdCents = 4000;
+      await check();
+      expect(await told()).toEqual([]);
+    });
+
+    it("compares with the price sent while the check was running", async () => {
+      getListingState.mockImplementationOnce(async () => {
+        await db.update(channelListings).set({ lastSyncedPriceUsdCents: 6000 }).where(eq(channelListings.productId, productId));
+        return { state: "live", priceUsdCents: 6000 };
+      });
+      await check();
+      expect(await told()).toEqual([]);
+    });
+
+    it("is over when the listing ends", async () => {
+      priceUsdCents = 4000;
+      await check();
+      state = "ended_by_seller";
+      await check();
+      expect((await errors()).filter((e) => !e.resolved).map((e) => e.errorCode)).toEqual(["ebay_listing_ended"]);
+    });
   });
 
   it("does not ask about a sold-out product: its listing ending is not news", async () => {

@@ -902,12 +902,13 @@ export class EbayAdapter implements ChannelAdapter {
    * is "still active". INACTIVE, any other value and a SKU without an offer are "unknown".
    * listingOnHold ("on hold due to an eBay policy violation") is returned only while it is true.
    */
-  async getListingState(accessToken: string, sku: string): Promise<ChannelListingState> {
+  async getListingState(accessToken: string, sku: string): Promise<{ state: ChannelListingState; priceUsdCents: number | null }> {
     const offers = await this.findOffers(accessToken, sku);
     const states = offers.map(offerState);
     // An auction and a fixed-price offer can share a SKU: ended only when every one has.
     const order: ChannelListingState[] = ["on_hold", "live", "unknown", "ended_by_ebay", "ended_by_seller"];
-    return order.find((s) => states.includes(s)) ?? "unknown";
+    const onSale = offers.filter(isOnEbay);
+    return { state: order.find((s) => states.includes(s)) ?? "unknown", priceUsdCents: onSale.length === 1 ? fixedPriceUsdCents(onSale[0]!) : null };
   }
 
   /** Raw inventory_item payload (aspects included) — useful for debugging category-required-aspect errors. */
@@ -1793,6 +1794,14 @@ function offerState(o: EbayOffer): ChannelListingState {
   if (o.listing?.listingOnHold === true) return "on_hold";
   if (status === "ACTIVE" || status === "OUT_OF_STOCK") return "live";
   return "unknown";
+}
+
+/** An auction's price is a starting bid, and another currency is another eBay site's. */
+function fixedPriceUsdCents(o: EbayOffer): number | null {
+  const price = o.pricingSummary?.price;
+  if (!price || price.currency !== "USD" || (o.format !== undefined && o.format !== "FIXED_PRICE")) return null;
+  const cents = Math.round(Number(price.value) * 100);
+  return Number.isFinite(cents) && cents > 0 ? cents : null;
 }
 
 function isOnEbay(o: EbayOffer): boolean {

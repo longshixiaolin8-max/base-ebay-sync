@@ -6,6 +6,7 @@ import { ProductSlotActions } from "@/components/products/ProductSlotActions";
 import { canRelistOnEbay, EbayEnded } from "@/components/products/EbayEnded";
 import { MakeEnglishDraft } from "@/components/products/MakeEnglishDraft";
 import { EbayPageLink } from "@/components/products/EbayPageLink";
+import type { PriceChanged } from "@/lib/ebay-page";
 import { ProductOrders } from "@/components/products/ProductOrders";
 import { WatcherOffer } from "@/components/products/WatcherOffer";
 import { ProductPhotos } from "@/components/products/ProductPhotos";
@@ -137,6 +138,8 @@ function ProductDetailInner() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   /** What stopped adding photos part way: kept here because the page reloads with the ones that went in. */
+  const [priceChanged, setPriceChanged] = useState<{ id: string; changed: PriceChanged | null } | null>(null);
+  const onEbayPrice = useCallback((id: string, changed: PriceChanged | null) => setPriceChanged({ id, changed }), []);
   const [photoStop, setPhotoStop] = useState<{ id: string; text: string } | null>(null);
 
   const [edits, setEdits] = useState<Record<string, string>>({});
@@ -602,7 +605,7 @@ function ProductDetailInner() {
                 <section className="card card-pad">
                   <div className="section-eyebrow">eBay価格と見込み利益</div>
                   {onEbay ? (
-                    <PriceReview key={product.id} productId={product.id} listedUsdCents={onEbay.lastSyncedPriceUsdCents ?? null} />
+                    <PriceReview key={product.id} productId={product.id} listedUsdCents={onEbay.lastSyncedPriceUsdCents ?? null} changed={priceChanged?.id === product.id ? priceChanged.changed : null} />
                   ) : profit && sendCents !== null ? (
                     <>
                       <div className="detail-metric-value">約${(sendCents / 100).toFixed(2)}</div>
@@ -658,7 +661,7 @@ function ProductDetailInner() {
                       </li>
                     ))}
                   </ul>
-                  {listings.some((l) => l.channel === "ebay" && l.externalId) && <EbayPageLink productId={product.id} />}
+                  {listings.some((l) => l.channel === "ebay" && l.externalId) && <EbayPageLink productId={product.id} onPrice={onEbayPrice} />}
                 </section>
 
                 {/* 診断ツール: 在庫・同期の状態を掘り下げて確認する(通常は開く必要なし) */}
