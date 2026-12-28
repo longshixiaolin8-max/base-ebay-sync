@@ -23,6 +23,7 @@ import { changeLiveDetails, DetailsRefused, planAspects, saveAspects, saveCondit
 import { pushTrackingToEbay } from "./order-tracking.js";
 import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
 import { ebaySiteListings } from "./ebay-site-listings.js";
+import { linkEbayListing, unmanagedListings } from "./link-ebay-listing.js";
 import { EBAY_STOCK_STATUS, EbayStockError, type EbayStockPort, ebayStockState, matchEbayStock } from "./ebay-stock.js";
 import { sendWatcherOffer, WATCHER_OFFER_STATUS, WatcherOfferError, type WatcherOfferPort, watcherOfferState } from "./watcher-offer.js";
 import { RETRY_ERROR_STATUS, retryFailedSyncJob, retrySyncError } from "./retry-job.js";
@@ -96,7 +97,6 @@ import {
   EBAY_INSERTION_FEE_USD_CENTS,
   listingFeeAskedAbout,
   ItemCondition,
-  matchProductIdentity,
   OrderStatus,
   PLAN_LIMITS,
   ScalingPolicy,
@@ -104,7 +104,6 @@ import {
   draftFreshness,
   draftPriceCents,
   upgradeOptions,
-  type ProductIdentityCandidate,
   ProductStatus,
   RULE_GAP_LABELS,
   type RuleGap,
@@ -235,7 +234,6 @@ import {
   checkConditionForCategory,
   hasSubrequestBudget,
   resolveOutdatedPhotoErrors,
-  resolveProductSyncErrors,
   runWithApiQuota,
   supabasePhotoStorage,
   supabasePhotoCopies,
@@ -3222,83 +3220,14 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     }
 
     if (method === "GET" && path === "/admin/ebay/unmanaged-listings") {
-      const creds = await getAppCredentials<EbayAppCredentials>("ebay");
-      const adapter = createEbayAdapter(creds);
       const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
       if (!accountId) return json(409, { error: "no_ebay_account_connected" });
+      const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
       const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
-
-      const ebayListings = await db
-        .select()
-        .from(channelListings)
-        .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.channel, "ebay")));
-      const trackedExternalIds = new Set(ebayListings.map((l) => l.externalId).filter((id): id is string => id !== null));
-      // Item #5 of the third hardening round ("自動商品同一性判定"): the only products
-      // that could possibly be "this unmanaged listing, just not linked yet" are ones that
-      // don't already have an eBay listing of their own.
-      const trackedProductIds = new Set(ebayListings.map((l) => l.productId));
-      const candidateProducts: ProductIdentityCandidate[] = (
-        await db.select().from(productMaster).where(eq(productMaster.tenantId, tenantId))
-      )
-        .filter((p) => !trackedProductIds.has(p.id))
-        .map((p) => ({ productId: p.id, title: p.title, brand: p.brand, material: p.material, sizeLabel: p.sizeLabel }));
-
-      const unmanaged: Array<{
-        externalId: string;
-        title: string;
-        descriptionHtml: string;
-        images: string[];
-        suggestedProductId: string | null;
-        matchScore?: number;
-        matchReasons?: string[];
-      }> = [];
-      let cursor: string | undefined;
-      do {
-        const { items, nextCursor } = await adapter.listProducts(accessToken, { cursor });
-        for (const item of items) {
-          if (trackedExternalIds.has(item.externalId)) continue;
-
-          // Deterministic match first: our own product-fetch names every eBay SKU it
-          // creates "base-<BASE item id>". If a live eBay SKU happens to follow that exact
-          // pattern and a matching product_master row really exists, this is not a guess --
-          // it is the same identifier our own pipeline would have used.
-          let suggestedProductId: string | null = null;
-          if (item.externalId.startsWith("base-")) {
-            const [match] = await db
-              .select()
-              .from(productMaster)
-              .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.sku, item.externalId)))
-              .limit(1);
-            if (match) suggestedProductId = match.id;
-          }
-
-          let matchScore: number | undefined;
-          let matchReasons: string[] | undefined;
-          if (!suggestedProductId) {
-            // No deterministic match -- fall back to title/brand/material/size similarity.
-            // Still only ever a suggestion: link-ebay-listing remains a human-triggered action.
-            const [topMatch] = matchProductIdentity({ title: item.title }, candidateProducts);
-            if (topMatch) {
-              suggestedProductId = topMatch.productId;
-              matchScore = topMatch.score;
-              matchReasons = topMatch.reasons;
-            }
-          }
-
-          unmanaged.push({
-            externalId: item.externalId,
-            title: item.title,
-            descriptionHtml: item.descriptionHtml,
-            images: item.images,
-            suggestedProductId,
-            matchScore,
-            matchReasons,
-          });
-        }
-        cursor = nextCursor;
-      } while (cursor);
-
-      return json(200, { unmanagedListings: unmanaged });
+      return json(200, await unmanagedListings(db, tenantId, {
+        list: (cursor) => adapter.listProducts(accessToken, { cursor }),
+        state: async (sku) => (await adapter.getListingState(accessToken, sku)).state,
+      }));
     }
 
     // The shop's live eBay listings this service does not manage, made on eBay's own site
@@ -3372,59 +3301,22 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     if (method === "POST" && /^\/admin\/products\/[^/]+\/link-ebay-listing$/.test(path)) {
       const id = path.split("/")[3]!;
-      const body = JSON.parse(event.body ?? "{}") as { externalId?: string };
-      if (!body.externalId) return json(400, { error: "externalId_required" });
-
       const [product] = await db
-        .select()
+        .select({ id: productMaster.id })
         .from(productMaster)
         .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.id, id)))
         .limit(1);
       if (!product) return json(404, { error: "product_not_found" });
-
-      const [existing] = await db
-        .select()
-        .from(channelListings)
-        .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, id), eq(channelListings.channel, "ebay")))
-        .limit(1);
-      // An ended listing makes way for the one the seller made on eBay in its place.
-      const replaces = existing?.status === "delisted" && !existing.externalId ? existing.id : null;
-      if (existing && !replaces) return json(409, { error: "product_already_has_an_ebay_listing" });
-
-      const [conflictingExternalId] = await db
-        .select()
-        .from(channelListings)
-        .where(
-          and(
-            eq(channelListings.tenantId, tenantId),
-            eq(channelListings.channel, "ebay"),
-            eq(channelListings.externalId, body.externalId),
-          ),
-        )
-        .limit(1);
-      if (conflictingExternalId) return json(409, { error: "ebay_listing_already_linked_to_another_product" });
-
-      // The yen price it was linked at: a later change of it on BASE is what moves eBay's price.
-      const linked = { externalId: body.externalId, status: "published", lastSyncedAt: new Date(), lastSyncedPriceJpy: product.priceJpy };
-      if (replaces) {
-        // Nothing of the ended listing is true of this one, which the seller made themselves.
-        const cleared = { publishedAt: null, lastSyncedPriceUsdCents: null, repricedUsdCents: null, repricedForPriceJpy: null, repricedAt: null, repriceReason: null, pausedReason: null };
-        await db.update(channelListings).set({ ...linked, ...cleared, lastError: null, updatedAt: new Date() }).where(eq(channelListings.id, replaces));
-        await resolveProductSyncErrors(db, { tenantId, productId: id, channel: "ebay", errorCodes: ["ebay_listing_ended"] });
-      } else {
-        await db.insert(channelListings).values({ tenantId, productId: id, channel: "ebay", ...linked });
-      }
-
-      await recordAuditLog(db, {
-        tenantId,
-        actor: actorFromEvent(event),
-        action: "ebay_listing_linked",
-        entityType: "product",
-        entityId: id,
-        after: { externalId: body.externalId },
-      });
-
-      return json(201, { productId: id, externalId: body.externalId });
+      const { externalId } = JSON.parse(event.body || "{}") as { externalId?: unknown };
+      if (typeof externalId !== "string" || !externalId) return json(400, { error: "externalId_required" });
+      const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+      if (!accountId) return json(409, { error: "no_ebay_account_connected" });
+      const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+      const refused = await linkEbayListing(db, tenantId, actorFromEvent(event), id, externalId, async (sku) =>
+        (await adapter.getListingState(await getValidAccessToken(db, tenantId, adapter, accountId), sku)).state,
+      );
+      if (refused) return json(refused.status, { error: refused.error });
+      return json(201, { productId: id, externalId });
     }
 
     if (method === "GET" && path === "/admin/ebay/category-suggestions") {

@@ -1,10 +1,10 @@
 "use client";
 
-import type { ProductMaster } from "@ai-ec/core";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
+import { choicesFor, startingDecisions, type Decision, type Decisions, type LinkableProduct, type UnmanagedListing } from "@/lib/link-existing";
 import { getCurrentUser } from "@/lib/supabase-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -14,20 +14,14 @@ import { LinkIcon } from "@/components/icons";
 import { EbaySiteListings } from "@/components/products/EbaySiteListings";
 import { OnboardingStepper } from "@/components/OnboardingStepper";
 
-interface UnmanagedListing {
-  externalId: string;
-  title: string;
-  descriptionHtml: string;
-  images: string[];
-  suggestedProductId: string | null;
-  matchScore?: number;
-  matchReasons?: string[];
+interface Found {
+  unmanagedListings: UnmanagedListing[];
+  products: LinkableProduct[];
 }
 
-type Decision = { action: "link"; productId: string } | { action: "skip" };
-
+// "2": what was saved before also held guesses nobody had chosen.
 function storageKey(tenantId: string): string {
-  return `link-existing-decisions:${tenantId}`;
+  return `link-existing-decisions-2:${tenantId}`;
 }
 
 function stripHtml(html: string): string {
@@ -38,8 +32,7 @@ function stripHtml(html: string): string {
  * 導入前からeBayに出品されていた商品(このプラットフォームがまだ知らない出品)を、
  * BASE側の商品と紐付ける画面。紐付けずに承認・出品を進めると、同じ商品が
  * product-fetch/ai-generate-worker経由で新規に重複出品されうる -- その事故を防ぐための
- * 唯一の導線。バックエンドの候補判定(GET /admin/ebay/unmanaged-listings)は既存実装を
- * そのまま使い、この画面は確認・実行のUIを提供するのみ。
+ * 唯一の導線。候補判定は GET /admin/ebay/unmanaged-listings、最初の選択は lib/link-existing.ts。
  *
  * 決定は1件ずつレビューし、ローカルにのみ保持(タブごとの一時状態+ localStorageへの保存)
  * して、最後にまとめて確認してから実際のAPI呼び出しを行う。eBay側の価格はこのAPIのデータ
@@ -55,8 +48,10 @@ function LinkExistingListingsInner() {
   const exitHref = fromOnboarding ? "/onboarding" : "/products";
   const exitLabel = fromOnboarding ? "BASE・eBayの接続へ戻る" : "商品の一覧へ戻る";
   const [listings, setListings] = useState<UnmanagedListing[] | null>(null);
-  const [products, setProducts] = useState<ProductMaster[]>([]);
-  const [decisions, setDecisions] = useState<Record<string, Decision>>({});
+  const [products, setProducts] = useState<LinkableProduct[]>([]);
+  const [decisions, setDecisions] = useState<Decisions>({});
+  /** The listing 「別の商品を選ぶ」 is open for, before a product is chosen. */
+  const [choosing, setChoosing] = useState<string | null>(null);
   const [index, setIndex] = useState(0);
   const [phase, setPhase] = useState<"review" | "summary" | "done">("review");
   const [loading, setLoading] = useState(true);
@@ -72,37 +67,21 @@ function LinkExistingListingsInner() {
       const tid = user?.tenantId ?? null;
       setTenantId(tid);
 
-      const [listingsRes, productsRes] = await Promise.all([
-        apiGet<{ unmanagedListings: UnmanagedListing[] }>("/admin/ebay/unmanaged-listings"),
-        apiGet<{ products: ProductMaster[] }>("/admin/products"),
-      ]);
-      setListings(listingsRes.unmanagedListings);
-      setProducts(productsRes.products);
+      const found = await apiGet<Found>("/admin/ebay/unmanaged-listings");
+      setListings(found.unmanagedListings);
+      setProducts(found.products);
 
-      const initial: Record<string, Decision> = {};
-      for (const l of listingsRes.unmanagedListings) {
-        if (l.suggestedProductId) initial[l.externalId] = { action: "link", productId: l.suggestedProductId };
-      }
-
+      let saved: Decisions = {};
       if (tid) {
         try {
-          const saved = localStorage.getItem(storageKey(tid));
-          if (saved) {
-            const parsed = JSON.parse(saved) as Record<string, Decision>;
-            // Only keep decisions for listings that are still actually unmanaged -- stale
-            // entries (already linked since, or left over from a different eBay account
-            // state) are silently dropped rather than replayed against different data.
-            const stillUnmanaged = new Set(listingsRes.unmanagedListings.map((l) => l.externalId));
-            for (const [externalId, decision] of Object.entries(parsed)) {
-              if (stillUnmanaged.has(externalId)) initial[externalId] = decision;
-            }
-          }
+          saved = (JSON.parse(localStorage.getItem(storageKey(tid)) ?? "{}") as Decisions | null) ?? {};
         } catch {
           // localStorage can throw in some private-browsing modes -- resuming later is a
           // convenience, not a guarantee, so just start fresh in that case.
         }
       }
-      setDecisions(initial);
+      setDecisions(startingDecisions(found.unmanagedListings, found.products, saved));
+      setChoosing(null);
       setIndex(0);
       setPhase("review");
     } catch (err) {
@@ -117,7 +96,7 @@ function LinkExistingListingsInner() {
     if (ready) void load();
   }, [ready]);
 
-  function persist(next: Record<string, Decision>) {
+  function persist(next: Decisions) {
     setDecisions(next);
     if (!tenantId) return;
     try {
@@ -131,21 +110,20 @@ function LinkExistingListingsInner() {
   const current = listings?.[index] ?? null;
   const currentDecision = current ? decisions[current.externalId] : undefined;
   const suggestedProduct = current?.suggestedProductId ? (productById.get(current.suggestedProductId) ?? null) : null;
-  const manualProductId = currentDecision?.action === "link" && currentDecision.productId !== current?.suggestedProductId ? currentDecision.productId : "";
+  const choices = current ? choicesFor(current.externalId, products, decisions) : [];
+  const suggestionTaken = suggestedProduct !== null && !choices.some((p) => p.id === suggestedProduct.id);
+  const manualProductId = currentDecision?.action === "link" && currentDecision.productId !== suggestedProduct?.id ? currentDecision.productId : "";
+  const isManual = manualProductId !== "" || (current !== null && choosing === current.externalId);
+  const chosenProduct = currentDecision?.action === "link" ? (productById.get(currentDecision.productId) ?? null) : null;
+  const shownProduct = isManual ? chosenProduct : suggestedProduct;
 
-  function chooseSuggested() {
-    if (!current || !current.suggestedProductId) return;
-    persist({ ...decisions, [current.externalId]: { action: "link", productId: current.suggestedProductId } });
-  }
-
-  function chooseManual(productId: string) {
-    if (!current || !productId) return;
-    persist({ ...decisions, [current.externalId]: { action: "link", productId } });
-  }
-
-  function chooseSkip() {
+  function decide(decision: Decision | null, manual = false) {
     if (!current) return;
-    persist({ ...decisions, [current.externalId]: { action: "skip" } });
+    const next = { ...decisions };
+    if (decision) next[current.externalId] = decision;
+    else delete next[current.externalId];
+    setChoosing(manual ? current.externalId : null);
+    persist(next);
   }
 
   function goNext() {
@@ -193,10 +171,11 @@ function LinkExistingListingsInner() {
       }
       if (succeeded > 0) notify(`${succeeded}件をつなぎました。`, "success");
 
-      const refreshed = await apiGet<{ unmanagedListings: UnmanagedListing[] }>("/admin/ebay/unmanaged-listings");
+      const refreshed = await apiGet<Found>("/admin/ebay/unmanaged-listings");
       setListings(refreshed.unmanagedListings);
+      setProducts(refreshed.products);
       const stillUnmanaged = new Set(refreshed.unmanagedListings.map((l) => l.externalId));
-      const remainingDecisions: Record<string, Decision> = {};
+      const remainingDecisions: Decisions = {};
       for (const [externalId, decision] of Object.entries(decisions)) {
         if (stillUnmanaged.has(externalId)) remainingDecisions[externalId] = decision;
       }
@@ -241,7 +220,7 @@ function LinkExistingListingsInner() {
           <div>
             <h1>すでにeBayにある商品とつなぐ</h1>
             <p className="page-lead">
-              このサービスを使う前から eBay に出していた商品を、BASE の同じ商品とつなぎます。つながないまま出品すると、同じ商品が eBay に二重に出ることがあります。候補は自動で選んだ参考です。同じ商品か確かめてからつないでください。
+              このサービスを使う前から eBay に出していた商品を、BASE の同じ商品とつなぎます。つながないまま出品すると、同じ商品が eBay に二重に出ることがあります。つないだあとは、売れたときの在庫が合うようになります。eBay に書いた英語と写真は、そのまま残ります。
             </p>
           </div>
           <Link href={exitHref} className="button secondary">
@@ -308,7 +287,7 @@ function LinkExistingListingsInner() {
                       {!d ? (
                         <span style={{ color: "var(--warn)" }}>未決定</span>
                       ) : d.action === "skip" ? (
-                        <span style={{ color: "var(--fg-subtle)" }}>スキップ</span>
+                        <span style={{ color: "var(--fg-subtle)" }}>つながない</span>
                       ) : (
                         <span style={{ color: "var(--accent)" }}>→ {linkedProduct ? `${linkedProduct.title} (${linkedProduct.sku})` : "選択した商品"}</span>
                       )}
@@ -342,19 +321,19 @@ function LinkExistingListingsInner() {
 
             <div className="card">
               <div className="match-card">
-                {suggestedProduct?.images?.[0] ? (
-                  <img src={suggestedProduct.images[0]} alt="" className="match-card-thumb" />
+                {shownProduct?.image ? (
+                  <img src={shownProduct.image} alt="" className="match-card-thumb" />
                 ) : (
                   <div className="match-card-thumb" />
                 )}
                 <div style={{ flex: 1 }}>
                   <span className="badge ok">BASE</span>
-                  <div className="match-card-title">{suggestedProduct?.title ?? "(候補なし)"}</div>
-                  {suggestedProduct && <p className="match-card-desc">{stripHtml(suggestedProduct.descriptionJa).slice(0, 80)}</p>}
-                  {suggestedProduct && (
+                  <div className="match-card-title">{shownProduct?.title ?? "下で商品を選んでください"}</div>
+                  {shownProduct && <p className="match-card-desc">{stripHtml(shownProduct.descriptionJa).slice(0, 80)}</p>}
+                  {shownProduct && (
                     <div className="match-card-meta">
-                      <span>商品番号 {suggestedProduct.sku}</span>
-                      <span className="match-card-price">¥{suggestedProduct.priceJpy.toLocaleString()}</span>
+                      <span>商品番号 {shownProduct.sku}</span>
+                      <span className="match-card-price">¥{shownProduct.priceJpy.toLocaleString()}</span>
                     </div>
                   )}
                 </div>
@@ -365,15 +344,14 @@ function LinkExistingListingsInner() {
               <span className="match-connector-icon">
                 <LinkIcon />
               </span>
-              {current.suggestedProductId && typeof current.matchScore !== "number" ? (
-                // No matchScore alongside a suggestion means the backend found this via the
-                // deterministic SKU-based path (see GET /admin/ebay/unmanaged-listings), not
-                // a similarity guess -- safe to state as a fact rather than a percentage.
+              {isManual ? (
+                <span className="badge">自分で選ぶ</span>
+              ) : suggestedProduct && current.sameNumber ? (
                 <span className="badge ok">商品番号が同じです</span>
-              ) : current.suggestedProductId ? (
-                <span className="badge ok">候補あり(一致度 {Math.round((current.matchScore ?? 0) * 100)}%)</span>
+              ) : suggestedProduct ? (
+                <span className="badge">商品名が似ています（写真と説明も確かめてください）</span>
               ) : (
-                <span className="badge">候補なし</span>
+                <span className="badge">似ている商品は見つかりませんでした</span>
               )}
             </div>
 
@@ -391,49 +369,53 @@ function LinkExistingListingsInner() {
               </div>
             </div>
 
-            {current.matchReasons && current.matchReasons.length > 0 && (
-              <p style={{ fontSize: "0.78rem", color: "var(--fg-subtle)", margin: 0 }}>判定理由: {current.matchReasons.join("・")}</p>
-            )}
-
             <div className="card card-pad">
               <div className="section-eyebrow">この商品をどうしますか?</div>
               <div className="match-decision" style={{ marginTop: "0.6rem" }}>
-                {current.suggestedProductId && (
+                {suggestedProduct && (
                   <label className="match-decision-option">
                     <input
                       type="radio"
                       name={`decision-${current.externalId}`}
-                      checked={currentDecision?.action === "link" && currentDecision.productId === current.suggestedProductId}
-                      onChange={chooseSuggested}
+                      checked={!isManual && currentDecision?.action === "link"}
+                      disabled={suggestionTaken}
+                      onChange={() => decide({ action: "link", productId: suggestedProduct.id })}
                     />
-                    この商品とつなぐ
+                    {suggestionTaken ? "この商品とつなぐ（ほかの出品で選んでいます）" : "この商品とつなぐ"}
                   </label>
                 )}
                 <label className="match-decision-option">
                   <input
                     type="radio"
                     name={`decision-${current.externalId}`}
-                    checked={!!manualProductId}
-                    onChange={() => {
-                      if (!manualProductId && products[0]) chooseManual(products[0].id);
-                    }}
+                    checked={isManual}
+                    onChange={() => decide(null, true)}
                   />
-                  別の商品を選ぶ
-                  <select value={manualProductId} onChange={(e) => chooseManual(e.target.value)}>
-                    <option value="">選択してください</option>
-                    {products.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.title} ({p.sku})
-                      </option>
-                    ))}
-                  </select>
+                  {suggestedProduct ? "別の商品を選ぶ" : "商品を選んでつなぐ"}
                 </label>
+                {isManual && (
+                  <select
+                    aria-label="つなぐ商品"
+                    className="match-decision-select"
+                    value={manualProductId}
+                    onChange={(e) => decide(e.target.value ? { action: "link", productId: e.target.value } : null, true)}
+                  >
+                    <option value="">選択してください</option>
+                    {choices
+                      .filter((p) => p.id !== suggestedProduct?.id)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.title} ({p.sku})
+                        </option>
+                      ))}
+                  </select>
+                )}
                 <label className="match-decision-option">
                   <input
                     type="radio"
                     name={`decision-${current.externalId}`}
-                    checked={currentDecision?.action === "skip"}
-                    onChange={chooseSkip}
+                    checked={!isManual && currentDecision?.action === "skip"}
+                    onChange={() => decide({ action: "skip" })}
                   />
                   つながない
                 </label>

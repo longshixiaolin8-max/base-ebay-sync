@@ -31,3 +31,4 @@ description: Opens the admin screens of this repo locally in a real browser with
 - 書き込みは台本の中ですべて止まり、`sent` に残るだけ。本番の URL を開かない。
 - `ship-pr` の手元の確認と同時に動かさない(`.next` を取り合う)。
 - 確かめたのは見本のデータでの動き。「本番の画面で確認した」とは書かない。
+- ボタンは `button:text-is("確定する")` のように種類まで指定して押す。`text=確定する` は、説明文の中の同じ言葉を先に押し、何も起きないまま成功に見える。押したあとは送られた中身を必ず見る。
