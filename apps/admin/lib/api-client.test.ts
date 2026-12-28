@@ -92,3 +92,96 @@ describe("apiGet sharing identical requests", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("a connection that breaks or never answers", () => {
+  const fetchMock = vi.fn();
+  let session: () => Promise<{ access_token: string } | null>;
+  async function load() {
+    vi.resetModules();
+    vi.doMock("./supabase-client", () => ({ getApiBaseUrl: () => "https://api.example", getCurrentSession: () => session() }));
+    return { ...(await import("./api-client")), ...(await import("./api-error-text")), ...(await import("./return-to")) };
+  }
+  beforeEach(() => {
+    session = async () => ({ access_token: "tok" });
+    fetchMock.mockReset();
+    vi.stubGlobal("fetch", fetchMock);
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+  const never = () => new Promise<never>(() => {});
+  /** What became of it by now: still waiting, done, or the sentence shown. */
+  const watch = (p: Promise<unknown>) => {
+    const seen = { now: "waiting" };
+    p.then(() => (seen.now = "done"), (err: unknown) => (seen.now = apiErrorText(err)));
+    return seen;
+  };
+
+  it("gives up reading after a minute, stops the request, and asks anew the next time", async () => {
+    const m = await load();
+    fetchMock.mockImplementation(never);
+    const read = watch(m.apiGet("/admin/orders"));
+    await vi.advanceTimersByTimeAsync(m.READ_WAIT_MS - 1);
+    expect(read.now).toBe("waiting");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(read.now).toBe(m.OFFLINE_MESSAGE);
+    expect((fetchMock.mock.calls[0]![1] as RequestInit).signal!.aborted).toBe(true);
+    fetchMock.mockImplementation(async () => new Response("{}"));
+    await m.apiGet("/admin/orders");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("also gives up on an answer that stops half way, and on a sign-in that is never renewed", async () => {
+    const m = await load();
+    fetchMock.mockImplementation(async () => ({ ok: true, json: never }));
+    const half = watch(m.apiGet("/admin/orders"));
+    await vi.advanceTimersByTimeAsync(m.READ_WAIT_MS);
+    expect(half.now).toBe(m.OFFLINE_MESSAGE);
+
+    fetchMock.mockClear();
+    let renew!: (s: { access_token: string }) => void;
+    session = () => new Promise((r) => (renew = r));
+    const approve = watch(m.apiPost("/admin/products/p1/approve-ebay-listing", {}));
+    await vi.advanceTimersByTimeAsync(m.WRITE_WAIT_MS);
+    expect(approve.now).toBe(m.OFFLINE_MESSAGE); // it never left the phone
+    renew({ access_token: "late" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fetchMock).not.toHaveBeenCalled(); // and does not leave it after the seller was told so
+  });
+
+  it("does not say a change failed when only its answer was lost", async () => {
+    const m = await load();
+    for (const lost of ["Failed to fetch", "Load failed", "The network connection was lost.", "network error"]) {
+      fetchMock.mockRejectedValue(new TypeError(lost));
+      expect(apiErrorText(await m.apiPost("/admin/orders/o1/status", {}).catch((e: unknown) => e)), lost).toBe(m.MAYBE_DONE_MESSAGE);
+      expect(apiErrorText(await m.apiGet("/admin/orders").catch((e: unknown) => e)), lost).toBe(m.OFFLINE_MESSAGE);
+    }
+    fetchMock.mockImplementation(never);
+    const change = watch(m.apiPatch("/admin/tenant", {}));
+    await vi.advanceTimersByTimeAsync(m.READ_WAIT_MS);
+    expect(change.now).toBe("waiting"); // listing with photos may take longer than a read
+    await vi.advanceTimersByTimeAsync(m.WRITE_WAIT_MS - m.READ_WAIT_MS);
+    expect(change.now).toBe(m.MAYBE_DONE_MESSAGE);
+  });
+
+  it("says plainly that nothing was sent while the phone is offline", async () => {
+    const m = await load();
+    vi.stubGlobal("navigator", { onLine: false });
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    expect(apiErrorText(await m.apiPost("/admin/orders/o1/status", {}).catch((e: unknown) => e))).toBe(m.OFFLINE_MESSAGE);
+  });
+
+  it("keeps a refusal as it is, knows its own error as a lost connection, and leaves a bug a bug", async () => {
+    const m = await load();
+    fetchMock.mockResolvedValue(new Response('{"error":"invalid_transition"}', { status: 409 }));
+    await expect(m.apiPost("/x")).rejects.toMatchObject({ status: 409, message: '{"error":"invalid_transition"}' });
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    expect(m.isConnectionLost(await m.apiGet("/y").catch((e: unknown) => e))).toBe(true);
+    fetchMock.mockRejectedValue(new TypeError("x is not a function"));
+    await expect(m.apiGet("/z")).rejects.toThrow("x is not a function");
+    session = async () => null;
+    await expect(m.apiGet("/w")).rejects.toMatchObject({ status: 401 });
+  });
+});

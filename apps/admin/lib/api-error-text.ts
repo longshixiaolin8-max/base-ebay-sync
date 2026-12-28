@@ -5,6 +5,8 @@
  */
 export const INTERNAL_ERROR_MESSAGE = "サーバーで一時的な問題が起きました。少し待ってからもう一度お試しください。";
 export const OFFLINE_MESSAGE = "通信できませんでした。電波の状態を確かめて、もう一度お試しください。";
+/** A change was sent and no answer came: it may well be done, so not simply "try again". Reads on after "〜できませんでした: " too. */
+export const MAYBE_DONE_MESSAGE = "通信が途切れました。実際には、もう変わっていることもあります。画面を開き直して確かめてから、もう一度お試しください。";
 
 const SIGN_IN_AGAIN = "ログインの期限が切れました。この画面を閉じずに、別のタブでもう一度ログインしてから、同じボタンを押してください。打った内容は残ります。";
 

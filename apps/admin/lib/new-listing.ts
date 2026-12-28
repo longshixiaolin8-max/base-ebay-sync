@@ -9,6 +9,7 @@
  */
 
 import { getSupabaseClient } from "./supabase-client";
+import { TimedOut, within } from "./within";
 
 export const LISTING_PHOTO_BUCKET = "listing-photos";
 export const MAX_PHOTOS = 20;
@@ -209,10 +210,15 @@ export async function shrinkPhoto(file: Blob): Promise<Blob> {
   throw new Error("写真が大きすぎて縮小できませんでした。");
 }
 
+const PHOTO_WAIT_MS = 120_000;
+
 /** Uploads one shrunk photo straight to storage with the slot the server gave. */
 export async function uploadPhoto(slot: UploadSlot, blob: Blob): Promise<void> {
-  const { error } = await getSupabaseClient().storage.from(LISTING_PHOTO_BUCKET).uploadToSignedUrl(slot.path, slot.token, blob, {
-    contentType: "image/jpeg",
+  // A photo that never ends would keep the item from being listed: it is given up, to be chosen again.
+  const { error } = await within(PHOTO_WAIT_MS, () =>
+    getSupabaseClient().storage.from(LISTING_PHOTO_BUCKET).uploadToSignedUrl(slot.path, slot.token, blob, { contentType: "image/jpeg" }),
+  ).catch((err: unknown) => {
+    throw err instanceof TimedOut ? new Error("写真を送り終わりませんでした。電波の状態を確かめて、もう一度お試しください。") : err;
   });
   if (error) throw new Error(`写真をアップロードできませんでした: ${error.message}`);
 }

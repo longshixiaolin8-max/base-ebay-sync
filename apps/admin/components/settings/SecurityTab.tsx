@@ -127,7 +127,7 @@ export default function SecurityTab() {
 
       <Card>
         <h2 style={{ fontSize: "0.95rem", margin: "0 0 0.5rem" }}>操作の記録</h2>
-        <p style={{ fontSize: "0.85rem", margin: "0 0 0.75rem" }}>アカウント・接続設定・価格設定などの変更は、すべて「操作の記録」に残ります。</p>
+        <p style={{ fontSize: "0.85rem", margin: "0 0 0.75rem" }}>接続・価格・自動出品などの設定の変更は、「操作の記録」に残ります。パスワードと、お知らせメールの設定の変更は残りません。</p>
         <Link href="/audit-log" className="secondary" style={{ display: "inline-block", padding: "0.5rem 1rem", borderRadius: "var(--radius-sm)" }}>
           操作の記録を見る
         </Link>
