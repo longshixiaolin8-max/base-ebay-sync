@@ -11,10 +11,12 @@ import { ProductOrders } from "@/components/products/ProductOrders";
 import { WatcherOffer } from "@/components/products/WatcherOffer";
 import { ProductPhotos } from "@/components/products/ProductPhotos";
 import { BaseSaleProfit } from "@/components/products/BaseSaleProfit";
+import { NOTHING_KEPT, type KeptEdit } from "@/components/products/kept-edit";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { ProductEditPanel } from "@/components/products/ProductEditPanel";
 import { ProductPhotoAdd } from "@/components/products/ProductPhotoAdd";
 import { photoEditPlace, ProductPhotoOrder } from "@/components/products/ProductPhotoOrder";
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { typedNumber } from "@/lib/typed-number";
 import { ebayConditionLabel, type ConditionCheck } from "@/lib/ai-draft-copy";
@@ -158,6 +160,16 @@ function ProductDetailInner() {
   const [shippingUsdInput, setShippingUsdInput] = useState("");
   const [marginPctInput, setMarginPctInput] = useState("");
   const [savingPricing, setSavingPricing] = useState(false);
+  /** The three fields above as saved: reading the product again puts new values only where nothing was typed. */
+  const savedCosts = useRef({ id: "", cost: "", shipping: "", margin: "" });
+  const unsavedCosts =
+    savedCosts.current.id === id &&
+    (costJpyInput !== savedCosts.current.cost || shippingUsdInput !== savedCosts.current.shipping || marginPctInput !== savedCosts.current.margin);
+  /** Text typed in the edit panel and not saved, kept while the panel is drawn anew. */
+  const keptEdit = useRef<KeptEdit>(NOTHING_KEPT);
+  useEffect(() => {
+    keptEdit.current = NOTHING_KEPT;
+  }, [id]);
 
   const [orders, setOrders] = useState<ProductOrder[] | null>(null);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -188,11 +200,18 @@ function ProductDetailInner() {
       setHold(detail.hold ?? null);
       setOtherNames(detail.otherProductNames ?? []);
       setInventory(breakdown);
-      setCostJpyInput(detail.product.costJpy !== null ? String(detail.product.costJpy) : "");
-      setShippingUsdInput(detail.product.shippingCostUsdCents !== null ? (detail.product.shippingCostUsdCents / 100).toString() : "");
-      setMarginPctInput(
-        detail.product.targetMarginBasisPoints !== null ? (detail.product.targetMarginBasisPoints / 100).toString() : "",
-      );
+      const was = savedCosts.current;
+      const now = {
+        id,
+        cost: detail.product.costJpy !== null ? String(detail.product.costJpy) : "",
+        shipping: detail.product.shippingCostUsdCents !== null ? (detail.product.shippingCostUsdCents / 100).toString() : "",
+        margin: detail.product.targetMarginBasisPoints !== null ? (detail.product.targetMarginBasisPoints / 100).toString() : "",
+      };
+      savedCosts.current = now;
+      const typedOr = (saved: string, value: string) => (typed: string) => (was.id === id && typed !== saved ? typed : value);
+      setCostJpyInput(typedOr(was.cost, now.cost));
+      setShippingUsdInput(typedOr(was.shipping, now.shipping));
+      setMarginPctInput(typedOr(was.margin, now.margin));
     } catch (err) {
       setLoadError(apiErrorText(err));
     } finally {
@@ -238,6 +257,7 @@ function ProductDetailInner() {
   const onEbay = listings.find((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId));
   const sendCents = draft ? priceToSendCents(draft, profit) : null;
   const hasPendingEdits = editedKeys.length > 0;
+  useUnsavedGuard(hasPendingEdits || unsavedCosts);
 
   async function saveDraft() {
     if (!id || !hasPendingEdits) return;
@@ -269,6 +289,7 @@ function ProductDetailInner() {
     try {
       await apiPost(`/admin/products/${id}/purchase-info`, { costJpy });
       notify(costJpy === null ? "仕入れ値を未入力に戻しました。" : "仕入れ値を保存しました。", "success");
+      savedCosts.current.cost = costJpyInput;
       setProduct((p) => (p ? { ...p, costJpy } : p));
       loadPrice();
     } catch (err) {
@@ -290,6 +311,8 @@ function ProductDetailInner() {
     setSavingPricing(true);
     try {
       await apiPost(`/admin/products/${id}/pricing-config`, { shippingCostUsd, ...(noPriceSettings ? { targetMarginRatio } : {}) });
+      savedCosts.current.shipping = shippingUsdInput;
+      if (noPriceSettings) savedCosts.current.margin = marginPctInput;
       notify("送料を保存しました。", "success");
       loadPrice();
     } catch (err) {
@@ -464,6 +487,7 @@ function ProductDetailInner() {
               sellersOwnOnEbay={onEbay?.publishedAt === null}
               baseListed={listings.some((l) => l.channel === "base" && l.status === "published" && Boolean(l.externalId))}
               stock={inventory?.onHand ?? null}
+              kept={keptEdit}
               onSaved={(message, ok, redrafting) => {
                 notify(message, ok ? "success" : undefined);
                 setRedrafting(redrafting === true);

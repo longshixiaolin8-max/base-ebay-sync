@@ -11,6 +11,7 @@ import { EbayLearnButton, WritingStyleSection } from "@/components/templates/Wri
 import { DutyWordingHint } from "@/components/templates/DutyWordingNote";
 import { withDutyWording } from "@/lib/duty-wording";
 import { blankHint } from "@/lib/seller-blank";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 
 /**
  * V2 専用テンプレート: the shop's fixed text (shipping, payment, care notes) added to every
@@ -64,6 +65,7 @@ function TemplateEditor({
     if (fill) setBody(fill.text);
   }, [fill]);
   const changed = body.trim() !== initial.trim();
+  useUnsavedGuard(changed);
   return (
     <section className="card card-pad templates-section">
       <h2>{title}</h2>

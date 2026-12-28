@@ -1,12 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { apiErrorText, apiGet, apiPost, ApiError } from "@/lib/api-client";
 import Link from "next/link";
 import { CONDITIONS, conditionInDescription, withCondition, withoutCondition } from "@/lib/new-listing";
 import { EnglishDescriptionField } from "./EnglishDescriptionField";
 import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
+import { stockShown, typedText, withKept, type EditText, type KeptEdit } from "./kept-edit";
 import { farApart } from "./own-price";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 
 /** V2 一元管理: edit a product once here; it reaches BASE (Japanese) and eBay (English). */
 
@@ -118,6 +120,7 @@ export function ProductEditPanel({
   sellersOwnOnEbay = false,
   baseListed = false,
   stock,
+  kept,
   onSaved,
 }: {
   product: EditableProduct;
@@ -129,6 +132,8 @@ export function ProductEditPanel({
   baseListed?: boolean;
   /** Stock on hand in this service (BASE is its source); null when there is no record yet. */
   stock: number | null;
+  /** Held by the page, which draws this panel anew each time it reads the product again. */
+  kept: MutableRefObject<KeptEdit>;
   /** After a save: the outcome in a sentence, and whether every part of it went through. */
   /** `redrafting`: the English is being written again from what was just saved. */
   onSaved: (message: string, ok: boolean, redrafting?: boolean) => void;
@@ -137,21 +142,31 @@ export function ProductEditPanel({
   // Listed from this service to eBay alone: no BASE item, this service holds the Japanese and the stock.
   const isApp = product.sourceChannel === "ebay" && product.sku.startsWith("app-");
   const ownsJapanese = isBase || isApp;
-  const [open, setOpen] = useState(false);
-  const [titleJa, setTitleJa] = useState(product.title);
-  const [descriptionJa, setDescriptionJa] = useState(product.descriptionJa);
-  const [price, setPrice] = useState(String(product.priceJpy));
-  const [titleEn, setTitleEn] = useState(draft?.titleEn ?? "");
-  const [descriptionEn, setDescriptionEn] = useState(draft?.descriptionHtmlEn ?? "");
+  const savedText: EditText = {
+    titleJa: product.title,
+    descriptionJa: product.descriptionJa,
+    price: String(product.priceJpy),
+    titleEn: draft?.titleEn ?? "",
+    descriptionEn: draft?.descriptionHtmlEn ?? "",
+  };
+  const [start] = useState(() => withKept(savedText, kept.current));
+  const [open, setOpen] = useState(() => Object.keys(kept.current.text).length > 0 || kept.current.stock !== null);
+  const [titleJa, setTitleJa] = useState(start.titleJa);
+  const [descriptionJa, setDescriptionJa] = useState(start.descriptionJa);
+  const [price, setPrice] = useState(start.price);
+  const [titleEn, setTitleEn] = useState(start.titleEn);
+  const [descriptionEn, setDescriptionEn] = useState(start.descriptionEn);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<string[] | null>(null);
   const [changes, setChanges] = useState<ProductChange[] | null>(null);
   const [retrying, setRetrying] = useState<string | null>(null);
-  const [stockInput, setStockInput] = useState(stock === null ? "" : String(stock));
+  const [stockInput, setStockInput] = useState(() => stockShown(stock, kept.current));
   const [savingStock, setSavingStock] = useState(false);
+  /** Saved a moment ago: the product about to be read again holds it, so it is no longer "typed". */
+  const justSaved = useRef({ text: false, stock: false });
 
-  useEffect(() => setStockInput(stock === null ? "" : String(stock)), [stock]);
+  useEffect(() => setStockInput(stockShown(stock, kept.current)), [stock, kept]);
 
   // The shop's 書き方 (description layout), read when the form opens: the description can be
   // put into it here as on the listing screen.
@@ -210,15 +225,20 @@ export function ProductEditPanel({
   // Photos the AI can be given: BASE's copies (made here and listed on BASE: the BASE item's).
   const draftPhotos = isBase ? (product.images?.length ?? 0) : isApp && baseListed ? Math.max(product.images?.length ?? 0, 1) : 0;
 
-  const reset = useCallback(() => {
-    setTitleJa(product.title);
-    setDescriptionJa(product.descriptionJa);
-    setPrice(String(product.priceJpy));
-    setTitleEn(draft?.titleEn ?? "");
-    setDescriptionEn(draft?.descriptionHtmlEn ?? "");
-  }, [product, draft]);
+  const show = (text: EditText) => {
+    setTitleJa(text.titleJa);
+    setDescriptionJa(text.descriptionJa);
+    setPrice(text.price);
+    setTitleEn(text.titleEn);
+    setDescriptionEn(text.descriptionEn);
+  };
 
-  useEffect(() => reset(), [reset]);
+  // The product was read again (or its cost saved): what the seller is typing stays on top of it.
+  // Only a new product or draft puts new text in, so the effect runs for those two alone.
+  useEffect(() => {
+    show(withKept(savedText, kept.current));
+    justSaved.current.text = false;
+  }, [product, draft]);
 
   const loadChanges = useCallback(async () => {
     try {
@@ -240,6 +260,17 @@ export function ProductEditPanel({
   if (draft && titleEn.trim() !== draft.titleEn) edit.titleEn = titleEn;
   if (draft && descriptionEn !== draft.descriptionHtmlEn) edit.descriptionHtmlEn = descriptionEn;
   const changedKeys = Object.keys(edit);
+  const stockTrimmed = stockInput.trim();
+  const stockValid = /^\d{1,4}$/.test(stockTrimmed);
+  const stockChanged = stock !== null && stockValid && Number(stockTrimmed) !== stock;
+  useUnsavedGuard(changedKeys.length > 0 || stockChanged);
+  // After the effect above, which reads what was typed over the product as it was.
+  useEffect(() => {
+    kept.current = {
+      text: justSaved.current.text ? {} : typedText({ titleJa, descriptionJa, price, titleEn, descriptionEn }, savedText),
+      stock: stockChanged && !justSaved.current.stock ? { seen: stock, typed: stockInput } : null,
+    };
+  });
   const writesBase = isBase && changedKeys.some((k) => k === "titleJa" || k === "descriptionJa" || k === "priceJpy");
   const writesEbay = ebayPublished && changedKeys.length > 0;
 
@@ -258,6 +289,8 @@ export function ProductEditPanel({
       const r = await apiPost<EditResult>(`/admin/products/${product.id}/edit`, edit);
       const lines = describeEditResult(r);
       setResult(lines);
+      justSaved.current.text = true;
+      kept.current = { ...kept.current, text: {} };
       // The page reloads the product after this, so the outcome goes out in the notice too.
       onSaved(lines.join(" ") || "変更を保存しました。", !r.base || r.base.status === "applied", r.ebay?.status === "redrafting");
       await loadChanges();
@@ -289,10 +322,6 @@ export function ProductEditPanel({
     }
   }
 
-  const stockTrimmed = stockInput.trim();
-  const stockValid = /^\d{1,4}$/.test(stockTrimmed);
-  const stockChanged = stock !== null && stockValid && Number(stockTrimmed) !== stock;
-
   /** V2 一元管理: stock goes to BASE first, then here, then eBay. Refused if it moved meanwhile. */
   async function saveStock() {
     if (stock === null || !stockChanged) return;
@@ -309,6 +338,8 @@ export function ProductEditPanel({
       if (r.base?.status === "failed") lines[0] = `BASE への在庫の反映に失敗しました。在庫数は変わっていません。${r.base.message ?? ""}`;
       if (!r.base) lines.unshift(`在庫数を ${r.quantity ?? next}個 にしました。`);
       setResult(lines);
+      justSaved.current.stock = true;
+      kept.current = { ...kept.current, stock: null };
       onSaved(lines.join(" ") || "在庫数を保存しました。", !r.base || r.base.status === "applied");
       await loadChanges();
     } catch (err) {
@@ -501,7 +532,8 @@ export function ProductEditPanel({
               className="secondary"
               disabled={saving}
               onClick={() => {
-                reset();
+                if (changedKeys.length > 0 && !window.confirm("保存していない変更があります。閉じると消えます。よろしいですか？")) return;
+                show(savedText);
                 setOpen(false);
                 setError(null);
               }}
