@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { describeConnectError, describeConnectionsLoadError, fetchConnectUrl } from "@/lib/channel-connect";
+import { describeConnectError, describeConnectionsLoadError, goConnect } from "@/lib/channel-connect";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -46,8 +46,7 @@ export default function ChannelSyncPage() {
   async function reconnect(channel: "base" | "ebay") {
     setRedirecting(channel);
     try {
-      // Same tab: the OAuth callback brings the merchant back to the connection settings.
-      window.location.assign(await fetchConnectUrl(channel));
+      await goConnect(channel);
     } catch (err) {
       notify(describeConnectError(channel, err));
       setRedirecting(null);

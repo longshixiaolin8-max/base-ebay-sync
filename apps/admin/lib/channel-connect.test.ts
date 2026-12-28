@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("./supabase-client", () => ({ getApiBaseUrl: () => "", getCurrentSession: async () => null }));
+let signedIn: { access_token: string } | null = null;
+vi.mock("./supabase-client", () => ({ getApiBaseUrl: () => "", getCurrentSession: async () => signedIn }));
 // channel-meta pulls in React icon components via the "@/" alias, which this vitest setup
 // does not resolve -- only the titles matter here.
 vi.mock("./channel-meta", () => ({
@@ -8,7 +9,58 @@ vi.mock("./channel-meta", () => ({
 }));
 
 const { ApiError } = await import("./api-client");
-const { apiErrorCode, describeConnectError, describeConnectionsLoadError, oauthResultMessage } = await import("./channel-connect");
+const { apiErrorCode, describeConnectError, connectReturnPath, describeConnectionsLoadError, goConnect, oauthResultMessage, rememberConnectReturn } = await import("./channel-connect");
+
+function memory() {
+  const kept = new Map<string, string>();
+  return { kept, getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
+}
+
+describe("the way back from BASE or eBay", () => {
+  const settings = "/billing/?tab=connections";
+  const t = 1_800_000_000_000;
+
+  it("is the page the button was pressed on", () => {
+    const s = memory();
+    rememberConnectReturn(s, "ebay", "/onboarding/?step=connect", t);
+    expect(connectReturnPath(s, "ebay", t + 60_000)).toBe("/onboarding/?step=connect");
+    // Read again (a page may ask twice): the same answer.
+    expect(connectReturnPath(s, "ebay", t + 60_000)).toBe("/onboarding/?step=connect");
+  });
+
+  it("is the connection settings when nothing fits: another site, long ago, unreadable, or not a page of this service", () => {
+    const s = memory();
+    expect(connectReturnPath(s, "base", t)).toBe(settings);
+    rememberConnectReturn(s, "ebay", "/dashboard/", t);
+    expect(connectReturnPath(s, "base", t)).toBe(settings);
+    expect(connectReturnPath(s, "ebay", t + 31 * 60_000)).toBe(settings);
+    for (const path of ["//example.com/", "https://example.com/", "/\\example.com", ""]) {
+      rememberConnectReturn(s, "ebay", path, t);
+      expect(connectReturnPath(s, "ebay", t), path).toBe(settings);
+    }
+    s.setItem("connect-return", "{");
+    expect(connectReturnPath(s, "ebay", t)).toBe(settings);
+    const refused = { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("denied"); } };
+    expect(() => rememberConnectReturn(refused, "ebay", "/dashboard/", t)).not.toThrow();
+    expect(connectReturnPath(refused, "ebay", t)).toBe(settings);
+  });
+
+  it("goes there in the same tab, and stays when the address could not be made", async () => {
+    signedIn = { access_token: "t" };
+    const s = memory();
+    const assign = vi.fn();
+    vi.stubGlobal("window", { sessionStorage: s, location: { pathname: "/sync-errors/detail/", search: "?id=1", assign }, addEventListener: vi.fn() });
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ url: "https://consent.example/" }), { status: 200 })));
+    await goConnect("ebay");
+    expect(assign).toHaveBeenCalledWith("https://consent.example/");
+    expect(connectReturnPath(s, "ebay", Date.now())).toBe("/sync-errors/detail/?id=1");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 503 })));
+    await expect(goConnect("base")).rejects.toBeInstanceOf(ApiError);
+    expect(assign).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+    signedIn = null;
+  });
+});
 
 describe("channel-connect", () => {
   it("reads the error code out of an admin-api JSON error body", () => {

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { ApiError, apiErrorText, apiGet, apiPost } from "@/lib/api-client";
+import { describeConnectError, goConnect } from "@/lib/channel-connect";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EbayStockBox } from "@/components/inventory/EbayStockBox";
 import { StockRebuildBox } from "@/components/inventory/StockRebuildBox";
@@ -92,13 +93,9 @@ function SyncErrorDetailInner() {
   async function reconnect(channel: "base" | "ebay") {
     setReconnecting(true);
     try {
-      const res = await apiGet<{ url: string }>(`/admin/oauth/${channel}/authorize-url`);
-      if (!window.open(res.url, "_blank", "noopener,noreferrer")) {
-        notify(`新しい画面を開けませんでした。次のURLを開いて、つないでください: ${res.url}`);
-      }
+      await goConnect(channel);
     } catch (err) {
-      notify(`つなぐ画面を開けませんでした: ${apiErrorText(err)}`);
-    } finally {
+      notify(describeConnectError(channel, err));
       setReconnecting(false);
     }
   }

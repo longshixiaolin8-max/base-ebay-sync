@@ -4,6 +4,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { apiGet } from "@/lib/api-client";
+import { useToast } from "@/components/Toast";
+import { describeConnectError, goConnect } from "@/lib/channel-connect";
 import { detailsOpenFor, isNavActive, NAV_DETAILS, NAV_MAIN, NAV_OPERATOR, NAV_SETTINGS, type NavLink } from "@/lib/nav";
 import { useNavCounts } from "@/lib/use-nav-counts";
 import { planLabel } from "@/lib/format";
@@ -30,6 +32,7 @@ export function Sidebar() {
   const pathname = usePathname();
   const { open, close } = useMobileNav();
   const { signingOut, handleSignOut } = useSignOut();
+  const { notify } = useToast();
   const [email, setEmail] = useState<string | null>(null);
   const [baseState, setBaseState] = useState<ChannelState | null>(null);
   const [ebayState, setEbayState] = useState<ChannelState | null>(null);
@@ -103,11 +106,9 @@ export function Sidebar() {
   // client-supplied one.
   async function reconnectEbay() {
     try {
-      const res = await apiGet<{ url: string }>("/admin/oauth/ebay/authorize-url");
-      window.open(res.url, "_blank", "noopener,noreferrer");
-    } catch {
-      // Best-effort reconnect link in the sidebar -- a failure here just means nothing
-      // opened; the same action is always also available from /onboarding or /commerce.
+      await goConnect("ebay");
+    } catch (err) {
+      notify(describeConnectError("ebay", err));
     }
   }
 
