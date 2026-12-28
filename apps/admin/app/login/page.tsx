@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { returnTo } from "@/lib/return-to";
 import QRCode from "qrcode";
 import { type FormEvent, useEffect, useState } from "react";
 import { getSupabaseClient } from "@/lib/supabase-client";
@@ -78,6 +79,16 @@ export default function LoginPage() {
   const [qrDataUrl, setQrDataUrl] = useState<string | null>(null);
   const [showMfaHelp, setShowMfaHelp] = useState(false);
 
+  // Signed in already, code and all (a bookmark of this page, or signed in on another tab).
+  useEffect(() => {
+    // Just signed up: the account to sign in to is the new one.
+    if (new URLSearchParams(window.location.search).has("signup")) return;
+    void (async () => {
+      const { data } = await getSupabaseClient().auth.mfa.getAuthenticatorAssuranceLevel();
+      if (data?.currentLevel === "aal2") router.replace(returnTo(window.location.search));
+    })().catch(() => undefined);
+  }, [router]);
+
   useEffect(() => {
     if (stage.step !== "totp-setup") {
       setQrDataUrl(null);
@@ -128,7 +139,7 @@ export default function LoginPage() {
 
       const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       if (aal?.currentLevel === "aal2") {
-        router.replace("/dashboard");
+        router.replace(returnTo(window.location.search));
         return;
       }
       setCode("");
@@ -150,7 +161,7 @@ export default function LoginPage() {
         code: value,
       });
       if (verifyError) throw verifyError;
-      router.replace("/dashboard");
+      router.replace(returnTo(window.location.search));
     } catch (err) {
       setError(supabaseErrorMessage(err, "確認コードを確認できませんでした。もう一度お試しください。"));
       setCode("");

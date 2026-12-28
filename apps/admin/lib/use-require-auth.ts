@@ -4,6 +4,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { apiGet } from "./api-client";
 import { getSupabaseClient } from "./supabase-client";
+import { isConnectionLost, signInHref } from "./return-to";
+import { useToast } from "@/components/Toast";
 import { decideGate, readGatePass, writeGatePass, type BillingStatus } from "./auth-gate";
 
 interface BillingStatusResponse {
@@ -15,6 +17,10 @@ interface OAuthStatus {
   ebay: boolean;
 }
 
+const RETRY_MS = 8_000;
+/** The sign-in library tries by itself for about half a minute before it says there is no connection. */
+const SLOW_MS = 6_000;
+
 /**
  * Redirects to /login when there is no active, MFA-complete Supabase session, and to
  * /billing when the tenant's own billing status isn't 'active' (Phase 2 of the SaaS
@@ -23,6 +29,9 @@ interface OAuthStatus {
  * (network/5xx, as opposed to a clean "not active" answer) fails open rather than locking
  * the operator out on a transient error; the existing real tenant is unaffected either way
  * since its status is 'active'.
+ *
+ * Without a connection the sign-in cannot be renewed, which is not the same as having ended:
+ * the page waits and tries again instead of asking for the password and the code.
  *
  * currentLevel !== nextLevel means the session has a valid password (AAL1) but hasn't
  * completed its TOTP challenge yet (AAL2) -- sent back to /login, which itself prompts for
@@ -49,6 +58,7 @@ interface OAuthStatus {
 export function useRequireAuth(): { ready: boolean } {
   const router = useRouter();
   const pathname = usePathname();
+  const { notify } = useToast();
   const [ready, setReady] = useState(false);
   const normalizedPath = pathname?.replace(/\/$/, "");
   const onBillingPage = normalizedPath === "/billing";
@@ -56,15 +66,29 @@ export function useRequireAuth(): { ready: boolean } {
 
   useEffect(() => {
     const supabase = getSupabaseClient();
-    (async () => {
-      const { data: sessionData } = await supabase.auth.getSession();
+    let left = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let slow: ReturnType<typeof setTimeout> | undefined;
+    const WAITING = "つながりしだい、この画面を開きます。";
+    const toSignIn = () => {
+      if (!left) router.replace(signInHref(window.location));
+    };
+    const retryLater = () => {
+      if (left) return;
+      notify(`通信できませんでした。${WAITING}`);
+      timer = setTimeout(open, RETRY_MS);
+    };
+    const enter = async () => {
+      const { data: sessionData, error } = await supabase.auth.getSession();
+      if (left) return;
       if (!sessionData.session) {
-        router.replace("/login");
+        if (isConnectionLost(error)) retryLater();
+        else toSignIn();
         return;
       }
       const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
       if (aal?.nextLevel === "aal2" && aal.currentLevel !== "aal2") {
-        router.replace("/login");
+        toSignIn();
         return;
       }
       if (onBillingPage) {
@@ -95,8 +119,20 @@ export function useRequireAuth(): { ready: boolean } {
         return;
       }
       if ((await check()) === "ok") setReady(true);
-    })().catch(() => router.replace("/login"));
-  }, [router, onBillingPage, onOnboardingPage]);
+    };
+    const open = () => {
+      slow = setTimeout(() => notify(`通信に時間がかかっています。${WAITING}`), SLOW_MS);
+      void enter()
+        .catch((err: unknown) => (isConnectionLost(err) ? retryLater() : toSignIn()))
+        .finally(() => clearTimeout(slow));
+    };
+    open();
+    return () => {
+      left = true;
+      clearTimeout(timer);
+      clearTimeout(slow);
+    };
+  }, [router, notify, onBillingPage, onOnboardingPage]);
 
   return { ready };
 }

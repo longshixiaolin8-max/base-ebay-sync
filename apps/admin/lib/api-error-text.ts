@@ -41,7 +41,7 @@ function statusText(status: number | undefined): string {
   if (status >= 500) return INTERNAL_ERROR_MESSAGE;
   switch (status) {
     case 401:
-      return "ログインの期限が切れました。もう一度ログインしてください。";
+      return "ログインの期限が切れました。この画面を閉じずに、別のタブでもう一度ログインしてから、同じボタンを押してください。打った内容は残ります。";
     case 403:
       return "このアカウントでは、この操作はできません。";
     case 404:
