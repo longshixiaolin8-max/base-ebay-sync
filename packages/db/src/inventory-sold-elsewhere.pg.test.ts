@@ -16,13 +16,14 @@ describe.skipIf(!DATABASE_URL)("eBay sales reaching BASE (real Postgres, fake BA
   let tenantId: string;
   let productId: string;
   /** The fake BASE item: its stock and its `modified`, which a stock write moves on. */
-  let base: { stock: number; modified: Date; hasVariations?: boolean };
+  let base: { stock: number; modified: Date; hasVariations?: boolean; deleted?: boolean };
   let writes: number[];
   let reads: number;
 
   const io = (opts: { failWrite?: boolean; slowRead?: number } = {}): BaseStockIo => ({
     readBaseStock: async () => {
       reads += 1;
+      if (base.deleted) return null;
       const seen = { quantity: base.stock, hasVariations: base.hasVariations };
       if (opts.slowRead) await new Promise((r) => setTimeout(r, opts.slowRead));
       return seen;
@@ -220,6 +221,18 @@ describe.skipIf(!DATABASE_URL)("eBay sales reaching BASE (real Postgres, fake BA
       base = { ...base, stock: 1 };
       expect(await baseOrder(1, 60 * 24 * 30)()).toMatchObject({ short: 0 });
     });
+  });
+
+  it("an item deleted on BASE has nobody to tell; the unit is still owed if the item is ever there again", async () => {
+    base = { ...base, deleted: true };
+    await ebaySale();
+    const told = await writeSoldElsewhereToBase(db, tenantId, productId, io());
+    expect([told, writes, await row()]).toEqual([{ written: null, covered: 0, gone: true }, [], expect.objectContaining({ quantity: 4, ebaySoldSinceBaseSync: 1 })]);
+    // The old shop was connected again: BASE's own number does not put the sold unit back on sale.
+    base = { ...base, deleted: false, modified: new Date(base.modified.getTime() + 60_000) };
+    await baseReport();
+    expect(await row()).toMatchObject({ quantity: 4 });
+    expect(await writeSoldElsewhereToBase(db, tenantId, productId, io())).toEqual({ written: 4, covered: 1 });
   });
 
   it("an item with variations is given the true quantity, as before", async () => {

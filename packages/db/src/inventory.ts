@@ -474,6 +474,8 @@ export interface WriteSoldElsewhereResult {
   written: number | null;
   /** Units sold elsewhere that BASE now has. */
   covered: number;
+  /** The BASE item was deleted: nobody to tell, and nothing to try again (decision 213). */
+  gone?: boolean;
 }
 
 /**
@@ -489,6 +491,10 @@ export interface WriteSoldElsewhereResult {
  * other. A sale applied meanwhile waits for the lock, then its CAS retries. What this cannot
  * close is a BASE sale placed in the instant between BASE's read and its write (BASE has no
  * conditional write); the daily reconciliation is what catches that.
+ *
+ * With the item deleted on BASE nothing is written, and the units stay owed: should BASE have
+ * the item after all (the shop's earlier BASE account connected again), its report must not put
+ * them back on sale.
  */
 export async function writeSoldElsewhereToBase(
   db: Database,
@@ -507,7 +513,7 @@ export async function writeSoldElsewhereToBase(
     const pending = row.ebaySoldSinceBaseSync;
     if (pending <= 0) return { written: null, covered: 0 };
     const remote = await io.readBaseStock();
-    if (!remote) throw new Error(`BASE item for product ${productId} was not found`);
+    if (!remote) return { written: null, covered: 0, gone: true };
     const target = remote.hasVariations ? row.quantity : Math.max(0, remote.quantity - pending);
     await io.writeBaseStock(target);
     await tx

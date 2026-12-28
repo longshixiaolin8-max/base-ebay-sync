@@ -291,6 +291,24 @@ describe("dispatchPhaseB", () => {
     );
   });
 
+  it("is done, without an error or a word of stock set right, when the item was deleted on BASE", async () => {
+    const adapters = { base: { setInventory: vi.fn(), getProduct: vi.fn() }, ebay: {} } as unknown as Record<string, ChannelAdapter>;
+    const phaseA: ApplySaleWithOutboxResult = { sale: { quantity: 4, soldOut: false, alreadyZero: false }, outboxJobs: [{ channel: "base", jobId: "job-1" }] };
+    writeSoldElsewhereToBaseMock.mockReset().mockResolvedValue({ written: null, covered: 0, gone: true });
+    recordAuditLogMock.mockClear();
+    recordSyncErrorMock.mockClear();
+    await dispatchPhaseB(
+      createFakeDb([[{ id: "job-1", status: "pending", attempts: 0 }], [{ status: "published", externalId: "100000001" }]]),
+      TENANT_ID,
+      adapters as never,
+      "product-1",
+      { ...sale, channel: "ebay" },
+      phaseA,
+    );
+    expect(recordAuditLogMock).not.toHaveBeenCalled();
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
+  });
+
   it("writes nothing to BASE when another push already covered the sale", async () => {
     const setInventory = vi.fn();
     const adapters = { base: { setInventory, getProduct: vi.fn() }, ebay: {} } as unknown as Record<string, ChannelAdapter>;
