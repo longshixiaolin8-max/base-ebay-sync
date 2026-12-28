@@ -342,6 +342,31 @@ h2 {
   transform: translateX(16px);
 }
 
+.sidebar-support {
+  padding: 0.6rem;
+  font-size: 0.8rem;
+  color: var(--fg-muted);
+}
+
+article.landing-section a {
+  color: var(--accent);
+}
+
+.support-faq {
+  margin-bottom: 2.5rem;
+}
+.support-faq details {
+  border-bottom: 1px solid var(--border);
+}
+.support-faq summary {
+  padding: 0.8rem 0;
+  font-weight: 600;
+  cursor: pointer;
+}
+.support-faq details p {
+  margin: 0 0 0.8rem;
+}
+
 .sidebar-user {
   display: flex;
   align-items: center;

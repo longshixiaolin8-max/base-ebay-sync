@@ -216,7 +216,7 @@ export default function LoginPage() {
             </button>
             {showMfaHelp && (
               <p style={{ marginTop: "0.6rem", fontSize: "0.78rem", color: "var(--fg-subtle)", lineHeight: 1.6, textAlign: "left" }}>
-                認証アプリ・デバイスを紛失した場合、ご自身での再設定はできません。管理者による本人確認のうえでの復旧対応が必要です。導入時のご連絡先までお問い合わせください。
+                認証アプリ・デバイスを紛失した場合、ご自身での再設定はできません。ご本人と確かめてから、こちらでつなぎ直します。<Link href="/support">サポート</Link>の連絡先に、登録したメールアドレスからご連絡ください。
               </p>
             )}
           </div>

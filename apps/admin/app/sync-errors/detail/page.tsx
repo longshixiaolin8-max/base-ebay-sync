@@ -192,6 +192,9 @@ function SyncErrorDetailInner() {
                   </button>
                 )}
               </div>
+              <p style={{ margin: "0.9rem 0 0", fontSize: "0.85rem" }}>
+                うまくいかないときは、<Link href="/support">サポート</Link>にご連絡ください。
+              </p>
             </section>
 
             {error.errorCode === "inventory_drift" && !error.resolved && error.productId && (

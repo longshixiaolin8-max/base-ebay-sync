@@ -154,6 +154,7 @@ export function Sidebar() {
 
       {usage && plan && <PlanUsageWidget planLabel={planLabel(plan)} productsUsed={usage.products.used} productsLimit={usage.products.limit} />}
 
+      <Link href="/support" className="sidebar-support">困ったときは(サポート)</Link>
 
       <div className="sidebar-user">
         <span className="avatar">{initial}</span>
