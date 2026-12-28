@@ -385,16 +385,14 @@ function ProductsPageInner() {
                 <PhoneProductList products={rows} chosen={choosing || selectedCount > 0 ? selected : null} onOpen={setPreviewId} onChoose={toggleOne} />
               ) : (
                 <div className="table-wrapper">
-                  <table>
+                  <table className="fit-table">
                     <thead>
                       <tr>
                         <th style={{ width: "2rem" }}>
                           <Checkbox checked={allOnPageSelected} onChange={toggleAll} label="このページの商品をすべて選択" labelHidden />
                         </th>
                         <th>商品</th>
-                        <th>登録したサイト</th>
                         <th>価格</th>
-                        <th>仕入れ値</th>
                         <th>在庫</th>
                         <th>eBay の状態</th>
                         <th>英語の出品文</th>
@@ -417,15 +415,17 @@ function ProductsPageInner() {
                               )}
                               <div>
                                 {r.title}
-                                <div className="inventory-detail-meta">{r.sku}</div>
+                                <div className="inventory-detail-meta">
+                                  <span className="fit-table-number">{r.sku}</span>{" "}
+                                  <span className="fit-table-number">{r.sku.startsWith("app-") ? "このサービスで登録" : `${productOriginLabel(r)} で登録`}</span>
+                                </div>
                               </div>
                             </div>
                           </td>
-                          <td>
-                            <Badge tone="neutral">{r.sku.startsWith("app-") ? "このサービス" : productOriginLabel(r)}</Badge>
+                          <td className="fit-table-number">
+                            {formatJpy(r.priceJpy)}
+                            <div className="job-queue-sku">仕入れ値 {r.costJpy != null ? formatJpy(r.costJpy) : "まだ"}</div>
                           </td>
-                          <td>{formatJpy(r.priceJpy)}</td>
-                          <td>{r.costJpy != null ? formatJpy(r.costJpy) : "—"}</td>
                           <td>{r.inventory ? r.inventory.available.toLocaleString() : "—"}</td>
                           <td>
                             <Badge tone={ebayBadge(r).tone} title={ebayBadge(r).why}>

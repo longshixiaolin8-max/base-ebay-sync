@@ -19,7 +19,8 @@ interface ProductDetailPanelProps {
   onStockChanged: () => Promise<void>;
   possibleDoubleSaleErrorId: string | null;
   mismatchErrorId: string | null;
-  onClose: () => void;
+  /** Absent on a phone, where "back to the list" is above the panel. */
+  onClose?: () => void;
 }
 
 export function ProductDetailPanel({
@@ -42,9 +43,11 @@ export function ProductDetailPanel({
 
   return (
     <div className="card inventory-detail-panel">
-      <button type="button" className="icon-button inventory-detail-close" onClick={onClose} aria-label="閉じる">
-        ✕
-      </button>
+      {onClose && (
+        <button type="button" className="icon-button inventory-detail-close" onClick={onClose} aria-label="閉じる">
+          ✕
+        </button>
+      )}
 
       <div className="inventory-detail-header">
         {row.images[0] ? <img src={row.images[0]} alt="" className="inventory-detail-thumb" /> : <div className="inventory-detail-thumb inventory-detail-thumb-empty" aria-hidden="true" />}

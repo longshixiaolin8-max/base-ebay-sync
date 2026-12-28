@@ -24,7 +24,7 @@ import { EmptyState, SkeletonRows } from "@/components/Skeleton";
 import { Card } from "@/components/ui/Card";
 import { Pagination } from "@/components/ui/Pagination";
 import { japanDate, shortDate } from "@/lib/japan-date";
-import { PHONE_QUERY, useIsPhone } from "@/lib/use-is-phone";
+import { useOpenedRow } from "@/lib/use-opened-row";
 import type { OrderRow, OrdersSummary } from "@/components/orders/types";
 
 const EMPTY_EXTRA: ExtraFields = {
@@ -165,35 +165,7 @@ export default function OrdersPage() {
     if (ready) void loadOrders();
   }, [ready, loadOrders]);
 
-  // On a phone the open order follows the address: the back button returns to the list.
-  const isPhone = useIsPhone();
-  const listScroll = useRef(0);
-  useEffect(() => {
-    const follow = () => {
-      if (window.matchMedia(PHONE_QUERY).matches) setSelectedOrderId(new URLSearchParams(window.location.search).get("id"));
-    };
-    follow();
-    window.addEventListener("popstate", follow);
-    return () => window.removeEventListener("popstate", follow);
-  }, []);
-  useEffect(() => {
-    if (isPhone) window.scrollTo(0, selectedOrderId ? 0 : listScroll.current);
-  }, [isPhone, selectedOrderId]);
-
-  function openOnPhone(id: string) {
-    listScroll.current = window.scrollY;
-    const params = new URLSearchParams(window.location.search);
-    params.set("id", id);
-    window.history.pushState(null, "", `?${params.toString()}`);
-    setSelectedOrderId(id);
-  }
-
-  function backToList() {
-    const params = new URLSearchParams(window.location.search);
-    params.delete("id");
-    window.history.replaceState(null, "", params.size > 0 ? `?${params.toString()}` : window.location.pathname);
-    setSelectedOrderId(null);
-  }
+  const { isPhone, sideRef, openOnPhone, backToList } = useOpenedRow(selectedOrderId, setSelectedOrderId);
 
   useEffect(() => {
     setNextStatus(null);
@@ -509,7 +481,11 @@ export default function OrdersPage() {
             />
           </div>
 
-          {detail && <div className="inventory-side-col">{detail}</div>}
+          {detail && (
+            <div className="inventory-side-col" ref={sideRef}>
+              {detail}
+            </div>
+          )}
         </div>
 
         {charts}

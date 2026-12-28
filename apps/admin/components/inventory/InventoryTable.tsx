@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { EmptyState, SkeletonRows } from "@/components/Skeleton";
 import { Badge } from "@/components/ui/Badge";
 import { Checkbox } from "@/components/ui/Checkbox";
@@ -5,6 +6,8 @@ import { Pagination } from "@/components/ui/Pagination";
 import { Select } from "@/components/ui/Select";
 import { relativeTime } from "@/lib/format";
 import { DIFF_STATUS_LABEL, DIFF_STATUS_TONE, diffLabel } from "@/lib/inventory-copy";
+import { useIsPhone } from "@/lib/use-is-phone";
+import { PhoneStockList } from "./PhoneStockList";
 import type { InventoryProductRow } from "./types";
 
 interface InventoryTableProps {
@@ -53,6 +56,8 @@ export function InventoryTable({
   onSelectRow,
 }: InventoryTableProps) {
   const allSelected = products.length > 0 && products.every((p) => selectedIds.has(p.id));
+  const isPhone = useIsPhone();
+  const [choosing, setChoosing] = useState(false);
 
   return (
     <div className="card card-pad">
@@ -83,13 +88,21 @@ export function InventoryTable({
         </div>
       )}
 
+      {isPhone && products.length > 0 && selectedIds.size === 0 && (
+        <button type="button" className="secondary" style={{ marginBottom: "0.75rem" }} onClick={() => setChoosing(!choosing)}>
+          {choosing ? "選ぶのをやめる" : "まとめて選ぶ"}
+        </button>
+      )}
+
       {loading ? (
         <SkeletonRows />
       ) : products.length === 0 ? (
         <EmptyState>該当する商品はありません。</EmptyState>
+      ) : isPhone ? (
+        <PhoneStockList products={products} chosen={choosing || selectedIds.size > 0 ? selectedIds : null} onOpen={onSelectRow} onChoose={onToggleSelect} />
       ) : (
         <div className="table-wrapper">
-          <table>
+          <table className="fit-table">
             <thead>
               <tr>
                 <th>
@@ -98,10 +111,8 @@ export function InventoryTable({
                 <th>商品</th>
                 <th>状態</th>
                 <th>在庫</th>
-                <th>BASE に出す数</th>
-                <th>eBay に出す数</th>
+                <th>サイトに出す数</th>
                 <th>取り置き</th>
-                <th>違い</th>
                 <th>最後に確認</th>
               </tr>
             </thead>
@@ -115,20 +126,25 @@ export function InventoryTable({
                     <div className="inventory-row-product">
                       {p.images[0] ? <img src={p.images[0]} alt="" className="inventory-row-thumb" /> : <div className="inventory-row-thumb inventory-row-thumb-empty" aria-hidden="true" />}
                       <div>
-                        {p.title}
+                        {/* The row's own click opens it; the button is for the keyboard. */}
+                        <button type="button" className="orders-row-open">
+                          {p.title}
+                        </button>
                         <div className="inventory-detail-meta">{p.sku}</div>
                       </div>
                     </div>
                   </td>
                   <td>
                     <Badge tone={DIFF_STATUS_TONE[p.diffStatus.code] ?? "neutral"}>{DIFF_STATUS_LABEL[p.diffStatus.code] ?? p.diffStatus.code}</Badge>
+                    {p.diffStatus.code === "attention" && p.diffStatus.diff ? <div className="job-queue-sku">{diffLabel(p.diffStatus.code, p.diffStatus.diff)}</div> : null}
                   </td>
                   <td>{p.inventory?.onHand ?? "—"}</td>
-                  <td>{p.inventory?.sellableByChannel.base ?? "—"}</td>
-                  <td>{p.inventory?.sellableByChannel.ebay ?? "—"}</td>
+                  <td className="fit-table-number">
+                    BASE {p.inventory?.sellableByChannel.base ?? "—"}
+                    <div>eBay {p.inventory?.sellableByChannel.ebay ?? "—"}</div>
+                  </td>
                   <td>{p.safetyStockBuffer}</td>
-                  <td>{diffLabel(p.diffStatus.code, p.diffStatus.diff)}</td>
-                  <td>{p.lastSyncedAt ? relativeTime(p.lastSyncedAt) : "—"}</td>
+                  <td className="fit-table-number">{p.lastSyncedAt ? relativeTime(p.lastSyncedAt) : "—"}</td>
                 </tr>
               ))}
             </tbody>
