@@ -13,7 +13,7 @@ const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
 const getValidAccessTokenMock = vi.fn().mockResolvedValue("token");
 const selectWhereMock = vi.fn().mockResolvedValue([]);
 /** Rows loadKnownProducts reads (product_master joined with inventory_master). */
-let knownRows: Array<{ sku: string; contentHash: string; images: string[]; lastBaseSeq: Date | null }> = [];
+let knownRows: Array<{ sku: string; contentHash: string; listKey: string; lastBaseSeq: Date | null }> = [];
 const db = {
   select: () => ({
     from: () => ({
@@ -99,6 +99,7 @@ vi.mock("@ai-ec/adapter-base", () => ({
 }));
 
 const handlerModule = await import("./handler.js");
+const { listKey } = await import("./list-key.js");
 const { handler, resolveListedItem, parseProductFetchCursor, formatProductFetchCursor, pollDeps } = handlerModule;
 const upsertSpy = vi.spyOn(pollDeps, "upsertProducts").mockResolvedValue(undefined);
 // Reading the BASE listings of this service's own products is tested on Postgres (app-base-edits.pg.test.ts).
@@ -253,8 +254,8 @@ describe("product-fetch handler", () => {
     const newMany = product("4", 5);
     const stored2 = { ...unchangedMany, images: [...unchangedMany.images, "x", "y", "z"] };
     knownRows = [
-      { sku: "base-2", contentHash: hashOf(stored2), images: stored2.images, lastBaseSeq: T0 },
-      { sku: "base-3", contentHash: "old", images: changedMany.images, lastBaseSeq: T0 },
+      { sku: "base-2", contentHash: hashOf(stored2), listKey: listKey(stored2), lastBaseSeq: T0 },
+      { sku: "base-3", contentHash: "old", listKey: listKey(changedMany), lastBaseSeq: T0 },
     ];
     listProductsMock.mockResolvedValue({ items: [fewImages, unchangedMany, changedMany, newMany], nextCursor: undefined });
 
@@ -373,7 +374,7 @@ describe("daily verification in the poll", () => {
     const p = product("7", 6);
     budget = Infinity;
     quotaLeft = Infinity;
-    knownRows = [{ sku: "base-7", contentHash: hashOf(p), images: p.images, lastBaseSeq: T0 }];
+    knownRows = [{ sku: "base-7", contentHash: hashOf(p), listKey: listKey(p), lastBaseSeq: T0 }];
     listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
     getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
     listProductsMock.mockReset().mockResolvedValue({ items: [p], nextCursor: undefined });
@@ -408,35 +409,45 @@ describe("resolveListedItem", () => {
 
   it("reports an entry with the same BASE state and content as unchanged", () => {
     const p = product("1", 2);
-    expect(resolveListedItem(p, { contentHash: hashOf(p), images: p.images, lastBaseSeq: T0 })).toEqual({ kind: "unchanged" });
+    expect(resolveListedItem(p, { contentHash: hashOf(p), listKey: listKey(p), lastBaseSeq: T0 })).toEqual({ kind: "unchanged" });
   });
 
   it("still uses an entry whose content changed although `modified` did not", () => {
     const p = product("1", 2);
-    expect(resolveListedItem(p, { contentHash: "different", images: p.images, lastBaseSeq: T0 })).toEqual({ kind: "use", item: p });
+    expect(resolveListedItem(p, { contentHash: "different", listKey: "different", lastBaseSeq: T0 })).toEqual({ kind: "use", item: p });
   });
 
-  it("completes a possibly cut-off image list from the stored one when nothing changed", () => {
+  it("takes a possibly cut-off image list as unchanged when all it shows is what is stored", () => {
     const p = product("1", 5);
-    const stored = [...p.images, "6", "7"];
-    const decision = resolveListedItem(p, { contentHash: "h", images: stored, lastBaseSeq: T0 });
-    expect(decision).toEqual({ kind: "use", item: { ...p, images: stored } });
+    const known = { contentHash: "of all seven photos", listKey: listKey({ ...p, images: [...p.images, "6", "7"] }), lastBaseSeq: T0 };
+    expect(resolveListedItem(p, known)).toEqual({ kind: "unchanged" });
+  });
+
+  it("fetches the detail when any one thing the list shows differs from what is stored", () => {
+    const p = product("1", 5);
+    const known = { contentHash: "h", listKey: listKey(p), lastBaseSeq: T0 };
+    const swapped = [p.images[1]!, p.images[0]!, ...p.images.slice(2)];
+    for (const changed of [{ title: `${p.title} ` }, { descriptionHtml: "x" }, { priceJpy: p.priceJpy + 1 }, { images: swapped }]) {
+      expect(resolveListedItem({ ...p, ...changed }, known)).toEqual({ kind: "fetch_detail" });
+    }
+    // Text that moves from the title to the description is a change too.
+    expect(listKey({ ...p, title: "ab", descriptionHtml: "c" })).not.toBe(listKey({ ...p, title: "a", descriptionHtml: "bc" }));
   });
 
   it("fetches the detail of a possibly cut-off entry in the product's daily verify slot", () => {
     const p = product("1", 5);
-    const known = { contentHash: hashOf(p), images: p.images, lastBaseSeq: T0 };
+    const known = { contentHash: hashOf(p), listKey: listKey(p), lastBaseSeq: T0 };
     expect(resolveListedItem(p, known, true)).toEqual({ kind: "fetch_detail" });
     // Complete in the list: nothing to verify.
     const few = product("2", 3);
-    expect(resolveListedItem(few, { contentHash: hashOf(few), images: few.images, lastBaseSeq: T0 }, true)).toEqual({ kind: "unchanged" });
+    expect(resolveListedItem(few, { contentHash: hashOf(few), listKey: listKey(few), lastBaseSeq: T0 }, true)).toEqual({ kind: "unchanged" });
   });
 
   it("fetches the detail for a new product, a newer `modified`, or different first images", () => {
     const p = product("1", 5);
     expect(resolveListedItem(p, undefined)).toEqual({ kind: "fetch_detail" });
-    expect(resolveListedItem(p, { contentHash: "h", images: p.images, lastBaseSeq: new Date(T0.getTime() - 1) })).toEqual({ kind: "fetch_detail" });
-    expect(resolveListedItem(p, { contentHash: "h", images: ["other"], lastBaseSeq: T0 })).toEqual({ kind: "fetch_detail" });
+    expect(resolveListedItem(p, { contentHash: "h", listKey: listKey(p), lastBaseSeq: new Date(T0.getTime() - 1) })).toEqual({ kind: "fetch_detail" });
+    expect(resolveListedItem(p, { contentHash: "h", listKey: listKey({ ...p, images: ["other", ...p.images.slice(1)] }), lastBaseSeq: T0 })).toEqual({ kind: "fetch_detail" });
   });
 });
 
