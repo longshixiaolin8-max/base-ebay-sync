@@ -41,13 +41,6 @@ export function jstDayWindowStart(now: Date): Date {
   return new Date(Math.floor((now.getTime() + JST_OFFSET_MS) / 86_400_000) * 86_400_000 - JST_OFFSET_MS);
 }
 
-/** Whether every further request would fail the same way: signed out, refused, or no calls left. Anything else may be about the one thing asked for. */
-export function failsForAll(err: unknown): boolean {
-  const { status, message } = (err ?? {}) as { status?: unknown; message?: unknown };
-  const text = typeof message === "string" ? message : "";
-  return status === 401 || status === 403 || status === 429 || quotaErrorKind(text) !== null || /アクセストークン|access.?token|invalid_token|access_denied/i.test(text);
-}
-
 /** The quota error a provider returned, if `message` is one. */
 export function quotaErrorKind(message: string): "hour" | "day" | null {
   if (/hour_api_limit/.test(message)) return "hour";
