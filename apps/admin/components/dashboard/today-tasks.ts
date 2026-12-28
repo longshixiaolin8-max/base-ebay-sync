@@ -25,8 +25,8 @@ export interface TodaySummary {
   doubleSales?: number;
   /** eBay orders whose buyer asked to cancel (part of syncErrors); absent from an older API. */
   cancelRequests?: number;
-  /** Recently cancelled orders whose stock was not put back yet; absent from an older API. */
-  cancelledNotRestocked?: number;
+  /** Recently cancelled or returned orders whose stock nobody decided on yet; absent from an older API. */
+  awaitingRestock?: number;
   profitPolicySet: boolean;
   /** Ready to be approved; holds and what is already approved are not in it. Absent from an older API. */
   reviewPending?: number;
@@ -104,14 +104,14 @@ export function todayTasks(s: TodaySummary): TodayTask[] {
       hint: "eBay のセラーハブで、受けるか断ってください",
     });
   }
-  const cancelled = s.cancelledNotRestocked ?? 0;
-  if (cancelled > 0) {
+  const awaitingRestock = s.awaitingRestock ?? 0;
+  if (awaitingRestock > 0) {
     out.push({
-      key: "cancelled",
-      label: `キャンセルされた注文 ${cancelled}件`,
-      href: "/orders/?status=CANCELLED",
+      key: "restock",
+      label: `キャンセル・返品された注文 ${awaitingRestock}件`,
+      href: "/orders/?status=RESTOCK",
       urgent: false,
-      hint: "商品が手元にあれば、注文を開いて「在庫を戻す」を押すとまた売れます",
+      hint: "注文を開いて、在庫に戻すか決めてください。戻すと、BASE と eBay でまた売れます",
     });
   }
   if (s.unshipped.count > 0) {

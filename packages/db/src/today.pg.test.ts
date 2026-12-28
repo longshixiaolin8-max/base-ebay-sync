@@ -65,10 +65,10 @@ describe.skipIf(!DATABASE_URL)("getTodaySummary (real Postgres)", () => {
     expect(s.unshipped.oldest[0]!.title).toBe("title t-1");
     expect(s).toMatchObject({ trackingNotSynced: 1, listingHolds: 1, priceHolds: 1, pausedForLoss: 1, syncErrors: 2, doubleSales: 1, profitPolicySet: false });
     // The CANCELLED fixture has no cancelled_at (cancelled long ago, not through this service).
-    expect(s).toMatchObject({ cancelRequests: 0, cancelledNotRestocked: 0 });
+    expect(s).toMatchObject({ cancelRequests: 0, awaitingRestock: 0 });
   });
 
-  it("counts eBay cancellation requests, and recent cancellations whose stock was not put back", async () => {
+  it("counts eBay cancellation requests, and recent cancellations and returns whose stock nobody decided on", async () => {
     const [p] = await db.execute<{ id: string }>(sql`SELECT id FROM product_master WHERE tenant_id = ${tenantId} AND sku = 't-2'`);
     const cancelled = async (ext: string, at: string) =>
       (
@@ -78,13 +78,24 @@ describe.skipIf(!DATABASE_URL)("getTodaySummary (real Postgres)", () => {
     await cancelled("c-new", daysAgo(1));
     const restocked = await cancelled("c-restocked", daysAgo(1));
     await cancelled("c-old", daysAgo(20));
+    const back = async (ext: string, status: string, returned: string | null, refunded: string | null = null) =>
+      (
+        await db.execute<{ id: string }>(sql`INSERT INTO orders (tenant_id, product_id, channel, external_order_id, quantity, status, placed_at, returned_at, refunded_at)
+          VALUES (${tenantId}, ${p!.id}, 'ebay', ${ext}, 1, ${status}, ${daysAgo(60)}::timestamptz, ${returned}::timestamptz, ${refunded}::timestamptz) RETURNING id`)
+      )[0]!.id;
+    await back("c-returned", "RETURNED", daysAgo(2));
+    await back("c-refunded", "REFUNDED", daysAgo(20), daysAgo(1));
+    await back("c-returned-old", "RETURNED", daysAgo(20));
+    await back("c-asked", "RETURN_REQUESTED", null);
+    const declined = await back("c-declined", "RETURNED", daysAgo(2));
+    await db.execute(sql`INSERT INTO audit_log (tenant_id, actor, action, entity_type, entity_id) VALUES (${tenantId}, 'u', 'order_restock_declined', 'order', ${declined})`);
     await db.execute(sql`INSERT INTO audit_log (tenant_id, actor, action, entity_type, entity_id) VALUES (${tenantId}, 'u', 'order_restocked', 'order', ${restocked})`);
     await db.execute(sql`INSERT INTO sync_errors (tenant_id, channel, error_code, error_message) VALUES
       (${tenantId}, NULL, 'ebay_cancel_requested', 'x'), (${otherTenantId}, NULL, 'ebay_cancel_requested', 'x')`);
     await db.execute(sql`INSERT INTO sync_errors (tenant_id, channel, error_code, error_message, resolved) VALUES (${tenantId}, NULL, 'ebay_cancel_requested', 'x', true)`);
     try {
       const s = await getTodaySummary(db, tenantId, NOW);
-      expect(s).toMatchObject({ cancelRequests: 1, cancelledNotRestocked: 1, syncErrors: 3 });
+      expect(s).toMatchObject({ cancelRequests: 1, awaitingRestock: 3, syncErrors: 3 });
     } finally {
       await db.execute(sql`DELETE FROM audit_log WHERE tenant_id = ${tenantId}`);
       await db.execute(sql`DELETE FROM orders WHERE tenant_id = ${tenantId} AND external_order_id LIKE 'c-%'`);

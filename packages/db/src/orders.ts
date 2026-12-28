@@ -471,9 +471,25 @@ export async function listOrdersForProduct(db: Database, tenantId: string, produ
  *  "reserved" figure, which calls this same list for its sum. */
 export const RESERVED_ORDER_STATUSES: OrderStatus[] = [...UNSHIPPED_ORDER_STATUSES];
 
-/** The order list's ?status=: one status, UNSHIPPED for everything still to be sent, or no condition. */
+/** Cancelled or returned orders stay on やること this long, unless the seller decides sooner. */
+export const RESTOCK_DECISION_DAYS = 14;
+
+/**
+ * Cancelled or returned of late, and the seller has neither put the stock back nor said it stays out
+ * (services/lambdas/admin-api/src/order-restock.ts writes both to the audit log).
+ */
+export function awaitsRestockDecision(now = new Date()): SQL {
+  const since = new Date(now.getTime() - RESTOCK_DECISION_DAYS * 86_400_000).toISOString();
+  return sql`(${orders.status} IN ('CANCELLED', 'RETURNED', 'REFUNDED')
+    AND greatest(${orders.cancelledAt}, ${orders.returnedAt}, ${orders.refundedAt}) >= ${since}::timestamptz
+    AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.tenant_id = ${orders.tenantId} AND a.action IN ('order_restocked', 'order_restock_declined')
+      AND a.entity_type = 'order' AND a.entity_id = ${orders.id}::text))`;
+}
+
+/** The order list's ?status=: one status, UNSHIPPED for everything still to be sent, RESTOCK for the stock to decide on, or no condition. */
 export function orderStatusCondition(status: string | undefined): SQL | undefined {
   if (status === "UNSHIPPED") return inArray(orders.status, [...UNSHIPPED_ORDER_STATUSES]);
+  if (status === "RESTOCK") return awaitsRestockDecision();
   const one = OrderStatusSchema.safeParse(status);
   return one.success ? eq(orders.status, one.data) : undefined;
 }

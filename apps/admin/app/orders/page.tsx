@@ -77,15 +77,14 @@ export default function OrdersPage() {
   const [channel, setChannel] = useState("all");
   const [status, setStatus] = useState("all");
   const [profitStatus, setProfitStatus] = useState("all");
-  // A link can open the list on one state (e.g. やること's "キャンセルされた注文" → ?status=CANCELLED).
+  // A link can open the list on one state (e.g. やること's "キャンセル・返品された注文" → ?status=RESTOCK).
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const fromLink = params.get("status");
     if (fromLink) {
       setStatus(fromLink);
-      // A cancellation can come weeks after the order: look back further than the usual 30 days
-      // (orders are checked for cancellation up to 60 days, and stay on やること 14 days more).
-      setFrom(japanDate(fromLink === "UNSHIPPED" ? 364 : 89));
+      // A cancellation or a return can come weeks or months after the order.
+      setFrom(japanDate(fromLink === "UNSHIPPED" || fromLink === "RESTOCK" ? 364 : 89));
     }
     // One order, from its product's page: the search box holds its number, the days reach back to it.
     const number = params.get("q");
@@ -200,7 +199,7 @@ export default function OrdersPage() {
     if (next.status !== undefined) {
       setStatus(next.status);
       // Whatever still has to be sent is shown however old it is.
-      if (next.status === "UNSHIPPED" && from > japanDate(364)) setFrom(japanDate(364));
+      if ((next.status === "UNSHIPPED" || next.status === "RESTOCK") && from > japanDate(364)) setFrom(japanDate(364));
     }
     setPage(1);
   }

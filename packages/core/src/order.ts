@@ -7,7 +7,7 @@ import { z } from "zod";
  *
  * CANCELLED/REFUNDED are terminal; RETURN_REQUESTED/RETURNED/REFUNDED model a return that
  * can start from either SHIPPED or DELIVERED (a carrier can lose a package before delivery
- * is even confirmed). PAID and ALLOCATED are notes the seller may keep, never steps an order has
+ * is even confirmed), with or without the request noted first. PAID and ALLOCATED are notes the seller may keep, never steps an order has
  * to pass through on its way to SHIPPED (decision 149).
  */
 export const OrderStatus = z.enum([
@@ -30,8 +30,8 @@ const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   ORDER_RECEIVED: ["SHIPPED", "PAID", "ALLOCATED", "CANCELLED"],
   PAID: ["SHIPPED", "ALLOCATED", "CANCELLED"],
   ALLOCATED: ["SHIPPED", "CANCELLED"],
-  SHIPPED: ["DELIVERED", "RETURN_REQUESTED"],
-  DELIVERED: ["RETURN_REQUESTED"],
+  SHIPPED: ["DELIVERED", "RETURN_REQUESTED", "RETURNED"],
+  DELIVERED: ["RETURN_REQUESTED", "RETURNED"],
   CANCELLED: [],
   RETURN_REQUESTED: ["RETURNED"],
   RETURNED: ["REFUNDED"],

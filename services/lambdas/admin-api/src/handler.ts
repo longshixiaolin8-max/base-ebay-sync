@@ -18,7 +18,7 @@ import { addProductToBase, addProductToEbay, CrossListError } from "./cross-list
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { orderRange } from "./order-range.js";
-import { orderRestockState, restockOrder } from "./order-restock.js";
+import { declineRestock, orderRestockState, restockOrder } from "./order-restock.js";
 import { changeLiveDetails, DetailsRefused, planAspects, saveAspects, saveCondition } from "./live-details.js";
 import { pushTrackingToEbay } from "./order-tracking.js";
 import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
@@ -2034,6 +2034,15 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       } catch (err) {
         if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
         if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
+    if (method === "POST" && /^\/admin\/orders\/[^/]+\/restock\/decline$/.test(path)) {
+      try {
+        return json(200, await declineRestock(db, tenantId, actorFromEvent(event), path.split("/")[3]!));
+      } catch (err) {
+        if (err instanceof ProductEditError) return productEditErrorResponse(err);
         throw err;
       }
     }

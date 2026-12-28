@@ -1,6 +1,6 @@
 import { isValidOrderTransition, OrderStatus } from "@ai-ec/core";
 import { describe, expect, it } from "vitest";
-import { orderActionNote, orderActions, shippedOnSiteNote, unknownFeeNote, validNextOrderStatuses } from "./order-copy";
+import { dutyNotice, orderActionNote, orderActions, refundedOnEbayNote, shippedOnSiteNote, unknownFeeNote, validNextOrderStatuses } from "./order-copy";
 
 describe("order-copy", () => {
   it("offers exactly the changes the server accepts", () => {
@@ -14,7 +14,7 @@ describe("order-copy", () => {
   it("puts sending first for a new order, and the notes apart", () => {
     expect(orderActions("ORDER_RECEIVED")).toEqual({ main: ["SHIPPED", "CANCELLED"], optional: ["PAID", "ALLOCATED"] });
     expect(orderActions("ALLOCATED")).toEqual({ main: ["SHIPPED", "CANCELLED"], optional: [] });
-    expect(orderActions("SHIPPED")).toEqual({ main: ["DELIVERED", "RETURN_REQUESTED"], optional: [] });
+    expect(orderActions("SHIPPED")).toEqual({ main: ["DELIVERED", "RETURN_REQUESTED", "RETURNED"], optional: [] });
     expect(orderActions("REFUNDED")).toEqual({ main: [], optional: [] });
   });
 
@@ -30,6 +30,27 @@ describe("order-copy", () => {
     expect(shippedOnSiteNote({ channel: "ebay", quantity: 1 })).toContain("自動で「発送済み」");
     // eBay calls three units sent when one is: never promised for those.
     expect(shippedOnSiteNote({ channel: "ebay", quantity: 3 })).not.toContain("自動");
+  });
+});
+
+describe("the duty to pay before sending", () => {
+  it("is asked about while the order is still to be sent, not after", () => {
+    const order = { status: "PAID" as const, ddp: { status: "required" }, ddpConfirmedAt: null };
+    expect(dutyNotice(order)).toBe("required");
+    expect(dutyNotice({ ...order, ddp: { status: "unknown" } })).toBe("unknown");
+    expect(dutyNotice({ ...order, ddp: { status: "not_required" } })).toBeNull();
+    expect(dutyNotice({ ...order, ddpConfirmedAt: "2026-12-20T00:00:00Z" })).toBeNull();
+    for (const status of ["SHIPPED", "DELIVERED", "CANCELLED", "RETURN_REQUESTED", "RETURNED", "REFUNDED"] as const) expect(dutyNotice({ ...order, status }), status).toBeNull();
+  });
+});
+
+describe("money given back on eBay before the item is back", () => {
+  it("says what to press when it comes back, only while that can be pressed", () => {
+    const order = { channel: "ebay", status: "SHIPPED" as const, returnAmountUsdCents: 2050 };
+    expect(refundedOnEbayNote(order)).toMatch(/\$20\.50 .*「返品が戻ってきた」/);
+    for (const other of [{ status: "RETURNED" as const }, { status: "REFUNDED" as const }, { status: "PAID" as const }, { channel: "base" }, { returnAmountUsdCents: null }, { returnAmountUsdCents: 0 }]) {
+      expect(refundedOnEbayNote({ ...order, ...other }), JSON.stringify(other)).toBeNull();
+    }
   });
 });
 

@@ -59,17 +59,17 @@ describe("todayTasks", () => {
     expect(tasks[2]!.label).toBe("同期エラー 2件");
   });
 
-  it("shows an eBay cancellation request as urgent and a cancelled order to restock, without counting the request as an error", () => {
-    const tasks = todayTasks({ ...empty, syncErrors: 2, cancelRequests: 1, cancelledNotRestocked: 2 });
+  it("shows an eBay cancellation request as urgent and a cancelled or returned order to restock, without counting the request as an error", () => {
+    const tasks = todayTasks({ ...empty, syncErrors: 2, cancelRequests: 1, awaitingRestock: 2 });
     expect(tasks.map((t) => [t.key, t.urgent])).toEqual([
       ["cancelRequests", true],
-      ["cancelled", false],
+      ["restock", false],
       ["errors", false],
     ]);
     expect(tasks[0]!.label).toBe("eBay でキャンセルの申し出 1件");
     expect(tasks[0]!.hint).toContain("セラーハブ");
-    expect(tasks[1]).toMatchObject({ label: "キャンセルされた注文 2件", href: "/orders/?status=CANCELLED" });
-    expect(tasks[1]!.hint).toContain("在庫を戻す");
+    expect(tasks[1]).toMatchObject({ label: "キャンセル・返品された注文 2件", href: "/orders/?status=RESTOCK" });
+    expect(tasks[1]!.hint).toContain("在庫に戻すか");
     expect(tasks[2]!.label).toBe("同期エラー 1件");
     expect(todayTasks({ ...empty, syncErrors: 1, cancelRequests: 1 }).map((t) => t.key)).toEqual(["cancelRequests"]);
   });

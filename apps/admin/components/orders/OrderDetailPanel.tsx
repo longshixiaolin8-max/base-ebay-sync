@@ -2,7 +2,7 @@ import Link from "next/link";
 import { EmptyState } from "@/components/Skeleton";
 import { Tabs } from "@/components/ui/Tabs";
 import { LinkIcon } from "@/components/icons";
-import { isOrderStatusTerminal, ORDER_ACTION_LABEL, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, orderActionNote, shippedOnSiteNote, orderActions, unknownFeeNote } from "@/lib/order-copy";
+import { dutyNotice, isOrderStatusTerminal, ORDER_ACTION_LABEL, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, orderActionNote, refundedOnEbayNote, shippedOnSiteNote, orderActions, unknownFeeNote } from "@/lib/order-copy";
 import { confirmWithoutCostNote } from "@/lib/cost-missing";
 import { OrderCostBox } from "./OrderCostBox";
 import { OrderRestockBox } from "./OrderRestockBox";
@@ -93,9 +93,9 @@ export function OrderDetailPanel({
   const refundedUsdCents = cancelled ? 0 : (order.returnAmountUsdCents ?? (order.status === "REFUNDED" ? order.profit.revenueUsdCents : 0));
   const otherUsdCents = cancelled ? 0 : (order.adSpendUsdCents ?? 0) + (order.fxCostUsdCents ?? 0);
   const netProfitJpy = usdPerJpy ? Math.round(order.profit.netProfitUsdCents / 100 / usdPerJpy) : null;
-  const ddpUnconfirmed = order.ddp.status === "required" && !order.ddpConfirmedAt;
+  const ddpUnconfirmed = dutyNotice(order) === "required";
   const trackingBlocked = nextStatus === "SHIPPED" && order.channel === "ebay" && trackingProblem(extra.trackingNumber, extra.shippingCarrierCode) !== null;
-  const ddpUnknown = order.ddp.status === "unknown";
+  const ddpUnknown = dutyNotice(order) === "unknown";
 
   return (
     <div className="card inventory-detail-panel">
@@ -215,6 +215,7 @@ export function OrderDetailPanel({
             <p className="inventory-detail-hint">この注文は終わっています。</p>
           ) : (
             <>
+              {refundedOnEbayNote(order) && <p className="inventory-detail-hint">{refundedOnEbayNote(order)}</p>}
               {actions.main.includes("SHIPPED") && <p className="inventory-detail-hint">{shippedOnSiteNote(order)}</p>}
               <div className="inventory-detail-actions">
                 {actions.main.map(actionButton)}

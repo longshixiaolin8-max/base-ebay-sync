@@ -20,6 +20,7 @@ export function OrderFilters({ values, onChange, onClear }: { values: OrderFilte
       <Select label="状態" value={values.status} onChange={(status) => onChange({ status })}>
         <option value="all">すべての状態</option>
         <option value="UNSHIPPED">これから発送</option>
+        <option value="RESTOCK">在庫に戻すか決める</option>
         {Object.entries(ORDER_STATUS_LABEL).map(([value, label]) => (
           <option key={value} value={value}>
             {label}

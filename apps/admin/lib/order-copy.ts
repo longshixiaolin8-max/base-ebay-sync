@@ -54,6 +54,18 @@ export function orderActionNote(next: OrderStatus, order: { channel: string; buy
   return null;
 }
 
+/** What to mind about import duty: only while the order still has to be sent, and nobody confirmed it. */
+export function dutyNotice(order: { status: OrderStatus; ddp: { status: string }; ddpConfirmedAt: string | null }): "required" | "unknown" | null {
+  if (order.ddpConfirmedAt || !validNextOrderStatuses(order.status).includes("SHIPPED")) return null;
+  return order.ddp.status === "required" || order.ddp.status === "unknown" ? order.ddp.status : null;
+}
+
+/** Money already went back on eBay (decision 204): whether the item came back is for the seller to say. */
+export function refundedOnEbayNote(order: { channel: string; status: OrderStatus; returnAmountUsdCents: number | null }): string | null {
+  if (order.channel !== "ebay" || !order.returnAmountUsdCents || !validNextOrderStatuses(order.status).includes("RETURNED")) return null;
+  return `買い手に $${(order.returnAmountUsdCents / 100).toFixed(2)} を返金しています。商品が戻ってきたら「${ORDER_ACTION_LABEL.RETURNED}」を押してください。在庫に戻せるようになります。`;
+}
+
 const DAY = 24 * 60 * 60 * 1000;
 
 /**
@@ -99,8 +111,8 @@ const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   ORDER_RECEIVED: ["SHIPPED", "PAID", "ALLOCATED", "CANCELLED"],
   PAID: ["SHIPPED", "ALLOCATED", "CANCELLED"],
   ALLOCATED: ["SHIPPED", "CANCELLED"],
-  SHIPPED: ["DELIVERED", "RETURN_REQUESTED"],
-  DELIVERED: ["RETURN_REQUESTED"],
+  SHIPPED: ["DELIVERED", "RETURN_REQUESTED", "RETURNED"],
+  DELIVERED: ["RETURN_REQUESTED", "RETURNED"],
   CANCELLED: [],
   RETURN_REQUESTED: ["RETURNED"],
   RETURNED: ["REFUNDED"],
