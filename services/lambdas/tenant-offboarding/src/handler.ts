@@ -4,6 +4,7 @@ import {
   deleteOAuthConnectionsForTenant,
   getDb,
   getValidAccessToken,
+  hasSubrequestBudget,
   listConnectedAccountIds,
   loadImplementedChannelAdapters,
   recordAuditLog,
@@ -12,11 +13,20 @@ import {
 import { and, eq } from "drizzle-orm";
 
 /**
+ * The shop itself. Every BASE item the platform imported has a published "base" listing, but the
+ * shop is the seller's own and goes on without this service: nothing on it is ever taken down.
+ */
+const OWN_SHOP: ChannelType = "base";
+
+/** Fetches one delisting can take: a token refresh, finding the offer, withdrawing it. */
+const FETCHES_PER_DELIST = 3;
+
+/**
  * Scheduled (EventBridge) worker: the "offboarding" half of a canceled/canceling tenant's
  * lifecycle (see listWorkerEligibleTenants/tenantSyncCapabilities in @ai-ec/db for the
  * other half -- keeping existing listings safely synced until this runs). Delists every
- * still-published channel_listing on both marketplaces, then, once every one of them is
- * confirmed delisted, revokes this platform's own OAuth connections/tokens for that tenant
+ * still-published listing this platform put on another marketplace, then, once every one of
+ * them is confirmed delisted, revokes this platform's own OAuth connections/tokens for that tenant
  * and marks it marketplace-safe -- at which point listWorkerEligibleTenants stops scheduling
  * any further worker for it at all.
  */
@@ -53,6 +63,11 @@ export async function offboardTenant(
   let allDelisted = true;
 
   for (const listing of stillPublished) {
+    if (listing.channel === OWN_SHOP) continue;
+    if (!hasSubrequestBudget(FETCHES_PER_DELIST)) {
+      allDelisted = false;
+      break; // the rest goes in the next scheduled run
+    }
     const adapter = adapters[listing.channel as ChannelType];
     if (!adapter || !listing.externalId) {
       allDelisted = false;
