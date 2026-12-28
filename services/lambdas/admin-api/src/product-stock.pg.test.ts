@@ -60,7 +60,7 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
       .returning({ id: productMaster.id });
     productId = p!.id;
     await db.insert(inventoryMaster).values({ tenantId, productId, quantity: 2, lastBaseSeq: new Date("2026-12-18T00:00:00Z") });
-    await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "base-100000001" });
+    await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "base-100000001", publishedAt: new Date("2026-12-01T00:00:00Z") });
     deleted = false;
     setStock.mockReset().mockResolvedValue(undefined);
     enqueueEbayUpdate.mockReset().mockResolvedValue(undefined);
@@ -157,7 +157,7 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
         .returning({ id: productMaster.id });
       appId = p!.id;
       await db.insert(inventoryMaster).values({ tenantId, productId: appId, quantity: 1 });
-      await db.insert(channelListings).values({ tenantId, productId: appId, channel: "ebay", status: "published", externalId: "app-NL0123456789ABCDEF" });
+      await db.insert(channelListings).values({ tenantId, productId: appId, channel: "ebay", status: "published", externalId: "app-NL0123456789ABCDEF", publishedAt: new Date("2026-12-01T00:00:00Z") });
     });
 
     it("sets the stock here and sends it to eBay, without BASE, recorded in the history", async () => {

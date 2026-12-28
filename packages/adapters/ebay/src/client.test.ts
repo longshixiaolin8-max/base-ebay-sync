@@ -842,6 +842,18 @@ describe("EbayAdapter", () => {
     expect(body.condition).toBe("USED_GOOD");
   });
 
+  it("updateListing adds item specifics to the listing's own when asked to", async () => {
+    const listing = () =>
+      jsonResponse({ sku: "SKU-1", condition: "NEW", product: { title: "T", description: "d", imageUrls: [], aspects: { Type: ["Bracelet"], Metal: ["Unknown"] } }, availability: { shipToLocationAvailability: { quantity: 1 } } });
+    const fetchMock = vi.fn().mockResolvedValueOnce(listing()).mockResolvedValueOnce(jsonResponse({})).mockResolvedValueOnce(listing()).mockResolvedValueOnce(jsonResponse({}));
+    vi.stubGlobal("fetch", fetchMock);
+    const adapter = new EbayAdapter(config);
+    await adapter.updateListing("token", "SKU-1", { itemSpecifics: { Metal: "Silver" }, mergeItemSpecifics: true });
+    await adapter.updateListing("token", "SKU-1", { itemSpecifics: { Metal: "Silver" } });
+    const aspects = [1, 3].map((i) => JSON.parse((fetchMock.mock.calls[i]?.[1] as RequestInit).body as string).product.aspects);
+    expect(aspects).toEqual([{ Type: ["Bracelet"], Metal: ["Silver"] }, { Metal: ["Silver"] }]);
+  });
+
   it("updateListing carries over existing item-specific aspects when none are specified", async () => {
     // Regression: eBay's PUT inventory_item is a full replace, not a merge. A quantity-only
     // update that omitted `aspects` had silently wiped a category-required aspect (Type),

@@ -29,6 +29,11 @@ describe("describeEbayPage", () => {
     expect(v.photos).toContain("置き換わります");
   });
 
+  it("does not say BASE's photos will replace those of a listing the seller made on eBay", () => {
+    const v = describeEbayPage({ ...base, ebayImageCount: 3, photosMatchBase: false, sellersOwn: true });
+    expect(v).toMatchObject({ photosNeedAttention: false, photos: expect.stringContaining("置き換えません") });
+  });
+
   it("flags a live listing with no photos", () => {
     const v = describeEbayPage({ ...base, ebayImageCount: 0, photosMatchBase: false });
     expect(v.photosNeedAttention).toBe(true);

@@ -3329,7 +3329,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!product) return json(404, { error: "product_not_found" });
       const [listing] = await db
-        .select({ externalId: channelListings.externalId, status: channelListings.status, sentUsdCents: channelListings.lastSyncedPriceUsdCents })
+        .select({ externalId: channelListings.externalId, status: channelListings.status, sentUsdCents: channelListings.lastSyncedPriceUsdCents, publishedAt: channelListings.publishedAt })
         .from(channelListings)
         .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, id), eq(channelListings.channel, "ebay")))
         .limit(1);
@@ -3363,6 +3363,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         priceChanged: changed ? { ebayUsdCents: shown, sentUsdCents: listing.sentUsdCents } : null,
         ebayImageCount: snap.imageUrls.length,
         baseImageCount: baseImages.length,
+        sellersOwn: listing.publishedAt === null,
         photosMatchBase: snap.imageUrls.length === plan.use.length && snap.imageUrls.every((u, i) => u === plan.use[i]),
         skippedImageCount: plan.tooSmall.length + plan.overLimit.length,
         skippedImagesNote: ebayImagePlanNote(plan) ?? null,
@@ -3403,9 +3404,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (conflictingExternalId) return json(409, { error: "ebay_listing_already_linked_to_another_product" });
 
-      const linked = { externalId: body.externalId, status: "published", lastSyncedAt: new Date() };
+      // The yen price it was linked at: a later change of it on BASE is what moves eBay's price.
+      const linked = { externalId: body.externalId, status: "published", lastSyncedAt: new Date(), lastSyncedPriceJpy: product.priceJpy };
       if (replaces) {
-        await db.update(channelListings).set({ ...linked, lastError: null, updatedAt: new Date() }).where(eq(channelListings.id, replaces));
+        // Nothing of the ended listing is true of this one, which the seller made themselves.
+        const cleared = { publishedAt: null, lastSyncedPriceUsdCents: null, repricedUsdCents: null, repricedForPriceJpy: null, repricedAt: null, repriceReason: null, pausedReason: null };
+        await db.update(channelListings).set({ ...linked, ...cleared, lastError: null, updatedAt: new Date() }).where(eq(channelListings.id, replaces));
         await resolveProductSyncErrors(db, { tenantId, productId: id, channel: "ebay", errorCodes: ["ebay_listing_ended"] });
       } else {
         await db.insert(channelListings).values({ tenantId, productId: id, channel: "ebay", ...linked });

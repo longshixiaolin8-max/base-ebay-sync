@@ -55,7 +55,7 @@ interface EditResult {
   changeId: string | null;
   fields: Record<string, unknown>;
   base?: { status: string; message?: string };
-  ebay?: { status: "queued" | "regenerating" | "not_listed" | "rechecking" | "redrafting" };
+  ebay?: { status: "queued" | "regenerating" | "not_listed" | "rechecking" | "redrafting" | "sellers_own" };
 }
 
 export interface EditableProduct {
@@ -104,6 +104,7 @@ export function describeEditResult(r: EditResult): string[] {
   }
   if (r.ebay?.status === "queued") lines.push("eBay に送信しました(反映結果は下の履歴に出ます)。");
   if (r.ebay?.status === "regenerating") lines.push("新しい日本語から英語の出品文を作り直してから、eBay を更新します。");
+  if (r.ebay?.status === "sellers_own") lines.push("eBay の英語は、お店が eBay で書いたままです。変えるときは、英語の欄を直して保存してください。");
   if (r.ebay?.status === "rechecking") lines.push("eBay の英語の下書きを、直した日本語からもう一度作ります(数分で「確認待ち」に出ます)。");
   if (r.ebay?.status === "redrafting") lines.push("直した日本語から、eBay の英語の文を作り直しています(ふつうは数分)。「承認」を押すまで eBay には出ません。");
   if (r.ebay?.status === "not_listed") lines.push("英語の下書きを更新しました(eBay にはまだ出品されていません)。");
@@ -114,6 +115,7 @@ export function ProductEditPanel({
   product,
   draft,
   ebayPublished,
+  sellersOwnOnEbay = false,
   baseListed = false,
   stock,
   onSaved,
@@ -121,6 +123,8 @@ export function ProductEditPanel({
   product: EditableProduct;
   draft: EditableDraft | null;
   ebayPublished: boolean;
+  /** On eBay, but made there by the seller and linked here: it keeps their English and photos. */
+  sellersOwnOnEbay?: boolean;
   /** A product of this service's own that is also listed on BASE (sent there directly). */
   baseListed?: boolean;
   /** Stock on hand in this service (BASE is its source); null when there is no record yet. */
@@ -348,6 +352,11 @@ export function ProductEditPanel({
             ? "この商品は BASE を通さず eBay に出品したものです。日本語・価格・在庫はこのサービスで管理し、eBay に反映されます(日本語を直すと英語の出品文を作り直します)。"
             : "ここで直すと、日本語は BASE に、英語は eBay にそのまま反映されます。BASE 側で先に変更されていた場合は上書きしません。"}
       </p>
+      {sellersOwnOnEbay && (
+        <p className="inventory-detail-hint">
+          eBay のほうは、お店が eBay で作った出品です。このサービスから自動で送るのは在庫と、BASE で値段を変えたときの値段だけで(価格の自動調整をオンにしているときは、その値段も)、英語・写真は変えません。ここに出ている英語はこのサービスの下書きです。直して保存した欄だけ、eBay に入ります。
+        </p>
+      )}
 
       {open && (
         <div className="product-edit-form">

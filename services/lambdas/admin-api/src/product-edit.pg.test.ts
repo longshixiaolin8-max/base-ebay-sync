@@ -103,7 +103,7 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
       condition: "USED_EXCELLENT",
       confidenceFlags: {},
     });
-    await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "base-100000002" });
+    await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "base-100000002", publishedAt: new Date("2026-12-01T00:00:00Z") });
     editItem.mockReset().mockResolvedValue(undefined);
     enqueueEbayUpdate.mockReset().mockResolvedValue(undefined);
   });
@@ -115,6 +115,16 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
     }
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
     await db.$client.end();
+  });
+
+  it("leaves the English of a listing the seller made on eBay alone when the Japanese is edited, and says so", async () => {
+    await db.update(channelListings).set({ publishedAt: null }).where(eq(channelListings.productId, productId));
+    const redraft = vi.fn<(productId: string) => Promise<void>>().mockResolvedValue(undefined);
+    const r = await editProduct({ ...deps(), redraft }, productId, { titleJa: "PS4 ストリートファイター6" });
+    expect(r).toMatchObject({ base: { status: "applied" }, ebay: { status: "sellers_own" } });
+    expect(redraft).toHaveBeenCalledExactlyOnceWith(productId);
+    // English the seller writes here does go there.
+    expect(await editProduct({ ...deps(), redraft }, productId, { titleEn: "Street Fighter 6 PS4" })).toMatchObject({ ebay: { status: "queued" } });
   });
 
   it("writes a Japanese title to BASE, then to the product, and has the English regenerated for eBay", async () => {

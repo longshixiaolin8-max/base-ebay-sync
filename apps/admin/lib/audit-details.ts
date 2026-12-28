@@ -62,6 +62,7 @@ const SENT = {
   not_listed: "まだ出していません",
   regenerating: "英語を作り直してから送ります",
   redrafting: "英語を作り直しています",
+  sellers_own: "お店が eBay で書いた英語のままにしました",
   rechecking: "もう一度判定しています",
 };
 const EDITED = { titleJa: "商品名", descriptionJa: "商品の説明", priceJpy: "価格", titleEn: "英語の商品名", descriptionHtmlEn: "英語の説明" };

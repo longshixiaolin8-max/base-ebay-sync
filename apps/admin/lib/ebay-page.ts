@@ -17,6 +17,8 @@ export type EbayPageInfo =
       ebayImageCount: number;
       baseImageCount: number;
       photosMatchBase: boolean;
+  /** Made on eBay by the seller and linked here: its photos are theirs (decision 215). */
+  sellersOwn?: boolean;
       priceChanged?: PriceChanged | null;
       /** BASE photos the sync leaves off eBay (too small, or over eBay's 24). Absent from older servers. */
       skippedImageCount?: number;
@@ -54,6 +56,9 @@ export function describeEbayPage(info: Extract<EbayPageInfo, { linked: true }>):
   }
   if (info.photosMatchBase) {
     return { state: "eBayで公開中です。", photos: `写真: BASEと同じ${info.ebayImageCount}枚が表示されています。`, photosNeedAttention: false };
+  }
+  if (info.sellersOwn) {
+    return { state: "eBayで公開中です。", photos: `写真: eBay ${info.ebayImageCount}枚。お店が eBay で入れた写真のままで、BASEの写真には置き換えません。`, photosNeedAttention: false };
   }
   if (info.ebayImageCount === 0) {
     return {

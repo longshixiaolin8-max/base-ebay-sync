@@ -323,9 +323,13 @@ async function afterDraft(db: Db, message: AiGenerateMessage, product: ProductRo
   if (ebay === "live") {
     if (firstDraft) {
       // Live on eBay before this platform ever drafted it: a listing the merchant linked by
-      // hand, whose eBay text the merchant wrote. The first draft never overwrites it
-      // unasked; the merchant can apply it from the drafts screen. Stock and price sync
-      // are separate and keep running.
+      // hand, whose eBay text the merchant wrote. No draft overwrites it unasked: only the
+      // English the merchant writes on the product's page goes there (decision 215). Nothing is
+      // waiting for an approval either, so the product does not join 確認待ち.
+      await db
+        .update(productMaster)
+        .set({ status: "active", updatedAt: new Date() })
+        .where(and(eq(productMaster.id, product.id), eq(productMaster.status, "ai_generated")));
       await recordAuditLog(db, {
         tenantId,
         actor: "system:rule-listing",

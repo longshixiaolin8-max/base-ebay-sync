@@ -68,7 +68,7 @@ describe.skipIf(!DATABASE_URL)("a big change on BASE to a product on eBay (real 
     await db.execute(sql`INSERT INTO ai_listing_draft (tenant_id, product_id, source_content_hash, source_price_jpy, suggested_price_usd_cents, price_set_by, title_en, description_html_en, category_candidates, item_specifics, confidence_flags, condition)
       VALUES (${tenant}, ${product}, ${hashAt(10000)}, 10000, 10000, 'merchant', 'Sample Bracelet', '<p>x</p>', '[{"ebayCategoryId":"1","label":"Cat"}]', '{}', '{}', 'NEW')`);
     await db.execute(sql`INSERT INTO inventory_master (tenant_id, product_id, quantity) VALUES (${tenant}, ${product}, 8)`);
-    await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status, last_synced_price_jpy, last_synced_price_usd_cents) VALUES (${tenant}, ${product}, 'ebay', 'base-100000001', 'published', 10000, 10000)`);
+    await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status, published_at, last_synced_price_jpy, last_synced_price_usd_cents) VALUES (${tenant}, ${product}, 'ebay', 'base-100000001', 'published', now(), 10000, 10000)`);
   });
   afterAll(async () => {
     vi.restoreAllMocks();

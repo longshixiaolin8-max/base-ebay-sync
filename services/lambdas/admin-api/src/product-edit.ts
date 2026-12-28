@@ -103,7 +103,7 @@ export interface ProductEditResult {
   base?: { status: TargetOutcome; message?: string };
   /** "queued": sent to eBay, result recorded later. "regenerating": the English is rewritten from
    *  the new Japanese first. "redrafting": the same for a product waiting for approval. */
-  ebay?: { status: "queued" | "regenerating" | "not_listed" | "rechecking" | "redrafting" };
+  ebay?: { status: "queued" | "regenerating" | "not_listed" | "rechecking" | "redrafting" | "sellers_own" };
 }
 
 /** Checks and normalizes the edit. Throws ProductEditError("invalid_edit") with a Japanese reason. */
@@ -172,6 +172,16 @@ export async function isEbayPublished(db: Database, tenantId: string, productId:
     .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
     .limit(1);
   return listing?.status === "published" && Boolean(listing.externalId);
+}
+
+/** On eBay, but not put there by this service: made on eBay by the seller and linked here. */
+async function isSellersOwnOnEbay(db: Database, tenantId: string, productId: string): Promise<boolean> {
+  const [listing] = await db
+    .select({ publishedAt: channelListings.publishedAt })
+    .from(channelListings)
+    .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
+    .limit(1);
+  return listing?.publishedAt === null;
 }
 
 function japanesePart(fields: FieldDiff): { titleJa?: string; descriptionJa?: string; priceJpy?: number } {
@@ -373,6 +383,12 @@ export async function editProduct(deps: ProductEditDeps, productId: string, edit
     if (englishChanged || (japaneseApplied && fields.priceJpy && !textChanged)) {
       await sendToEbay(deps, productId, changeId);
       result.ebay = { status: "queued" };
+    } else if (textChanged && (await isSellersOwnOnEbay(db, tenantId, productId))) {
+      // Its English is the seller's own, written on eBay: it stays (decision 215). A price
+      // changed in the same save goes there, and the draft here follows the Japanese.
+      await deps.enqueueEbayUpdate(productId, null);
+      if (draft && deps.redraft) await deps.redraft(productId);
+      result.ebay = { status: "sellers_own" };
     } else if (textChanged) {
       // The eBay sync sees the English is now older than the Japanese and has it regenerated.
       await deps.enqueueEbayUpdate(productId, null);
