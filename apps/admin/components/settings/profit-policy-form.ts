@@ -3,6 +3,7 @@
  * Pure so it is unit-tested; nothing here has a default fee -- an empty field is an error.
  */
 
+import { plainNumber } from "../../lib/typed-number";
 export interface FeeRow {
   label: string;
   ratePercent: string;
@@ -108,7 +109,7 @@ export function policyToForm(p: ProfitPolicyBody): ProfitPolicyForm {
 class FormError extends Error {}
 
 function num(raw: string, label: string, scale: number, min: number, max: number): number {
-  const t = raw.trim();
+  const t = plainNumber(raw).trim();
   if (t === "") throw new FormError(`${label}を入力してください（費用がない場合は0）。`);
   if (!/^\d+(\.\d+)?$/.test(t)) throw new FormError(`${label}は0以上の数値で入力してください。`);
   const v = Math.round(Number(t) * scale);

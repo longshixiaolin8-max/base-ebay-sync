@@ -1,3 +1,4 @@
+import { plainNumber } from "./typed-number";
 import { EBAY_STANDARD_FEES_JP } from "@ai-ec/core/ebay-fee-preset";
 import { isSameProfit, toSameProfit } from "../components/settings/same-profit";
 import { EMPTY_PROFIT_POLICY_FORM, formToPolicy, type FeeRow, type ProfitPolicyBody, type ProfitPolicyForm } from "../components/settings/profit-policy-form";
@@ -101,7 +102,7 @@ export interface SetupRequests {
 }
 
 function yen(raw: string, label: string, required: boolean): number | null | string {
-  const t = raw.trim().replace(/,/g, "");
+  const t = plainNumber(raw).trim();
   if (t === "") return required ? `${label}を入力してください。` : null;
   if (!/^\d+$/.test(t)) return `${label}は0以上の整数（円）で入力してください。`;
   const v = Number(t);
@@ -117,7 +118,7 @@ export function buildSetupRequests(f: AutoPublishSetupForm): { ok: true; request
   if (f.enableAutoPublish === null) return { ok: false, error: CHOICE_ERROR };
 
   // 「BASE と同じ利益」 without BASE's fees would be a price above it.
-  if (isSameProfit(f.profit) && !(Number(f.profit.baseFeePercent) > 0)) return { ok: false, error: "BASEの手数料率を入力してください。" };
+  if (isSameProfit(f.profit) && !(Number(plainNumber(f.profit.baseFeePercent)) > 0)) return { ok: false, error: "BASEの手数料率を入力してください。" };
   // Otherwise a blank BASE fee counts as 0: that only raises the eBay floor (the BASE take-home looks
   // larger), so leaving it out can make a price a little high but never a loss.
   const profitForm: ProfitPolicyForm = {

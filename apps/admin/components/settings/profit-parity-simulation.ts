@@ -1,3 +1,4 @@
+import { plainNumber } from "../../lib/typed-number";
 import { computeProfitParityPrice, type ProfitParityInput } from "@ai-ec/core/profit-parity";
 
 export const FIELD_GROUPS = [
@@ -37,7 +38,7 @@ export const EXAMPLE_PARITY_FORM: ParityForm = {
 };
 
 function scaledInteger(raw: string, decimals: number, label: string): number {
-  const value = raw.trim();
+  const value = plainNumber(raw).trim();
   // Decimal string conversion avoids binary floating-point rounding of money.
   if (!/^\d{1,12}(?:\.\d{1,6})?$/.test(value)) {
     throw new RangeError(`${label}を入力してください（不明な場合は計算できません）。`);

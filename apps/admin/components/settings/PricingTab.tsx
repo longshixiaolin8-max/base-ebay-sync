@@ -83,8 +83,8 @@ export default function PricingTab() {
         <label className="settings-field">
           国内の送料(円)
           <input
-            type="number"
-            min={0}
+            type="text"
+            inputMode="decimal"
             value={form.domestic}
             onChange={(e) => setForm({ ...form, domestic: e.target.value })}
             placeholder="未入力"
@@ -93,8 +93,8 @@ export default function PricingTab() {
         <label className="settings-field">
           海外への送料(円)
           <input
-            type="number"
-            min={0}
+            type="text"
+            inputMode="decimal"
             value={form.intl}
             onChange={(e) => setForm({ ...form, intl: e.target.value })}
             placeholder="未入力"
@@ -105,9 +105,8 @@ export default function PricingTab() {
             <label className="settings-field">
               上乗せする割合(%)
               <input
-                type="number"
-                min={0}
-                step={0.1}
+                type="text"
+            inputMode="decimal"
                 value={form.marginPercent}
                 onChange={(e) => setForm({ ...form, marginPercent: e.target.value })}
                 placeholder="未入力"

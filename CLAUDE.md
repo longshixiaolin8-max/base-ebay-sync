@@ -18,11 +18,12 @@ BASE の商品を英語にして eBay に出し、在庫と注文をそろえる
 ## 間違えやすいところ
 
 - `services/lambdas/*` は名前だけ Lambda。本番は Cloudflare Workers(`apps/admin`)で、main に入ると自動で反映される
-- `docs/commerce-os/STATE.md` は約300KB。全部は読まず `grep -n '^1[0-9][0-9]\. ' docs/commerce-os/STATE.md | tail` で最近の決定を見る。決定は続きの番号で `## Pricing Registry` の前に足す
+- `docs/commerce-os/STATE.md` は約300KB。全部は読まず `grep -nE '^[0-9]{3}\. ' docs/commerce-os/STATE.md | tail` で最近の決定を見る。決定は続きの番号で `## Pricing Registry` の前に足す
 - handler の試験は `@ai-ec/db` や `@ai-ec/lambda-shared` を差し替えている。新しく import した関数は差し替えにも足す
 - `apps/admin` は `@ai-ec/core` の本体から値を import しない。`package.json` の `exports` にある個別の入口だけを使う(型は可)
 - `package.json` を変えると取り込みのスクリプトが止まる(利用者の確認が要る)。画面に要る新しい判断は、入口を足さずに API の答えに入れる
 - 保存のあとに読み直す画面では、打っている途中の欄を消さない(`kept-edit.ts`)。文を打つ画面には `useUnsavedGuard` を付ける
+- 数字を打つ欄は `typedNumber`・`typedYen`・`plainNumber` で読む(全角・「,」・「円」)。読めない数を捨てたり、空欄や「制限なし」と同じに扱ったりしない
 - 同じ階層に並べる React の部品に同じ `key` を付けない。二重に描かれ、片方が動かない
 - eBay に出すボタンは、どの画面・どの画面幅でも、確認を1回はさむ。直すときは `approve-ebay-listing` を呼ぶ場所を全部見る
 - お店向けの答えに、全部のお店の合計や `tenant_id` が空の記録を混ぜない(別の人のメールアドレスが見える)。数えるときも必ず `tenant_id` でしぼる

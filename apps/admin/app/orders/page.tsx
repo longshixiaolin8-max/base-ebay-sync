@@ -26,6 +26,7 @@ import { Pagination } from "@/components/ui/Pagination";
 import { japanDate, shortDate } from "@/lib/japan-date";
 import { useOpenedRow } from "@/lib/use-opened-row";
 import type { OrderRow, OrdersSummary } from "@/components/orders/types";
+import { orderCosts } from "@/lib/order-extra";
 
 const EMPTY_EXTRA: ExtraFields = {
   shippingCostJpy: "",
@@ -45,18 +46,6 @@ function jpy(n: number): string {
 function deltaBadge(deltaPct: number | null): { text: string; up: boolean } | null {
   if (deltaPct === null) return null;
   return { text: `${deltaPct > 0 ? "+" : ""}${deltaPct}%(前日比)`, up: deltaPct >= 0 };
-}
-
-function parseJpy(value: string): number | undefined {
-  if (value.trim() === "") return undefined;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : undefined;
-}
-
-function dollarsToCents(value: string): number | undefined {
-  if (value.trim() === "") return undefined;
-  const n = Number(value);
-  return Number.isFinite(n) ? Math.round(n * 100) : undefined;
 }
 
 export default function OrdersPage() {
@@ -226,19 +215,9 @@ export default function OrdersPage() {
 
   async function handleSubmitStatusChange() {
     if (!selectedOrderId || !nextStatus) return;
-    const extraPayload: Record<string, number> = {};
-    const shippingCostJpy = parseJpy(extra.shippingCostJpy);
-    if (shippingCostJpy !== undefined) extraPayload.shippingCostJpy = shippingCostJpy;
-    const ebayFee = dollarsToCents(extra.ebayFeeUsdCents);
-    if (ebayFee !== undefined) extraPayload.ebayFeeUsdCents = ebayFee;
-    const paymentFee = dollarsToCents(extra.paymentFeeUsdCents);
-    if (paymentFee !== undefined) extraPayload.paymentFeeUsdCents = paymentFee;
-    const adSpend = dollarsToCents(extra.adSpendUsdCents);
-    if (adSpend !== undefined) extraPayload.adSpendUsdCents = adSpend;
-    const fxCost = dollarsToCents(extra.fxCostUsdCents);
-    if (fxCost !== undefined) extraPayload.fxCostUsdCents = fxCost;
-    const returnAmount = dollarsToCents(extra.returnAmountUsdCents);
-    if (returnAmount !== undefined) extraPayload.returnAmountUsdCents = returnAmount;
+    const read = orderCosts(extra);
+    if (!read.ok) return notify(read.message);
+    const extraPayload = read.costs;
 
     setBusy(true);
     try {
