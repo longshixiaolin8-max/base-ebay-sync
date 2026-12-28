@@ -130,6 +130,7 @@ const countWaitingForApprovalMock = vi.fn().mockResolvedValue(0);
 const countChannelListingsByStatusMock = vi.fn().mockResolvedValue(0);
 const getMonthlyAiGenerationCountMock = vi.fn().mockResolvedValue(0);
 const getMonthlyEbaySyncCountMock = vi.fn().mockResolvedValue(0);
+const getMonthlyPhotoUploadCountMock = vi.fn().mockResolvedValue(0);
 const listTenantsOpsSummaryMock = vi.fn().mockResolvedValue([]);
 const deletePendingTenantMock = vi.fn().mockResolvedValue(undefined);
 const getTenantMarginHistoryMock = vi.fn().mockResolvedValue({ avgMarkupRatio: null, sampleSize: 0 });
@@ -293,6 +294,7 @@ vi.mock("@ai-ec/db", () => ({
   getMonthlyAiGenerationCount: (...args: unknown[]) => getMonthlyAiGenerationCountMock(...args),
   getAiUsage: (...args: unknown[]) => getAiUsageMock(...args),
   getMonthlyEbaySyncCount: (...args: unknown[]) => getMonthlyEbaySyncCountMock(...args),
+  getMonthlyPhotoUploadCount: (...args: unknown[]) => getMonthlyPhotoUploadCountMock(...args),
   listTenantsOpsSummary: (...args: unknown[]) => listTenantsOpsSummaryMock(...args),
   deletePendingTenant: (...args: unknown[]) => deletePendingTenantMock(...args),
   getTenantMarginHistory: (...args: unknown[]) => getTenantMarginHistoryMock(...args),
@@ -4518,6 +4520,7 @@ describe("admin-api handler", () => {
       countManagedProductsMock.mockResolvedValueOnce(12);
       getAiUsageMock.mockResolvedValueOnce({ monthCount: 3, dayCount: 2, monthCostMilliJpy: 1500 });
       getMonthlyEbaySyncCountMock.mockResolvedValueOnce(7);
+      getMonthlyPhotoUploadCountMock.mockResolvedValueOnce(41);
 
       const res = await callHandler(makeEvent("GET", "/admin/usage"));
 
@@ -4531,6 +4534,7 @@ describe("admin-api handler", () => {
       expect(body.aiCost).toMatchObject({ usedJpy: 2, budgetJpy: 700 });
       expect(body.ebaySyncs).toMatchObject({ used: 7, limit: 6000 });
       expect(typeof body.ebaySyncs.periodStart).toBe("string");
+      expect(body.photoUploads).toMatchObject({ used: 41, limit: 3000 });
       // Auto-publish: counted today, stopped at the plan's limit.
       expect(body.autoPublishToday).toMatchObject({ used: 0, limit: 1500 });
       // eBay's free listings (250 a month), shown because the standard plan can go past them.

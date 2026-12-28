@@ -16,6 +16,7 @@ export interface UsageStatus {
   aiCost?: { usedJpy: number; budgetJpy: number; periodStart: string };
   monitoredSkus: { used: number; limit: number };
   ebaySyncs: { used: number; limit: number; periodStart: string };
+  photoUploads?: { used: number; limit: number; periodStart: string };
   autoPublishToday?: { used: number; limit: number; periodStart: string };
   /** eBay's own free listings a month (eBay's fee, not this service's limit). */
   ebayListings?: { active: number; freePerMonth: number; insertionFeeUsdCents: number; planCanExceed: boolean };

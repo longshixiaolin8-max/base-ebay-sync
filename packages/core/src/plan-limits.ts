@@ -14,6 +14,8 @@ export interface PlanLimits {
   /** Monthly AI spend ceiling in milli-yen (integer, so it fits usage_counters.count). */
   aiCostBudgetMilliJpyPerMonth: number;
   maxEbaySyncsPerMonth: number;
+  /** Photos sent through this service per month (Japan time). */
+  maxPhotoUploadsPerMonth: number;
 }
 
 export const PLAN_LIMITS: Record<PlanId, PlanLimits> = Object.fromEntries(
@@ -25,6 +27,7 @@ export const PLAN_LIMITS: Record<PlanId, PlanLimits> = Object.fromEntries(
       maxAiGenerationsPerDay: plan.maxAiGenerationsPerDay,
       aiCostBudgetMilliJpyPerMonth: plan.aiCostBudgetJpyPerMonth * 1000,
       maxEbaySyncsPerMonth: plan.maxEbaySyncsPerMonth,
+      maxPhotoUploadsPerMonth: plan.maxPhotoUploadsPerMonth,
     },
   ]),
 ) as Record<PlanId, PlanLimits>;

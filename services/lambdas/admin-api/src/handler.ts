@@ -195,6 +195,7 @@ import {
   getLiveOrderProfit,
   getAiUsage,
   getMonthlyEbaySyncCount,
+  getMonthlyPhotoUploadCount,
   getSnsContent,
   effectiveBillingStatus,
   getTenantBillingStatus,
@@ -1512,10 +1513,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && path === "/admin/usage") {
       const billing = await getTenantBillingStatus(db, tenantId);
       const limits = getPlanLimits(billing?.plan ?? "standard");
-      const [productsUsed, ai, ebaySyncsUsed, autoPublishedToday, ebayListed] = await Promise.all([
+      const [productsUsed, ai, ebaySyncsUsed, photosUsed, autoPublishedToday, ebayListed] = await Promise.all([
         countManagedProducts(db, tenantId),
         getAiUsage(db, tenantId),
         getMonthlyEbaySyncCount(db, tenantId),
+        getMonthlyPhotoUploadCount(db, tenantId),
         getAutoPublishedToday(db, tenantId),
         countChannelListingsByStatus(db, tenantId, "ebay", "published"),
       ]);
@@ -1532,6 +1534,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         // 全体とは別の「監視SKU」概念がないため、同じ数値・上限を再利用する。
         monitoredSkus: { used: productsUsed, limit: limits.maxProducts },
         ebaySyncs: { used: ebaySyncsUsed, limit: limits.maxEbaySyncsPerMonth, periodStart: periodStart.toISOString() },
+        photoUploads: { used: photosUsed, limit: limits.maxPhotoUploadsPerMonth, periodStart: startOfJstMonth(now).toISOString() },
         // Auto-publish stops at the plan's limit (autoPublishLimit), counted per JST day.
         autoPublishToday: { used: autoPublishedToday, limit: autoPublishLimit(billing?.plan ?? "standard"), periodStart: startOfJstDay(now).toISOString() },
         // eBay's own free listings (not a limit of this service): listed now against the 250 a
