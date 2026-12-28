@@ -6,7 +6,8 @@ import Link from "next/link";
 import { CONDITIONS, conditionInDescription, withCondition, withoutCondition } from "@/lib/new-listing";
 import { EnglishDescriptionField } from "./EnglishDescriptionField";
 import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
-import { stockShown, typedText, withKept, type EditText, type KeptEdit } from "./kept-edit";
+import { changedMeanwhile, JAPANESE_KEYS, stockShown, typedOver, typedText, withKept, withoutSaved, type EditText, type KeptEdit } from "./kept-edit";
+import { ChangedMeanwhile, RefusedByBase } from "./EditNotes";
 import { farApart } from "./own-price";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { typedYen } from "@/lib/order-extra";
@@ -70,6 +71,7 @@ export interface EditableProduct {
   descriptionJa: string;
   priceJpy: number;
   images?: string[];
+  contentHash?: string;
 }
 
 export interface EditableDraft {
@@ -124,6 +126,7 @@ export function ProductEditPanel({
   stock,
   kept,
   onSaved,
+  onReread,
 }: {
   product: EditableProduct;
   draft: EditableDraft | null;
@@ -139,6 +142,8 @@ export function ProductEditPanel({
   /** After a save: the outcome in a sentence, and whether every part of it went through. */
   /** `redrafting`: the English is being written again from what was just saved. */
   onSaved: (message: string, ok: boolean, redrafting?: boolean) => void;
+  /** Reads the product again, for what BASE holds now. */
+  onReread: () => void;
 }) {
   const isBase = (product.sourceChannel ?? "base") === "base" && product.sku.startsWith("base-");
   // Listed from this service to eBay alone: no BASE item, this service holds the Japanese and the stock.
@@ -166,7 +171,7 @@ export function ProductEditPanel({
   const [stockInput, setStockInput] = useState(() => stockShown(stock, kept.current));
   const [savingStock, setSavingStock] = useState(false);
   /** Saved a moment ago: the product about to be read again holds it, so it is no longer "typed". */
-  const justSaved = useRef({ text: false, stock: false });
+  const justSaved = useRef<{ text: Array<keyof EditText>; stock: boolean }>({ text: [], stock: false });
 
   useEffect(() => setStockInput(stockShown(stock, kept.current)), [stock, kept]);
 
@@ -239,7 +244,7 @@ export function ProductEditPanel({
   // Only a new product or draft puts new text in, so the effect runs for those two alone.
   useEffect(() => {
     show(withKept(savedText, kept.current));
-    justSaved.current.text = false;
+    justSaved.current.text = [];
   }, [product, draft]);
 
   const loadChanges = useCallback(async () => {
@@ -268,10 +273,16 @@ export function ProductEditPanel({
   const stockValid = typeof typedStock === "number" && Number.isInteger(typedStock) && typedStock <= 9999;
   const stockChanged = stock !== null && stockValid && typedStock !== stock;
   useUnsavedGuard(changedKeys.length > 0 || stockChanged);
+  const typedNow = typedText({ titleJa, descriptionJa, price, titleEn, descriptionEn }, savedText);
+  const movedKeys = changedMeanwhile({ text: typedNow, over: kept.current.over }, savedText);
+  const refused = JAPANESE_KEYS.some((k) => k in typedNow) ? kept.current.refused : null;
   // After the effect above, which reads what was typed over the product as it was.
   useEffect(() => {
+    const text = withoutSaved(typedNow, justSaved.current.text);
     kept.current = {
-      text: justSaved.current.text ? {} : typedText({ titleJa, descriptionJa, price, titleEn, descriptionEn }, savedText),
+      text,
+      over: typedOver(text, kept.current.over, savedText),
+      refused: JAPANESE_KEYS.some((k) => k in text) ? kept.current.refused : null,
       stock: stockChanged && !justSaved.current.stock ? { seen: stock, typed: stockInput } : null,
     };
   });
@@ -294,8 +305,16 @@ export function ProductEditPanel({
       const r = await apiPost<EditResult>(`/admin/products/${product.id}/edit`, edit);
       const lines = describeEditResult(r);
       setResult(lines);
-      justSaved.current.text = true;
-      kept.current = { ...kept.current, text: {} };
+      // BASE did not take the Japanese: only here is it still whole (the history shows its start).
+      const held = isBase && r.base && r.base.status !== "applied" ? r.base.status : null;
+      const saved = (Object.keys(savedText) as Array<keyof EditText>).filter((k) => !held || !(JAPANESE_KEYS as readonly string[]).includes(k));
+      justSaved.current.text = saved;
+      kept.current = {
+        ...kept.current,
+        text: withoutSaved(kept.current.text, saved),
+        over: withoutSaved(kept.current.over, saved),
+        refused: held ? { why: held === "conflict" ? "conflict" : "failed", hash: product.contentHash ?? null } : null,
+      };
       // The page reloads the product after this, so the outcome goes out in the notice too.
       onSaved(lines.join(" ") || "変更を保存しました。", !r.base || r.base.status === "applied", r.ebay?.status === "redrafting");
       await loadChanges();
@@ -417,10 +436,12 @@ export function ProductEditPanel({
                 <span>商品名</span>
                 <input type="text" value={titleJa} onChange={(e) => setTitleJa(e.target.value)} />
               </label>
+              {movedKeys.includes("titleJa") && <ChangedMeanwhile now={savedText.titleJa} onUse={() => setTitleJa(savedText.titleJa)} />}
               <label className="specifics-field">
                 <span>価格(円)</span>
                 <input type="text" inputMode="numeric" value={price} onChange={(e) => setPrice(e.target.value)} />
               </label>
+              {movedKeys.includes("price") && <ChangedMeanwhile now={savedText.price} onUse={() => setPrice(savedText.price)} />}
               <label className="specifics-field">
                 <span>商品の状態</span>
                 <select
@@ -447,6 +468,7 @@ export function ProductEditPanel({
                 <span>商品説明</span>
                 <textarea rows={5} value={descriptionJa} onChange={(e) => setDescriptionJa(e.target.value)} />
               </label>
+              {movedKeys.includes("descriptionJa") && <ChangedMeanwhile now={savedText.descriptionJa} onUse={() => setDescriptionJa(savedText.descriptionJa)} />}
               <div className="product-edit-tidy">
                 {hasLayout ? (
                   <button type="button" className="secondary" disabled={tidying || saving} onClick={() => void fitLayout(descriptionJa)}>
@@ -519,7 +541,9 @@ export function ProductEditPanel({
                 </span>
                 <input type="text" value={titleEn} onChange={(e) => setTitleEn(e.target.value)} />
               </label>
+              {movedKeys.includes("titleEn") && <ChangedMeanwhile now={savedText.titleEn} onUse={() => setTitleEn(savedText.titleEn)} />}
               <EnglishDescriptionField value={descriptionEn} onChange={setDescriptionEn} />
+              {movedKeys.includes("descriptionEn") && <ChangedMeanwhile now={savedText.descriptionEn} onUse={() => setDescriptionEn(savedText.descriptionEn)} />}
               {(edit.titleJa !== undefined || edit.descriptionJa !== undefined) && edit.titleEn === undefined && edit.descriptionHtmlEn === undefined && ebayPublished && (
                 <p className="inventory-detail-hint">日本語だけを直した場合、英語(以前に手で直した英語も含む)は新しい日本語から作り直してから eBay に反映します。</p>
               )}
@@ -528,6 +552,7 @@ export function ProductEditPanel({
             <p className="inventory-detail-hint">英語の出品文はまだ作成されていないため、eBay 向けの内容は編集できません。</p>
           )}
 
+          {refused && <RefusedByBase why={refused.why} arrived={refused.hash !== null && product.contentHash !== undefined && product.contentHash !== refused.hash} onReread={onReread} />}
           <div className="settings-form-actions">
             <button type="button" disabled={saving || changedKeys.length === 0} onClick={() => void save()}>
               {saving ? "反映中..." : changedKeys.length === 0 ? "変更はありません" : `${changedKeys.length}項目を保存して反映`}
