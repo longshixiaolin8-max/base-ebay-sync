@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
+import { autosaveFailure, autosaveText, type Autosave } from "@/lib/autosave";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows } from "@/components/Skeleton";
@@ -127,6 +129,10 @@ function NewListingPage() {
   const connectedRef = useRef<{ base: boolean; ebay: boolean } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const dirty = useRef(false);
+  /** Where the automatic save stands, said under the button; null while nothing was entered. */
+  const [autosave, setAutosave] = useState<Autosave | null>(null);
+  const [retry, setRetry] = useState(0);
+  useUnsavedGuard(autosave !== null && autosave.state !== "saved");
   /** The listing already on screen: the id in the address changing to it reloads nothing. */
   const shownId = useRef<string | null>(null);
   /** The draft being made (or made) for this form: typing and choosing photos at once make only one. */
@@ -143,6 +149,7 @@ function NewListingPage() {
     shownId.current = idParam;
     let cancelled = false;
     creating.current = null;
+    setAutosave(null);
     setLoading(true);
     setError(null);
     (async () => {
@@ -212,10 +219,12 @@ function NewListingPage() {
       const cost = toInt(f.cost);
       if (Number.isNaN(price) || Number.isNaN(stock) || Number.isNaN(cost)) {
         setProblems([{ field: "priceJpy", message: "金額と在庫数は数字で入力してください。" }]);
+        setAutosave({ state: "failed", reason: "金額か在庫数に、数字として読めないところがあります。", again: false });
         return null;
       }
       const { listing: saved } = await apiPost<{ listing: NewListing }>(`/admin/new-listings/${id}`, patchOf(f, ph));
       dirty.current = onScreen.current.fields !== f || onScreen.current.photos !== ph;
+      setAutosave({ state: dirty.current ? "waiting" : "saved" });
       setListing(saved);
       return saved;
     },
@@ -246,13 +255,31 @@ function NewListingPage() {
     const timer = setTimeout(() => {
       ensureListing()
         .then((l) => save(l.id, fields, photos))
-        .catch(() => undefined);
+        .catch((err) => setAutosave(autosaveFailure(err)));
     }, 1200);
     return () => clearTimeout(timer);
-  }, [ensureListing, editable, fields, photos, uploading, publishing, save]);
+  }, [ensureListing, editable, fields, photos, uploading, publishing, save, retry]);
+
+  // No connection, or the server had a bad moment: tried again by itself, at once when the connection is back.
+  const tryAgain = autosave?.state === "failed" && autosave.again;
+  useEffect(() => {
+    if (!tryAgain) return;
+    const again = () => setRetry((n) => n + 1);
+    const timer = setInterval(again, 10_000);
+    window.addEventListener("online", again);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("online", again);
+    };
+  }, [tryAgain]);
+
+  function touched() {
+    dirty.current = true;
+    setAutosave({ state: "waiting" });
+  }
 
   function change<K extends keyof Fields>(key: K, value: Fields[K]) {
-    dirty.current = true;
+    touched();
     // What eBay needs is read from these: a change means checking again.
     if (key === "titleJa" || key === "descriptionJa" || key === "conditionKey" || key === "target") setEbayReady(null);
     setFields((f) => ({ ...f, [key]: value }));
@@ -341,7 +368,7 @@ function NewListingPage() {
         } catch {
           state = "failed";
         }
-        dirty.current = true;
+        touched();
         setPhotos((ps) => ps.map((p) => (p.key === slot.path ? { ...p, state } : p)));
       });
     } catch (err) {
@@ -352,7 +379,7 @@ function NewListingPage() {
   }
 
   function movePhoto(index: number, by: -1 | 1) {
-    dirty.current = true;
+    touched();
     setPhotos((ps) => {
       const next = [...ps];
       const [moved] = next.splice(index, 1);
@@ -362,7 +389,7 @@ function NewListingPage() {
   }
 
   function removePhoto(key: string) {
-    dirty.current = true;
+    touched();
     setPhotos((ps) => ps.filter((p) => p.key !== key));
   }
 
@@ -580,7 +607,7 @@ function NewListingPage() {
             descriptionJa={fields.descriptionJa}
             beforeDraft={async () => (listingId ? (await save(listingId, fields, photos)) !== null : false)}
             onFillEmpty={(draft) => {
-              dirty.current = true;
+              touched();
               setFields((f) => fillEmptyFromDraft(f, draft));
             }}
             onReplace={(field, value) => change(field, value)}
@@ -713,6 +740,12 @@ function NewListingPage() {
         )}
 
         <div className="new-listing-submit">
+          {/* In the bar that stays in sight: at the end of the page nobody typing at the top would see it. */}
+          {editable && autosave?.state === "failed" && (
+            <p className="new-listing-autosave new-listing-field-error" role="alert">
+              {autosaveText(autosave)}
+            </p>
+          )}
           {publishing && (
             <p className="new-listing-progress" role="status">
               {publishProgressText(progress, readyCount, fields.target)}
@@ -728,6 +761,11 @@ function NewListingPage() {
           </button>
         </div>
 
+        {editable && autosave && autosave.state !== "failed" && (
+          <p className="new-listing-autosave inventory-detail-hint" role="status">
+            {autosaveText(autosave)}
+          </p>
+        )}
         {editable && <p className="inventory-detail-hint">入れた内容は自動で保存されます。途中で閉じても、「出品する」を開くと下の「書きかけの出品」から続けられます。</p>}
 
         {listing?.editable && (
