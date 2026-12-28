@@ -60,6 +60,16 @@ export function dutyNotice(order: { status: OrderStatus; ddp: { status: string }
   return order.ddp.status === "required" || order.ddp.status === "unknown" ? order.ddp.status : null;
 }
 
+/**
+ * More was sold than there is, and this order is one of those still to be sent: which one to send
+ * first (packages/core/src/double-sale.ts says why). The product's sent and closed orders are not in question.
+ */
+export function doubleSaleNotice(order: { channel: string; status: OrderStatus; hasPossibleDoubleSale: boolean }): string | null {
+  if (!order.hasPossibleDoubleSale || !validNextOrderStatuses(order.status).includes("SHIPPED")) return null;
+  const [ebay, base] = order.channel === "ebay" ? ["この eBay", "BASE"] : ["eBay", "この BASE"];
+  return `品が足りるか確かめてください。足りないときは、${ebay} の注文を先に送り、${base} の注文を取り消してください(eBay で取り消すと、評価に響きます)。`;
+}
+
 /** Money already went back on eBay (decision 204): whether the item came back is for the seller to say. */
 export function refundedOnEbayNote(order: { channel: string; status: OrderStatus; returnAmountUsdCents: number | null }): string | null {
   if (order.channel !== "ebay" || !order.returnAmountUsdCents || !validNextOrderStatuses(order.status).includes("RETURNED")) return null;

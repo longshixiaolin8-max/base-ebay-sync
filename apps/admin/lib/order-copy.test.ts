@@ -1,6 +1,6 @@
 import { isValidOrderTransition, OrderStatus } from "@ai-ec/core";
 import { describe, expect, it } from "vitest";
-import { dutyNotice, orderActionNote, orderActions, refundedOnEbayNote, shippedOnSiteNote, unknownFeeNote, validNextOrderStatuses } from "./order-copy";
+import { doubleSaleNotice, dutyNotice, orderActionNote, orderActions, refundedOnEbayNote, shippedOnSiteNote, unknownFeeNote, validNextOrderStatuses } from "./order-copy";
 
 describe("order-copy", () => {
   it("offers exactly the changes the server accepts", () => {
@@ -41,6 +41,16 @@ describe("the duty to pay before sending", () => {
     expect(dutyNotice({ ...order, ddp: { status: "not_required" } })).toBeNull();
     expect(dutyNotice({ ...order, ddpConfirmedAt: "2026-12-20T00:00:00Z" })).toBeNull();
     for (const status of ["SHIPPED", "DELIVERED", "CANCELLED", "RETURN_REQUESTED", "RETURNED", "REFUNDED"] as const) expect(dutyNotice({ ...order, status }), status).toBeNull();
+  });
+});
+
+describe("more sold than there is", () => {
+  it("says which of the two to send first, only on orders still to be sent", () => {
+    const order = { channel: "ebay", status: "PAID" as const, hasPossibleDoubleSale: true };
+    expect(doubleSaleNotice(order)).toContain("この eBay の注文を先に送り、BASE の注文を取り消して");
+    expect(doubleSaleNotice({ ...order, channel: "base" })).toContain("eBay の注文を先に送り、この BASE の注文を取り消して");
+    expect(doubleSaleNotice({ ...order, hasPossibleDoubleSale: false })).toBeNull();
+    for (const status of ["SHIPPED", "DELIVERED", "CANCELLED", "RETURN_REQUESTED", "RETURNED", "REFUNDED"] as const) expect(doubleSaleNotice({ ...order, status }), status).toBeNull();
   });
 });
 
