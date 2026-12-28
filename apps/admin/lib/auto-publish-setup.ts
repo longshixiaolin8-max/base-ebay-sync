@@ -70,6 +70,27 @@ export function isAgreed(f: AutoPublishSetupForm): boolean {
   return f.feesConfirmed && (!f.enableAutoPublish || f.acknowledgedListingFees);
 }
 
+/** Whether the page holds something not saved yet. The agreement is asked for at every save, so it is not a change by itself. */
+export function hasUnsaved(now: AutoPublishSetupForm, saved: AutoPublishSetupForm): boolean {
+  const values = (f: AutoPublishSetupForm) => JSON.stringify({ ...f, feesConfirmed: null, acknowledgedListingFees: null });
+  return values(now) !== values(saved);
+}
+
+/** How the saved settings decide eBay's price, in the words of the choices on the page. */
+export function priceRuleText(p: ProfitPolicyForm): string {
+  if (isSameProfit(p)) return "BASE と同じ利益にする";
+  if (p.costBasis === "product_cost") return "自分で決める(商品ごとの仕入れ値から計算)";
+  return `自分で決める(BASE の手取りより ¥${Number(p.minimumProfitJpy || 0).toLocaleString("ja-JP")} 以上多く・上乗せ ${p.targetMarkupPercent || "0"}%)`;
+}
+
+/** The part of the page an error is about, as an element id. */
+export function errorPlace(error: string): "setup-shipping" | "setup-mode" | "setup-agree" | "setup-price" {
+  if (/同意します/.test(error)) return "setup-agree";
+  if (/海外送料|アメリカの関税/.test(error)) return "setup-shipping";
+  if (/出品のしかた/.test(error)) return "setup-mode";
+  return "setup-price";
+}
+
 const CHOICE_ERROR = "「② 出品のしかた」を選んでください。";
 const AGREE_ERROR = "いちばん下の「同意します」の欄にチェックしてください。";
 

@@ -6114,6 +6114,30 @@ a.home-stat:hover {
   background: var(--warn-soft);
   font-size: 0.86rem;
 }
+/* The save button of a long settings page: in reach while something is not saved. */
+.setup-save {
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 0;
+  padding: 0.6rem 0;
+}
+.setup-save p {
+  flex: 1 1 14rem;
+  margin: 0;
+  font-weight: 600;
+}
+.setup-save.is-unsaved {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  background: var(--bg);
+}
+@media (max-width: 900px) {
+  .setup-save.is-unsaved {
+    bottom: calc(68px + env(safe-area-inset-bottom));
+  }
+}
+
 .new-listing-submit {
   display: grid;
   gap: 0.5rem;
