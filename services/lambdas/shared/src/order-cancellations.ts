@@ -14,7 +14,7 @@
  */
 import { channelListings, orders, productMaster, syncErrors, transitionOrderStatus, auditLog, type Database } from "@ai-ec/db";
 import { and, eq, gte, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import type { ChannelAdapter } from "@ai-ec/core";
+import { ebayLineItems, type ChannelAdapter } from "@ai-ec/core";
 import { baseQuotaScope, runWithApiQuota } from "./api-quota.js";
 import { recordSyncError } from "./observability.js";
 import { getValidAccessToken, listConnectedAccountIds } from "./secrets.js";
@@ -171,18 +171,23 @@ export async function applyOrderStates(
       .where(and(eq(orders.tenantId, tenantId), eq(orders.channel, channel), eq(orders.externalOrderId, externalOrderId)));
     const open = rows.filter((r) => (OPEN_ORDER_STATUSES as readonly string[]).includes(r.status));
 
-    // The site's own id of each open row's item: eBay's line item, or BASE's item.
-    let itemOf = (r: (typeof open)[number]) => r.lineItemId;
+    // eBay's line items of a row: two when its product was on two lines of the order (sale-lines).
+    const linesOf = (r: (typeof rows)[number]) => (r.lineItemId ? ebayLineItems(r.lineItemId, 1).map((l) => l.lineItemId) : []);
+    // The site's own ids of each open row's items: eBay's line items, or BASE's item.
+    let itemsOf = (r: (typeof open)[number]): string[] => linesOf(r);
     if (channel === "base" && open.length > 0 && (state.cancelledItemIds?.length || state.shippedItemIds?.length)) {
       const listed = await db
         .select({ productId: channelListings.productId, externalId: channelListings.externalId })
         .from(channelListings)
         .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.channel, "base"), inArray(channelListings.productId, open.map((r) => r.productId))));
-      itemOf = (r) => listed.find((l) => l.productId === r.productId)?.externalId ?? (r.sku.startsWith("base-") ? r.sku.slice(5) : null);
+      itemsOf = (r) => {
+        const item = listed.find((l) => l.productId === r.productId)?.externalId ?? (r.sku.startsWith("base-") ? r.sku.slice(5) : null);
+        return item === null ? [] : [item];
+      };
     }
     const among = (ids: string[] | undefined) => (r: (typeof open)[number]) => {
-      const item = itemOf(r);
-      return item !== null && (ids ?? []).includes(item);
+      const items = itemsOf(r);
+      return items.length > 0 && items.every((item) => (ids ?? []).includes(item));
     };
     const hit = state.cancelled ? open : open.filter(among(state.cancelledItemIds));
     const sent = open.filter((r) => !hit.includes(r) && (state.shipped || among(state.shippedItemIds)(r)));
@@ -211,15 +216,17 @@ export async function applyOrderStates(
       shipped++;
     }
     for (const row of state.cancelled ? [] : rows) {
-      const fee = row.lineItemId ? state.feeUsdCentsByItem?.[row.lineItemId] : undefined;
-      if (fee === undefined || row.fee !== null || row.status === "CANCELLED") continue;
+      const fees = linesOf(row).map((line) => state.feeUsdCentsByItem?.[line]);
+      // The fee of one line alone would look like the whole fee.
+      if (fees.length === 0 || fees.includes(undefined) || row.fee !== null || row.status === "CANCELLED") continue;
+      const fee = fees.reduce<number>((sum, f) => sum + (f ?? 0), 0);
       await db
         .update(orders)
         .set({ ebayFeeUsdCents: fee, updatedAt: new Date() })
         .where(and(eq(orders.tenantId, tenantId), eq(orders.id, row.id), isNull(orders.ebayFeeUsdCents), isNull(orders.profitFinalizedAt)));
     }
     for (const row of rows) {
-      const refund = row.lineItemId ? (state.refundUsdCentsByItem?.[row.lineItemId] ?? 0) : 0;
+      const refund = linesOf(row).reduce((sum, line) => sum + (state.refundUsdCentsByItem?.[line] ?? 0), 0);
       // Refunds only add up: a larger amount entered here was given back some other way too.
       if (refund <= (row.returned ?? 0) || row.status === "CANCELLED" || hit.includes(row)) continue;
       const changed = await db
