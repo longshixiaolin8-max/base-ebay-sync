@@ -3,8 +3,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { bulkRebuildConfirm, bulkRebuildNothing, type StockRebuild } from "@/lib/stock-rebuild-copy";
+import { useOpenedRow } from "@/lib/use-opened-row";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { Topbar } from "@/components/Topbar";
+import { EmptyState, SkeletonRows } from "@/components/Skeleton";
 import { useToast } from "@/components/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { KpiCard } from "@/components/ui/KpiCard";
@@ -37,6 +39,7 @@ export default function InventoryPage() {
   const [bulkReconstructing, setBulkReconstructing] = useState(false);
 
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const { isPhone, sideRef, openOnPhone, backToList } = useOpenedRow(selectedProductId, setSelectedProductId);
   const [detail, setDetail] = useState<ProductDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<"overview" | "history">("overview");
@@ -45,7 +48,6 @@ export default function InventoryPage() {
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [possibleDoubleSaleErrorId, setPossibleDoubleSaleErrorId] = useState<string | null>(null);
   const [mismatchErrorId, setMismatchErrorId] = useState<string | null>(null);
-
 
   const loadProducts = useCallback(async () => {
     setListLoading(true);
@@ -177,6 +179,99 @@ export default function InventoryPage() {
 
   const selectedRow = products.find((p) => p.id === selectedProductId) ?? null;
 
+  const table = (
+    <InventoryTable
+      products={products}
+      total={total}
+      loading={listLoading}
+      q={q}
+      onQChange={(v) => {
+        setQ(v);
+        setPage(1);
+      }}
+      diffStatus={diffStatus}
+      onDiffStatusChange={(v) => {
+        setDiffStatus(v);
+        setPage(1);
+      }}
+      channel={channel}
+      onChannelChange={(v) => {
+        setChannel(v);
+        setPage(1);
+      }}
+      page={page}
+      pageSize={pageSize}
+      onPageChange={setPage}
+      onPageSizeChange={(n) => {
+        setPageSize(n);
+        setPage(1);
+      }}
+      selectedIds={selectedIds}
+      onToggleSelect={toggleSelect}
+      onToggleSelectAll={toggleSelectAll}
+      onBulkReconstruct={handleBulkReconstruct}
+      bulkReconstructing={bulkReconstructing}
+      selectedProductId={selectedProductId}
+      onSelectRow={isPhone ? openOnPhone : selectRow}
+    />
+  );
+  const panel = selectedRow && (
+    <ProductDetailPanel
+      row={selectedRow}
+      detail={detail}
+      loading={detailLoading}
+      activeTab={activeTab}
+      onTabChange={setActiveTab}
+      syncTrace={syncTrace}
+      syncTraceLoading={syncTraceLoading}
+      onExpandHistory={handleExpandHistory}
+      historyExpanded={historyExpanded}
+      onNotify={notify}
+      onStockChanged={async () => {
+        await Promise.all([loadProducts(), loadDetail(selectedRow.id)]);
+      }}
+      possibleDoubleSaleErrorId={possibleDoubleSaleErrorId}
+      mismatchErrorId={mismatchErrorId}
+      onClose={isPhone ? undefined : () => setSelectedProductId(null)}
+    />
+  );
+  const charts = (
+    <div className="inventory-charts-row">
+      <div className="card card-pad">
+        <h2 style={{ marginBottom: "0.75rem" }}>サイトごとの様子</h2>
+        {healthByChannel && (
+          <InventoryHealthBar
+            rows={[
+              { label: "BASE", bucket: healthByChannel.base },
+              { label: "eBay", bucket: healthByChannel.ebay },
+              { label: "全体", bucket: healthByChannel.central },
+            ]}
+          />
+        )}
+      </div>
+      <div className="card card-pad">
+        <h2 style={{ marginBottom: "0.75rem" }}>この7日間に見つかった件数</h2>
+        <InventoryTrendChart data={trend} />
+      </div>
+    </div>
+  );
+
+  if (isPhone && selectedProductId) {
+    return (
+      <>
+        <Topbar />
+        <div className="page">
+          <div className="review-nav">
+            <button type="button" className="review-back" onClick={backToList}>
+              ← 一覧に戻る
+            </button>
+          </div>
+          {panel ?? <div className="card card-pad">{listLoading ? <SkeletonRows /> : <EmptyState>この商品は、いまの一覧にありません。</EmptyState>}</div>}
+        </div>
+      </>
+    );
+  }
+
   return (
     <>
       <Topbar />
@@ -190,88 +285,23 @@ export default function InventoryPage() {
           <KpiCard icon={ShieldIcon} color="green" value={inventoryKpi?.safetyStockAppliedCount ?? "..."} label="取り置きがある商品" />
         </div>
 
-        <div className="inventory-charts-row">
-          <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>サイトごとの様子</h2>
-            {healthByChannel && (
-              <InventoryHealthBar
-                rows={[
-                  { label: "BASE", bucket: healthByChannel.base },
-                  { label: "eBay", bucket: healthByChannel.ebay },
-                  { label: "全体", bucket: healthByChannel.central },
-                ]}
-              />
-            )}
-          </div>
-          <div className="card card-pad">
-            <h2 style={{ marginBottom: "0.75rem" }}>この7日間に見つかった件数</h2>
-            <InventoryTrendChart data={trend} />
-          </div>
-        </div>
+        {!isPhone && charts}
 
-        <HowItWorksCard />
+        {!isPhone && <HowItWorksCard />}
 
         <div className="inventory-main-layout">
           <div className="inventory-main-col">
-            <InventoryTable
-              products={products}
-              total={total}
-              loading={listLoading}
-              q={q}
-              onQChange={(v) => {
-                setQ(v);
-                setPage(1);
-              }}
-              diffStatus={diffStatus}
-              onDiffStatusChange={(v) => {
-                setDiffStatus(v);
-                setPage(1);
-              }}
-              channel={channel}
-              onChannelChange={(v) => {
-                setChannel(v);
-                setPage(1);
-              }}
-              page={page}
-              pageSize={pageSize}
-              onPageChange={setPage}
-              onPageSizeChange={(n) => {
-                setPageSize(n);
-                setPage(1);
-              }}
-              selectedIds={selectedIds}
-              onToggleSelect={toggleSelect}
-              onToggleSelectAll={toggleSelectAll}
-              onBulkReconstruct={handleBulkReconstruct}
-              bulkReconstructing={bulkReconstructing}
-              selectedProductId={selectedProductId}
-              onSelectRow={selectRow}
-            />
+            {table}
           </div>
 
-          {selectedRow && (
-            <div className="inventory-side-col">
-              <ProductDetailPanel
-                row={selectedRow}
-                detail={detail}
-                loading={detailLoading}
-                activeTab={activeTab}
-                onTabChange={setActiveTab}
-                syncTrace={syncTrace}
-                syncTraceLoading={syncTraceLoading}
-                onExpandHistory={handleExpandHistory}
-                historyExpanded={historyExpanded}
-                onNotify={notify}
-                onStockChanged={async () => {
-                  await Promise.all([loadProducts(), loadDetail(selectedRow.id)]);
-                }}
-                possibleDoubleSaleErrorId={possibleDoubleSaleErrorId}
-                mismatchErrorId={mismatchErrorId}
-                onClose={() => setSelectedProductId(null)}
-              />
+          {panel && (
+            <div className="inventory-side-col" ref={sideRef}>
+              {panel}
             </div>
           )}
         </div>
+        {isPhone && charts}
+        {isPhone && <HowItWorksCard />}
       </div>
     </>
   );

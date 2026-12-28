@@ -4306,6 +4306,10 @@ input.otp-digit {
   .inventory-main-layout {
     grid-template-columns: 1fr;
   }
+  /* What opens lands under the list: tall enough to be scrolled to the top while still loading. */
+  .inventory-side-col {
+    min-height: calc(100vh - var(--header-h) - 2rem);
+  }
 }
 /* Nothing opened beside the list: the list takes the whole width. */
 .inventory-main-layout:not(:has(.inventory-side-col)) {
@@ -4317,6 +4321,7 @@ input.otp-digit {
 }
 
 .inventory-side-col {
+  scroll-margin-top: calc(var(--header-h) + 1rem);
   position: sticky;
   top: calc(var(--header-h) + 1rem);
 }
@@ -6776,9 +6781,33 @@ p.ebay-policy-detail {
   margin: 0.5rem 0;
 }
 .orders-list th,
-.orders-list td {
+.orders-list td,
+.fit-table th,
+.fit-table td {
   padding-left: 0.6rem;
   padding-right: 0.6rem;
+}
+.fit-table-number {
+  white-space: nowrap;
+}
+/* Little room (a tablet, or something opened beside the list): the name gives way, so no column
+   falls off the right edge. */
+.table-wrapper:has(> .fit-table) {
+  container-type: inline-size;
+}
+@container (max-width: 760px) {
+  .fit-table .products-table-title-cell,
+  .fit-table .inventory-row-product {
+    min-width: 9rem;
+    overflow-wrap: anywhere;
+  }
+}
+@container (max-width: 660px) {
+  .fit-table th,
+  .fit-table td {
+    padding-left: 0.3rem;
+    padding-right: 0.3rem;
+  }
 }
 .orders-row-open {
   padding: 0;

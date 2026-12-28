@@ -67,7 +67,7 @@ export function ProductRankingTable({
         </ul>
       ) : (
         <div className="table-wrapper">
-          <table>
+          <table className="fit-table">
             <thead>
               <tr>
                 <th>#</th>
