@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
+import { describeConnectError, goConnect } from "@/lib/channel-connect";
 import { getCurrentUser } from "@/lib/supabase-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EbaySandboxNotice } from "@/components/EbaySandboxNotice";
@@ -58,9 +59,7 @@ export default function OnboardingPage() {
     if (!ready) return;
     void loadStatus();
     apiGet<{ name: string }>("/admin/tenant").then((res) => setTenantName(res.name)).catch(() => {});
-    // The OAuth flow itself happens in a separate tab (see connect() below); when the
-    // operator finishes there and switches back to this tab, refresh automatically
-    // instead of requiring them to find and click a manual refresh button.
+    // Connected in another tab or window meanwhile: shown when the seller is back on this one.
     function onFocus() {
       void loadStatus();
     }
@@ -95,7 +94,8 @@ export default function OnboardingPage() {
     if (stepInitialized || !status) return;
     // BASE and eBay are independent: one connected channel is a working setup. The eBay
     // steps (policies, location, linking) only apply once eBay is connected.
-    if (!baseDone && !ebayDone) setStep(0);
+    // ?step=connect: back from BASE or eBay, where the other one may still be to connect.
+    if ((!baseDone && !ebayDone) || new URLSearchParams(window.location.search).get("step") === "connect") setStep(0);
     else if (!ebayDone) setStep(4);
     // ?step=shipping: straight to the shipping setting, to choose another one.
     else if (!policiesConfigured || new URLSearchParams(window.location.search).get("step") === "shipping") setStep(1);
@@ -121,21 +121,9 @@ export default function OnboardingPage() {
   async function connect(channel: "base" | "ebay") {
     setBusy(channel);
     try {
-      const res = await apiGet<{ url: string }>(`/admin/oauth/${channel}/authorize-url`);
-      const channelLabel = channel === "base" ? "BASE" : "eBay";
-      // window.open returns null when the browser blocks the popup (common on mobile
-      // Safari/Chrome for a call made after an await) -- without this check, the success
-      // toast below used to fire unconditionally, confirming a tab that never actually
-      // opened with no visible error or way to retry.
-      const win = window.open(res.url, "_blank", "noopener,noreferrer");
-      if (win) {
-        notify(`${channelLabel}の連携画面を別タブで開きました。完了したらこのタブに戻ってきてください。`);
-      } else {
-        notify(`ポップアップがブロックされました。次のURLを手動で開いて${channelLabel}と連携してください: ${res.url}`);
-      }
+      await goConnect(channel, { backTo: "/onboarding/?step=connect" });
     } catch (err) {
-      notify(`連携の開始に失敗しました: ${apiErrorText(err)}`);
-    } finally {
+      notify(describeConnectError(channel, err));
       setBusy(null);
     }
   }
@@ -197,11 +185,11 @@ export default function OnboardingPage() {
                       {tenantName && <div style={{ fontSize: "0.82rem", color: "var(--fg-subtle)", marginTop: "0.3rem" }}>ショップ名 {tenantName}</div>}
                     </>
                   ) : (
-                    <p style={{ margin: "0.3rem 0 0", fontSize: "0.85rem", color: "var(--fg-muted)" }}>未接続</p>
+                    <p style={{ margin: "0.3rem 0 0", fontSize: "0.85rem", color: "var(--fg-muted)" }}>BASE の画面に移ります。許可すると、ここに戻ります。</p>
                   )}
                 </div>
                 <button type="button" className={baseDone ? "secondary" : undefined} onClick={() => connect("base")} disabled={busy === "base"}>
-                  {busy === "base" ? "処理中..." : baseDone ? "接続を管理" : "BASEに接続"}
+                  {busy === "base" ? "移動中..." : baseDone ? "つなぎ直す" : "BASEに接続"}
                 </button>
               </div>
 
@@ -216,11 +204,11 @@ export default function OnboardingPage() {
                   <div style={{ flex: 1 }}>
                     <h3 style={{ margin: 0 }}>eBay</h3>
                     <p style={{ margin: "0.3rem 0 0", fontSize: "0.85rem", color: "var(--fg-muted)" }}>
-                      {ebayDone ? <span className="badge ok">接続済み</span> : "接続先の画面でアクセスを許可します。"}
+                      {ebayDone ? <span className="badge ok">接続済み</span> : "eBay の画面に移ります。許可すると、ここに戻ります。"}
                     </p>
                   </div>
                   <button type="button" className={ebayDone ? "secondary" : undefined} onClick={() => connect("ebay")} disabled={busy === "ebay"}>
-                    {busy === "ebay" ? "処理中..." : ebayDone ? "接続を管理" : "eBayに接続"}
+                    {busy === "ebay" ? "移動中..." : ebayDone ? "つなぎ直す" : "eBayに接続"}
                   </button>
                 </div>
 

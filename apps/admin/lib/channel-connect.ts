@@ -42,10 +42,55 @@ export async function fetchConnectUrl(channel: DisplayedChannel, shop?: string):
   return res.url;
 }
 
+const RETURN_KEY = "connect-return";
+const SETTINGS_PATH = "/billing/?tab=connections";
+/** The consent link itself lives 10 minutes; a page remembered longer ago belongs to something else. */
+const RETURN_MAX_MS = 30 * 60_000;
+
+/** Remembers the page the seller pressed the button on, to bring them back to it. */
+export function rememberConnectReturn(storage: Pick<Storage, "setItem">, channel: DisplayedChannel, path: string, now: number): void {
+  try {
+    storage.setItem(RETURN_KEY, JSON.stringify({ channel, path, at: now }));
+  } catch {
+    // Private browsing can refuse storage: they come back to the connection settings instead.
+  }
+}
+
+/** Where to go after the provider's screen: the page the button was on, or the connection settings. */
+export function connectReturnPath(storage: Pick<Storage, "getItem">, channel: string | null, now: number): string {
+  try {
+    const kept = JSON.parse(storage.getItem(RETURN_KEY) ?? "null") as { channel?: unknown; path?: unknown; at?: unknown } | null;
+    if (!kept || kept.channel !== channel || typeof kept.path !== "string" || typeof kept.at !== "number") return SETTINGS_PATH;
+    const age = now - kept.at;
+    if (age < 0 || age > RETURN_MAX_MS || !/^\/(?![/\\])/.test(kept.path)) return SETTINGS_PATH;
+    return kept.path;
+  } catch {
+    return SETTINGS_PATH;
+  }
+}
+
+/**
+ * Goes to the provider's consent screen in this tab, and back to `backTo` (this page) after.
+ * Not a new tab: phones block one opened after a wait, and window.open with "noopener" answers
+ * null even when it worked, so every press used to say it was blocked (decision 214).
+ */
+export async function goConnect(channel: DisplayedChannel, { shop, backTo }: { shop?: string; backTo?: string } = {}): Promise<void> {
+  const url = await fetchConnectUrl(channel, shop);
+  try {
+    rememberConnectReturn(window.sessionStorage, channel, backTo ?? window.location.pathname + window.location.search, Date.now());
+  } catch {
+    // window.sessionStorage itself can throw: same as above.
+  }
+  // Back from there with the browser's own button, a phone shows this page as it was left, with
+  // the button still busy: load it afresh.
+  window.addEventListener("pageshow", (e) => e.persisted && window.location.reload());
+  window.location.assign(url);
+}
+
 const RESULT_MESSAGES: Record<string, string> = {
-  denied: "の連携がキャンセルされました。もう一度「接続する」から許可してください。",
-  invalid_state: "の連携リンクの有効期限が切れたか、正しくありません。もう一度「接続する」からやり直してください。",
-  invalid_request: "の連携画面から正しく戻れませんでした。もう一度「接続する」からやり直してください。",
+  denied: "の画面で許可されなかったため、つなげませんでした。つなぐときは、もう一度接続のボタンを押してください。",
+  invalid_state: "の画面を開いてから時間がたったため、つなげませんでした。もう一度接続のボタンを押してください。",
+  invalid_request: "の画面から正しく戻れませんでした。もう一度接続のボタンを押してください。",
   provider_error: "側で認証に失敗しました。時間をおいてもう一度お試しください。",
   account_lookup_failed: "のアカウント情報を取得できなかったため、接続を保存しませんでした。もう一度お試しください。",
 };

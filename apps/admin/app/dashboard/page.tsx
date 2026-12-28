@@ -4,6 +4,7 @@ import type { AuditLogEntry, ChannelSyncState, Readiness } from "@ai-ec/core";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
+import { describeConnectError, goConnect } from "@/lib/channel-connect";
 import { PlanUsageCard } from "@/components/dashboard/PlanUsageCard";
 import { EbaySandboxNotice } from "@/components/EbaySandboxNotice";
 import { homeStatus, homeTodo, ordersByShopText, yenFromUsdCents, type HomeTodo } from "@/lib/home";
@@ -76,12 +77,9 @@ export default function HomePage() {
 
   async function reconnect(channel: "base" | "ebay") {
     try {
-      const res = await apiGet<{ url: string }>(`/admin/oauth/${channel}/authorize-url`);
-      if (!window.open(res.url, "_blank", "noopener,noreferrer")) {
-        notify(`ポップアップがブロックされました。次のURLを開いて接続してください: ${res.url}`);
-      }
+      await goConnect(channel);
     } catch (err) {
-      notify(`接続の開始に失敗しました: ${apiErrorText(err)}`);
+      notify(describeConnectError(channel, err));
     }
   }
 

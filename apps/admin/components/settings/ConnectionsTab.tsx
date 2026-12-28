@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
-import { describeConnectError, describeConnectionsLoadError, fetchConnectUrl, oauthResultMessage } from "@/lib/channel-connect";
+import { connectReturnPath, describeConnectError, describeConnectionsLoadError, goConnect, oauthResultMessage } from "@/lib/channel-connect";
 import { connectionText } from "@/lib/connection-copy";
 import { relativeTime } from "@/lib/format";
 import { CHANNEL_META, DISPLAYED_CHANNELS, type DisplayedChannel } from "@/lib/channel-meta";
@@ -180,24 +180,23 @@ export default function ConnectionsTab() {
   }, [load]);
 
   // Back from a provider's consent screen: the OAuth callback redirects here with
-  // ?oauth=<channel>&result=<outcome>. Show it once, then drop it from the URL so a reload
-  // does not repeat the message.
+  // ?oauth=<channel>&result=<outcome>. Show it once, then go to the page the button was on
+  // (or drop it from the URL, so a reload does not repeat the message).
   const oauthChannel = searchParams.get("oauth");
   const oauthResult = searchParams.get("result");
+  const told = useRef(false);
   useEffect(() => {
     const outcome = oauthResultMessage(oauthChannel, oauthResult);
-    if (!outcome) return;
+    if (!outcome || told.current) return;
+    told.current = true;
     notify(outcome.message, outcome.type);
-    router.replace("/billing/?tab=connections");
+    router.replace(connectReturnPath(window.sessionStorage, oauthChannel, Date.now()));
   }, [oauthChannel, oauthResult, notify, router]);
 
   async function handleConnect(channel: DisplayedChannel, shop?: string) {
     setRedirecting(channel);
     try {
-      const url = await fetchConnectUrl(channel, shop);
-      // Same tab, not a popup: popups were blocked often enough to need a "open this URL by
-      // hand" fallback, and the callback now brings the merchant straight back here.
-      window.location.assign(url);
+      await goConnect(channel, { shop });
     } catch (err) {
       notify(describeConnectError(channel, err));
       setRedirecting(null);
