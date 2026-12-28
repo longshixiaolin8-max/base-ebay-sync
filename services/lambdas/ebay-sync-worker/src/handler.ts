@@ -1471,7 +1471,8 @@ export async function update(
     })
     .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")));
 
-  await resolveProductSyncErrors(db, { tenantId, productId, channel: "ebay", errorCodes: [PRICE_SWING_HOLD] });
+  // A price went with it, so eBay has this service's price again.
+  await resolveProductSyncErrors(db, { tenantId, productId, channel: "ebay", errorCodes: updatePayload.priceUsd !== undefined ? [PRICE_SWING_HOLD, "ebay_price_changed"] : [PRICE_SWING_HOLD] });
   if (priceHeld) {
     await recordSyncError(db, {
       tenantId,

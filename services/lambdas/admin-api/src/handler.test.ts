@@ -2198,6 +2198,7 @@ describe("admin-api handler", () => {
       listingId: "1234567890",
       pageUrl: "https://www.ebay.com/itm/1234567890",
       offerStatus: "PUBLISHED",
+      priceChanged: null,
       ebayImageCount: 1,
       baseImageCount: 2,
       photosMatchBase: false,
@@ -2228,6 +2229,22 @@ describe("admin-api handler", () => {
     getListingSnapshotMock.mockResolvedValueOnce({ listingId: "1", pageUrl: "https://www.ebay.com/itm/1", offerStatus: "PUBLISHED", imageUrls: photos });
     const res = await callHandler(makeEvent("GET", "/admin/products/product-1/ebay-page"));
     expect(JSON.parse(res.body!)).toMatchObject({ photosMatchBase: true, ebayImageCount: 2, baseImageCount: 2 });
+  });
+
+  it("GET /admin/products/{id}/ebay-page says when eBay sells it at a price this service did not send", async () => {
+    const read = async (price: unknown, listing: object = {}, pageUrl: string | null = "https://www.ebay.com/itm/1") => {
+      fakeDb = createFakeDb([[{ images: [] }], [{ externalId: "base-1", status: "published", sentUsdCents: 5000, ...listing }]]);
+      getListingSnapshotMock.mockResolvedValueOnce({ listingId: "1", pageUrl, offerStatus: "PUBLISHED", imageUrls: [], price });
+      return (JSON.parse((await callHandler(makeEvent("GET", "/admin/products/product-1/ebay-page"))).body!) as { priceChanged: unknown }).priceChanged;
+    };
+    const usd = (cents: number) => ({ cents, currency: "USD" });
+    expect(await read(usd(4000))).toEqual({ ebayUsdCents: 4000, sentUsdCents: 5000 });
+    expect(await read(usd(5000))).toBeNull();
+    expect(await read({ cents: 4000, currency: "GBP" })).toBeNull();
+    expect(await read(null)).toBeNull();
+    expect(await read(usd(4000), { sentUsdCents: null })).toBeNull();
+    expect(await read(usd(4000), { status: "error" })).toBeNull();
+    expect(await read(usd(4000), {}, null)).toBeNull();
   });
 
   it("GET /admin/products/{id}/ebay-page reports not linked without calling eBay", async () => {

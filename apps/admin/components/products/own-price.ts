@@ -1,4 +1,5 @@
 import type { ProfitPreviewData } from "../drafts/ProfitPreview";
+import type { PriceChanged } from "../../lib/ebay-page";
 import { typedNumber } from "../../lib/typed-number";
 import { needsMarginPrice } from "./price-advice";
 
@@ -10,6 +11,16 @@ export const canSetOwnPrice = (profit: ProfitPreviewData | null): boolean => pro
 
 /** The price eBay has now can be decided on as well, unless it is under the lowest profit. */
 export const canKeepPrice = (profit: ProfitPreviewData | null, nowUsdCents: number): boolean => canSetOwnPrice(profit) && !(profit?.ok && nowUsdCents < profit.floorUsdCents);
+
+/** eBay has another price than the one sent: the two to choose from, each only when it can be sent. */
+export function changedPriceChoices(profit: ProfitPreviewData | null, changed: PriceChanged): { back: boolean; keep: boolean; note: string | null } {
+  const back = canKeepPrice(profit, changed.sentUsdCents);
+  const keep = canKeepPrice(profit, changed.ebayUsdCents);
+  const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
+  const low = [keep ? null : changed.ebayUsdCents, back ? null : changed.sentUsdCents].filter((c): c is number => c !== null).map(usd);
+  if (!canSetOwnPrice(profit)) return { back, keep, note: "「価格設定」に足りないものがあるため、ここでは価格を決められません。" };
+  return { back, keep, note: low.length > 0 ? `${low.join(" と ")} は、決めておいた最低の利益を下回るため選べません。` : null };
+}
 
 /** Two prices so far apart that one may be a slip of the finger. */
 export const farApart = (a: number, b: number): boolean => a >= b * 2 || a * 2 <= b;

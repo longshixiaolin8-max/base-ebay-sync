@@ -1,10 +1,24 @@
 import { describe, expect, it } from "vitest";
 import type { ProfitPreviewData } from "../drafts/ProfitPreview";
-import { canKeepPrice, canSetOwnPrice, farApart, ownPrice } from "./own-price";
+import { canKeepPrice, canSetOwnPrice, changedPriceChoices, farApart, ownPrice } from "./own-price";
 
 const at = (priceUsdCents: number) => ({ priceUsdCents, netJpy: 0, profitJpy: 0 });
 const settings: ProfitPreviewData = { ok: true, floorUsdCents: 45_000, targetUsdCents: 49_900, atFloor: at(45_000), atTarget: at(49_900), current: at(49_900), pausedReason: null, fxRateDate: null };
 const without = (reason: string): ProfitPreviewData => ({ ok: false, reasons: [reason], messages: ["x"] });
+
+describe("a price that is not the one this service sent", () => {
+  const changed = { ebayUsdCents: 40_000, sentUsdCents: 49_900 };
+  it("offers both, but never one under the lowest profit", () => {
+    expect(changedPriceChoices(settings, { ...changed, ebayUsdCents: 47_000 })).toEqual({ back: true, keep: true, note: null });
+    expect(changedPriceChoices(settings, changed)).toEqual({ back: true, keep: false, note: expect.stringContaining("$400.00 は、") });
+    expect(changedPriceChoices(settings, { ebayUsdCents: 60_000, sentUsdCents: 40_000 })).toMatchObject({ back: false, keep: true, note: expect.stringContaining("$400.00") });
+  });
+  it("offers nothing the server would refuse when the settings cannot decide", () => {
+    expect(changedPriceChoices(without("fx_missing"), changed)).toMatchObject({ back: false, keep: false, note: expect.stringContaining("価格設定") });
+    expect(changedPriceChoices(null, changed)).toMatchObject({ back: false, keep: false });
+    expect(changedPriceChoices(without("profit_policy_missing"), changed)).toEqual({ back: true, keep: true, note: null });
+  });
+});
 
 describe("the seller's own price for a listing on eBay", () => {
   it("is taken as typed, in dollars and cents", () => {

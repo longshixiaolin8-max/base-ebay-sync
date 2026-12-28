@@ -974,7 +974,7 @@ describe("EbayAdapter", () => {
   it("reads whether a listing is still on eBay, concluding nothing from an unclear answer", async () => {
     const state = async (offers: unknown[] | 404) => {
       vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(offers === 404 ? jsonResponse({ errors: [] }, 404) : jsonResponse({ offers })));
-      return new EbayAdapter(config).getListingState("token", "SKU-1");
+      return (await new EbayAdapter(config).getListingState("token", "SKU-1")).state;
     };
     const offer = (listingStatus?: string) => ({ offerId: "o", sku: "SKU-1", status: "PUBLISHED", listing: { listingId: "1", listingStatus } });
     expect(await state([offer("ACTIVE")])).toBe("live");
@@ -992,6 +992,24 @@ describe("EbayAdapter", () => {
     expect(await state([offer("ENDED"), offer("ACTIVE")])).toBe("live");
     expect(await state([])).toBe("unknown");
     expect(await state(404)).toBe("unknown");
+  });
+
+  it("reads the price a buyer pays only when there is one clear dollar price", async () => {
+    const price = async (...offers: unknown[]) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(jsonResponse({ offers })));
+      return (await new EbayAdapter(config).getListingState("token", "SKU-1")).priceUsdCents;
+    };
+    const offer = (value: string, currency = "USD", over: object = {}) => ({ offerId: "o", sku: "SKU-1", status: "PUBLISHED", format: "FIXED_PRICE", listing: { listingId: "1", listingStatus: "ACTIVE" }, pricingSummary: { price: { value, currency } }, ...over });
+    expect(await price(offer("40.1"))).toBe(4010);
+    expect(await price(offer("40", "GBP"))).toBeNull();
+    expect(await price(offer("40", "USD", { format: "AUCTION" }))).toBeNull();
+    expect(await price(offer("x"))).toBeNull();
+    expect(await price(offer("40", "USD", { pricingSummary: undefined }))).toBeNull();
+    expect(await price(offer("40"), offer("50"))).toBeNull();
+    // One that has ended, or was never published, sells nothing.
+    expect(await price(offer("40", "USD", { listing: { listingStatus: "ENDED" } }), offer("50"))).toBe(5000);
+    expect(await price(offer("40", "USD", { status: "UNPUBLISHED" }))).toBeNull();
+    expect(await price()).toBeNull();
   });
 
   it("keeps the item fields this service does not manage: weight, condition note, brand, part number", async () => {

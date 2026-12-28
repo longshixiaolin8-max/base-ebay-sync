@@ -3318,7 +3318,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!product) return json(404, { error: "product_not_found" });
       const [listing] = await db
-        .select({ externalId: channelListings.externalId, status: channelListings.status })
+        .select({ externalId: channelListings.externalId, status: channelListings.status, sentUsdCents: channelListings.lastSyncedPriceUsdCents })
         .from(channelListings)
         .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.productId, id), eq(channelListings.channel, "ebay")))
         .limit(1);
@@ -3339,6 +3339,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const baseImages = product.images ?? [];
       // The photos the sync sends: BASE's, less any eBay may refuse (ebayImagePlan).
       const plan = ebayImagePlan(baseImages, product.imageSizes);
+      // Told only while it is on sale at one clear dollar price that this service did not send.
+      const shown = snap.pageUrl && snap.price?.currency === "USD" && snap.price.cents > 0 ? snap.price.cents : null;
+      const changed = listing.status === "published" && shown !== null && listing.sentUsdCents != null && shown !== listing.sentUsdCents;
       return json(200, {
         linked: true,
         sku: listing.externalId,
@@ -3346,6 +3349,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         listingId: snap.listingId,
         pageUrl: snap.pageUrl,
         offerStatus: snap.offerStatus,
+        priceChanged: changed ? { ebayUsdCents: shown, sentUsdCents: listing.sentUsdCents } : null,
         ebayImageCount: snap.imageUrls.length,
         baseImageCount: baseImages.length,
         photosMatchBase: snap.imageUrls.length === plan.use.length && snap.imageUrls.every((u, i) => u === plan.use[i]),

@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { useToast } from "@/components/Toast";
 import { PriceBreakdownFold, TakeHomeLine, type ProfitPreviewData } from "@/components/drafts/ProfitPreview";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
-import { canKeepPrice, canSetOwnPrice, ownPrice } from "./own-price";
+import type { PriceChanged } from "@/lib/ebay-page";
+import { canKeepPrice, canSetOwnPrice, changedPriceChoices, ownPrice } from "./own-price";
 import { needsMarginPrice, priceAdvice, type MarginPrice } from "./price-advice";
 
 const usd = (cents: number) => `$${(cents / 100).toFixed(2)}`;
@@ -21,7 +22,16 @@ interface Choice {
  * For a product on eBay: the price the shop's settings give today, or one the seller types.
  * Either is sent only after a second press.
  */
-export function PriceReview({ productId, listedUsdCents }: { productId: string; listedUsdCents: number | null }) {
+export function PriceReview({
+  productId,
+  listedUsdCents,
+  changed = null,
+}: {
+  productId: string;
+  listedUsdCents: number | null;
+  /** eBay's own answer, when it is not the price this service sent. */
+  changed?: PriceChanged | null;
+}) {
   const { notify } = useToast();
   const [loaded, setLoaded] = useState<{ profit: ProfitPreviewData | null; margin: MarginPrice | null } | null>(null);
   const [typed, setTyped] = useState("");
@@ -57,7 +67,7 @@ export function PriceReview({ productId, listedUsdCents }: { productId: string; 
   if (!loaded) return <p className="inventory-detail-hint">計算しています...</p>;
   const { profit } = loaded;
   const advice = priceAdvice(profit, loaded.margin, listedUsdCents);
-  const nowUsdCents = (profit?.ok ? profit.current?.priceUsdCents : null) ?? listedUsdCents;
+  const nowUsdCents = changed?.ebayUsdCents ?? (profit?.ok ? profit.current?.priceUsdCents : null) ?? listedUsdCents;
 
   if (sentUsdCents !== null) {
     return (
@@ -101,7 +111,9 @@ export function PriceReview({ productId, listedUsdCents }: { productId: string; 
           BASE の価格が ¥{waiting.fromJpy.toLocaleString()} から ¥{waiting.toJpy.toLocaleString()} に大きく変わったので、eBay の価格は変えていません。BASE の価格が正しいか確かめて、下で eBay の価格を決めてください。
         </p>
       )}
-      {advice.kind === "none" ? (
+      {changed ? (
+        <ChangedPrice changed={changed} profit={profit} onChoose={(usdCents) => setChoice({ usdCents, own: true, caution: null })} />
+      ) : advice.kind === "none" ? (
         <>
           {nowUsdCents !== null && <p style={{ fontSize: "0.85rem" }}>今の eBay の価格は {usd(nowUsdCents)} です。</p>}
           <p className="inventory-detail-hint">{advice.reason}</p>
@@ -130,8 +142,8 @@ export function PriceReview({ productId, listedUsdCents }: { productId: string; 
           </button>
         </>
       )}
-      {advice.kind !== "none" && <PriceBreakdownFold preview={profit} priceInput={(advice.usdCents / 100).toFixed(2)} />}
-      {waiting && nowUsdCents !== null && canKeepPrice(profit, nowUsdCents) && (
+      {!changed && advice.kind !== "none" && <PriceBreakdownFold preview={profit} priceInput={(advice.usdCents / 100).toFixed(2)} />}
+      {!changed && waiting && nowUsdCents !== null && canKeepPrice(profit, nowUsdCents) && (
         <button type="button" className="secondary" style={{ width: "100%", marginTop: 8 }} onClick={() => setChoice({ usdCents: nowUsdCents, own: true, caution: null })}>
           今の {usd(nowUsdCents)} のままにする
         </button>
@@ -156,6 +168,29 @@ export function PriceReview({ productId, listedUsdCents }: { productId: string; 
           )}
         </div>
       )}
+    </>
+  );
+}
+
+/** eBay sells it at a price this service did not send: the seller says which one is right. */
+function ChangedPrice({ changed, profit, onChoose }: { changed: PriceChanged; profit: ProfitPreviewData | null; onChoose: (usdCents: number) => void }) {
+  const { back, keep, note } = changedPriceChoices(profit, changed);
+  return (
+    <>
+      <p className="auth-error" role="status">
+        eBay の価格が {usd(changed.ebayUsdCents)} になっています。このサービスから送った価格は {usd(changed.sentUsdCents)} です。どちらにするか決めてください。
+      </p>
+      {back && (
+        <button type="button" style={{ width: "100%" }} onClick={() => onChoose(changed.sentUsdCents)}>
+          {usd(changed.sentUsdCents)} に戻す
+        </button>
+      )}
+      {keep && (
+        <button type="button" className="secondary" style={{ width: "100%", marginTop: 8 }} onClick={() => onChoose(changed.ebayUsdCents)}>
+          eBay の {usd(changed.ebayUsdCents)} に合わせる
+        </button>
+      )}
+      {note && <p className="inventory-detail-hint">{note}</p>}
     </>
   );
 }

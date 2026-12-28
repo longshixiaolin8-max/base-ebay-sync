@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { apiGet } from "@/lib/api-client";
-import { describeEbayPage, type EbayPageInfo } from "@/lib/ebay-page";
+import { describeEbayPage, type EbayPageInfo, type PriceChanged } from "@/lib/ebay-page";
 
 /** The product's real eBay page and whether eBay shows the BASE photos -- read live from eBay. */
-export function EbayPageLink({ productId }: { productId: string }) {
+export function EbayPageLink({ productId, onPrice }: { productId: string; onPrice?: (productId: string, changed: PriceChanged | null) => void }) {
   const [info, setInfo] = useState<EbayPageInfo | null>(null);
   const [failed, setFailed] = useState(false);
 
@@ -13,9 +13,12 @@ export function EbayPageLink({ productId }: { productId: string }) {
     setFailed(false);
     setInfo(null);
     apiGet<EbayPageInfo>(`/admin/products/${productId}/ebay-page`)
-      .then(setInfo)
+      .then((i) => {
+        setInfo(i);
+        onPrice?.(productId, i.linked ? (i.priceChanged ?? null) : null);
+      })
       .catch(() => setFailed(true));
-  }, [productId]);
+  }, [productId, onPrice]);
 
   useEffect(() => {
     load();
