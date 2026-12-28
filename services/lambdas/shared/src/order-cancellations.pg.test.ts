@@ -1,3 +1,4 @@
+import { mergeSaleLines } from "@ai-ec/core";
 import { channelListings, createDbClient, getLiveOrderProfit, orders, productMaster, type Database } from "@ai-ec/db";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -243,6 +244,26 @@ describe.skipIf(!DATABASE_URL)("orders cancelled on BASE or eBay (real Postgres)
     expect((await statusOf(b)).s).toBe("CANCELLED");
     const logged = await db.execute<{ actor: string }>(sql`SELECT actor FROM audit_log WHERE tenant_id = ${tenantId} AND action = 'order_shipped_on_marketplace'`);
     expect(logged.map((l) => l.actor)).toEqual(["system:base"]);
+  });
+
+  it("adds up two lines of one product in an eBay order, and waits until both are known or sent", async () => {
+    const [sale] = mergeSaleLines(
+      ["li-1", "li-2"].map((externalLineItemId) => ({ channel: "ebay" as const, externalOrderId: "E-2L", externalProductId: "p", quantitySold: 1, occurredAt: new Date(), externalLineItemId })),
+    );
+    const id = await order("ebay", "E-2L", bracelet);
+    await db.update(orders).set({ ebayLineItemId: sale!.externalLineItemId, quantity: 2 }).where(eq(orders.id, id));
+    const now = async () => (await db.select({ s: orders.status, fee: orders.ebayFeeUsdCents, back: orders.returnAmountUsdCents }).from(orders).where(eq(orders.id, id)))[0]!;
+    const said = (state: object) => applyOrderStates(db, tenantId, "ebay", new Map([["E-2L", { cancelled: false, ...state }]]));
+
+    await said({ shippedItemIds: ["li-1"], feeUsdCentsByItem: { "li-1": 300 } });
+    expect(await now()).toEqual({ s: "PAID", fee: null, back: null });
+    await said({ shippedItemIds: ["li-2", "li-1"], feeUsdCentsByItem: { "li-1": 300, "li-2": 200, "li-3": 9 } });
+    expect(await now()).toEqual({ s: "SHIPPED", fee: 500, back: null });
+    // Money back for one of the two is known as it is, and grows with the other's.
+    await said({ refundUsdCentsByItem: { "li-2": 1000 } });
+    expect((await now()).back).toBe(1000);
+    await said({ refundUsdCentsByItem: { "li-1": 1500, "li-2": 1000, "li-3": 9 } });
+    expect((await now()).back).toBe(2500);
   });
 
   it("marks only the items of an order that were sent", async () => {
