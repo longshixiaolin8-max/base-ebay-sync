@@ -17,6 +17,7 @@ const BILLING_ERROR_MESSAGE: Record<string, string> = {
   no_active_subscription: "有効なサブスクリプションが見つかりません。",
   no_stripe_customer: "Stripeの顧客情報が見つかりません。サポートにご連絡ください。",
   checkout_not_required: "お支払いは既に完了しています。",
+  already_subscribed: "契約はすでにあります。画面に出るまで1分ほどかかることがあります。少し待ってから、この画面を開き直してください。",
   not_found: "情報が見つかりませんでした。",
 };
 

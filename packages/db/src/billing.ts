@@ -149,6 +149,8 @@ export async function markTenantActive(
       stripeSubscriptionId: stripe.stripeSubscriptionId,
       gracePeriodEndsAt: null,
       trialEndsAt: null,
+      // Back after a cancellation: this contract's own end must be wound down again.
+      marketplaceOffboardedAt: null,
       lastBillingEventAt: eventCreatedAt,
       // Multi-tier commercial launch: resolved from the subscription's actual Stripe Price
       // id (see resolvePlanFromPriceId), never from client-supplied metadata -- the price
@@ -191,7 +193,11 @@ export async function markTenantMarketplaceOffboarded(db: Database, tenantId: st
 export async function findTenantByStripeCustomerId(
   db: BillingWriteDb,
   stripeCustomerId: string,
-): Promise<{ id: string } | undefined> {
-  const [row] = await db.select({ id: tenants.id }).from(tenants).where(eq(tenants.stripeCustomerId, stripeCustomerId)).limit(1);
-  return row;
+): Promise<{ id: string; status: TenantStatus; stripeSubscriptionId: string | null } | undefined> {
+  const [row] = await db
+    .select({ id: tenants.id, status: tenants.status, stripeSubscriptionId: tenants.stripeSubscriptionId })
+    .from(tenants)
+    .where(eq(tenants.stripeCustomerId, stripeCustomerId))
+    .limit(1);
+  return row as { id: string; status: TenantStatus; stripeSubscriptionId: string | null } | undefined;
 }

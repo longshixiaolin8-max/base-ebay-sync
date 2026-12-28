@@ -148,6 +148,7 @@ describe("markTenantActive", () => {
       stripeSubscriptionId: "sub_456",
       gracePeriodEndsAt: null,
       trialEndsAt: null,
+      marketplaceOffboardedAt: null,
       lastBillingEventAt: eventCreatedAt,
     });
   });
@@ -165,6 +166,7 @@ describe("markTenantActive", () => {
       stripeSubscriptionId: "sub_456",
       gracePeriodEndsAt: null,
       trialEndsAt: null,
+      marketplaceOffboardedAt: null,
       lastBillingEventAt: eventCreatedAt,
       plan: "pro",
     });

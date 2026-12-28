@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const markTenantActiveMock = vi.fn().mockResolvedValue(true);
 const markTenantPastDueMock = vi.fn().mockResolvedValue(true);
-const markTenantCanceledWithGraceMock = vi.fn().mockResolvedValue({ applied: true, gracePeriodEndsAt: new Date("2026-02-01T00:00:00Z") });
+const markTenantCanceledWithGraceMock = vi.fn().mockResolvedValue({ applied: true, gracePeriodEndsAt: new Date("2026-01-31T20:00:00Z") }); // 5:00 on 2/1 in Japan
 const findTenantByStripeCustomerIdMock = vi.fn();
 const claimWebhookEventMock = vi.fn();
 const completeWebhookEventMock = vi.fn().mockResolvedValue(undefined);
@@ -376,6 +376,68 @@ describe("POST /webhooks/stripe", () => {
     expect(failWebhookEventMock).not.toHaveBeenCalled();
   });
 
+  describe("a shop with two subscriptions", () => {
+    const own = { id: "tenant-a", status: "active", stripeSubscriptionId: "sub_own" };
+    const deliver = async (type: string, object: unknown) => {
+      constructEventMock.mockReturnValue({ id: "evt_1", created: EVENT_CREATED_UNIX, type, data: { object } });
+      return callHandler("{}", "sig_valid");
+    };
+    beforeEach(() => vi.stubEnv("OPERATOR_EMAIL", "operator@example.com"));
+    afterEach(() => vi.unstubAllEnvs());
+
+    it("keeps running when the other one ends or its payment fails", async () => {
+      findTenantByStripeCustomerIdMock.mockResolvedValue(own);
+      await deliver("customer.subscription.deleted", { id: "sub_other", customer: "cus_1" });
+      await deliver("customer.subscription.updated", { id: "sub_other", customer: "cus_1", status: "past_due" });
+      await deliver("invoice.payment_failed", { customer: "cus_1", parent: { subscription_details: { subscription: "sub_other" } } });
+      expect(markTenantCanceledWithGraceMock).not.toHaveBeenCalled();
+      expect(markTenantPastDueMock).not.toHaveBeenCalled();
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    it("still stops when its own one ends or fails", async () => {
+      findTenantByStripeCustomerIdMock.mockResolvedValue(own);
+      await deliver("customer.subscription.deleted", { id: "sub_own", customer: "cus_1" });
+      await deliver("invoice.payment_failed", { customer: "cus_1", parent: { subscription_details: { subscription: "sub_own" } } });
+      expect(markTenantCanceledWithGraceMock).toHaveBeenCalledTimes(1);
+      expect(markTenantPastDueMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("tells the operator, not the shop, when a second one is paid, and stays on the first", async () => {
+      findTenantByStripeCustomerIdMock.mockResolvedValue(own);
+      const res = await deliver("checkout.session.completed", { metadata: { tenantId: "tenant-a" }, customer: "cus_1", subscription: "sub_other" });
+      expect(res.statusCode).toBe(200);
+      expect(markTenantActiveMock).not.toHaveBeenCalled();
+      expect(sendEmailMock).toHaveBeenCalledTimes(1);
+      expect(sendEmailMock.mock.calls[0]![0]).toMatchObject({ to: "operator@example.com", bodyText: expect.stringContaining("sub_other") });
+    });
+
+    it("takes the new one of a shop that cancelled and came back", async () => {
+      findTenantByStripeCustomerIdMock.mockResolvedValue({ ...own, status: "canceled_grace" });
+      await deliver("checkout.session.completed", { metadata: { tenantId: "tenant-a" }, customer: "cus_1", subscription: "sub_new" });
+      expect(markTenantActiveMock).toHaveBeenCalledWith(expect.anything(), "tenant-a", expect.objectContaining({ stripeSubscriptionId: "sub_new" }), EVENT_CREATED_DATE);
+      expect(sendEmailMock).not.toHaveBeenCalled();
+    });
+
+    it("tells the operator of a chargeback with the day to answer by, and changes nothing for the shop", async () => {
+      const due_by = Date.UTC(2027, 0, 10, 20) / 1000; // 5:00 on 1/11 in Japan
+      const res = await deliver("charge.dispute.created", { id: "dp_1", amount: 2980, currency: "jpy", reason: "fraudulent", evidence_details: { due_by } });
+      expect(res.statusCode).toBe(200);
+      const mail = sendEmailMock.mock.calls[0]![0] as { to: string; bodyText: string };
+      expect(mail.to).toBe("operator@example.com");
+      expect(mail.bodyText).toContain("2,980 JPY");
+      expect(mail.bodyText).toContain("2027/1/11");
+      expect(markTenantPastDueMock).not.toHaveBeenCalled();
+    });
+
+    it("answers Stripe with success even when the operator's mail fails", async () => {
+      sendEmailMock.mockRejectedValue(new Error("mail down"));
+      const res = await deliver("charge.dispute.created", { id: "dp_1", amount: 1, currency: "jpy", reason: "general" });
+      expect(res.statusCode).toBe(200);
+      expect(failWebhookEventMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe("billing notice emails", () => {
     it("sends a past_due email once the mutation actually applies (invoice.payment_failed)", async () => {
       findTenantByStripeCustomerIdMock.mockResolvedValue({ id: "tenant-a" });
@@ -411,7 +473,8 @@ describe("POST /webhooks/stripe", () => {
       expect(sendEmailMock).toHaveBeenCalledTimes(1);
       const call = sendEmailMock.mock.calls[0]![0] as { to: string; subject: string; bodyText: string };
       expect(call.subject).toContain("解約");
-      expect(call.bodyText).toContain("2026-02-01");
+      expect(call.bodyText).toContain("2026/2/1");
+      expect(call.bodyText).toContain("BASE のお店と商品はそのまま");
     });
 
     it("does not send an email when the tenant has billingNotice notifications turned off", async () => {

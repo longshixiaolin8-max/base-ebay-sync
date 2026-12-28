@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { BaseAdapter } from "@ai-ec/adapter-base";
 import { continueProductPhotos, editProductPhotos, validatePhotoOrderEdit } from "./product-photos.js";
 import type { PhotoReorderDeps } from "./base-photo-reorder.js";
@@ -754,6 +755,9 @@ export function missingChannelConfig(channel: string, env: Record<string, string
   return [...missing, ...urls.filter((name) => !env[name]?.trim())];
 }
 
+/** Stripe's subscription states that charge, or will: another one beside it is a double charge. */
+const LIVE_SUBSCRIPTION = new Set(["active", "trialing", "past_due", "unpaid", "paused"]);
+
 /** Far above any listing here, and within what the column holds. */
 const MAX_PRICE_USD_CENTS = 100_000_000;
 
@@ -855,7 +859,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "POST" && path === "/admin/billing/checkout-session") {
       const billing = await getTenantBillingStatus(db, tenantId);
       if (!billing) return json(404, { error: "not_found" });
-      if (billing.status !== "pending_payment" && billing.status !== "trialing") {
+      // Never paid, or cancelled and coming back. Everyone else has a subscription to manage.
+      if (!["pending_payment", "trialing", "canceled_grace", "canceled"].includes(billing.status)) {
         return json(409, { error: "checkout_not_required", status: billing.status });
       }
 
@@ -881,6 +886,18 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (!priceId) return json(409, { error: "plan_not_available", plan: requestedPlan });
 
       let customerId = billing.stripeCustomerId;
+      // Two payment pages open at once (two tabs, a phone and a PC) would each start a
+      // subscription and charge the shop twice. Older pages are closed first, so none of them
+      // can still be paid after the check for a subscription.
+      if (customerId) {
+        const open = await stripe.checkout.sessions.list({ customer: customerId, status: "open", limit: 100 });
+        for (const s of open.data) {
+          // Refused when it was paid or ran out this very moment; the check below sees a paid one.
+          await stripe.checkout.sessions.expire(s.id).catch((err: unknown) => console.warn("checkout session not closed", (err as Error).message));
+        }
+        const subscriptions = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 100 });
+        if (subscriptions.data.some((s) => LIVE_SUBSCRIPTION.has(s.status))) return json(409, { error: "already_subscribed" });
+      }
       if (!customerId) {
         const [tenant] = await db
           .select({ contactEmail: tenants.contactEmail })
@@ -888,10 +905,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           .where(eq(tenants.id, tenantId))
           .limit(1);
         if (!tenant?.contactEmail) return json(409, { error: "billing_email_missing" });
-        const customer = await stripe.customers.create({
-          email: tenant.contactEmail,
-          metadata: { tenantId },
-        });
+        // The key makes two requests at once get one and the same customer.
+        const customer = await stripe.customers.create(
+          { email: tenant.contactEmail, metadata: { tenantId } },
+          { idempotencyKey: `customer-${createHash("sha256").update(`${tenantId}:${tenant.contactEmail}`).digest("hex")}` },
+        );
         customerId = customer.id;
         await setPendingTenantStripeCustomerId(db, tenantId, customerId);
       }
