@@ -5987,7 +5987,8 @@ a.home-stat:hover {
 .new-listing-photos li[data-state="uploading"] img {
   opacity: 0.55;
 }
-.new-listing-photos li[data-state="failed"] {
+.new-listing-photos li[data-state="failed"],
+.new-listing-photos li[data-state="unreadable"] {
   border-color: var(--danger);
 }
 .new-listing-photos img {

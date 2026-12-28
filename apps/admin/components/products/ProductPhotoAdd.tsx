@@ -54,7 +54,7 @@ export function ProductPhotoAdd({
         setStep(`写真を足しています(${i + 1} / ${files.length})。この画面を閉じないでください。`);
         const blob = await shrinkPhoto(file).catch(() => null);
         if (!blob) throw new Error(`${i + 1}枚目の写真を読み取れませんでした。別の写真を選んでください。`);
-        await uploadPhoto(slots[i]!, blob);
+        if (!(await uploadPhoto(slots[i]!, blob).catch(() => false))) throw new Error("写真を送れませんでした。電波の状態を確かめて、もう一度お試しください。");
         const r = await apiPost<{ images: string[]; ebay: "queued" | "not_listed" }>(`/admin/products/${productId}/photos/add`, { seen, path: slots[i]!.path });
         seen = r.images;
         queued ||= r.ebay === "queued";
