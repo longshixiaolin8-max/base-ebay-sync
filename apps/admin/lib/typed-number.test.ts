@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { typedNumber } from "./typed-number";
+import { plainNumber, typedNumber } from "./typed-number";
 
 describe("a number as a seller types it", () => {
   it("reads full-width digits, commas and units", () => {
@@ -10,5 +10,11 @@ describe("a number as a seller types it", () => {
   });
   it("refuses what is no clear number", () => {
     for (const text of ["1,5", "-100", "3千", "1e5", "0x10", "1.2.3", "円", "約3000", "3000-4000"]) expect(typedNumber(text), text).toBe("invalid");
+  });
+});
+
+describe("the same number in plain digits, for forms checked later", () => {
+  it("cleans a clear number and leaves the rest as typed, to be refused there", () => {
+    expect(["６.６%", "2,500円", "0", "", "1,5", "約3000", "-5"].map(plainNumber)).toEqual(["6.6", "2500", "0", "", "1,5", "約3000", "-5"]);
   });
 });

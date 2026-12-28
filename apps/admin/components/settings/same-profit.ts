@@ -1,3 +1,4 @@
+import { plainNumber } from "../../lib/typed-number";
 import type { ProfitPolicyForm } from "./profit-policy-form";
 
 /**
@@ -15,14 +16,14 @@ export const BASE_PLANS = {
 } as const;
 export type BasePlan = keyof typeof BASE_PLANS | "custom";
 
-const isZero = (raw: string) => raw.trim() !== "" && Number(raw) === 0;
+const isZero = (raw: string) => raw.trim() !== "" && Number(plainNumber(raw)) === 0;
 
 export function isSameProfit(f: ProfitPolicyForm): boolean {
   return f.costBasis === "base_price" && isZero(f.minimumProfitJpy) && isZero(f.targetMarkupPercent);
 }
 
 export function basePlanOf(f: ProfitPolicyForm): BasePlan {
-  const is = (raw: string, value: string) => raw.trim() !== "" && Number(raw) === Number(value);
+  const is = (raw: string, value: string) => raw.trim() !== "" && Number(plainNumber(raw)) === Number(value);
   for (const [plan, p] of Object.entries(BASE_PLANS)) {
     if (is(f.baseFeePercent, p.baseFeePercent) && is(f.baseFeeFixedJpy, p.baseFeeFixedJpy)) return plan as BasePlan;
   }
@@ -37,12 +38,12 @@ export function withBasePlan(f: ProfitPolicyForm, plan: BasePlan): ProfitPolicyF
 /** Fees the seller entered stay; none entered (blank, or the 0 saved for it) starts from the free plan. */
 export function toSameProfit(f: ProfitPolicyForm): ProfitPolicyForm {
   const same: ProfitPolicyForm = { ...f, costBasis: "base_price", minimumProfitJpy: "0", targetMarkupPercent: "0" };
-  return Number(f.baseFeePercent) > 0 ? same : withBasePlan(same, "standard");
+  return Number(plainNumber(f.baseFeePercent)) > 0 ? same : withBasePlan(same, "standard");
 }
 
 /** What a ¥10,000 sale on BASE leaves with these fees; null while they are not numbers. */
 export function exampleBaseNet(f: ProfitPolicyForm): number | null {
-  const [rate, fixed] = [f.baseFeePercent, f.baseFeeFixedJpy].map((v) => (/^\d+(\.\d+)?$/.test(v.trim()) ? Number(v) : NaN));
+  const [rate, fixed] = [f.baseFeePercent, f.baseFeeFixedJpy].map(plainNumber).map((v) => (/^\d+(\.\d+)?$/.test(v.trim()) ? Number(v) : NaN));
   const net = 10_000 - Math.ceil(Math.round(rate! * 100)) - fixed!;
   return Number.isFinite(net) && net > 0 ? net : null;
 }

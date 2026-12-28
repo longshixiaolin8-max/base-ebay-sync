@@ -9,6 +9,8 @@ import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
 import { stockShown, typedText, withKept, type EditText, type KeptEdit } from "./kept-edit";
 import { farApart } from "./own-price";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
+import { typedYen } from "@/lib/order-extra";
+import { typedNumber } from "@/lib/typed-number";
 
 /** V2 一元管理: edit a product once here; it reaches BASE (Japanese) and eBay (English). */
 
@@ -256,13 +258,15 @@ export function ProductEditPanel({
   const edit: Record<string, string | number> = {};
   if (ownsJapanese && titleJa.trim() !== product.title) edit.titleJa = titleJa;
   if (ownsJapanese && descriptionJa !== product.descriptionJa) edit.descriptionJa = descriptionJa;
-  if (ownsJapanese && price.trim() !== String(product.priceJpy)) edit.priceJpy = Number(price.trim());
+  const typedPrice = typedYen(price);
+  const priceProblem = ownsJapanese && (typedPrice === null || typedPrice === "invalid");
+  if (ownsJapanese && typedPrice !== product.priceJpy) edit.priceJpy = typeof typedPrice === "number" ? typedPrice : NaN;
   if (draft && titleEn.trim() !== draft.titleEn) edit.titleEn = titleEn;
   if (draft && descriptionEn !== draft.descriptionHtmlEn) edit.descriptionHtmlEn = descriptionEn;
   const changedKeys = Object.keys(edit);
-  const stockTrimmed = stockInput.trim();
-  const stockValid = /^\d{1,4}$/.test(stockTrimmed);
-  const stockChanged = stock !== null && stockValid && Number(stockTrimmed) !== stock;
+  const typedStock = typedNumber(stockInput);
+  const stockValid = typeof typedStock === "number" && Number.isInteger(typedStock) && typedStock <= 9999;
+  const stockChanged = stock !== null && stockValid && typedStock !== stock;
   useUnsavedGuard(changedKeys.length > 0 || stockChanged);
   // After the effect above, which reads what was typed over the product as it was.
   useEffect(() => {
@@ -276,6 +280,7 @@ export function ProductEditPanel({
 
   async function save() {
     if (changedKeys.length === 0) return;
+    if (priceProblem) return setError("価格は、円の数字で入れてください(例: 3500)。");
     const targets = [writesBase ? "BASE" : null, writesEbay ? "eBay" : null].filter(Boolean).join(" と ");
     const slip =
       typeof edit.priceJpy === "number" && farApart(edit.priceJpy, product.priceJpy)
@@ -324,8 +329,8 @@ export function ProductEditPanel({
 
   /** V2 一元管理: stock goes to BASE first, then here, then eBay. Refused if it moved meanwhile. */
   async function saveStock() {
-    if (stock === null || !stockChanged) return;
-    const next = Number(stockTrimmed);
+    if (stock === null || !stockChanged || typeof typedStock !== "number") return;
+    const next = typedStock;
     const to = isApp ? (ebayPublished ? "このサービスと eBay" : "このサービス") : ebayPublished ? "BASE と eBay" : "BASE";
     if (!window.confirm(`${to} の在庫数を ${stock}個 → ${next}個 に変えます。よろしいですか?`)) return;
     setSavingStock(true);
@@ -489,7 +494,7 @@ export function ProductEditPanel({
                 </button>
               </div>
               <p className="inventory-detail-hint">
-                {stockTrimmed !== "" && !stockValid
+                {typedStock !== null && !stockValid
                   ? "0〜9999 の整数で入れてください。"
                   : isApp
                     ? `在庫は上の内容とは別に、このボタンで保存${ebayPublished ? "し、eBay に反映" : ""}します。売れて数が変わっていたら保存せずにお知らせします。`

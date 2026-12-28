@@ -41,7 +41,9 @@ describe("profit policy form", () => {
     expect(save("0")).toMatchObject({ ok: true, body: { usDutyBps: 0 } });
     const blank = save(" ");
     expect(blank.ok && "usDutyBps" in blank.body).toBe(false);
-    expect(save("12.5%")).toEqual({ ok: false, error: expect.stringContaining("アメリカの関税") });
+    expect(save("１２.５%")).toEqual(r);
+    // "12,5" may be 12.5 or a slip for 125: refused, never guessed.
+    expect(save("12,5")).toEqual({ ok: false, error: expect.stringContaining("アメリカの関税") });
     // 14.6% of fees and 90% of duty leave nothing.
     expect(save("90").ok).toBe(false);
   });

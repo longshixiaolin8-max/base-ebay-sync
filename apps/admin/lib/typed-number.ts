@@ -13,3 +13,12 @@ export function typedNumber(text: string): number | null | "invalid" {
   if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(plain)) return "invalid";
   return Number(plain.replaceAll(",", ""));
 }
+
+/**
+ * The same number in plain digits ("６.６%" → "6.6"), for forms that keep what was typed as text and
+ * check it later. What is no clear number is returned as typed, for that check to refuse.
+ */
+export function plainNumber(text: string): string {
+  const n = typedNumber(text);
+  return typeof n === "number" ? String(n) : text;
+}

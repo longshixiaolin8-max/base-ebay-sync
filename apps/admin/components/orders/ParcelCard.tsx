@@ -10,6 +10,7 @@ import { trackingProblem, trackingResultText, type TrackingSyncStatus } from "@/
 import { dueText, type Parcel } from "@/lib/shipping-list";
 import { EbayTrackingFields, TrackingHint } from "./OrderTracking";
 import { BuyerWishes, ShipToAddress } from "./ShipToAddress";
+import { typedYen } from "@/lib/order-extra";
 
 /** One parcel: what goes in, where, by when, and "sent" with its tracking number. */
 export function ParcelCard({ parcel, now, onSent }: { parcel: Parcel; now: number; onSent: () => Promise<void> }) {
@@ -29,25 +30,26 @@ export function ParcelCard({ parcel, now, onSent }: { parcel: Parcel; now: numbe
   const duty = parcel.lines.find((l) => l.ddp.status === "required" && !l.ddpConfirmedAt);
   const dutyUnknown = !duty && parcel.lines.some((l) => l.ddp.status === "unknown");
   const address = parcel.base ?? (parcel.ebay?.address === undefined ? null : { referenceId: null, ...parcel.ebay, address: parcel.ebay.address });
-  const costOk = /^\d*$/.test(shippingJpy.trim());
+  const typedCost = typedYen(shippingJpy);
+  const costOk = typedCost !== "invalid";
   const blocked = (isEbay && trackingProblem(tracking.trackingNumber, tracking.carrier) !== null) || (Boolean(duty) && !ddpConfirmed) || !costOk;
 
   async function send() {
     setBusy(true);
     setError(null);
-    let cost = shippingJpy.trim();
+    let cost = typedCost === "invalid" ? null : typedCost;
     let result: { text: string; ok: boolean } = { text: "発送済みにしました。", ok: true };
     try {
       for (const line of parcel.lines) {
         const res = await apiPost<{ ebayTrackingSyncStatus?: TrackingSyncStatus; shippingNoticeEmailStatus?: string }>(`/admin/orders/${line.id}/status`, {
           status: "SHIPPED",
-          extra: cost ? { shippingCostJpy: Number(cost) } : undefined, // one parcel, one postage
+          extra: cost !== null ? { shippingCostJpy: cost } : undefined, // one parcel, one postage
           trackingNumber: tracking.trackingNumber.trim() || undefined,
           shippingCarrierCode: tracking.carrier.trim() || undefined,
           ddpConfirmed: ddpConfirmed || undefined,
           buyerAlreadyTold: told.current || undefined,
         });
-        cost = "";
+        cost = null;
         setShippingJpy("");
         if (res.shippingNoticeEmailStatus === "sent") told.current = true;
         if (res.shippingNoticeEmailStatus === "failed") result = { text: "発送済みにしましたが、購入者へのお知らせメールは送れませんでした。", ok: false };

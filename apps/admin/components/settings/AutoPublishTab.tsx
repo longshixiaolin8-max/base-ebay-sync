@@ -9,17 +9,12 @@ import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Switch } from "@/components/ui/Switch";
+import { typedYen } from "@/lib/order-extra";
 
 interface AutoPublishState {
   policy: AutoPublishPolicy;
   publishedToday: number;
   recentHolds: Array<{ productId: string; after: { reasons?: string[]; matchedKeywords?: string[] } | null; createdAt: string }>;
-}
-
-function toNumberOrNull(v: string): number | null {
-  if (v.trim() === "") return null;
-  const n = Number(v);
-  return Number.isFinite(n) ? Math.round(n) : null;
 }
 
 /**
@@ -54,6 +49,16 @@ export default function AutoPublishTab() {
     } finally {
       setSaving(false);
     }
+  }
+
+  /** An unreadable limit stops the save: read as "no limit" it would list what the seller meant to keep back. */
+  function saveLimits() {
+    if (!form) return;
+    const min = typedYen(form.min);
+    const max = typedYen(form.max);
+    if (min === "invalid" || max === "invalid" || max === 0) return notify("価格の下限と上限は、円の数字で入れてください(例: 3500)。制限しないときは空欄にします。");
+    if (min !== null && max !== null && min > max) return notify("価格の下限が、上限より高くなっています。");
+    void save({ minPriceJpy: min, maxPriceJpy: max });
   }
 
   if (!state || !form) return <div className="card card-pad">読み込み中...</div>;
@@ -107,17 +112,17 @@ export default function AutoPublishTab() {
         </div>
         <label className="settings-field">
           価格の下限(円・空欄で制限なし)
-          <input type="number" min={0} value={form.min} onChange={(e) => setForm({ ...form, min: e.target.value })} />
+          <input type="text" inputMode="numeric" value={form.min} onChange={(e) => setForm({ ...form, min: e.target.value })} />
         </label>
         <label className="settings-field">
           価格の上限(円・空欄で制限なし)
-          <input type="number" min={1} value={form.max} onChange={(e) => setForm({ ...form, max: e.target.value })} />
+          <input type="text" inputMode="numeric" value={form.max} onChange={(e) => setForm({ ...form, max: e.target.value })} />
         </label>
         <div className="settings-form-actions">
           <button
             type="button"
             disabled={saving}
-            onClick={() => save({ minPriceJpy: toNumberOrNull(form.min), maxPriceJpy: toNumberOrNull(form.max) })}
+            onClick={saveLimits}
           >
             {saving ? "保存中..." : "条件を保存"}
           </button>

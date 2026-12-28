@@ -4,6 +4,7 @@ import { useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
 import { Fold } from "@/components/drafts/Fold";
 import { estimateReplenishment } from "./replenishment";
+import { plainNumber } from "@/lib/typed-number";
 
 interface Risk {
   productId: string;
@@ -13,7 +14,8 @@ interface Risk {
 }
 
 function parseDays(raw: string): number {
-  return /^\d{1,4}$/.test(raw) ? Number(raw) : NaN;
+  const n = plainNumber(raw);
+  return /^\d{1,4}$/.test(n) ? Number(n) : NaN;
 }
 
 export function ReplenishmentPlanner({ productId, available, archived }: {

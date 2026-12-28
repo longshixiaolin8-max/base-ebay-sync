@@ -150,3 +150,18 @@ describe("what is saved and what is not", () => {
     expect(place({ ...saved, profit: { ...own, minimumProfitJpy: "" } })).toBe("setup-price");
   });
 });
+
+describe("numbers as a phone types them", () => {
+  const typed: AutoPublishSetupForm = { ...NEW_SETUP_FORM, intlShippingJpy: "２，５００円", enableAutoPublish: false, feesConfirmed: true, profit: { ...toSameProfit(EMPTY_PROFIT_POLICY_FORM), baseFeePercent: "６.６％", baseFeeFixedJpy: "４０", usDutyPercent: "１２.５%" } };
+
+  it("saves full-width digits, commas and units as the same number", () => {
+    const r = buildSetupRequests(typed);
+    expect(r.ok && r.requests.pricingDefaults.defaultShippingCostJpyIntl).toBe(2500);
+    expect(r.ok && r.requests.profitPolicy).toMatchObject({ baseFeeRateBps: 660, baseFeeFixedJpy: 40, usDutyBps: 1250 });
+    expect(priceRuleText({ ...typed.profit, minimumProfitJpy: "０" })).toBe("BASE と同じ利益にする");
+  });
+
+  it("refuses what is no clear number instead of guessing", () => {
+    for (const intlShippingJpy of ["2,5", "2500〜3000", "-100", "2500.5"]) expect(buildSetupRequests({ ...typed, intlShippingJpy }).ok, intlShippingJpy).toBe(false);
+  });
+});

@@ -33,6 +33,7 @@ import {
   type UploadSlot,
   uploadPhoto,
 } from "@/lib/new-listing";
+import { typedYen } from "@/lib/order-extra";
 
 /**
  * V2 直接出品: photos → a few facts → listed on BASE (and drafted for eBay). One screen, built
@@ -75,12 +76,10 @@ function fieldsOf(l: NewListing): Fields {
   };
 }
 
-/** Digits only (full-width digits and commas are what phones often type). */
+/** A whole number as typed on a phone ("３，５００円"); NaN for anything else ("1,5" is not 15). */
 function toInt(text: string): number | null {
-  const normalized = text.replace(/[０-９]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0xfee0)).replace(/[,，\s円¥]/g, "");
-  if (normalized === "") return null;
-  const n = Number(normalized);
-  return Number.isFinite(n) ? n : NaN;
+  const n = typedYen(text);
+  return n === "invalid" ? NaN : n;
 }
 
 function patchOf(f: Fields, photos: Photo[]) {
