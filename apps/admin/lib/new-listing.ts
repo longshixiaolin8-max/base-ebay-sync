@@ -9,7 +9,7 @@
  */
 
 import { getSupabaseClient } from "./supabase-client";
-import { TimedOut, within } from "./within";
+import { within } from "./within";
 
 export const LISTING_PHOTO_BUCKET = "listing-photos";
 export const MAX_PHOTOS = 20;
@@ -212,15 +212,21 @@ export async function shrinkPhoto(file: Blob): Promise<Blob> {
 
 const PHOTO_WAIT_MS = 120_000;
 
-/** Uploads one shrunk photo straight to storage with the slot the server gave. */
-export async function uploadPhoto(slot: UploadSlot, blob: Blob): Promise<void> {
-  // A photo that never ends would keep the item from being listed: it is given up, to be chosen again.
+/**
+ * Uploads one shrunk photo straight to storage with the slot the server gave. False: refused there
+ * for good. Throws when sending it again to the same place can help.
+ */
+export async function uploadPhoto(slot: UploadSlot, blob: Blob): Promise<boolean> {
+  // A photo that never ends would keep the item from being listed.
   const { error } = await within(PHOTO_WAIT_MS, () =>
     getSupabaseClient().storage.from(LISTING_PHOTO_BUCKET).uploadToSignedUrl(slot.path, slot.token, blob, { contentType: "image/jpeg" }),
-  ).catch((err: unknown) => {
-    throw err instanceof TimedOut ? new Error("写真を送り終わりませんでした。電波の状態を確かめて、もう一度お試しください。") : err;
-  });
-  if (error) throw new Error(`写真をアップロードできませんでした: ${error.message}`);
+  );
+  if (!error) return true;
+  const { status, statusCode } = error as { status?: number; statusCode?: string };
+  // The first try got through and only its answer was lost. Storage says so with HTTP 400 and "409".
+  if (status === 409 || statusCode === "409" || /AlreadyExists$/.test(statusCode ?? "")) return true;
+  if (status !== undefined && status < 500 && status !== 429 && status !== 423) return false;
+  throw error;
 }
 
 /** Runs `work` over `items`, at most `limit` at a time, in order of start. */

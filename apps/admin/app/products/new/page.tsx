@@ -4,8 +4,10 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
-import { autosaveFailure, autosaveText, type Autosave } from "@/lib/autosave";
+import { type ChosenPhoto, photosHeldBack, sendPhotos } from "@/lib/photo-send";
+import { againCanHelp, autosaveFailure, autosaveText, type Autosave } from "@/lib/autosave";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
+import { isConnectionLost } from "@/lib/return-to";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -18,7 +20,6 @@ import {
   defaultTarget,
   type EbayReadiness,
   fillEmptyFromDraft,
-  inBatches,
   type ListingProblem,
   type ListingTarget,
   type ListingTemplate,
@@ -30,10 +31,8 @@ import {
   problemsText,
   type PublishResult,
   publishProgressText,
-  shrinkPhoto,
   TARGETS,
   type UploadSlot,
-  uploadPhoto,
 } from "@/lib/new-listing";
 import { typedYen } from "@/lib/order-extra";
 
@@ -45,11 +44,11 @@ import { typedYen } from "@/lib/order-extra";
  */
 
 interface Photo {
-  /** Storage path once a slot is given; the key on screen. */
   key: string;
+  /** In the storage, once it is through. */
   path: string | null;
   preview: string | null;
-  state: "uploading" | "ready" | "failed";
+  state: "uploading" | "ready" | "failed" | "unreadable";
 }
 
 interface Fields {
@@ -135,7 +134,11 @@ function NewListingPage() {
   /** Where the automatic save stands, said under the button; null while nothing was entered. */
   const [autosave, setAutosave] = useState<Autosave | null>(null);
   const [retry, setRetry] = useState(0);
-  useUnsavedGuard(autosave !== null && autosave.state !== "saved");
+  /** The photos chosen here that are not through yet. */
+  const chosenPhotos = useRef(new Map<string, ChosenPhoto>());
+  const chosenCount = useRef(0);
+  // A photo still on its way, or not through, is lost with the page.
+  useUnsavedGuard((autosave !== null && autosave.state !== "saved") || photos.some((p) => p.state !== "ready"));
   /** The listing already on screen: the id in the address changing to it reloads nothing. */
   const shownId = useRef<string | null>(null);
   /** The draft being made (or made) for this form: typing and choosing photos at once make only one. */
@@ -163,12 +166,14 @@ function NewListingPage() {
           if (cancelled) return;
           setListing(l);
           setFields(fieldsOf(l));
+          chosenPhotos.current.clear();
           setPhotos(l.photos.map((path, i) => ({ key: path, path, preview: l.photoUrls?.[i] ?? null, state: "ready" })));
           setProblems([]);
           if (l.status === "published" && l.productId) setDone({ status: "published", productId: l.productId, ebay: l.target === "base" ? "not_requested" : "drafting" });
         } else {
           setListing(null);
           setFields(connectedRef.current ? { ...EMPTY_FIELDS, target: defaultTarget(connectedRef.current) } : EMPTY_FIELDS);
+          chosenPhotos.current.clear();
           setPhotos([]);
           setDone(null);
           setProgress(null);
@@ -359,29 +364,46 @@ function NewListingPage() {
     const room = MAX_PHOTOS - photos.length;
     const chosen = Array.from(files).slice(0, Math.max(0, room));
     if (chosen.length < files.length) setError(`写真は${MAX_PHOTOS}枚までです。最初の${chosen.length}枚を追加します。`);
+    if (fileInput.current) fileInput.current.value = "";
     if (chosen.length === 0) return;
+    const added = chosen.map((file): ChosenPhoto => ({ key: `chosen-${++chosenCount.current}`, file }));
+    for (const p of added) chosenPhotos.current.set(p.key, p);
+    // On screen at once: without a connection they wait there to be sent again.
+    setPhotos((ps) => [...ps, ...added.map((p): Photo => ({ key: p.key, path: null, preview: URL.createObjectURL(p.file), state: "uploading" }))]);
+    setProblems((ps) => ps.filter((p) => p.field !== "photos"));
+    await send(added);
+  }
+
+  async function send(list: ChosenPhoto[]) {
+    const keys = new Set(list.map((p) => p.key));
+    const waiting = (p: Photo) => keys.has(p.key) && p.state === "uploading";
+    setPhotos((ps) => ps.map((p) => (keys.has(p.key) ? { ...p, state: "uploading" } : p)));
     try {
-      const { id } = await ensureListing();
-      const { slots } = await apiPost<{ slots: UploadSlot[] }>(`/admin/new-listings/${id}/photos`, { count: chosen.length });
-      const added: Photo[] = slots.map((s, i) => ({ key: s.path, path: s.path, preview: URL.createObjectURL(chosen[i]!), state: "uploading" }));
-      setPhotos((ps) => [...ps, ...added]);
-      setProblems((ps) => ps.filter((p) => p.field !== "photos"));
-      await inBatches(chosen, 3, async (file, i) => {
-        const slot = slots[i]!;
-        let state: Photo["state"] = "ready";
-        try {
-          await uploadPhoto(slot, await shrinkPhoto(file));
-        } catch {
-          state = "failed";
+      const takeSlots = async (count: number) => {
+        const { id } = await ensureListing();
+        return (await apiPost<{ slots: UploadSlot[] }>(`/admin/new-listings/${id}/photos`, { count })).slots;
+      };
+      await sendPhotos(list, takeSlots, (key, end) => {
+        if (!chosenPhotos.current.has(key)) return; // taken off meanwhile, or another draft is open
+        if (end.state === "ready") {
+          chosenPhotos.current.delete(key);
+          touched();
         }
-        touched();
-        setPhotos((ps) => ps.map((p) => (p.key === slot.path ? { ...p, state } : p)));
+        setPhotos((ps) => ps.map((p) => (p.key === key ? { ...p, ...end } : p)));
       });
     } catch (err) {
-      setError(apiErrorText(err));
-    } finally {
-      if (fileInput.current) fileInput.current.value = "";
+      // Without a connection the photos themselves say so: opening the page again, as the usual words advise, would lose them.
+      if (!isConnectionLost(err)) setError(apiErrorText(err));
+      // A decision (the month's photos are used up) stays the same however often they are sent.
+      const again = againCanHelp(err) || (err as { status?: unknown }).status === 401;
+      setPhotos((ps) => (again ? ps.map((p) => (waiting(p) ? { ...p, state: "failed" } : p)) : ps.filter((p) => !waiting(p))));
     }
+  }
+
+  function sendAgain() {
+    setError(null);
+    const failed = new Set(photos.filter((p) => p.state === "failed").map((p) => p.key));
+    void send([...chosenPhotos.current.values()].filter((p) => failed.has(p.key)));
   }
 
   function movePhoto(index: number, by: -1 | 1) {
@@ -396,6 +418,7 @@ function NewListingPage() {
 
   function removePhoto(key: string) {
     touched();
+    chosenPhotos.current.delete(key);
     setPhotos((ps) => ps.filter((p) => p.key !== key));
   }
 
@@ -540,7 +563,8 @@ function NewListingPage() {
 
   const readyCount = photos.filter((p) => p.state === "ready").length;
   const failedCount = photos.filter((p) => p.state === "failed").length;
-  const heldBack = uploading ? null : failedCount > 0 ? "送れなかった写真があります。上の「写真」で外して、選び直してください。" : problemsText(problems);
+  const photosWaiting = photosHeldBack(failedCount, photos.filter((p) => p.state === "unreadable").length);
+  const heldBack = uploading ? null : (photosWaiting ?? problemsText(problems));
 
   return (
     <>
@@ -596,7 +620,8 @@ function NewListingPage() {
                   {p.preview ? <img src={p.preview} alt={`写真 ${i + 1}`} /> : <span className="new-listing-photo-missing">写真 {i + 1}</span>}
                   {i === 0 && <span className="new-listing-photo-main">メイン</span>}
                   {p.state === "uploading" && <span className="new-listing-photo-state">送信中</span>}
-                  {p.state === "failed" && <span className="new-listing-photo-state bad">失敗</span>}
+                  {p.state === "failed" && <span className="new-listing-photo-state bad">未送信</span>}
+                  {p.state === "unreadable" && <span className="new-listing-photo-state bad">読めない</span>}
                   {editable && (
                     <div className="new-listing-photo-tools">
                       <button type="button" className="ghost" disabled={i === 0} onClick={() => movePhoto(i, -1)} aria-label={`写真 ${i + 1} を前へ`}>
@@ -622,7 +647,12 @@ function NewListingPage() {
               )}
             </ol>
           )}
-          {failedCount > 0 && <p className="new-listing-field-error">送れなかった写真が{failedCount}枚あります。外してから選び直してください。</p>}
+          {!uploading && photosWaiting && <p className="new-listing-field-error">{photosWaiting}</p>}
+          {!uploading && failedCount > 0 && (
+            <button type="button" className="secondary" onClick={sendAgain}>
+              もう一度送る
+            </button>
+          )}
           {problemFor("photos") && <p className="new-listing-field-error" data-problem="">{problemFor("photos")}</p>}
         </section>
 
@@ -785,7 +815,7 @@ function NewListingPage() {
               {heldBack}
             </p>
           )}
-          <button type="button" disabled={publishing || uploading || failedCount > 0} onClick={() => void publish()}>
+          <button type="button" disabled={publishing || uploading || photosWaiting !== null} onClick={() => void publish()}>
             {publishing ? "出品しています…" : uploading ? "写真を送っています…" : listing && !listing.editable ? "続きから出品する" : "出品する"}
           </button>
         </div>
