@@ -25,9 +25,7 @@ export interface ScheduledPublish {
 
 export interface DraftsKpi {
   reviewPending: number;
-  needsFix: number;
   publishedToday: number;
-  avgConfidence: number;
 }
 
 export interface ProductDetailRow {

@@ -24,6 +24,8 @@ const verifyBearerTokenMock = vi.fn(async (authHeader?: string) => {
 
 const getShopHealthMock = vi.fn();
 const listShopAuditLogMock = vi.fn();
+const listReviewDraftsMock = vi.fn();
+const listSyncJobsMock = vi.fn();
 const computeSyncConfidenceMock = vi.fn().mockResolvedValue({
   channel: "ebay",
   score: 100,
@@ -240,6 +242,9 @@ vi.mock("@ai-ec/db", () => ({
   oauthConnections: { updatedAt: "updatedAt" },
   getLatestSyncedAt: (...args: unknown[]) => getLatestSyncedAtMock(...args),
   listShopAuditLog: (...args: unknown[]) => listShopAuditLogMock(...args),
+  // How the two lists choose their rows is checked in cut-lists.pg.test.ts.
+  listReviewDrafts: (...args: unknown[]) => listReviewDraftsMock(...args),
+  listSyncJobs: (...args: unknown[]) => listSyncJobsMock(...args),
   // The searches themselves are checked in search.pg.test.ts.
   searchCondition: () => undefined,
   getShopHealth: (...args: unknown[]) => getShopHealthMock(...args),
@@ -836,97 +841,59 @@ describe("admin-api handler", () => {
   });
 
   describe("GET /admin/drafts", () => {
-    it("returns an empty queue without ever calling selectDistinctOn when there are no ai_generated products", async () => {
-      fakeDb = createFakeDb([[], [{ count: 0 }]]); // pendingProducts, publishedTodayRow
+    const createdAt = new Date("2024-04-30T14:25:00.000Z");
+    const row = {
+      draft: {
+        id: "d1",
+        categoryCandidates: [{ ebayCategoryId: "1", label: "Home & Garden > Kitchen" }],
+        confidenceFlags: { brand: "confirmed", material: "confirmed", size: "uncertain", authenticity: "unknown", condition: "confirmed" },
+        needsHumanReview: true,
+        sourceContentHash: "hash-A",
+        sourcePriceJpy: null,
+        generationSource: null,
+        createdAt,
+      },
+      product: { id: "p1", title: "スタッキングマグカップ", sku: "MUG-GR-001", images: ["a", "b"], contentHash: "hash-A", descriptionJa: "", priceJpy: 100 },
+    };
+
+    it("answers an empty queue", async () => {
+      fakeDb = createFakeDb([[{ count: 0 }]]);
+      listReviewDraftsMock.mockResolvedValueOnce({ total: 0, rows: [] });
       const res = await callHandler(makeEvent("GET", "/admin/drafts"));
       expect(res.statusCode).toBe(200);
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.drafts).toEqual([]);
-      expect(parsed.kpi).toEqual({ reviewPending: 0, needsFix: 0, publishedToday: 0, avgConfidence: 0 });
+      expect(JSON.parse(res.body!)).toEqual({ drafts: [], total: 0, kpi: { reviewPending: 0, publishedToday: 0 } });
     });
 
-    it("joins each ai_generated product with its latest draft and computes a real per-draft confidence score", async () => {
-      const createdAt = new Date("2024-04-30T14:25:00.000Z");
-      fakeDb = createFakeDb([
-        [
-          { id: "p1", title: "スタッキングマグカップ", sku: "MUG-GR-001", images: [], contentHash: "hash-A", status: "ai_generated", updatedAt: createdAt },
-        ], // pendingProducts
-        [
-          {
-            id: "d1",
-            productId: "p1",
-            createdAt,
-            categoryCandidates: [{ ebayCategoryId: "1", label: "Home & Garden > Kitchen" }],
-            confidenceFlags: { brand: "confirmed", material: "confirmed", size: "uncertain", authenticity: "unknown", condition: "confirmed" },
-            needsHumanReview: true,
-            sourceContentHash: "hash-A",
-          },
-        ], // latestDrafts
-        [{ count: 8 }], // publishedTodayRow
-      ]);
-      countProductsByStatusMock.mockResolvedValueOnce(1);
-
-      const res = await callHandler(makeEvent("GET", "/admin/drafts"));
-      expect(res.statusCode).toBe(200);
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.drafts).toEqual([
-        expect.objectContaining({
-          id: "d1",
-          productId: "p1",
-          title: "スタッキングマグカップ",
-          sku: "MUG-GR-001",
-          categoryLabel: "Home & Garden > Kitchen",
-          confidenceScore: 60,
-          needsHumanReview: true,
-          sourceMismatch: false,
-        }),
-      ]);
-      expect(parsed.kpi).toEqual({ reviewPending: 1, needsFix: 1, publishedToday: 8, avgConfidence: 60 });
+    it("gives each product with its text's own score, one photo, and the figures of the whole shop", async () => {
+      fakeDb = createFakeDb([[{ count: 8 }]]);
+      countProductsByStatusMock.mockResolvedValueOnce(301);
+      const changed = { ...row, draft: { ...row.draft, id: "d2", categoryCandidates: [], sourceContentHash: "hash-OLD" } };
+      listReviewDraftsMock.mockResolvedValueOnce({ total: 250, rows: [row, changed] });
+      const parsed = JSON.parse((await callHandler(makeEvent("GET", "/admin/drafts"))).body!);
+      expect(parsed.drafts[0]).toMatchObject({
+        id: "d1",
+        productId: "p1",
+        title: "スタッキングマグカップ",
+        sku: "MUG-GR-001",
+        images: ["a"],
+        categoryLabel: "Home & Garden > Kitchen",
+        confidenceScore: 60,
+        needsHumanReview: true,
+        sourceMismatch: false,
+        generationSource: "ai",
+      });
+      expect(parsed.drafts[1]).toMatchObject({ id: "d2", categoryLabel: null, sourceMismatch: true });
+      expect(parsed).toMatchObject({ total: 250, kpi: { reviewPending: 301, publishedToday: 8 } });
     });
 
-    it("flags sourceMismatch when the draft's sourceContentHash no longer matches the product's current contentHash", async () => {
-      const createdAt = new Date();
-      fakeDb = createFakeDb([
-        [{ id: "p1", title: "T1", sku: "SKU-1", images: [], contentHash: "hash-NEW", status: "ai_generated", updatedAt: createdAt }],
-        [
-          {
-            id: "d1",
-            productId: "p1",
-            createdAt,
-            categoryCandidates: [],
-            confidenceFlags: {},
-            needsHumanReview: false,
-            sourceContentHash: "hash-OLD",
-          },
-        ],
-        [{ count: 0 }],
+    it("hands the filters to the database, the last day to its end in Japan", async () => {
+      fakeDb = createFakeDb([[{ count: 0 }]]);
+      listReviewDraftsMock.mockClear().mockResolvedValueOnce({ total: 0, rows: [] });
+      await callHandler(makeEvent("GET", "/admin/drafts", { status: "needs_review", sort: "created_asc", from: "2027-01-01", to: "2027-01-01", q: "本" }));
+      expect(listReviewDraftsMock.mock.calls[0]!.slice(1)).toEqual([
+        TENANT_A,
+        { needsReviewOnly: true, oldestFirst: true, from: new Date("2026-12-31T15:00:00Z"), before: new Date("2027-01-01T15:00:00Z"), q: "本" },
       ]);
-
-      const res = await callHandler(makeEvent("GET", "/admin/drafts"));
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.drafts[0]).toMatchObject({ sourceMismatch: true, confidenceScore: 100 });
-    });
-
-    it("status=needs_review filters out drafts that don't need human review", async () => {
-      const createdAt = new Date();
-      fakeDb = createFakeDb([
-        [
-          { id: "p1", title: "T1", sku: "SKU-1", images: [], contentHash: "h", status: "ai_generated", updatedAt: createdAt },
-          { id: "p2", title: "T2", sku: "SKU-2", images: [], contentHash: "h", status: "ai_generated", updatedAt: createdAt },
-        ],
-        [
-          { id: "d1", productId: "p1", createdAt, categoryCandidates: [], confidenceFlags: {}, needsHumanReview: true, sourceContentHash: "h" },
-          { id: "d2", productId: "p2", createdAt, categoryCandidates: [], confidenceFlags: {}, needsHumanReview: false, sourceContentHash: "h" },
-        ],
-        [{ count: 0 }],
-      ]);
-
-      const res = await callHandler(makeEvent("GET", "/admin/drafts", { status: "needs_review" }));
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.drafts).toHaveLength(1);
-      expect(parsed.drafts[0].id).toBe("d1");
-      // The KPI row stays scoped to the full queue, independent of the list filter above.
-      expect(parsed.kpi.reviewPending).toBe(0); // countProductsByStatusMock defaults to 0 in this test
     });
   });
 
@@ -977,49 +944,11 @@ describe("admin-api handler", () => {
   });
 
   describe("GET /admin/sync/jobs", () => {
-    it("returns an empty queue with zeroed counts when there are no jobs", async () => {
-      fakeDb = createFakeDb([[]]); // syncJobs select only -- no productIds means no second select
-      const res = await callHandler(makeEvent("GET", "/admin/sync/jobs"));
-      expect(res.statusCode).toBe(200);
-      expect(JSON.parse(res.body!)).toEqual({ jobs: [], counts: { all: 0, pending: 0, completed: 0, failed: 0 } });
-    });
-
-    it("joins job rows with their product and reports counts independent of the status filter", async () => {
-      const createdAt = new Date("2024-04-30T14:24:00.000Z");
-      fakeDb = createFakeDb([
-        [
-          { id: "j1", type: "ai_generate", productId: "p1", status: "completed", attempts: 1, idempotencyKey: "k1", payload: {}, createdAt, updatedAt: createdAt },
-          { id: "j2", type: "ebay_update", productId: "p2", status: "failed", attempts: 3, idempotencyKey: "k2", payload: {}, createdAt, updatedAt: createdAt },
-        ], // syncJobs
-        [
-          { id: "p1", title: "セラミックマグカップ", sku: "MUG-GR-001" },
-          { id: "p2", title: "レザートートバッグ", sku: "TOTE-BK-789" },
-        ], // productMaster
-      ]);
-
-      const res = await callHandler(makeEvent("GET", "/admin/sync/jobs"));
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.counts).toEqual({ all: 2, pending: 0, completed: 1, failed: 1 });
-      expect(parsed.jobs).toEqual([
-        expect.objectContaining({ id: "j1", productTitle: "セラミックマグカップ", productSku: "MUG-GR-001", status: "completed" }),
-        expect.objectContaining({ id: "j2", productTitle: "レザートートバッグ", productSku: "TOTE-BK-789", status: "failed" }),
-      ]);
-    });
-
-    it("status filter narrows the returned jobs but not the counts", async () => {
-      const createdAt = new Date();
-      fakeDb = createFakeDb([
-        [
-          { id: "j1", type: "ai_generate", productId: null, status: "pending", attempts: 0, idempotencyKey: "k1", payload: {}, createdAt, updatedAt: createdAt },
-          { id: "j2", type: "ebay_update", productId: null, status: "failed", attempts: 1, idempotencyKey: "k2", payload: {}, createdAt, updatedAt: createdAt },
-        ],
-      ]);
-
-      const res = await callHandler(makeEvent("GET", "/admin/sync/jobs", { status: "failed" }));
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.jobs).toHaveLength(1);
-      expect(parsed.jobs[0].id).toBe("j2");
-      expect(parsed.counts).toEqual({ all: 2, pending: 1, completed: 0, failed: 1 });
+    it("narrows the rows to one status, and leaves the counts of all", async () => {
+      const counts = { all: 230, pending: 0, completed: 229, failed: 1 };
+      listSyncJobsMock.mockResolvedValue({ jobs: [{ id: "j1", status: "completed" }, { id: "j2", status: "failed" }], counts });
+      expect(JSON.parse((await callHandler(makeEvent("GET", "/admin/sync/jobs"))).body!)).toEqual({ jobs: [{ id: "j1", status: "completed" }, { id: "j2", status: "failed" }], counts });
+      expect(JSON.parse((await callHandler(makeEvent("GET", "/admin/sync/jobs", { status: "failed" }))).body!)).toEqual({ jobs: [{ id: "j2", status: "failed" }], counts });
     });
   });
 

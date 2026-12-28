@@ -5,13 +5,15 @@ import { Badge } from "@/components/ui/Badge";
 import { Tabs } from "@/components/ui/Tabs";
 import { relativeTime } from "@/lib/format";
 import { jobChannel, jobStatusText, jobTypeText } from "@/lib/sync-job-copy";
-import type { SyncJobRow } from "./types";
+import type { SyncJobCounts, SyncJobRow } from "./types";
 
 const SITE: Record<string, string> = { base: "BASE", ebay: "eBay" };
 const PAGE = 20;
 
 interface JobListProps {
+  /** The newest 200 of each status. */
   jobs: SyncJobRow[];
+  counts: SyncJobCounts | null;
   loading: boolean;
   ebayConnected: boolean;
   onRetryAll: (ids: string[]) => void;
@@ -20,25 +22,27 @@ interface JobListProps {
 }
 
 /** What this service sent, newest first: one line each, the same on a phone and a computer. */
-export function JobList({ jobs, loading, ebayConnected, onRetryAll, retrying, onOpen }: JobListProps) {
-  const [status, setStatus] = useState("all");
+export function JobList({ jobs, counts, loading, ebayConnected, onRetryAll, retrying, onOpen }: JobListProps) {
+  const [status, setStatus] = useState<"all" | "failed" | "pending">("all");
   const [shown, setShown] = useState(PAGE);
   const of = (s: string) => jobs.filter((j) => s === "all" || j.status === s);
   const failed = of("failed");
   const visible = of(status);
+  const count = (s: "all" | "failed" | "pending") => (counts?.[s] ?? 0).toLocaleString("ja-JP");
+  const older = (counts?.[status] ?? 0) - visible.length;
 
   return (
     <section>
       <h2 className="job-list-title">送った作業の記録</h2>
       <Tabs
         tabs={[
-          { id: "all", label: `すべて ${jobs.length}` },
-          { id: "failed", label: `できなかった ${failed.length}` },
-          { id: "pending", label: `順番待ち ${of("pending").length}` },
+          { id: "all", label: `すべて ${count("all")}` },
+          { id: "failed", label: `できなかった ${count("failed")}` },
+          { id: "pending", label: `順番待ち ${count("pending")}` },
         ]}
         active={status}
         onChange={(id) => {
-          setStatus(id);
+          setStatus(id as "all" | "failed" | "pending");
           setShown(PAGE);
         }}
       />
@@ -81,6 +85,7 @@ export function JobList({ jobs, loading, ebayConnected, onRetryAll, retrying, on
               もっと見る(残り{visible.length - shown}件)
             </button>
           )}
+          {visible.length <= shown && older > 0 && <p className="inventory-detail-hint">古い{older.toLocaleString("ja-JP")}件は、ここには出ません。</p>}
         </>
       )}
     </section>

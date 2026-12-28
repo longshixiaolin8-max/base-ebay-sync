@@ -68,6 +68,8 @@ export default function DraftsPage() {
 
   const [drafts, setDrafts] = useState<DraftListItem[]>([]);
   const [kpi, setKpi] = useState<DraftsKpi | null>(null);
+  /** How many match the search and the dates; the list holds 200 of them at most. */
+  const [found, setFound] = useState(0);
   const [listLoading, setListLoading] = useState(true);
   const [listFailed, setListFailed] = useState(false);
   const listRequest = useRef(0);
@@ -115,9 +117,10 @@ export default function DraftsPage() {
       if (from) params.set("from", from);
       if (to) params.set("to", to);
       if (query.trim()) params.set("q", query.trim());
-      const res = await apiGet<{ drafts: DraftListItem[]; kpi: DraftsKpi }>(`/admin/drafts?${params.toString()}`);
+      const res = await apiGet<{ drafts: DraftListItem[]; total: number; kpi: DraftsKpi }>(`/admin/drafts?${params.toString()}`);
       if (request !== listRequest.current) return;
       setDrafts(res.drafts);
+      setFound(res.total);
       setListFailed(false);
       setKpi(res.kpi);
       setSelectedProductId((current) => {
@@ -463,6 +466,9 @@ export default function DraftsPage() {
     if (holds.failed) void holds.load();
   };
 
+  const notListed = listFailed ? 0 : Math.max(0, found - drafts.length);
+  const notListedNote = notListed > 0 && <p className="inventory-detail-hint">ここに出るのは{drafts.length}件までです。ほかの{notListed.toLocaleString("ja-JP")}件は、商品名か商品番号で検索すると出てきます。</p>;
+
   if (isPhone && ready && kpi) {
     // The rows of a list that could not be read again are the ones of an earlier search.
     const rows = reviewRows(listFailed ? [] : drafts, holds.holds);
@@ -523,7 +529,7 @@ export default function DraftsPage() {
             </>
           ) : (
             <>
-              <PageHeader title={someFailed ? "確認待ち" : `確認待ち（${rows.length}件）`} lead="商品をタップすると、内容を見て承認や入力ができます。" />
+              <PageHeader title={someFailed ? "確認待ち" : `確認待ち（${rows.length + notListed}件）`} lead="商品をタップすると、内容を見て承認や入力ができます。" />
               <HoldsEstimateCallout state={holds} />
               {someFailed && (
                 <Card>
@@ -531,7 +537,10 @@ export default function DraftsPage() {
                 </Card>
               )}
               {rows.length > 0 ? (
-                <PhoneReviewList rows={rows} onOpen={openReview} />
+                <>
+                  <PhoneReviewList rows={rows} onOpen={openReview} />
+                  {notListedNote}
+                </>
               ) : (
                 !someFailed && <Card>{listLoading || !holds.loaded ? <SkeletonRows count={3} /> : <EmptyState>いま確認が必要な商品はありません。</EmptyState>}</Card>
               )}
@@ -597,7 +606,8 @@ export default function DraftsPage() {
                     <LoadFailed onRetry={() => void loadDrafts()} />
                   ) : (
                     <>
-                      <div className="drafts-list-count">商品（{drafts.length}件）</div>
+                      <div className="drafts-list-count">商品（{drafts.length + notListed}件）</div>
+                      {notListedNote}
                       <DraftListPanel drafts={drafts} selectedProductId={selectedProductId} onSelect={selectDraft} />
                     </>
                   )}

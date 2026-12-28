@@ -119,10 +119,8 @@ import {
   ProfitPolicy,
   DAY_MS,
   jstDate,
-  matchesSearch,
   parseJstDate,
   parsePublishAt,
-  searchWords,
   startOfJstDay,
   startOfJstMonth,
   readEmailAddress,
@@ -227,6 +225,8 @@ import {
   setPendingTenantStripeCustomerId,
   syncErrors,
   syncJobs,
+  listSyncJobs,
+  listReviewDrafts,
   tenants,
   traceSyncHistory,
   transitionOrderStatus,
@@ -2682,54 +2682,17 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     }
 
     if (method === "GET" && path === "/admin/drafts") {
-      const needsReviewOnly = event.queryStringParameters?.status === "needs_review";
-      const sortAsc = event.queryStringParameters?.sort === "created_asc";
-      const from = parseJstDate(event.queryStringParameters?.from);
       const to = parseJstDate(event.queryStringParameters?.to);
-      const words = searchWords(event.queryStringParameters?.q);
-
-      // Bounded the same way /admin/products is (limit 200, no pagination) -- a review
-      // queue of pending AI drafts is expected to stay small; this is the size a normal
-      // catalog's ai_generated backlog looks like, not the full product catalog.
-      const pendingProducts = await db
-        .select()
-        .from(productMaster)
-        .where(and(eq(productMaster.tenantId, tenantId), eq(productMaster.status, "ai_generated")))
-        .orderBy(desc(productMaster.updatedAt))
-        .limit(200);
-      const productById = new Map(pendingProducts.map((p) => [p.id, p]));
-
-      // One row per product -- the most recent draft, in case a product has been
-      // regenerated more than once. selectDistinctOn requires its own ORDER BY to start
-      // with the DISTINCT ON column(s) (a Postgres requirement, not a drizzle quirk).
-      const latestDrafts = pendingProducts.length
-        ? await db
-            .selectDistinctOn([aiListingDraft.productId])
-            .from(aiListingDraft)
-            .where(and(eq(aiListingDraft.tenantId, tenantId), inArray(aiListingDraft.productId, [...productById.keys()])))
-            .orderBy(aiListingDraft.productId, desc(aiListingDraft.createdAt))
-        : [];
-
-      let rows = latestDrafts
-        .map((draft) => {
-          const product = productById.get(draft.productId);
-          if (!product) return null;
-          return { draft, product };
-        })
-        .filter((r): r is { draft: (typeof latestDrafts)[number]; product: (typeof pendingProducts)[number] } => r !== null);
-
-      if (needsReviewOnly) rows = rows.filter((r) => r.draft.needsHumanReview);
-      if (from) rows = rows.filter((r) => r.draft.createdAt >= from);
-      if (to) rows = rows.filter((r) => r.draft.createdAt.getTime() < to.getTime() + DAY_MS);
-      if (words.length > 0) rows = rows.filter((r) => matchesSearch([r.product.title, r.product.sku, r.draft.titleEn], words));
-      rows.sort((a, b) => (sortAsc ? 1 : -1) * (a.draft.createdAt.getTime() - b.draft.createdAt.getTime()));
-
-      // KPI row: independent of the filters above, same "stays constant while the list
-      // below is filtered" design as the products page's KPI row.
-      const todayStart = startOfJstDay(new Date());
-      const [reviewPending, needsFixRows, publishedTodayRow] = await Promise.all([
+      // The first figures stay the same while the list below them is narrowed.
+      const [{ rows, total }, reviewPending, publishedTodayRow] = await Promise.all([
+        listReviewDrafts(db, tenantId, {
+          needsReviewOnly: event.queryStringParameters?.status === "needs_review",
+          oldestFirst: event.queryStringParameters?.sort === "created_asc",
+          from: parseJstDate(event.queryStringParameters?.from),
+          before: to ? new Date(to.getTime() + DAY_MS) : null,
+          q: event.queryStringParameters?.q,
+        }),
         countProductsByStatus(db, tenantId, "ai_generated"),
-        Promise.resolve(latestDrafts.filter((d) => d.needsHumanReview).length),
         db
           .select({ count: sql<number>`count(*)::int` })
           .from(channelListings)
@@ -2738,17 +2701,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
               eq(channelListings.tenantId, tenantId),
               eq(channelListings.channel, "ebay"),
               eq(channelListings.status, "published"),
-              gte(channelListings.lastSyncedAt, todayStart),
+              gte(channelListings.lastSyncedAt, startOfJstDay(new Date())),
             ),
           ),
       ]);
-      const avgConfidence =
-        latestDrafts.length > 0
-          ? Math.round(
-              (latestDrafts.reduce((sum, d) => sum + draftConfidenceScore(d.confidenceFlags), 0) / latestDrafts.length) * 10,
-            ) / 10
-          : 0;
-
       const reserved = await scheduledPublishes(db, tenantId, rows.map((r) => r.product.id));
       return json(200, {
         drafts: rows.map(({ draft, product }) => ({
@@ -2757,7 +2713,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           productId: product.id,
           title: product.title,
           sku: product.sku,
-          images: product.images,
+          images: product.images.slice(0, 1),
           categoryLabel: draft.categoryCandidates[0]?.label ?? null,
           confidenceScore: draftConfidenceScore(draft.confidenceFlags),
           needsHumanReview: draft.needsHumanReview,
@@ -2766,12 +2722,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           generationSource: draft.generationSource ?? "ai",
           createdAt: draft.createdAt.toISOString(),
         })),
-        kpi: {
-          reviewPending,
-          needsFix: needsFixRows,
-          publishedToday: publishedTodayRow[0]?.count ?? 0,
-          avgConfidence,
-        },
+        total,
+        kpi: { reviewPending, publishedToday: publishedTodayRow[0]?.count ?? 0 },
       });
     }
 
@@ -5023,59 +4975,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(200, { channel, disconnected: true });
     }
 
-    // sync_jobs is the Transactional Outbox table (see product-fetch's insertOutboxJob /
-    // dispatchPendingOutboxJobs and packages/db's applySaleWithOutbox) -- it only ever holds
-    // rows of type "ai_generate", "ebay_update", or "channel_inventory_push", and its status
-    // only ever becomes "pending" -> "completed" (dispatched to SQS) or "failed" (dispatch
-    // failed); workers never write back a "processing"/"succeeded" status here (that would be
-    // this row's own downstream SQS consumer's job, which this table does not track). Bounded
-    // list rather than true pagination, same convention as GET /admin/sync-errors, since a
-    // healthy tenant's outbox queue is small by nature (num_pending items, single digits to
-    // low hundreds -- never a full product-catalog-sized dataset).
+    // What was sent to the sites (the outbox table): up to 200 of each status, and how many there are.
     if (method === "GET" && path === "/admin/sync/jobs") {
       const statusFilter = event.queryStringParameters?.status;
-      const rows = await db
-        .select()
-        .from(syncJobs)
-        .where(eq(syncJobs.tenantId, tenantId))
-        .orderBy(desc(syncJobs.updatedAt))
-        .limit(200);
-
-      const productIds = [...new Set(rows.map((r) => r.productId).filter((id): id is string => Boolean(id)))];
-      const products = productIds.length
-        ? await db
-            .select({ id: productMaster.id, title: productMaster.title, sku: productMaster.sku })
-            .from(productMaster)
-            .where(and(eq(productMaster.tenantId, tenantId), inArray(productMaster.id, productIds)))
-        : [];
-      const productById = new Map(products.map((p) => [p.id, p]));
-
-      // Counts reflect the full fetched set, independent of statusFilter -- so switching
-      // status tabs never makes the tab counts themselves jump around.
-      const counts = {
-        all: rows.length,
-        pending: rows.filter((r) => r.status === "pending").length,
-        completed: rows.filter((r) => r.status === "completed").length,
-        failed: rows.filter((r) => r.status === "failed").length,
-      };
-
-      const jobs = rows
-        .filter((r) => !statusFilter || r.status === statusFilter)
-        .map((r) => ({
-          id: r.id,
-          type: r.type,
-          productId: r.productId,
-          productTitle: r.productId ? (productById.get(r.productId)?.title ?? null) : null,
-          productSku: r.productId ? (productById.get(r.productId)?.sku ?? null) : null,
-          status: r.status,
-          attempts: r.attempts,
-          idempotencyKey: r.idempotencyKey,
-          payload: r.payload,
-          createdAt: r.createdAt,
-          updatedAt: r.updatedAt,
-        }));
-
-      return json(200, { jobs, counts });
+      const { jobs, counts } = await listSyncJobs(db, tenantId);
+      return json(200, { jobs: statusFilter ? jobs.filter((j) => j.status === statusFilter) : jobs, counts });
     }
 
     if (method === "POST" && /^\/admin\/sync\/jobs\/[^/]+\/retry$/.test(path)) {
