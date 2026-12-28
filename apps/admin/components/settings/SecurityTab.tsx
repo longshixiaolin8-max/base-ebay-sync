@@ -124,7 +124,7 @@ export default function SecurityTab() {
           </p>
         )}
         <p className="settings-disabled-note">
-          認証アプリの入れ直しや取り消しは、この画面ではできません。スマホをなくしたときや機種変更でコードが出なくなったときは、<Link href="/support">サポート</Link>にご連絡ください。ご本人と確かめてから、つなぎ直します。
+          <span>認証アプリの入れ直しや取り消しは、この画面ではできません。スマホをなくしたときや機種変更でコードが出なくなったときは、<Link href="/support">サポート</Link>にご連絡ください。ご本人と確かめてから、つなぎ直します。</span>
         </p>
       </Card>
 

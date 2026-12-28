@@ -5193,6 +5193,8 @@ tr[data-active="true"] {
 .settings-form-actions {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 0.6rem;
   margin-top: 1rem;
 }
