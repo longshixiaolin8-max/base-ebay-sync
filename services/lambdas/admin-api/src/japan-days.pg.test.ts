@@ -72,7 +72,7 @@ describe.skipIf(!DATABASE_URL)("sales on New Year's Day in Japan (real Postgres)
     const yen = (cents: number) => about(cents / 100 / rate);
     expect([yen(home.currentMonth.revenueUsdCents), yen(home.previousMonth.revenueUsdCents)]).toEqual([1000, 20000]);
     expect(home.trend).toHaveLength(14);
-    expect(home.trend.slice(-2).map((d: { date: string; revenueUsdCents: number }) => [d.date, yen(d.revenueUsdCents)])).toEqual([["2026-12-31", 20000], ["2027-01-01", 1000]]);
+    expect(home.trend.slice(-2).map((d: { date: string; channelRevenueUsdCents: { base?: number } }) => [d.date, yen(d.channelRevenueUsdCents.base ?? 0)])).toEqual([["2026-12-31", 20000], ["2027-01-01", 1000]]);
   });
 
   it("belong to them in the analysis, where the last four months are all there", async () => {

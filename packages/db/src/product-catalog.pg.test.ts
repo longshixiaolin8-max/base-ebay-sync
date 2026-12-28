@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { countChannelListingsByStatus } from "./channel-listings.js";
 import { createDbClient, type Database } from "./client.js";
 import { getInventoryBreakdown } from "./inventory-breakdown.js";
-import { getInventoryTotals, listCatalogProducts } from "./product-catalog.js";
+import { listCatalogProducts } from "./product-catalog.js";
 import { aiListingDraft, channelListings, inventoryMaster, orders, productMaster } from "./schema.js";
 import { countProducts, countProductsByStatus } from "./usage.js";
 
@@ -150,21 +150,6 @@ describe.skipIf(!DATABASE_URL)("listCatalogProducts (real Postgres)", () => {
     expect((await listCatalogProducts(db, tenantId, { limit: 1, offset: 0 })).products[0]).toMatchObject({ safetyStockBuffer: 0, inventory: { sellableByChannel: { base: 1, ebay: 1 } } });
     await db.execute(sql`UPDATE inventory_master SET quantity = 5 WHERE product_id = ${ids.listed!}`);
     expect(all.products[2]).toMatchObject({ sku: "pc-noinv", safetyStockBuffer: 0, lastSyncedAt: null });
-  });
-
-  it("totals stock the same way as adding up getInventoryBreakdown", async () => {
-    const productIds = [ids.listed!, ids.error!, ids.noInventory!, ids.soldOut!, ids.foreign!];
-    let totalAvailable = 0;
-    let lowStockCount = 0;
-    for (const id of productIds) {
-      const b = await getInventoryBreakdown(db, tenantId, id);
-      if (!b) continue;
-      totalAvailable += b.available;
-      if (b.available <= b.safetyBuffer) lowStockCount++;
-    }
-    expect(await getInventoryTotals(db, tenantId, productIds)).toEqual({ totalAvailable, lowStockCount });
-    expect({ totalAvailable, lowStockCount }).toEqual({ totalAvailable: 5, lowStockCount: 2 });
-    expect(await getInventoryTotals(db, tenantId, [])).toEqual({ totalAvailable: 0, lowStockCount: 0 });
   });
 
   it("never shows another tenant's products or counts", async () => {

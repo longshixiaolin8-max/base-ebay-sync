@@ -2,7 +2,7 @@ import { classifyStaleness, countsAsSale, daysWithoutSale, isCostMissing, mergeM
 import { and, desc, eq, inArray, max, ne } from "drizzle-orm";
 import type { Database } from "./client.js";
 import type { InventoryBreakdown } from "./inventory-breakdown.js";
-import { getLiveOrderProfit } from "./orders.js";
+import { getLiveOrderProfit, profitColumns } from "./orders.js";
 import { listCatalogProducts } from "./product-catalog.js";
 import { aiListingDraft, channelListings, orders, productMaster, snsContent } from "./schema.js";
 
@@ -66,7 +66,7 @@ export async function listCommerceProducts(
       })
       .from(channelListings)
       .where(and(eq(channelListings.tenantId, tenantId), inArray(channelListings.productId, ids))),
-    db.select().from(orders).where(and(eq(orders.tenantId, tenantId), inArray(orders.productId, ids))),
+    db.select(profitColumns).from(orders).where(and(eq(orders.tenantId, tenantId), inArray(orders.productId, ids))),
     db
       .select({ productId: snsContent.productId, scriptText: snsContent.scriptText })
       .from(snsContent)
