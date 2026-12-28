@@ -1,6 +1,7 @@
 "use client";
 
-import { INTERNAL_ERROR_MESSAGE } from "./api-error-text";
+import { INTERNAL_ERROR_MESSAGE, OFFLINE_MESSAGE } from "./api-error-text";
+import { isConnectionLost } from "./return-to";
 import { getApiBaseUrl, getCurrentSession } from "./supabase-client";
 
 export { apiErrorText, INTERNAL_ERROR_MESSAGE } from "./api-error-text";
@@ -39,10 +40,12 @@ export function toApiError(status: number, body: string, statusText = ""): ApiEr
 }
 
 async function authorizedFetch(path: string, init?: RequestInit): Promise<Response> {
-  const session = await getCurrentSession();
+  const session = await getCurrentSession().catch((err: unknown) => {
+    throw isConnectionLost(err) ? new Error(OFFLINE_MESSAGE) : err;
+  });
   const accessToken = session?.access_token;
   if (!accessToken) {
-    throw new ApiError(401, "Not signed in");
+    throw new ApiError(401, "");
   }
 
   const res = await fetch(`${getApiBaseUrl()}${path}`, {

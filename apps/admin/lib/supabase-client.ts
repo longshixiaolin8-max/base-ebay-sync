@@ -1,6 +1,7 @@
 "use client";
 
 import { createClient, type Session, type SupabaseClient } from "@supabase/supabase-js";
+import { isConnectionLost } from "./return-to";
 
 let client: SupabaseClient | undefined;
 
@@ -32,6 +33,8 @@ export async function getCurrentUser(): Promise<{ email: string | null; tenantId
 }
 
 export async function getCurrentSession(): Promise<Session | null> {
-  const { data } = await getSupabaseClient().auth.getSession();
+  const { data, error } = await getSupabaseClient().auth.getSession();
+  // Not "signed out": the sign-in could not be renewed just now, and still holds.
+  if (!data.session && isConnectionLost(error)) throw error;
   return data.session;
 }
