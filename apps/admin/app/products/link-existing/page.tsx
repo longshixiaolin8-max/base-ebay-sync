@@ -119,9 +119,11 @@ function LinkExistingListingsInner() {
 
   function decide(decision: Decision | null, manual = false) {
     if (!current) return;
-    const { [current.externalId]: _before, ...others } = decisions;
+    const next = { ...decisions };
+    if (decision) next[current.externalId] = decision;
+    else delete next[current.externalId];
     setChoosing(manual ? current.externalId : null);
-    persist(decision ? { ...others, [current.externalId]: decision } : others);
+    persist(next);
   }
 
   function goNext() {
