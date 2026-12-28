@@ -1,0 +1,13 @@
+import { typedNumber } from "./typed-number";
+
+export type TypedDollars = { kind: "empty" } | { kind: "problem"; text: string } | { kind: "ok"; usdCents: number };
+
+/** A dollar price as a seller types it ("$1,200", "２００ドル"). Never yen, nothing, a minus or a percentage. */
+export function typedDollars(text: string): TypedDollars {
+  // Yen in a box for dollars would be about 150 times the price meant.
+  if (/[円¥￥]/.test(text)) return { kind: "problem", text: "円ではなく、ドルの値段を入れてください。" };
+  const typed = typedNumber(text.replace(/\s*ドル\s*$/, ""));
+  if (typed === null && text.trim() === "") return { kind: "empty" };
+  const usdCents = typeof typed !== "number" || /[%％]/.test(text) ? 0 : Math.round(typed * 100);
+  return usdCents > 0 ? { kind: "ok", usdCents } : { kind: "problem", text: "値段は、0より大きいドルの数字で入れてください（例: 149.99）。" };
+}

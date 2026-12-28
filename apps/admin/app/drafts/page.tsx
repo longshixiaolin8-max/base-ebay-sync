@@ -2,6 +2,8 @@
 
 import type { AuditLogEntry } from "@ai-ec/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { typedDollars } from "@/lib/typed-dollars";
+import { draftPriceStop } from "@/components/drafts/draft-price";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { apiGet, apiPost, apiErrorText, isDraftChanged } from "@/lib/api-client";
 import { aspectWord } from "@/lib/aspect-label";
@@ -244,6 +246,11 @@ export default function DraftsPage() {
   /** Null when saving failed; otherwise the corrected values the English text still names. */
   async function saveEdits(): Promise<string[] | null> {
     if (!detail || !selectedProductId) return null;
+    const stop = draftPriceStop(priceInput, initialPriceInput);
+    if (stop) {
+      notify(`${stop}まだ保存していません。`);
+      return null;
+    }
     setSaving(true);
     try {
       // One after another: the item specifics and the condition both correct lines of the English.
@@ -255,8 +262,9 @@ export default function DraftsPage() {
       if (condition !== detail.draft.condition) {
         await apiPost(`/admin/products/${selectedProductId}/draft-condition`, { condition });
       }
-      if (priceInput !== initialPriceInput && priceInput.trim() !== "") {
-        await apiPost(`/admin/products/${selectedProductId}/draft-price`, { suggestedPriceUsd: Number(priceInput) });
+      const typed = typedDollars(priceInput);
+      if (priceInput !== initialPriceInput && typed.kind === "ok") {
+        await apiPost(`/admin/products/${selectedProductId}/draft-price`, { suggestedPriceUsd: typed.usdCents / 100 });
       }
       if (JSON.stringify(seoKeywords) !== JSON.stringify(detail.draft.seoKeywords)) {
         await apiPost(`/admin/products/${selectedProductId}/draft-seo-keywords`, { seoKeywords });
@@ -284,8 +292,9 @@ export default function DraftsPage() {
 
   async function handleApprove(publishAt: string | null) {
     if (!selectedProductId) return;
-    if (priceInput.trim() === "" && initialPriceInput !== "") {
-      notify("eBay で売る値段を入れてください。まだ出品していません。");
+    const stop = draftPriceStop(priceInput, initialPriceInput);
+    if (stop) {
+      notify(`${stop}まだ出品していません。`);
       return;
     }
     setApproving(true);
@@ -364,6 +373,7 @@ export default function DraftsPage() {
         condition={condition}
         onConditionChange={setCondition}
         priceInput={priceInput}
+        priceBefore={initialPriceInput}
         onPriceChange={setPriceInput}
         profitPreview={profitPreview}
         onSave={handleSave}
@@ -388,13 +398,16 @@ export default function DraftsPage() {
       </DraftEditorPanel>
     );
 
+  // While what is typed is no price, the saved one is still what goes to eBay.
+  const typedPrice = typedDollars(priceInput);
+  const shownPrice = typedPrice.kind === "ok" ? typedPrice : typedDollars(initialPriceInput);
   const comparison = detail && (
     <DraftComparisonPanel
       product={detail.product}
       draft={detail.draft}
       ebayListing={ebayListing}
-      priceTyped={priceInput !== initialPriceInput}
-      ebayPriceUsdCents={priceInput.trim() && (profitPreview?.ok || detail.draft.priceSetBy === "merchant") ? Math.round(Number(priceInput) * 100) : null}
+      priceTyped={typedPrice.kind === "ok" && priceInput !== initialPriceInput}
+      ebayPriceUsdCents={shownPrice.kind === "ok" && (profitPreview?.ok || detail.draft.priceSetBy === "merchant") ? shownPrice.usdCents : null}
     />
   );
   const history = detail && <DraftHistoryPanel entries={auditLog} productId={detail.product.id} draftId={detail.draft.id} />;
