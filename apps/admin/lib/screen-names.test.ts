@@ -11,8 +11,9 @@ const sources = (dir: string): string[] =>
     if (e.isDirectory()) return e.name === "node_modules" || e.name === "dist" ? [] : sources(path);
     return /\.tsx?$/.test(e.name) && !/\.test\.|\.d\.ts$/.test(e.name) ? [path] : [];
   });
-/** Without comments: they are not shown. */
-const text = (f: string) => readFileSync(join(ROOT, f), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+/** Without comments: they are not shown. The "/*" of accept="image/*" starts none. */
+const withoutComments = (code: string) => code.replace(/(?<![\w*])\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+const text = (f: string) => withoutComments(readFileSync(join(ROOT, f), "utf8"));
 
 const SCREENS = ["apps/admin/app", "apps/admin/components", "apps/admin/lib"].flatMap(sources);
 const SERVER = [
@@ -38,6 +39,10 @@ describe("names in the guidance", () => {
 
   it("notices a name that is only ever mentioned", () => {
     expect(quotedButNowhere("<h2>値段</h2>「古い名前」の「値段」", ["「古い名前」の「値段」で決めます"])).toEqual(["古い名前"]);
+  });
+
+  it("reads what follows a file field", () => {
+    expect(withoutComments('<input accept="image/*" />整える{/* a note */}')).toBe('<input accept="image/*" />整える{}');
   });
 
   it("no longer use a screen's old name", () => {
