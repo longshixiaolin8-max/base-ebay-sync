@@ -6,9 +6,11 @@
 import { matchProductIdentity } from "@ai-ec/core";
 import {
   aiListingDraft,
+  calculateChannelAvailableQuantity,
   cancelScheduledPublish,
   channelListings,
   type Database,
+  inventoryMaster,
   productMaster,
   publishUnderWay,
 } from "@ai-ec/db";
@@ -16,7 +18,7 @@ import { recordAuditLog, resolveProductSyncErrors } from "@ai-ec/lambda-shared";
 import { and, desc, eq, sql } from "drizzle-orm";
 
 export interface LinkPort {
-  list(cursor?: string): Promise<{ items: { externalId: string; title: string; descriptionHtml: string; images: string[] }[]; nextCursor?: string }>;
+  list(cursor?: string): Promise<{ items: { externalId: string; title: string; descriptionHtml: string; images: string[]; quantity: number }[]; nextCursor?: string }>;
   /** Whether this SKU's listing is on eBay right now (EbayAdapter.getListingState). */
   state(sku: string): Promise<string>;
 }
@@ -35,12 +37,13 @@ const ENDED_BY_LINK = [
 const taken = (l: { externalId: string | null } | undefined) => Boolean(l?.externalId);
 
 export async function unmanagedListings(db: Database, tenantId: string, port: LinkPort) {
-  const [listings, products, drafts] = await Promise.all([
+  const [listings, products, stock, drafts] = await Promise.all([
     db
       .select({ productId: channelListings.productId, externalId: channelListings.externalId, status: channelListings.status })
       .from(channelListings)
       .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.channel, "ebay"))),
     db.select().from(productMaster).where(eq(productMaster.tenantId, tenantId)),
+    db.select({ productId: inventoryMaster.productId, quantity: inventoryMaster.quantity, buffer: inventoryMaster.safetyStockBuffer }).from(inventoryMaster).where(eq(inventoryMaster.tenantId, tenantId)),
     db
       .selectDistinctOn([aiListingDraft.productId], { productId: aiListingDraft.productId, titleEn: aiListingDraft.titleEn })
       .from(aiListingDraft)
@@ -50,12 +53,13 @@ export async function unmanagedListings(db: Database, tenantId: string, port: Li
   const managed = new Set(listings.flatMap((l) => (l.externalId ? [l.externalId] : [])));
   const rowOf = new Map(listings.map((l) => [l.productId, l]));
   const open = products.filter((p) => !taken(rowOf.get(p.id)));
+  const stockOf = new Map(stock.map((s) => [s.productId, s]));
   const bySku = new Map(open.map((p) => [p.sku, p]));
   // eBay titles are English, so a product is compared by the English this service wrote for it.
   const english = new Map(drafts.map((d) => [d.productId, d.titleEn]));
   const candidates = open.map((p) => ({ productId: p.id, title: english.get(p.id) ?? p.title, brand: p.brand, material: p.material, sizeLabel: p.sizeLabel }));
 
-  const unmanaged: { externalId: string; title: string; descriptionHtml: string; images: string[]; suggestedProductId: string | null; sameNumber: boolean }[] = [];
+  const unmanaged: { externalId: string; title: string; descriptionHtml: string; images: string[]; quantity: number; suggestedProductId: string | null; sameNumber: boolean }[] = [];
   let checks = 0;
   let cursor: string | undefined;
   do {
@@ -76,6 +80,7 @@ export async function unmanagedListings(db: Database, tenantId: string, port: Li
         title: item.title,
         descriptionHtml: item.descriptionHtml,
         images: item.images,
+        quantity: item.quantity,
         suggestedProductId: same?.id ?? matchProductIdentity({ title: item.title }, candidates)[0]?.productId ?? null,
         sameNumber: Boolean(same),
       });
@@ -88,7 +93,14 @@ export async function unmanagedListings(db: Database, tenantId: string, port: Li
     // What a listing can be joined to, the ones waiting in 確認待ち included.
     products: open
       .filter((p) => p.status !== "archived")
-      .map((p) => ({ id: p.id, sku: p.sku, title: p.title, descriptionJa: p.descriptionJa, priceJpy: p.priceJpy, image: p.images?.[0] ?? null })),
+      .map((p) => {
+        const s = stockOf.get(p.id);
+        return {
+          id: p.id, sku: p.sku, title: p.title, descriptionJa: p.descriptionJa, priceJpy: p.priceJpy, image: p.images?.[0] ?? null,
+          /** The number eBay is to show once joined (null: not known). */
+          ebayStock: s ? calculateChannelAvailableQuantity(s.quantity, s.buffer, "ebay", p.sourceChannel) : null,
+        };
+      }),
   };
 }
 

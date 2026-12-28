@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useMemo, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
-import { choicesFor, startingDecisions, type Decision, type Decisions, type LinkableProduct, type UnmanagedListing } from "@/lib/link-existing";
+import { choicesFor, startingDecisions, stockAfterLinkText, stockPlan, type Decision, type Decisions, type LinkableProduct, type UnmanagedListing } from "@/lib/link-existing";
 import { getCurrentUser } from "@/lib/supabase-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -162,8 +162,10 @@ function LinkExistingListingsInner() {
         const decision = decisions[listing.externalId];
         if (!decision || decision.action !== "link") continue;
         try {
-          await apiPost(`/admin/products/${decision.productId}/link-ebay-listing`, { externalId: listing.externalId });
+          const done = await apiPost<{ stock?: { status: string; live?: number; expected?: number } }>(`/admin/products/${decision.productId}/link-ebay-listing`, { externalId: listing.externalId });
           succeeded++;
+          const todo = stockAfterLinkText(listing.title, done?.stock);
+          if (todo) notify(todo);
         } catch (err) {
           failed++;
           notify(`「${listing.title}」をつなげませんでした: ${apiErrorText(err)}`);
@@ -289,7 +291,10 @@ function LinkExistingListingsInner() {
                       ) : d.action === "skip" ? (
                         <span style={{ color: "var(--fg-subtle)" }}>つながない</span>
                       ) : (
-                        <span style={{ color: "var(--accent)" }}>→ {linkedProduct ? `${linkedProduct.title} (${linkedProduct.sku})` : "選択した商品"}</span>
+                        <span style={{ color: "var(--accent)" }}>
+                          → {linkedProduct ? `${linkedProduct.title} (${linkedProduct.sku})` : "選択した商品"}
+                          {linkedProduct && <span className="inventory-detail-hint" style={{ display: "block" }}>{stockPlan(l.quantity, linkedProduct.ebayStock)}</span>}
+                        </span>
                       )}
                     </li>
                   );
@@ -334,6 +339,7 @@ function LinkExistingListingsInner() {
                     <div className="match-card-meta">
                       <span>商品番号 {shownProduct.sku}</span>
                       <span className="match-card-price">¥{shownProduct.priceJpy.toLocaleString()}</span>
+                      {shownProduct.ebayStock !== null && <span>在庫 {shownProduct.ebayStock}個</span>}
                     </div>
                   )}
                 </div>
@@ -364,6 +370,7 @@ function LinkExistingListingsInner() {
                   <p className="match-card-desc">{stripHtml(current.descriptionHtml).slice(0, 80)}</p>
                   <div className="match-card-meta">
                     <span>{current.externalId}</span>
+                    <span>在庫 {current.quantity}個</span>
                   </div>
                 </div>
               </div>

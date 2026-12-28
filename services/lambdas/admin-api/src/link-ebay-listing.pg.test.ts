@@ -1,11 +1,12 @@
 import { createDbClient, schedulePublish, type Database } from "@ai-ec/db";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { matchStockAfterLink } from "./ebay-stock.js";
 import { linkEbayListing, unmanagedListings, type LinkPort } from "./link-ebay-listing.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const NAME = "link-ebay-listing-test";
-const item = (externalId: string, title: string) => ({ externalId, title, descriptionHtml: "<p>mine</p>", images: ["https://i.ebayimg.com/a.jpg"] });
+const item = (externalId: string, title: string) => ({ externalId, title, descriptionHtml: "<p>mine</p>", images: ["https://i.ebayimg.com/a.jpg"], quantity: 3 });
 
 describe.skipIf(!DATABASE_URL)("joining a product to a listing the seller made on eBay (real Postgres, fake eBay)", () => {
   let db: Database;
@@ -15,7 +16,7 @@ describe.skipIf(!DATABASE_URL)("joining a product to a listing the seller made o
   const one = async <T extends Record<string, unknown>>(q: ReturnType<typeof sql>) => (await db.execute<T>(q))[0]!;
   const clear = async () => {
     await db.execute(sql`DELETE FROM jobs WHERE payload ->> 'tenantId' IN (SELECT id::text FROM tenants WHERE name = ${NAME})`);
-    for (const t of ["sync_errors", "audit_log", "channel_listings", "ai_listing_draft", "product_master"]) {
+    for (const t of ["sync_errors", "audit_log", "channel_listings", "ai_listing_draft", "inventory_master", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(t)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
     }
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
@@ -25,6 +26,7 @@ describe.skipIf(!DATABASE_URL)("joining a product to a listing the seller made o
   async function product(sku: string, title: string, titleEn: string | null, row: { status: string; externalId?: string } | null = { status: "pending_approval" }, tenantId = shop) {
     const { id } = await one<{ id: string }>(sql`INSERT INTO product_master (tenant_id, sku, source_channel, title, description_ja, price_jpy, content_hash, status) VALUES (${tenantId}, ${sku}, 'base', ${title}, 'd', 9000, 'h', 'ai_generated') RETURNING id`);
     if (titleEn) await db.execute(sql`INSERT INTO ai_listing_draft (tenant_id, product_id, source_content_hash, title_en, description_html_en, category_candidates, item_specifics, confidence_flags, condition) VALUES (${tenantId}, ${id}, 'h', ${titleEn}, '<p>x</p>', '[]', '{}', '{}', 'NEW')`);
+    await db.execute(sql`INSERT INTO inventory_master (tenant_id, product_id, quantity) VALUES (${tenantId}, ${id}, 2)`);
     if (row) await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, status, external_id, last_error) VALUES (${tenantId}, ${id}, 'ebay', ${row.status}, ${row.externalId ?? null}, 'x')`);
     return id;
   }
@@ -102,6 +104,24 @@ describe.skipIf(!DATABASE_URL)("joining a product to a listing the seller made o
     expect(await link(free)).toBeNull();
   });
 
+  it("lowers eBay's number to the stock once joined, never raises it, and puts what is left to do on the seller's list", async () => {
+    const after = async (live: number | null, write = vi.fn(async (_sku: string, _q: number) => undefined)) => {
+      await db.execute(sql`DELETE FROM product_master WHERE tenant_id = ${shop}`);
+      await db.execute(sql`DELETE FROM sync_errors WHERE tenant_id = ${shop}`);
+      const id = await product("base-100000001", "a", "A");
+      expect(await link(id)).toBeNull();
+      const r = await matchStockAfterLink(db, shop, "seller", id, { read: async () => live, write });
+      const { n } = await one<{ n: number }>(sql`SELECT count(*)::int AS n FROM sync_errors WHERE product_id = ${id} AND error_code = 'inventory_drift' AND NOT resolved`);
+      return [r, write.mock.calls, n];
+    };
+    expect(await after(3)).toEqual([{ status: "lowered", live: 3, expected: 2 }, [["hand-listed-sku", 2]], 0]);
+    expect(await after(2)).toEqual([{ status: "same", live: 2, expected: 2 }, [], 0]);
+    // Sold on eBay before the link: raising it would sell that one again.
+    expect(await after(0)).toEqual([{ status: "ebay_has_fewer", live: 0, expected: 2 }, [], 1]);
+    expect(await after(3, vi.fn(async () => Promise.reject(new Error("eBay 500"))))).toEqual([{ status: "failed" }, [["hand-listed-sku", 2]], 1]);
+    expect(await after(null)).toEqual([{ status: "failed" }, [], 0]);
+  });
+
   it("offers products with English here too, compared by that English, and never another shop's", async () => {
     const bracelet = await product("base-100000001", "見本の腕輪", "Vintage Sterling Silver Ball Bead Bracelet Cross");
     const plain = await product("base-100000002", "見本の指輪", null, null);
@@ -118,6 +138,7 @@ describe.skipIf(!DATABASE_URL)("joining a product to a listing the seller made o
     ]);
     expect(r.unmanagedListings[0]).toMatchObject({ descriptionHtml: "<p>mine</p>", images: ["https://i.ebayimg.com/a.jpg"] });
     expect(r.products.map((p) => p.id).sort()).toEqual([bracelet, plain].sort());
+    expect([r.unmanagedListings[0]!.quantity, r.products[0]!.ebayStock]).toEqual([3, 2]);
   });
 
   it("leaves out what a listing of this service that failed left behind on eBay, and keeps one it cannot check", async () => {

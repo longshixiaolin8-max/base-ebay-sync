@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { choicesFor, startingDecisions, type LinkableProduct, type UnmanagedListing } from "./link-existing";
+import { choicesFor, startingDecisions, stockAfterLinkText, stockPlan, type LinkableProduct, type UnmanagedListing } from "./link-existing";
 
-const product = (id: string): LinkableProduct => ({ id, sku: `base-${id}`, title: id, descriptionJa: "", priceJpy: 1, image: null });
-const listing = (externalId: string, suggestedProductId: string | null, sameNumber = false): UnmanagedListing => ({ externalId, title: externalId, descriptionHtml: "", images: [], suggestedProductId, sameNumber });
+const product = (id: string): LinkableProduct => ({ id, sku: `base-${id}`, title: id, descriptionJa: "", priceJpy: 1, image: null, ebayStock: 1 });
+const listing = (externalId: string, suggestedProductId: string | null, sameNumber = false): UnmanagedListing => ({ externalId, title: externalId, descriptionHtml: "", images: [], quantity: 1, suggestedProductId, sameNumber });
 const link = (productId: string) => ({ action: "link" as const, productId });
 
 describe("startingDecisions", () => {
@@ -17,6 +17,24 @@ describe("startingDecisions", () => {
 
   it("never gives one product to two listings, the seller's own choice first", () => {
     expect(startingDecisions([listing("x", "a", true), listing("y", "b")], [product("a"), product("b")], { y: link("a") })).toEqual({ y: link("a") });
+  });
+});
+
+describe("the stock of a joined listing", () => {
+  it("says beforehand when eBay's number goes down, and that it never goes up", () => {
+    expect(stockPlan(3, 1)).toBe("eBay の在庫を 3個から 1個に減らします");
+    expect(stockPlan(3, 0)).toContain("買えなくなります");
+    expect(stockPlan(0, 2)).toContain("0個のまま");
+    expect(stockPlan(1, 1)).toContain("どちらも");
+    expect(stockPlan(1, null)).toBeNull();
+  });
+
+  it("speaks up afterwards only when the seller has something to do", () => {
+    expect(stockAfterLinkText("x", { status: "lowered", live: 3, expected: 1 })).toBeNull();
+    expect(stockAfterLinkText("x", { status: "same", live: 1, expected: 1 })).toBeNull();
+    expect(stockAfterLinkText("x", undefined)).toBeNull();
+    expect(stockAfterLinkText("x", { status: "ebay_has_fewer", live: 0, expected: 2 })).toContain("BASE の在庫を減らして");
+    expect(stockAfterLinkText("x", { status: "failed" })).toContain("確かめられませんでした");
   });
 });
 
