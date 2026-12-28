@@ -7,6 +7,7 @@ import {
   getScalingPolicy,
   getServiceState,
   jstDay,
+  measureMembers,
   measurePlatformUsage,
   recordScalingSnapshot,
   setScalingPolicy,
@@ -65,6 +66,44 @@ describe.skipIf(!DATABASE_URL)("scaling storage (real Postgres)", () => {
       ["2027-01-01", { a: 1 }],
       ["2027-01-02", { a: 3 }],
     ]);
+  });
+
+  it("counts shops at each step, and does not take a hand-made or half-made shop for a customer", async () => {
+    const now = new Date("2027-05-20T03:00:00Z");
+    const at = (days: number) => new Date(now.getTime() + days * 86_400_000).toISOString();
+    // One frozen view of the table, undone at the end: other test files add shops meanwhile.
+    const undo = new Error("undo");
+    await db
+      .transaction(
+        async (tx) => {
+          const before = await measureMembers(tx, now);
+          const add = (status: string, sub: string | null, created: number, trialEnds: number | null, graceEnds: number | null = null) =>
+            tx.execute(sql`
+              INSERT INTO tenants (name, status, stripe_subscription_id, created_at, trial_ends_at, grace_period_ends_at)
+              VALUES ('members-test', ${status}, ${sub}, ${at(created)}::timestamptz,
+                ${trialEnds === null ? null : at(trialEnds)}::timestamptz, ${graceEnds === null ? null : at(graceEnds)}::timestamptz)`);
+          await add("active", "sub_1", -60, null); // paid after the trial
+          await add("active", "sub_2", -10, null); // contract made early: the trial is not over yet
+          await add("active", null, -60, null); // the operator's own shop, no contract
+          await add("past_due", "sub_3", -90, null);
+          await add("trialing", null, -5, 25);
+          await add("trialing", null, -40, -10); // over, no contract
+          await add("trialing", null, -40, 5); // given a longer trial
+          await add("pending_payment", null, -50, null); // never got past the payment page
+          await add("canceled_grace", "sub_4", -100, null, 12); // left 18 days ago
+          await add("canceled", "sub_5", -200, null, -20); // left 50 days ago
+          const after = await measureMembers(tx, now);
+          const added = Object.fromEntries(Object.entries(after).map(([k, v]) => [k, v - before[k as keyof typeof before]]));
+          expect(added).toEqual({
+            paying: 2, pastDue: 1, trialing: 2, trialEnded: 1, canceled: 2, signups30d: 2, cancels30d: 1, finishedTrials: 5, converted: 4,
+          });
+          throw undo;
+        },
+        { isolationLevel: "repeatable read" },
+      )
+      .catch((err: unknown) => {
+        if (err !== undo) throw err;
+      });
   });
 
   it("service state follows the latest fresh decision, and ignores one older than 3 days", async () => {

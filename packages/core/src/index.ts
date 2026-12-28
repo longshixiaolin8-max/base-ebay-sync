@@ -27,6 +27,7 @@ export * from "./unit-economics.js";
 export * from "./treasury.js";
 export * from "./auto-publish.js";
 export * from "./scaling.js";
+export * from "./member-numbers.js";
 export * from "./scaling-simulation.js";
 export * from "./api-quota.js";
 export * from "./admission.js";

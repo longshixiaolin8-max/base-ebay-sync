@@ -1,4 +1,4 @@
-import { DEFAULT_SCALING_POLICY, type ScalingDecision, ScalingPolicy } from "@ai-ec/core";
+import { DEFAULT_SCALING_POLICY, type MemberCounts, type ScalingDecision, ScalingPolicy } from "@ai-ec/core";
 import { desc, eq, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { platformSettings, scalingSnapshots } from "./schema.js";
@@ -58,10 +58,50 @@ export async function measurePlatformUsage(db: Database, now: Date = new Date())
   };
 }
 
+/**
+ * How many shops are at each step, now. A hand-made shop that is active with no contract (the
+ * operator's own) is not a customer, and one still waiting for its first payment page never
+ * began a trial: neither is counted as paying or as a finished trial.
+ */
+export async function measureMembers(db: Pick<Database, "execute">, now: Date = new Date()): Promise<Omit<MemberCounts, "mrrJpy" | "chargedContracts">> {
+  const at = sql`${now.toISOString()}::timestamptz`;
+  const contracted = sql`stripe_subscription_id IS NOT NULL`;
+  // Making a contract clears trial_ends_at; the free trial is 30 days from signing up.
+  const finished = sql`status <> 'pending_payment' AND (${contracted} OR status = 'trialing') AND COALESCE(trial_ends_at, created_at + interval '30 days') <= ${at}`;
+  const [row] = await db.execute<Record<string, number>>(sql`
+    SELECT
+      count(*) FILTER (WHERE status = 'active' AND ${contracted})::int AS paying,
+      count(*) FILTER (WHERE status = 'past_due')::int AS past_due,
+      count(*) FILTER (WHERE status = 'trialing' AND trial_ends_at > ${at})::int AS trialing,
+      count(*) FILTER (WHERE status = 'trialing' AND (trial_ends_at IS NULL OR trial_ends_at <= ${at}))::int AS trial_ended,
+      count(*) FILTER (WHERE status IN ('canceled_grace', 'canceled'))::int AS canceled,
+      count(*) FILTER (WHERE created_at > ${at} - interval '30 days')::int AS signups,
+      -- The read-only time after cancelling is 30 days, so it ends 30 days after the day itself.
+      count(*) FILTER (WHERE status IN ('canceled_grace', 'canceled') AND grace_period_ends_at > ${at})::int AS cancels,
+      count(*) FILTER (WHERE ${finished})::int AS finished,
+      count(*) FILTER (WHERE ${finished} AND ${contracted})::int AS converted
+    FROM tenants`);
+  const r = row!;
+  return {
+    paying: r.paying!,
+    pastDue: r.past_due!,
+    trialing: r.trialing!,
+    trialEnded: r.trial_ended!,
+    canceled: r.canceled!,
+    signups30d: r.signups!,
+    cancels30d: r.cancels!,
+    finishedTrials: r.finished!,
+    converted: r.converted!,
+  };
+}
+
+/** The day's decision, with the day's member counts beside it (none before 2026-12-28). */
+export type RecordedDecision = ScalingDecision & { members?: MemberCounts };
+
 export interface ScalingSnapshot {
   takenOn: string;
   readings: unknown;
-  decision: ScalingDecision;
+  decision: RecordedDecision;
 }
 
 /**
@@ -74,7 +114,7 @@ export async function recordScalingSnapshot(
   db: Database,
   takenOn: string,
   readings: unknown,
-  decision: ScalingDecision,
+  decision: RecordedDecision,
 ): Promise<ScalingSnapshot | null> {
   const [previous] = await db
     .select()
@@ -86,12 +126,12 @@ export async function recordScalingSnapshot(
     .insert(scalingSnapshots)
     .values({ takenOn, readings, decision })
     .onConflictDoUpdate({ target: scalingSnapshots.takenOn, set: { readings, decision, updatedAt: new Date() } });
-  return previous ? { takenOn: previous.takenOn, readings: previous.readings, decision: previous.decision as ScalingDecision } : null;
+  return previous ? { takenOn: previous.takenOn, readings: previous.readings, decision: previous.decision as RecordedDecision } : null;
 }
 
 export async function getScalingHistory(db: Database, days: number): Promise<ScalingSnapshot[]> {
   const rows = await db.select().from(scalingSnapshots).orderBy(desc(scalingSnapshots.takenOn)).limit(days);
-  return rows.reverse().map((r) => ({ takenOn: r.takenOn, readings: r.readings, decision: r.decision as ScalingDecision }));
+  return rows.reverse().map((r) => ({ takenOn: r.takenOn, readings: r.readings, decision: r.decision as RecordedDecision }));
 }
 
 /** A decision older than this is ignored: if the governor stops running, the platform goes

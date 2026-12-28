@@ -105,6 +105,7 @@ import {
   draftFreshness,
   draftPriceCents,
   upgradeOptions,
+  businessNumbers,
   ProductStatus,
   RULE_GAP_LABELS,
   type RuleGap,
@@ -5173,8 +5174,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (method === "GET" && path === "/admin/ops/scaling") {
       const authError = requireOperator(event);
       if (authError) return authError;
-      const [policy, history, state] = await Promise.all([getScalingPolicy(db), getScalingHistory(db, 30), getServiceState(db)]);
-      return json(200, { policy, history, latest: history.at(-1) ?? null, serviceState: state, upgradeOptions: upgradeOptions() });
+      const [policy, history, state] = await Promise.all([getScalingPolicy(db), getScalingHistory(db, 40), getServiceState(db)]);
+      return json(200, { policy, history, latest: history.at(-1) ?? null, business: businessNumbers(history), serviceState: state, upgradeOptions: upgradeOptions() });
     }
 
     if (method === "PATCH" && path === "/admin/ops/scaling-policy") {

@@ -16,7 +16,7 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
   const db = DATABASE_URL ? getDb() : (undefined as never);
   const notify = vi.fn().mockResolvedValue(undefined);
   const stripeOk = (over: Partial<StripeMoney> = {}) =>
-    vi.fn().mockResolvedValue({ availableJpy: 0, pendingJpy: 2_980, overduePayouts: 0, monthlyRecurringRevenueJpy: 2_980, ...over });
+    vi.fn().mockResolvedValue({ availableJpy: 0, pendingJpy: 2_980, overduePayouts: 0, monthlyRecurringRevenueJpy: 2_980, chargedContracts: 1, ...over });
 
   const admissionWith = (slots: number) =>
     vi.fn().mockResolvedValue({
@@ -55,6 +55,17 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
     expect(await getScalingHistory(db, 30)).toHaveLength(1);
     expect(await auditCount()).toBe(1);
     expect(await getServiceState(db, NOW)).toEqual({ serviceMode: "normal", signupsOpen: true, reason: null });
+  });
+
+  it("keeps the day's member counts with the decision, and says so when Stripe could not be read", async () => {
+    await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy }, NOW);
+    const [ok] = await getScalingHistory(db, 30);
+    expect(ok!.decision.members).toMatchObject({ mrrJpy: 2_980, chargedContracts: 1, paying: expect.any(Number), trialing: expect.any(Number) });
+    expect(ok!.decision.action).toBeDefined();
+
+    await governCapacity(db, { readStripe: vi.fn().mockRejectedValue(new Error("down")), notify, measureAdmission: roomy }, NOW);
+    const [failed] = await getScalingHistory(db, 30);
+    expect(failed!.decision.members).toMatchObject({ mrrJpy: null, chargedContracts: null, paying: expect.any(Number) });
   });
 
   it("deletes finished jobs older than 30 days in the daily run (work records only)", async () => {

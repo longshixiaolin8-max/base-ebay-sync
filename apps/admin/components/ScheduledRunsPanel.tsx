@@ -67,7 +67,7 @@ export function ScheduledRunsPanel() {
               <td>
                 <code>{route.path.replace(/^\/api\//, "")}</code>
               </td>
-              <td style={{ color: HEALTH_COLOR[health], fontWeight: 600 }}>
+              <td style={{ color: HEALTH_COLOR[health], fontWeight: 600, whiteSpace: "nowrap" }}>
                 {HEALTH_LABEL[health]}
                 {health === "failing" && record ? `(${record.consecutiveFailures}回連続)` : ""}
               </td>

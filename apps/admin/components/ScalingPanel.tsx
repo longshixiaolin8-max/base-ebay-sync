@@ -1,9 +1,10 @@
 "use client";
 
-import type { ScalingDecision, ScalingPolicy, UpgradeOption } from "@ai-ec/core";
+import type { BusinessNumbers, ScalingDecision, ScalingPolicy, UpgradeOption } from "@ai-ec/core";
 import { useEffect, useState } from "react";
 import { apiErrorText, ApiError, apiGet, apiPatch } from "@/lib/api-client";
 import { useToast } from "@/components/Toast";
+import { BusinessNumbersPanel } from "@/components/BusinessNumbersPanel";
 
 interface Snapshot {
   takenOn: string;
@@ -14,6 +15,8 @@ interface Snapshot {
 interface ScalingView {
   policy: ScalingPolicy;
   latest: Snapshot | null;
+  /** Absent from an older API; null until the daily job has counted members once. */
+  business?: BusinessNumbers | null;
   serviceState: { serviceMode: "normal" | "protect"; signupsOpen: boolean; reason: string | null };
   upgradeOptions: UpgradeOption[];
 }
@@ -75,114 +78,117 @@ export function ScalingPanel() {
   });
 
   return (
-    <div className="table-wrapper" style={{ marginBottom: "1.5rem", padding: "1rem" }}>
-      <h2 style={{ marginTop: 0 }}>収益連動スケーリング</h2>
-      {!decision ? (
-        <p className="page-lead">まだ判定がありません(1日1回 /api/cron/capacity-governor で記録されます)。</p>
-      ) : (
-        <>
-          <p>
-            <span className={view.serviceState.serviceMode === "protect" ? "badge error" : "badge ok"}>
-              {view.serviceState.serviceMode === "protect" ? "保護モード(AI停止・同期は継続)" : "通常運転"}
-            </span>{" "}
-            <span className={view.serviceState.signupsOpen ? "badge ok" : "badge warn"}>
-              {view.serviceState.signupsOpen ? "新規登録受付中" : "新規登録停止中"}
-            </span>{" "}
-            <span className="badge">{ACTION_LABEL[decision.action.kind] ?? decision.action.kind}</span>{" "}
-            <span className="page-lead">{view.latest!.takenOn} 判定</span>
-          </p>
-          {"detail" in decision.action && <p>{decision.action.detail}</p>}
-          {(decision.action.kind === "request_approval" || decision.action.kind === "auto_upgrade") && (
-            <p className="page-lead">{decision.action.option.instructions}</p>
-          )}
-          <table>
-            <thead>
-              <tr>
-                <th>項目</th>
-                <th>使用率</th>
-                <th>70%到達</th>
-                <th>上限到達</th>
-              </tr>
-            </thead>
-            <tbody>
-              {decision.resources.map((r) => (
-                <tr key={r.resource}>
-                  <td>{RESOURCE_LABEL[r.resource] ?? r.resource}</td>
-                  <td>
-                    <span className={r.status === "ok" ? "badge ok" : r.status === "watch" ? "badge warn" : "badge error"}>{Math.round(r.fraction * 100)}%</span>
-                  </td>
-                  <td>{r.daysToWatch === null ? "—" : `約${Math.round(r.daysToWatch)}日`}</td>
-                  <td>{r.daysToLimit === null ? "—" : `約${Math.round(r.daysToLimit)}日`}</td>
+    <>
+      <BusinessNumbersPanel numbers={view.business ?? null} />
+      <div className="table-wrapper" style={{ marginBottom: "1.5rem", padding: "1rem" }}>
+        <h2 style={{ marginTop: 0 }}>収益連動スケーリング</h2>
+        {!decision ? (
+          <p className="page-lead">まだ判定がありません(1日1回 /api/cron/capacity-governor で記録されます)。</p>
+        ) : (
+          <>
+            <p>
+              <span className={view.serviceState.serviceMode === "protect" ? "badge error" : "badge ok"}>
+                {view.serviceState.serviceMode === "protect" ? "保護モード(AI停止・同期は継続)" : "通常運転"}
+              </span>{" "}
+              <span className={view.serviceState.signupsOpen ? "badge ok" : "badge warn"}>
+                {view.serviceState.signupsOpen ? "新規登録受付中" : "新規登録停止中"}
+              </span>{" "}
+              <span className="badge">{ACTION_LABEL[decision.action.kind] ?? decision.action.kind}</span>{" "}
+              <span className="page-lead">{view.latest!.takenOn} 判定</span>
+            </p>
+            {"detail" in decision.action && <p>{decision.action.detail}</p>}
+            {(decision.action.kind === "request_approval" || decision.action.kind === "auto_upgrade") && (
+              <p className="page-lead">{decision.action.option.instructions}</p>
+            )}
+            <table>
+              <thead>
+                <tr>
+                  <th>項目</th>
+                  <th>使用率</th>
+                  <th>70%到達</th>
+                  <th>上限到達</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-          <p className="page-lead">
-            月額インフラ費 {yen(decision.monthlyInfraCostJpy)} / 月間粗利見込み {yen(decision.monthlyMarginJpy)}
-          </p>
-          {decision.alerts.length > 0 && (
-            <ul>
-              {decision.alerts.map((a, i) => (
-                <li key={i}>
-                  <span className="badge warn">{a.kind}</span> {a.detail}
-                </li>
-              ))}
-            </ul>
-          )}
-        </>
-      )}
+              </thead>
+              <tbody>
+                {decision.resources.map((r) => (
+                  <tr key={r.resource}>
+                    <td>{RESOURCE_LABEL[r.resource] ?? r.resource}</td>
+                    <td>
+                      <span className={r.status === "ok" ? "badge ok" : r.status === "watch" ? "badge warn" : "badge error"}>{Math.round(r.fraction * 100)}%</span>
+                    </td>
+                    <td>{r.daysToWatch === null ? "—" : `約${Math.round(r.daysToWatch)}日`}</td>
+                    <td>{r.daysToLimit === null ? "—" : `約${Math.round(r.daysToLimit)}日`}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="page-lead">
+              月額インフラ費 {yen(decision.monthlyInfraCostJpy)} / 月間粗利見込み {yen(decision.monthlyMarginJpy)}
+            </p>
+            {decision.alerts.length > 0 && (
+              <ul>
+                {decision.alerts.map((a, i) => (
+                  <li key={i}>
+                    <span className="badge warn">{a.kind}</span> {a.detail}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
 
-      <h3>方針(運営者が入力)</h3>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: "0.75rem" }}>
-        <label>
-          承認済み月額予算(円)
-          <input min={0} {...num("approvedMonthlyBudgetJpy")} />
-        </label>
-        <label>
-          銀行残高(円)
-          <input {...num("bankBalanceJpy")} />
-        </label>
-        <label>
-          残高確認日
-          <input
-            type="date"
-            value={form.bankBalanceConfirmedOn ?? ""}
-            onChange={(e) => setForm({ ...form, bankBalanceConfirmedOn: e.target.value || null })}
-          />
-        </label>
-        <label>
-          未払いの請求(円)
-          <input min={0} {...num("unpaidBillsJpy")} />
-        </label>
-        <label>
-          予定している固定費(円)
-          <input min={0} {...num("upcomingFixedCostsJpy")} />
-        </label>
-        <label>
-          必要な資金の月数
-          <input min={1} max={24} {...num("requiredRunwayMonths")} />
-        </label>
+        <h3>方針(運営者が入力)</h3>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))", gap: "0.75rem" }}>
+          <label>
+            承認済み月額予算(円)
+            <input min={0} {...num("approvedMonthlyBudgetJpy")} />
+          </label>
+          <label>
+            銀行残高(円)
+            <input {...num("bankBalanceJpy")} />
+          </label>
+          <label>
+            残高確認日
+            <input
+              type="date"
+              value={form.bankBalanceConfirmedOn ?? ""}
+              onChange={(e) => setForm({ ...form, bankBalanceConfirmedOn: e.target.value || null })}
+            />
+          </label>
+          <label>
+            未払いの請求(円)
+            <input min={0} {...num("unpaidBillsJpy")} />
+          </label>
+          <label>
+            予定している固定費(円)
+            <input min={0} {...num("upcomingFixedCostsJpy")} />
+          </label>
+          <label>
+            必要な資金の月数
+            <input min={1} max={24} {...num("requiredRunwayMonths")} />
+          </label>
+        </div>
+        <p style={{ marginBottom: "0.25rem" }}>利用中の有料プラン(契約後にチェック)</p>
+        {view.upgradeOptions.map((o) => (
+          <label key={o.id} style={{ display: "block" }}>
+            <input
+              type="checkbox"
+              checked={form.activeUpgrades.includes(o.id)}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  activeUpgrades: e.target.checked ? [...form.activeUpgrades, o.id] : form.activeUpgrades.filter((id) => id !== o.id),
+                })
+              }
+            />{" "}
+            {o.id}({yen(o.monthlyCostJpy)}/月)
+          </label>
+        ))}
+        <p className="page-lead">保存しても契約・課金は一切行われません。有料化は各サービスの管理画面で行い、ここに記録してください。</p>
+        <button type="button" onClick={save} disabled={saving}>
+          {saving ? "保存中..." : "方針を保存"}
+        </button>
       </div>
-      <p style={{ marginBottom: "0.25rem" }}>利用中の有料プラン(契約後にチェック)</p>
-      {view.upgradeOptions.map((o) => (
-        <label key={o.id} style={{ display: "block" }}>
-          <input
-            type="checkbox"
-            checked={form.activeUpgrades.includes(o.id)}
-            onChange={(e) =>
-              setForm({
-                ...form,
-                activeUpgrades: e.target.checked ? [...form.activeUpgrades, o.id] : form.activeUpgrades.filter((id) => id !== o.id),
-              })
-            }
-          />{" "}
-          {o.id}({yen(o.monthlyCostJpy)}/月)
-        </label>
-      ))}
-      <p className="page-lead">保存しても契約・課金は一切行われません。有料化は各サービスの管理画面で行い、ここに記録してください。</p>
-      <button type="button" onClick={save} disabled={saving}>
-        {saving ? "保存中..." : "方針を保存"}
-      </button>
-    </div>
+    </>
   );
 }
