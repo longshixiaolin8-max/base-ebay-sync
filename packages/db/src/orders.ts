@@ -1,6 +1,7 @@
 import {
   assessDdpRequirement,
   computeOrderProfit,
+  isPriceMissing,
   countsAsSale,
   isValidOrderTransition,
   UNSHIPPED_ORDER_STATUSES,
@@ -41,6 +42,14 @@ export class DdpConfirmationRequiredError extends Error {
  *  concurrent transition makes it match zero rows instead of silently clobbering whatever the
  *  other call just wrote. The admin-api route maps this to a 409 so the caller can refetch and
  *  retry, rather than the second write winning by coincidence of commit order. */
+/** 利益確定 of an order whose sale price is not known: it would save its costs as a loss. */
+export class OrderPriceUnknownError extends Error {
+  constructor(public readonly orderId: string) {
+    super(`order ${orderId} has no sale price`);
+    this.name = "OrderPriceUnknownError";
+  }
+}
+
 export class OrderStatusConflictError extends Error {
   constructor(orderId: string, expectedStatus: OrderStatus) {
     super(`Order ${orderId} was no longer in status ${expectedStatus} -- it changed concurrently`);
@@ -365,6 +374,7 @@ function buildProfitInputs(order: OrderRow, usdPerJpy: number): OrderProfitInput
  * any total (countsAsSale). A refunded one with no amount entered gave everything back.
  */
 export function getLiveOrderProfit(order: OrderRow, usdPerJpy: number): OrderProfitResult {
+  if (isPriceMissing(order)) return { revenueUsdCents: 0, costUsdCents: 0, netProfitUsdCents: 0, profitMarginBasisPoints: null };
   const profit = computeOrderProfit(buildProfitInputs(order, usdPerJpy));
   if (!countsAsSale(order)) return { revenueUsdCents: profit.revenueUsdCents, costUsdCents: 0, netProfitUsdCents: 0, profitMarginBasisPoints: null };
   if (order.status === "REFUNDED" && order.returnAmountUsdCents === null) {
@@ -386,6 +396,7 @@ export async function finalizeOrderProfit(db: Database, tenantId: string, orderI
     .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)))
     .limit(1);
   if (!current) throw new NotFoundError("order", orderId);
+  if (isPriceMissing(current)) throw new OrderPriceUnknownError(orderId);
 
   const profit = getLiveOrderProfit(current, usdPerJpy);
   const [updated] = await db

@@ -68,6 +68,14 @@ export function isCostMissing(order: { status: string; costJpy: number | null })
   return countsAsSale(order) && order.costJpy === null;
 }
 
+/**
+ * Sold, but the price is not known (an eBay sale in another currency than dollars). There is no profit
+ * to speak of, and its costs are left out of totals too: on their own they would look like a loss.
+ */
+export function isPriceMissing(order: { status: string; salePriceJpy: number | null; salePriceUsdCents: number | null }): boolean {
+  return countsAsSale(order) && order.salePriceJpy === null && order.salePriceUsdCents === null;
+}
+
 /** Wire shape of an orders row, for admin-api responses and the admin frontend. */
 export const Order = z.object({
   id: z.string().uuid(),

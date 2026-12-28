@@ -79,7 +79,8 @@ export function OrderDetailPanel({
 }: OrderDetailPanelProps) {
   const actions = orderActions(order.status);
   const confirmNote = confirmWithoutCostNote([order]);
-  const feeNote = unknownFeeNote(order);
+  const priceMissing = order.profit.priceMissing === true;
+  const feeNote = priceMissing ? null : unknownFeeNote(order);
   const cancelled = order.status === "CANCELLED";
   const actionNote = nextStatus ? orderActionNote(nextStatus, order) : null;
   const actionButton = (s: OrderStatus) => (
@@ -338,7 +339,7 @@ export function OrderDetailPanel({
           <dl className="inventory-detail-rows order-profit-summary">
             <div>
               <dt>売れた金額{order.quantity > 1 ? `(${order.quantity}点)` : ""}</dt>
-              <dd>{revenueJpy !== null ? jpy(revenueJpy) : "—"}</dd>
+              <dd>{priceMissing ? "不明" : revenueJpy !== null ? jpy(revenueJpy) : "—"}</dd>
             </div>
             <div>
               <dt>仕入れ値</dt>
@@ -346,7 +347,7 @@ export function OrderDetailPanel({
             </div>
             <div>
               <dt>手数料</dt>
-              <dd>{feeNote ? "未入力" : feesJpy !== null ? jpy(feesJpy) : "—"}</dd>
+              <dd>{feeNote || (priceMissing && order.ebayFeeUsdCents === null && order.paymentFeeUsdCents === null) ? "未入力" : feesJpy !== null ? jpy(feesJpy) : "—"}</dd>
             </div>
             <div>
               <dt>送料</dt>
@@ -366,7 +367,7 @@ export function OrderDetailPanel({
             )}
             <div className="order-profit-highlight">
               <dt>{order.profit.finalized ? "確定利益" : "利益(見込み)"}{order.profit.costMissing && "・仕入れを引く前"}</dt>
-              <dd>{netProfitJpy !== null && !cancelled ? jpy(netProfitJpy) : "—"}</dd>
+              <dd>{netProfitJpy !== null && !cancelled && !priceMissing ? jpy(netProfitJpy) : "—"}</dd>
             </div>
             <div className="order-profit-highlight">
               <dt>利益率</dt>
@@ -374,6 +375,11 @@ export function OrderDetailPanel({
             </div>
           </dl>
 
+          {priceMissing && (
+            <p className="inventory-detail-hint">
+              売れた金額が分からない注文です(ドル以外で売れたときなど)。売上と利益の合計には入れていません。金額は、{order.channel === "ebay" ? "eBay" : "BASE"} の管理画面で確かめてください。
+            </p>
+          )}
           {feeNote && <p className="inventory-detail-hint">{feeNote}</p>}
           {cancelled && <p className="inventory-detail-hint">キャンセルされた注文なので、売上と利益には入れていません。</p>}
           {order.status === "REFUNDED" && order.returnAmountUsdCents === null && (
@@ -392,7 +398,7 @@ export function OrderDetailPanel({
               onSaved={onCostSaved}
             />
           )}
-          {!order.profitFinalizedAt && !cancelled && (
+          {!order.profitFinalizedAt && !cancelled && !priceMissing && (
             <>
               <button type="button" className="secondary" style={{ marginTop: "0.9rem" }} onClick={onFinalizeProfit} disabled={busy}>
                 {busy ? "処理中..." : "利益を確定する"}

@@ -75,6 +75,7 @@ import {
   classifyStaleness,
   countsAsSale,
   isCostMissing,
+  isPriceMissing,
   daysWithoutSale,
   computeDynamicPrice,
   computeLearnedTargetMargin,
@@ -172,6 +173,7 @@ import {
   DdpConfirmationRequiredError,
   deletePendingTenant,
   finalizeOrderProfit,
+  OrderPriceUnknownError,
   findStaleProducts,
   lastSaleDates,
   closeSyncError,
@@ -3877,6 +3879,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             netProfitUsdCents: !sold ? 0 : r.order.profitFinalizedAt ? (r.order.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents,
             profitMarginBasisPoints: marginBasisPoints,
             costMissing: isCostMissing(r.order),
+            priceMissing: isPriceMissing(r.order),
           },
           hasPossibleDoubleSale: doubleSaleProductIds.has(r.order.productId),
           belowAverageMargin:
@@ -3978,9 +3981,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             {
               revenueUsdCents: live.revenueUsdCents,
               netProfitUsdCents: order.profitFinalizedAt ? (order.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents,
-              costJpy: (order.costJpy ?? 0) * order.quantity,
-              feesUsdCents: (order.ebayFeeUsdCents ?? 0) + (order.paymentFeeUsdCents ?? 0),
-              shippingJpy: order.shippingCostJpy ?? 0,
+              costJpy: isPriceMissing(order) ? 0 : (order.costJpy ?? 0) * order.quantity,
+              feesUsdCents: isPriceMissing(order) ? 0 : (order.ebayFeeUsdCents ?? 0) + (order.paymentFeeUsdCents ?? 0),
+              shippingJpy: isPriceMissing(order) ? 0 : (order.shippingCostJpy ?? 0),
             },
           ];
         }),
@@ -4312,6 +4315,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       let waterfallFeesUsdCents = 0;
       let waterfallShippingJpy = 0;
       for (const o of rangeOrders) {
+        if (isPriceMissing(o)) continue;
         const p = orderProfit(o);
         waterfallRevenueUsdCents += p.revenueUsdCents;
         waterfallProfitUsdCents += p.netProfitUsdCents;
@@ -4680,7 +4684,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // e.g. an admin corrects a fee via the status/extra field, then re-finalizes.
       const id = path.split("/")[3]!;
       const usdPerJpy = await currentFxRate();
-      const updated = await finalizeOrderProfit(db, tenantId, id, usdPerJpy);
+      let updated: Awaited<ReturnType<typeof finalizeOrderProfit>>;
+      try {
+        updated = await finalizeOrderProfit(db, tenantId, id, usdPerJpy);
+      } catch (err) {
+        if (err instanceof OrderPriceUnknownError) return json(409, { error: "sale_price_unknown", message: "売れた金額が分からない注文なので、利益を確定できません。" });
+        throw err;
+      }
 
       await recordAuditLog(db, {
         tenantId,

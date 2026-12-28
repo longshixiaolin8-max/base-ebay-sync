@@ -3,6 +3,7 @@ import type { Database } from "./client.js";
 import {
   DdpConfirmationRequiredError,
   finalizeOrderProfit,
+  OrderPriceUnknownError,
   getLiveOrderProfit,
   getOrderById,
   getTenantMarginHistory,
@@ -286,6 +287,18 @@ describe("getLiveOrderProfit / finalizeOrderProfit", () => {
     expect(getLiveOrderProfit(baseOrder({ ...paid, status: "REFUNDED", returnAmountUsdCents: 0 }), 0.0067).netProfitUsdCents).toBe(4250);
     // asked for, or on its way back: not refunded yet
     expect(getLiveOrderProfit(baseOrder({ ...paid, status: "RETURNED" }), 0.0067).netProfitUsdCents).toBe(4250);
+  });
+
+  it("claims neither a profit nor a loss when nobody knows what the item sold for, and refuses to confirm one", async () => {
+    const unknown = { salePriceUsdCents: null, salePriceJpy: null, costJpy: 3000, ebayFeeUsdCents: 750 };
+    for (const status of ["PAID", "SHIPPED", "REFUNDED"]) {
+      expect(getLiveOrderProfit(baseOrder({ ...unknown, status }), 0.0067), status).toEqual({ revenueUsdCents: 0, costUsdCents: 0, netProfitUsdCents: 0, profitMarginBasisPoints: null });
+    }
+    // Given away for 0 is known: that is a loss.
+    expect(getLiveOrderProfit(baseOrder({ ...unknown, salePriceJpy: 0 }), 0.0067).netProfitUsdCents).toBeLessThan(0);
+    const { db, getSet } = fakeOrderDb(baseOrder(unknown));
+    await expect(finalizeOrderProfit(db, "tenant-a", "order-1", 0.0067)).rejects.toThrow(OrderPriceUnknownError);
+    expect(getSet()).toBeUndefined();
   });
 
   it("snapshots the finalized profit and is safe to call twice with the same result", async () => {
