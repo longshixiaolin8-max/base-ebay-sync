@@ -13,7 +13,9 @@ const getValidAccessTokenMock = vi.fn();
 const deleteOAuthConnectionsForTenantMock = vi.fn().mockResolvedValue([]);
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
 const recordSyncErrorMock = vi.fn().mockResolvedValue(undefined);
+const hasSubrequestBudgetMock = vi.fn().mockReturnValue(true);
 vi.mock("@ai-ec/lambda-shared", () => ({
+  hasSubrequestBudget: (...args: unknown[]) => hasSubrequestBudgetMock(...args),
   deleteOAuthConnectionsForTenant: (...args: unknown[]) => deleteOAuthConnectionsForTenantMock(...args),
   getDb: vi.fn(),
   getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),
@@ -102,6 +104,51 @@ describe("offboardTenant", () => {
     );
     expect(markTenantMarketplaceOffboardedMock).toHaveBeenCalledWith(db, TENANT_ID);
     expect(recordAuditLogMock).toHaveBeenCalledWith(db, expect.objectContaining({ action: "tenant_marketplace_offboarded" }));
+  });
+
+  it("never touches the shop's own items on BASE: a seller who cancels keeps their BASE shop open", async () => {
+    const listings: FakeListingRow[] = [
+      { id: "listing-1", tenantId: TENANT_ID, productId: "product-1", channel: "base", externalId: "100000001", status: "published" },
+      { id: "listing-2", tenantId: TENANT_ID, productId: "product-1", channel: "ebay", externalId: "ext-1", status: "published" },
+    ];
+    const { db, updateCalls } = createFakeDb(listings);
+    const [baseDelist, ebayDelist] = [vi.fn().mockResolvedValue(undefined), vi.fn().mockResolvedValue(undefined)];
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getValidAccessTokenMock.mockResolvedValue("token-abc");
+    markTenantMarketplaceOffboardedMock.mockClear();
+
+    await offboardTenant(db, { base: fakeAdapter(baseDelist), ebay: fakeAdapter(ebayDelist) }, TENANT_ID);
+
+    expect(baseDelist).not.toHaveBeenCalled();
+    expect(ebayDelist).toHaveBeenCalledTimes(1);
+    expect(updateCalls).toHaveLength(1);
+    expect(markTenantMarketplaceOffboardedMock).toHaveBeenCalledWith(db, TENANT_ID);
+  });
+
+  it("finishes for a shop that only ever had items on BASE", async () => {
+    const { db } = createFakeDb([{ id: "listing-1", tenantId: TENANT_ID, productId: "product-1", channel: "base", externalId: "100000001", status: "published" }]);
+    markTenantMarketplaceOffboardedMock.mockClear();
+    await offboardTenant(db, {}, TENANT_ID);
+    expect(markTenantMarketplaceOffboardedMock).toHaveBeenCalledWith(db, TENANT_ID);
+  });
+
+  it("stops at the invocation's request limit without an error per listing, and goes on in the next run", async () => {
+    const listings = Array.from({ length: 30 }, (_, i): FakeListingRow => ({ id: `l-${i}`, tenantId: TENANT_ID, productId: `p-${i}`, channel: "ebay", externalId: `ext-${i}`, status: "published" }));
+    const { db } = createFakeDb(listings);
+    let left = 3;
+    hasSubrequestBudgetMock.mockImplementation(() => left > 0);
+    const delist = vi.fn(async () => void (left -= 1));
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getValidAccessTokenMock.mockResolvedValue("token-abc");
+    markTenantMarketplaceOffboardedMock.mockClear();
+    recordSyncErrorMock.mockClear();
+
+    await offboardTenant(db, { ebay: fakeAdapter(delist) }, TENANT_ID);
+    hasSubrequestBudgetMock.mockReset().mockReturnValue(true);
+
+    expect(delist).toHaveBeenCalledTimes(3);
+    expect(recordSyncErrorMock).not.toHaveBeenCalled();
+    expect(markTenantMarketplaceOffboardedMock).not.toHaveBeenCalled();
   });
 
   it("offboarding前にmarketplace商品が放置されない: a delist failure leaves the listing published (not abandoned) and never marks the tenant offboarded", async () => {

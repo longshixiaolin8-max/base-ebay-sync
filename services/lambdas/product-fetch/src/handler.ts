@@ -52,6 +52,7 @@ import {
 } from "@ai-ec/lambda-shared";
 import { and, desc, eq, inArray, like } from "drizzle-orm";
 import { closeLeftOut, reportLeftOut } from "./limit-notice.js";
+import { LIST_IMAGE_SLOTS, listKey, storedListKey } from "./list-key.js";
 import { reportLiveVariations } from "./live-variations.js";
 import { reportDeletedOnBase, reportHiddenOnBase } from "./off-base.js";
 
@@ -644,7 +645,8 @@ function skuOf(externalId: string): string {
  *  fetching its detail. */
 export interface KnownProduct {
   contentHash: string;
-  images: string[];
+  /** The stored title, text, price and first five photos (see list-key.ts). */
+  listKey: string;
   /** BASE `modified` of the last state applied (inventory_master.last_base_seq). */
   lastBaseSeq: Date | null;
 }
@@ -656,7 +658,7 @@ async function loadKnownProducts(db: Database, tenantId: string, skus: string[])
     .select({
       sku: productMaster.sku,
       contentHash: productMaster.contentHash,
-      images: productMaster.images,
+      listKey: storedListKey(),
       lastBaseSeq: inventoryMaster.lastBaseSeq,
     })
     .from(productMaster)
@@ -665,20 +667,17 @@ async function loadKnownProducts(db: Database, tenantId: string, skus: string[])
   for (const row of rows) {
     known.set(row.sku, {
       contentHash: row.contentHash ?? "",
-      images: Array.isArray(row.images) ? (row.images as string[]) : [],
+      listKey: row.listKey,
       lastBaseSeq: row.lastBaseSeq ?? null,
     });
   }
   return known;
 }
 
-/** Image slots BASE's list endpoint is documented to return at most. */
-export const LIST_IMAGE_SLOTS = 5;
-
 export type ListedItemDecision =
   /** Nothing changed since the last applied state: no fetch, no DB write. */
   | { kind: "unchanged" }
-  /** The list entry is enough (as given, or with the stored full image list). */
+  /** The list entry is enough as given. */
   | { kind: "use"; item: ExternalProduct }
   /** New or changed, and the list may be missing images: fetch the detail. */
   | { kind: "fetch_detail" };
@@ -689,32 +688,24 @@ export type ListedItemDecision =
  * - Fewer than LIST_IMAGE_SLOTS images listed: the list entry holds every image, so it is
  *   complete. No detail call, whatever changed.
  * - Otherwise the list may be cut off at 5. If BASE's `modified` equals the last state this
- *   platform applied and the listed images are the start of the stored ones, nothing that
- *   the list cannot show has changed: the stored images complete the entry.
- * - Anything else (new product, newer `modified`, different first images) fetches the detail.
+ *   platform applied and everything the list shows is what is stored (list-key.ts), nothing
+ *   has changed.
+ * - Anything else (new product, newer `modified`, different text or first images) fetches the
+ *   detail.
  * - `verify` (the product's daily slot) fetches the detail of a known product whose list
  *   entry may be cut off, whatever the list says.
  *
- * An entry whose `modified` equals the stored watermark and whose content hash (with the
- * resolved images) equals the stored one is "unchanged": applyBaseStockReport would report
- * "unchanged" and upsertKnownProduct would find the same hash, so skipping both is exact.
+ * "unchanged" skips applyBaseStockReport and upsertKnownProduct, which would both find the
+ * state they already hold.
  */
 export function resolveListedItem(item: ExternalProduct, known: KnownProduct | undefined, verify = false): ListedItemDecision {
-  if (verify && known && item.images.length >= LIST_IMAGE_SLOTS) return { kind: "fetch_detail" };
+  const maybeCutOff = item.images.length >= LIST_IMAGE_SLOTS;
+  if (verify && known && maybeCutOff) return { kind: "fetch_detail" };
   const sameState = known?.lastBaseSeq != null && item.updatedAt.getTime() === known.lastBaseSeq.getTime();
-  let resolved: ExternalProduct | undefined;
-  if (item.images.length < LIST_IMAGE_SLOTS) {
-    resolved = item;
-  } else if (known && sameState && startsWith(known.images, item.images)) {
-    resolved = { ...item, images: known.images };
+  if (known && sameState && (hashOf(item) === known.contentHash || (item.images.length === LIST_IMAGE_SLOTS && listKey(item) === known.listKey))) {
+    return { kind: "unchanged" };
   }
-  if (!resolved) return { kind: "fetch_detail" };
-  if (known && sameState && hashOf(resolved) === known.contentHash) return { kind: "unchanged" };
-  return { kind: "use", item: resolved };
-}
-
-function startsWith(full: string[], prefix: string[]): boolean {
-  return prefix.length <= full.length && prefix.every((url, i) => full[i] === url);
+  return maybeCutOff ? { kind: "fetch_detail" } : { kind: "use", item };
 }
 
 function hashOf(item: ExternalProduct): string {
