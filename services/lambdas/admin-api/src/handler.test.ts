@@ -5191,6 +5191,25 @@ describe("admin-api handler", () => {
   });
 });
 
+describe("a caller who is turned away", () => {
+  const refusedWith = async (refusal: string) => {
+    verifyBearerTokenMock.mockRejectedValueOnce(Object.assign(new Error("secret detail"), { refusal }));
+    const res = (await handler(makeEvent("GET", "/admin/products"))) as { statusCode: number; body: string };
+    expect(res.body).not.toContain("secret detail");
+    return [res.statusCode, (JSON.parse(res.body) as { error: string }).error];
+  };
+
+  it("is asked to sign in again only when that helps", async () => {
+    expect(await refusedWith("sign_in")).toEqual([401, "sign_in_required"]);
+    expect(await refusedWith("unavailable")).toEqual([503, "sign_in_unavailable"]);
+  });
+
+  it("without a shop is refused, never given another one", async () => {
+    const res = (await handler(makeEvent("GET", "/admin/products", {}, undefined, { email: "x@example.com" }))) as { statusCode: number; body: string };
+    expect([res.statusCode, res.body]).toEqual([403, '{"error":"missing_tenant_claim"}']);
+  });
+});
+
 describe("missingChannelConfig", () => {
   it("lists the app credentials and, for BASE/Shopify, the redirect URI that are not set", () => {
     expect(missingChannelConfig("base", {})).toEqual(["BASE_APP_CREDENTIALS", "BASE_OAUTH_REDIRECT_URI"]);

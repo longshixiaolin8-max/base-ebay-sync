@@ -7,8 +7,9 @@ import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import { ShieldIcon } from "@/components/icons";
+import { changePassword } from "@/lib/change-password";
+import { isStrongPassword, PASSWORD_RULE } from "@/lib/password-rule";
 import { getSupabaseClient } from "@/lib/supabase-client";
-import { supabaseErrorMessage } from "@/lib/supabase-error-copy";
 
 export default function SecurityTab() {
   const { notify } = useToast();
@@ -45,24 +46,19 @@ export default function SecurityTab() {
       setError("新しいパスワードが一致しません。");
       return;
     }
+    if (!isStrongPassword(newPassword)) {
+      setError(`新しいパスワードは${PASSWORD_RULE}`);
+      return;
+    }
     setChanging(true);
     try {
-      const supabase = getSupabaseClient();
-      // Supabase's updateUser() trusts the current session and doesn't itself re-verify
-      // the old password -- re-authenticating with it first (same requirement the old
-      // Cognito updatePassword call enforced) before accepting the new one.
-      const { data: userData, error: userError } = await supabase.auth.getUser();
-      if (userError || !userData.user?.email) throw userError ?? new Error("current user not found");
-      const { error: reauthError } = await supabase.auth.signInWithPassword({ email: userData.user.email, password: oldPassword });
-      if (reauthError) throw new Error("現在のパスワードが正しくありません。");
-      const { error: updateError } = await supabase.auth.updateUser({ password: newPassword });
-      if (updateError) throw updateError;
+      await changePassword(getSupabaseClient(), oldPassword, newPassword);
       notify("パスワードを変更しました。", "success");
       setOldPassword("");
       setNewPassword("");
       setConfirmPassword("");
     } catch (err) {
-      setError(supabaseErrorMessage(err, apiErrorText(err)));
+      setError(apiErrorText(err));
     } finally {
       setChanging(false);
     }
@@ -80,7 +76,8 @@ export default function SecurityTab() {
           </label>
           <label className="settings-field">
             新しいパスワード
-            <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required autoComplete="new-password" minLength={8} />
+            <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} required autoComplete="new-password" minLength={12} />
+            <span style={{ fontSize: "0.75rem", color: "var(--fg-subtle)", fontWeight: 400 }}>{PASSWORD_RULE}</span>
           </label>
           <label className="settings-field">
             新しいパスワード(確認)
@@ -90,7 +87,7 @@ export default function SecurityTab() {
               onChange={(e) => setConfirmPassword(e.target.value)}
               required
               autoComplete="new-password"
-              minLength={8}
+              minLength={12}
             />
           </label>
           <div className="settings-form-actions">
