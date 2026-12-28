@@ -1202,7 +1202,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const billing = await getTenantBillingStatus(db, tenantId);
       const limit = getPlanLimits(billing?.plan ?? "standard").maxProducts;
       const [list, slots, [tenant]] = await Promise.all([
-        listProductCandidates(db, tenantId),
+        listProductCandidates(db, tenantId, event.queryStringParameters?.q),
         productSlots(db, tenantId, limit),
         db.select({ mode: tenants.productSelectionMode }).from(tenants).where(eq(tenants.id, tenantId)).limit(1),
       ]);

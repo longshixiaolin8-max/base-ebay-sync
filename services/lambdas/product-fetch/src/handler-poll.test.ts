@@ -109,6 +109,8 @@ const variationsSpy = vi.spyOn(pollDeps, "reportLiveVariations").mockResolvedVal
 // And those about items hidden or deleted on BASE (off-base.pg.test.ts).
 const hiddenSpy = vi.spyOn(pollDeps, "reportHiddenOnBase").mockResolvedValue({ reported: 0, closed: 0 });
 const deletedSpy = vi.spyOn(pollDeps, "reportDeletedOnBase").mockResolvedValue({ reported: 0, closed: 0 });
+// Candidates no longer on BASE are let go (product-selection.pg.test.ts).
+const goneSpy = vi.spyOn(pollDeps, "forgetGoneCandidates").mockResolvedValue(0);
 
 // And the notice about products left out (limit-notice.pg.test.ts).
 const closeLeftOutSpy = vi.spyOn(pollDeps, "closeLeftOut").mockResolvedValue(undefined);
@@ -194,6 +196,7 @@ describe("product-fetch handler", () => {
     expect(hiddenSpy).toHaveBeenCalledTimes(2); // once per page
     expect(deletedSpy).toHaveBeenCalledOnce();
     expect([...deletedSpy.mock.calls[0]![2]]).toEqual(["1", "2"]);
+    expect([...goneSpy.mock.calls.at(-1)![2]]).toEqual(["1", "2"]);
     const ask = deletedSpy.mock.calls[0]![3];
     getProductMock.mockResolvedValueOnce(null);
     expect(await ask("9")).toBeNull();
@@ -202,6 +205,7 @@ describe("product-fetch handler", () => {
 
     budget = Infinity;
     deletedSpy.mockClear();
+    goneSpy.mockClear();
     await handler({ after: "tenant-b|0|100" }); // the rest of a list begun earlier
     quotaLeft = 3;
     listProductsMock.mockResolvedValue({ items: [product("1", 1)], nextCursor: "100" }); // BASE's limit is spent on the way
@@ -214,6 +218,7 @@ describe("product-fetch handler", () => {
     listProductsMock.mockReset().mockRejectedValue(new Error("BASE 500"));
     await handler({ after: "tenant-b|0|0" });
     expect(deletedSpy).not.toHaveBeenCalled();
+    expect(goneSpy).not.toHaveBeenCalled();
   });
 
   it("closes, for every shop, the photo errors the photos no longer bear out once every shop is done; a failure there stops nothing", async () => {

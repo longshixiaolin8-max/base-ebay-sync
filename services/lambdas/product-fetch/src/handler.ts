@@ -16,6 +16,7 @@ import {
   syncJobs,
   tenantSyncCapabilities,
   type Database,
+  forgetGoneCandidates,
   getImportSelection,
   type ImportSelection,
   recordProductCandidates,
@@ -548,6 +549,7 @@ async function pollShop(
   if (listed) {
     const ask = async (id: string) => (grant.remaining() < 1 || !hasSubrequestBudget(1) ? undefined : adapter.getProduct(accessToken, id));
     await pollDeps.reportDeletedOnBase(db, tenantId, listed, ask).catch((err: unknown) => console.error("deleted on BASE notice", (err as Error).message));
+    await pollDeps.forgetGoneCandidates(db, tenantId, listed).catch((err: unknown) => console.error("gone candidates", (err as Error).message));
   }
   return undefined;
 }
@@ -559,6 +561,7 @@ export const pollDeps = {
   reportLiveVariations: (...args: Parameters<typeof reportLiveVariations>) => reportLiveVariations(...args),
   reportHiddenOnBase: (...args: Parameters<typeof reportHiddenOnBase>) => reportHiddenOnBase(...args),
   reportDeletedOnBase: (...args: Parameters<typeof reportDeletedOnBase>) => reportDeletedOnBase(...args),
+  forgetGoneCandidates: (...args: Parameters<typeof forgetGoneCandidates>) => forgetGoneCandidates(...args),
   closeLeftOut: (...args: Parameters<typeof closeLeftOut>) => closeLeftOut(...args),
 };
 

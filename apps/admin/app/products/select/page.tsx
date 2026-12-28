@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiErrorText, apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows, EmptyState } from "@/components/Skeleton";
@@ -21,7 +21,9 @@ interface Candidate {
 
 interface CandidatesResponse {
   candidates: Candidate[];
+  /** All that wait, and how many of them match what was typed. */
   total: number;
+  found: number;
   pinned: number;
   slots: { used: number; limit: number; free: number };
   selectionMode: boolean;
@@ -38,20 +40,32 @@ export default function SelectProductsPage() {
   const [data, setData] = useState<CandidatesResponse | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const [query, setQuery] = useState("");
+  const latest = useRef(0);
+
   const load = useCallback(() => {
-    apiGet<CandidatesResponse>("/admin/product-candidates")
-      .then(setData)
-      .catch((err) => notify(`候補を読み込めませんでした: ${apiErrorText(err)}`));
-  }, [notify]);
+    const mine = ++latest.current;
+    const typed = query.trim();
+    apiGet<CandidatesResponse>(`/admin/product-candidates${typed ? `?q=${encodeURIComponent(typed)}` : ""}`)
+      // An older answer must not replace the one for what is typed now.
+      .then((r) => mine === latest.current && setData(r))
+      .catch((err) => mine === latest.current && notify(`候補を読み込めませんでした: ${apiErrorText(err)}`));
+  }, [notify, query]);
 
   useEffect(() => {
-    if (ready) load();
-  }, [ready, load]);
+    if (!ready) return;
+    const t = setTimeout(load, query ? 300 : 0);
+    return () => clearTimeout(t);
+  }, [ready, load, query]);
 
   async function pin(c: Candidate, pinned: boolean) {
     setBusy(true);
     try {
       await apiPost(`/admin/product-candidates/${encodeURIComponent(c.sku)}/pin`, { pinned });
+      if (pinned) {
+        const room = (data?.slots.free ?? 0) > (data?.pinned ?? 0);
+        notify(room ? `「${c.title}」を選びました。次の BASE の確認（約15分ごと）で取り込みます。` : `「${c.title}」を選びました。商品枠に空きができたら取り込みます。`);
+      }
       load();
     } catch (err) {
       notify(`変更できませんでした: ${apiErrorText(err)}`);
@@ -101,51 +115,45 @@ export default function SelectProductsPage() {
               </p>
             </div>
 
-            {data.candidates.length === 0 ? (
+            {data.total === 0 ? (
               <EmptyState>
                 取り込まれていないBASE商品はまだありません。商品枠が埋まると、ここに残りの商品が表示されます。
                 <Link href="/products/">商品の一覧へ</Link>
               </EmptyState>
             ) : (
-              <div className="table-wrapper">
-                <table>
-                  <thead>
-                    <tr>
-                      <th></th>
-                      <th>商品</th>
-                      <th>価格</th>
-                      <th>在庫</th>
-                      <th></th>
-                    </tr>
-                  </thead>
-                  <tbody>
+              <>
+                <input
+                  type="text"
+                  className="inventory-search-input pick-search"
+                  placeholder="商品名・商品番号で検索"
+                  aria-label="商品名・商品番号で検索"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                {data.candidates.length === 0 ? (
+                  <EmptyState>当てはまる商品がありません。言葉を変えて検索してください。</EmptyState>
+                ) : (
+                  <ul className="review-list">
                     {data.candidates.map((c) => (
-                      <tr key={c.sku}>
-                        <td style={{ width: 56 }}>
-                          {c.imageUrl ? <img src={c.imageUrl} alt="" width={48} height={48} style={{ objectFit: "cover" }} /> : null}
-                        </td>
-                        <td>{c.title}</td>
-                        <td>¥{c.priceJpy.toLocaleString()}</td>
-                        <td>{c.quantity}</td>
-                        <td>
-                          {c.pinnedAt ? (
-                            <button type="button" className="secondary" disabled={busy} onClick={() => pin(c, false)}>
-                              選択を外す
-                            </button>
-                          ) : (
-                            <button type="button" disabled={busy} onClick={() => pin(c, true)}>
-                              取り込む
-                            </button>
-                          )}
-                        </td>
-                      </tr>
+                      <li key={c.sku} className="pick-row">
+                        {c.imageUrl ? <img src={c.imageUrl} alt="" className="review-list-thumb" /> : <span className="review-list-thumb" aria-hidden="true" />}
+                        <span className="review-list-body">
+                          <span className="review-list-title">{c.title}</span>
+                          <span className="inventory-detail-hint">
+                            ¥{c.priceJpy.toLocaleString()}・在庫 {c.quantity}個
+                          </span>
+                        </span>
+                        <button type="button" className={c.pinnedAt ? "secondary" : undefined} disabled={busy} onClick={() => pin(c, !c.pinnedAt)}>
+                          {c.pinnedAt ? "選択を外す" : "取り込む"}
+                        </button>
+                      </li>
                     ))}
-                  </tbody>
-                </table>
-                {data.total > data.candidates.length && (
-                  <p className="inventory-detail-hint">ほか {data.total - data.candidates.length}件（選択済み・最近確認した順に表示）</p>
+                  </ul>
                 )}
-              </div>
+                {data.found > data.candidates.length && (
+                  <p className="inventory-detail-hint">ほかに {data.found - data.candidates.length}件あります。商品名で検索すると見つかります。</p>
+                )}
+              </>
             )}
           </>
         )}

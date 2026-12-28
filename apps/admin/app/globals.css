@@ -3709,6 +3709,22 @@ input.otp-digit {
   transform: rotate(-90deg);
   color: var(--fg-subtle);
 }
+/* 取り込む商品を選ぶ: one product a row, its button always on one line */
+.pick-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem 0.75rem;
+}
+.pick-row button {
+  flex-shrink: 0;
+  min-height: 44px;
+  white-space: nowrap;
+}
+.pick-search {
+  width: 100%;
+  margin-bottom: 0.75rem;
+}
 .review-back,
 .review-back:hover:not(:disabled) {
   min-height: 44px;
