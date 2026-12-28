@@ -2,7 +2,7 @@ import Link from "next/link";
 import { EmptyState } from "@/components/Skeleton";
 import { Tabs } from "@/components/ui/Tabs";
 import { LinkIcon } from "@/components/icons";
-import { dutyNotice, isOrderStatusTerminal, ORDER_ACTION_LABEL, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, orderActionNote, refundedOnEbayNote, shippedOnSiteNote, orderActions, unknownFeeNote } from "@/lib/order-copy";
+import { doubleSaleNotice, dutyNotice, isOrderStatusTerminal, ORDER_ACTION_LABEL, ORDER_STATUS_BADGE, ORDER_STATUS_LABEL, orderActionNote, refundedOnEbayNote, shippedOnSiteNote, orderActions, unknownFeeNote } from "@/lib/order-copy";
 import { confirmWithoutCostNote } from "@/lib/cost-missing";
 import { OrderCostBox } from "./OrderCostBox";
 import { OrderRestockBox } from "./OrderRestockBox";
@@ -94,6 +94,7 @@ export function OrderDetailPanel({
   const refundedUsdCents = cancelled ? 0 : (order.returnAmountUsdCents ?? (order.status === "REFUNDED" ? order.profit.revenueUsdCents : 0));
   const otherUsdCents = cancelled ? 0 : (order.adSpendUsdCents ?? 0) + (order.fxCostUsdCents ?? 0);
   const netProfitJpy = usdPerJpy ? Math.round(order.profit.netProfitUsdCents / 100 / usdPerJpy) : null;
+  const twice = doubleSaleNotice(order);
   const ddpUnconfirmed = dutyNotice(order) === "required";
   const trackingBlocked = nextStatus === "SHIPPED" && order.channel === "ebay" && trackingProblem(extra.trackingNumber, extra.shippingCarrierCode) !== null;
   const ddpUnknown = dutyNotice(order) === "unknown";
@@ -121,6 +122,15 @@ export function OrderDetailPanel({
           <LinkIcon width={16} height={16} />
         </Link>
       </div>
+
+      {twice && (
+        <div className="order-margin-alert">
+          在庫が足りないかもしれません
+          <p>
+            {twice} <Link href="/sync-errors/">くわしく見る</Link>
+          </p>
+        </div>
+      )}
 
       {ddpUnconfirmed && (
         <div className="order-margin-alert">

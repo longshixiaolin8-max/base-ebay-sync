@@ -1,5 +1,6 @@
 import type { OrderRow } from "../components/orders/types";
 import { type OrderShipToData, shipToNotices } from "./order-ship-to";
+import { doubleSaleNotice } from "./order-copy";
 import { japanTimeText } from "./publish-schedule";
 
 /** GET /admin/orders/ebay-to-ship, by order number; the address only when it was asked for. */
@@ -41,7 +42,8 @@ export function parcelsOf(orders: OrderRow[], ebay: Record<string, EbayToShip>, 
   }
   const parcels = [...byKey.values()];
   for (const p of parcels) {
-    if (p.lines.some((l) => l.hasPossibleDoubleSale)) p.stops.push("同じ商品が二重に売れたかもしれません。手元にあるか確かめてください。");
+    const twice = p.lines.map(doubleSaleNotice).find((text) => text !== null);
+    if (twice) p.stops.push(`在庫が足りないかもしれません。${twice}`);
     p.dueAt = p.ebay?.shipBy ? Date.parse(p.ebay.shipBy) : Math.min(...p.lines.map((l) => Date.parse(l.placedAt))) + USUAL_MS;
   }
   return parcels.sort((a, b) => Number(a.stops.length > 0) - Number(b.stops.length > 0) || a.dueAt - b.dueAt);

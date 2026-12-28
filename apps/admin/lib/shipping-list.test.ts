@@ -4,7 +4,7 @@ import { dueText, type EbayToShip, parcelsOf, picksOf } from "./shipping-list";
 
 const now = Date.parse("2026-12-27T00:00:00Z");
 const order = (id: string, externalOrderId: string, over: Partial<OrderRow> = {}) =>
-  ({ id, externalOrderId, channel: "ebay", productId: `p-${id}`, quantity: 1, placedAt: "2026-12-26T00:00:00Z", product: { id: `p-${id}`, sku: `s-${id}`, title: `商品${id}`, images: [], costJpy: null }, hasPossibleDoubleSale: false, ...over }) as OrderRow;
+  ({ id, externalOrderId, channel: "ebay", status: "PAID", productId: `p-${id}`, quantity: 1, placedAt: "2026-12-26T00:00:00Z", product: { id: `p-${id}`, sku: `s-${id}`, title: `商品${id}`, images: [], costJpy: null }, hasPossibleDoubleSale: false, ...over }) as OrderRow;
 const ebay = (over: Partial<EbayToShip> = {}): EbayToShip => ({ shipBy: null, viaEbayPartner: false, cancelled: false, cancelRequested: false, unpaid: false, ...over });
 
 describe("the shipping list", () => {
@@ -41,6 +41,12 @@ describe("the shipping list", () => {
     expect(parcelsOf(orders, {}).map((p) => p.externalOrderId)).toEqual(["1", "2"]);
     const parcels = parcelsOf(orders, {}, { "1": sent, "2": sent }); // "2" is an eBay order: BASE's answer is not about it
     expect(parcels.map((p) => [p.externalOrderId, p.stops.length])).toEqual([["2", 0], ["1", 1]]);
+  });
+
+  it("says in one line which order to send when the same item sold on both sites", () => {
+    const twice = { hasPossibleDoubleSale: true, productId: "p" };
+    const parcels = parcelsOf([order("a", "1", twice), order("b", "1", twice), order("c", "2", { ...twice, channel: "base" })], {});
+    expect(parcels.map((p) => p.stops)).toEqual([[expect.stringContaining("この eBay の注文を先に送り")], [expect.stringContaining("この BASE の注文を取り消して")]]);
   });
 
   it("does not say the address is missing when it was not asked for", () => {
