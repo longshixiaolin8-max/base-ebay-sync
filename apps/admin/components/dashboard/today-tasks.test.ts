@@ -54,8 +54,8 @@ describe("todayTasks", () => {
       ["unshipped", true],
       ["errors", false],
     ]);
-    expect(tasks[0]!.label).toBe("同じ商品が BASE と eBay の両方で売れました 1件");
-    expect(tasks[0]!.hint).toContain("BASE の注文を取り消して");
+    expect(tasks[0]!.label).toBe("在庫より多く売れた注文があります 1件");
+    expect(tasks[0]!.hint).toContain("BASE の注文があれば、そちらを取り消して");
     expect(tasks[2]!.label).toBe("同期エラー 2件");
   });
 

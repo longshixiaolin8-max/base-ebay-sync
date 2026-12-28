@@ -9,6 +9,12 @@ export interface OrderProduct {
   costJpy: number | null;
 }
 
+/** More of the product was sold than there is: how many are missing, and every order waiting for one (this one too). */
+export interface OrderShortage {
+  missing: number;
+  waiting: Array<{ id: string; channel: string; externalOrderId: string; quantity: number }>;
+}
+
 export interface OrderProfit {
   finalized: boolean;
   revenueUsdCents: number;
@@ -66,7 +72,7 @@ export interface OrderRow {
   refundedAt: string | null;
   product: OrderProduct | null;
   profit: OrderProfit;
-  hasPossibleDoubleSale: boolean;
+  shortage: OrderShortage | null;
   belowAverageMargin: boolean;
 }
 

@@ -57,3 +57,4 @@ export * from "./sandbox-photos.js";
 export * from "./product-photos.js";
 export * from "./product-photo-add.js";
 export * from "./base-photo-reorder.js";
+export { openShortages, type Shortage } from "./double-sales.js";

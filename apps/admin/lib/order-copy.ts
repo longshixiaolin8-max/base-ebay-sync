@@ -1,4 +1,5 @@
 import type { OrderStatus } from "@ai-ec/core";
+import type { OrderShortage } from "../components/orders/types";
 
 export const ORDER_STATUS_LABEL: Record<OrderStatus, string> = {
   ORDER_RECEIVED: "新しい注文",
@@ -61,13 +62,23 @@ export function dutyNotice(order: { status: OrderStatus; ddp: { status: string }
 }
 
 /**
- * More was sold than there is, and this order is one of those still to be sent: which one to send
- * first (packages/core/src/double-sale.ts says why). The product's sent and closed orders are not in question.
+ * More was sold than there is, and this order is one of those waiting for an item: how many are
+ * missing, who else waits, and which one to give up (packages/core/src/double-sale.ts says why:
+ * cancelling on eBay counts against the seller). Only names a BASE order there is one to cancel of.
  */
-export function doubleSaleNotice(order: { channel: string; status: OrderStatus; hasPossibleDoubleSale: boolean }): string | null {
-  if (!order.hasPossibleDoubleSale || !validNextOrderStatuses(order.status).includes("SHIPPED")) return null;
-  const [ebay, base] = order.channel === "ebay" ? ["この eBay", "BASE"] : ["eBay", "この BASE"];
-  return `品が足りるか確かめてください。足りないときは、${ebay} の注文を先に送り、${base} の注文を取り消してください(eBay で取り消すと、評価に響きます)。`;
+export function shortageNotice(order: { id: string; channel: string; shortage: OrderShortage | null }): string | null {
+  if (!order.shortage) return null;
+  const { missing, waiting } = order.shortage;
+  const others = waiting.filter((o) => o.id !== order.id);
+  const name = (o: { channel: string; externalOrderId: string }) => `${o.channel === "ebay" ? "eBay" : "BASE"} の注文 ${o.externalOrderId}`;
+  const named = others.length > 2 ? `${others.slice(0, 2).map(name).join("、")} など${others.length}件` : `${others.map(name).join("、")} `;
+  const lead = others.length > 0 ? `${named}と合わせて、在庫が${missing}個足りません。` : `この注文を送る在庫が、${missing}個足りません。`;
+  const onBase = waiting.filter((o) => o.channel !== "ebay");
+  const onEbay = waiting.length > onBase.length;
+  if (onBase.length === 0) return `${lead}取り消せる BASE の注文はありません。eBay で取り消すと評価に響くので、同じ品を用意できないか先に確かめてください。`;
+  const giveUp = onBase.length > 1 ? "BASE の注文のどれか" : onBase[0]!.id === order.id ? "この BASE の注文" : "BASE の注文";
+  if (!onEbay) return `${lead}用意できないときは、${giveUp}を取り消して返金してください。`;
+  return `${lead}用意できないときは、${order.channel === "ebay" ? "この eBay" : "eBay"} の注文を先に送り、${giveUp}を取り消してください(eBay で取り消すと、評価に響きます)。`;
 }
 
 /** Money already went back on eBay (decision 204): whether the item came back is for the seller to say. */

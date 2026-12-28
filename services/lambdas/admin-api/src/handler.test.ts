@@ -170,7 +170,9 @@ const cancelScheduledPublishMock = vi.fn().mockResolvedValue(false);
 const scheduledPublishesMock = vi.fn().mockResolvedValue(new Map());
 const schedulePublishMock = vi.fn().mockResolvedValue(undefined);
 const hasListingTemplateMock = vi.fn().mockResolvedValue(false);
+let openShortagesFake = new Map<string, unknown>();
 vi.mock("@ai-ec/db", () => ({
+  openShortages: async () => openShortagesFake,
   isEbaySandboxImage: (url: string) => url.startsWith("https://i.sandbox.ebayimg.com/"),
   replaceAppProductImages: async () => true,
   NotFoundError: class NotFoundErrorFake extends Error {},
@@ -2761,7 +2763,6 @@ describe("admin-api handler", () => {
       };
       fakeDb = createFakeDb([
         [], // recentOrdersForBaseline
-        [], // unresolvedDoubleSale
         [{ order, product: { id: "p1", sku: "SKU-1", title: "Product One", images: [] } }], // rows
         [{ count: 1 }], // totalRows
       ]);
@@ -2775,7 +2776,7 @@ describe("admin-api handler", () => {
           id: "o1",
           product: { id: "p1", sku: "SKU-1", title: "Product One", images: [] },
           profit: { finalized: false, revenueUsdCents: 3600, costUsdCents: 2000, netProfitUsdCents: 1600, profitMarginBasisPoints: 4444, costMissing: false, priceMissing: false },
-          hasPossibleDoubleSale: false,
+          shortage: null,
           belowAverageMargin: false,
         }),
       ]);
@@ -2799,7 +2800,6 @@ describe("admin-api handler", () => {
       };
       fakeDb = createFakeDb([
         [], // recentOrdersForBaseline
-        [], // unresolvedDoubleSale
         [{ order, product: { id: "p1", sku: "SKU-1", title: "Product One", images: [] } }], // rows
         [{ count: 1 }], // totalRows
       ]);
@@ -2810,7 +2810,7 @@ describe("admin-api handler", () => {
       expect(parsed.orders[0].ddp).toMatchObject({ status: "required" });
     });
 
-    it("GET /admin/orders flags a row whose product has an unresolved possible_double_sale error", async () => {
+    it("GET /admin/orders says of an order waiting for an item how many are missing, and nothing of a sent one of the same product", async () => {
       const order = {
         id: "o1",
         productId: "p1",
@@ -2823,19 +2823,21 @@ describe("admin-api handler", () => {
       };
       fakeDb = createFakeDb([
         [], // recentOrdersForBaseline
-        [{ productId: "p1" }], // unresolvedDoubleSale
-        [{ order, product: { id: "p1", sku: "SKU-1", title: "Product One", images: [] } }], // rows
-        [{ count: 1 }], // totalRows
+        [{ order, product: null }, { order: { ...order, id: "o2", status: "PAID" }, product: null }], // rows
+        [{ count: 2 }], // totalRows
       ]);
+      const shortage = { missing: 1, waiting: [{ id: "o2", channel: "ebay", externalOrderId: "x", quantity: 1 }] };
+      openShortagesFake = new Map([["p1", shortage]]);
       getLiveOrderProfitMock.mockReturnValue({ revenueUsdCents: 3600, costUsdCents: 2000, netProfitUsdCents: 1600, profitMarginBasisPoints: 4444 });
 
       const res = await callHandler(makeEvent("GET", "/admin/orders"));
       const parsed = JSON.parse(res.body!);
-      expect(parsed.orders[0].hasPossibleDoubleSale).toBe(true);
+      openShortagesFake = new Map();
+      expect(parsed.orders.map((o: { shortage: unknown }) => o.shortage)).toEqual([null, shortage]);
     });
 
     it("GET /admin/orders returns an empty list with zero total when there are no matching orders", async () => {
-      fakeDb = createFakeDb([[], [{ count: 0 }], [], []]);
+      fakeDb = createFakeDb([[], [], [{ count: 0 }]]);
       const res = await callHandler(makeEvent("GET", "/admin/orders"));
       expect(res.statusCode).toBe(200);
       const parsed = JSON.parse(res.body!);
@@ -2862,7 +2864,6 @@ describe("admin-api handler", () => {
       const baselineOrder = { ...lowMarginOrder, id: "o-baseline" };
       fakeDb = createFakeDb([
         [baselineOrder], // recentOrdersForBaseline -- drives a non-null avgProfitMarginBasisPoints
-        [], // unresolvedDoubleSale
         [
           { order: lowMarginOrder, product: { id: "p1", sku: "SKU-1", title: "Product One", images: [] } },
           { order: highMarginOrder, product: { id: "p1", sku: "SKU-1", title: "Product One", images: [] } },
@@ -3043,7 +3044,7 @@ describe("admin-api handler", () => {
       });
 
       it("in the average margin, nor has it one of its own", async () => {
-        fakeDb = createFakeDb([[cancelled], [], [{ order: { ...cancelled, profitFinalizedAt: new Date(), finalizedNetProfitUsdCents: 900 }, product: null }], [{ count: 1 }]]);
+        fakeDb = createFakeDb([[cancelled], [{ order: { ...cancelled, profitFinalizedAt: new Date(), finalizedNetProfitUsdCents: 900 }, product: null }], [{ count: 1 }]]);
         const res = await get("/admin/orders");
         expect(res.avgProfitMarginBasisPoints).toBeNull();
         expect(res.orders[0].profit).toMatchObject({ revenueUsdCents: 6700, netProfitUsdCents: 0, costUsdCents: 0, profitMarginBasisPoints: null });
