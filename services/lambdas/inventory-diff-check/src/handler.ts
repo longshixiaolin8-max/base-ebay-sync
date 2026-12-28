@@ -8,6 +8,7 @@ import {
   listConnectedAccountIds,
   loadImplementedChannelAdapters,
   recordSyncError,
+  refreshEbayBuyerShipping,
   resolveProductSyncErrors,
   resolveRecoveredSyncErrors,
   runResumableJob,
@@ -186,6 +187,7 @@ async function checkByListing(
 ): Promise<string | undefined> {
   if (!hasSubrequestBudget(MIN_FETCHES_TO_START)) return position;
   const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+  if (channel === "ebay" && position === "" && hasSubrequestBudget(2)) await refreshEbayBuyerShipping(db, tenantId, adapter, accessToken);
   const held = adapter.getListingState ? await standingHolds(db, tenantId) : new Set<string>();
   const told: ToldPrices = adapter.getListingState ? await toldPrices(db, tenantId) : new Map();
   const open = await openMismatches(db, tenantId, channel);

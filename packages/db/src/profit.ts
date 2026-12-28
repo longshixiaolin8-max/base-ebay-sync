@@ -1,5 +1,5 @@
 import { type FxQuote, type GuardProduct, ProfitPolicy } from "@ai-ec/core";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { startOfJstDay } from "./usage.js";
 import type { Database } from "./client.js";
 import { channelListings, fxRateCache, tenants, usageCounters } from "./schema.js";
@@ -14,10 +14,54 @@ const REPRICE_DAILY_METRIC = "reprice_daily";
 
 /** The tenant's confirmed profit policy, or null when unset (or no longer valid). */
 export async function getProfitPolicy(db: Database, tenantId: string): Promise<ProfitPolicy | null> {
-  const [row] = await db.select({ p: tenants.profitPolicy }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  const [row] = await db
+    .select({ p: tenants.profitPolicy, shippingPolicyId: tenants.ebayFulfillmentPolicyId })
+    .from(tenants)
+    .where(eq(tenants.id, tenantId))
+    .limit(1);
   if (!row?.p) return null;
   const parsed = ProfitPolicy.safeParse(row.p);
-  return parsed.success ? parsed.data : null;
+  if (!parsed.success) return null;
+  const { ebayBuyerShipping, ...policy } = parsed.data;
+  // Read for a setting the shop no longer uses (another one chosen, another eBay account): not known.
+  return ebayBuyerShipping && ebayBuyerShipping.policyId === row.shippingPolicyId ? { ...policy, ebayBuyerShipping } : policy;
+}
+
+/** The eBay shipping setting the prices depend on; null while there is no price formula or no setting chosen. */
+export async function shippingPolicyForPrices(db: Database, tenantId: string): Promise<string | null> {
+  const [row] = await db
+    .select({ id: tenants.ebayFulfillmentPolicyId })
+    .from(tenants)
+    .where(and(eq(tenants.id, tenantId), isNotNull(tenants.profitPolicy)))
+    .limit(1);
+  return row?.id ?? null;
+}
+
+/**
+ * Keeps what buyers pay for shipping under the shop's eBay setting, as just read from eBay. When it
+ * changed, the shop's live listings are due for a price check again: eBay applies a changed setting
+ * to them at once.
+ */
+export async function saveEbayBuyerShipping(db: Database, tenantId: string, policyId: string, usdCents: number): Promise<boolean> {
+  const value = sql`jsonb_build_object('policyId', ${policyId}::text, 'usdCents', ${usdCents}::int)`;
+  const changed = await db
+    .update(tenants)
+    .set({ profitPolicy: sql`jsonb_set(${tenants.profitPolicy}, '{ebayBuyerShipping}', ${value})` })
+    .where(
+      and(
+        eq(tenants.id, tenantId),
+        eq(tenants.ebayFulfillmentPolicyId, policyId),
+        isNotNull(tenants.profitPolicy),
+        sql`${tenants.profitPolicy}->'ebayBuyerShipping' IS DISTINCT FROM ${value}`,
+      ),
+    )
+    .returning({ id: tenants.id });
+  if (changed.length === 0) return false;
+  await db
+    .update(channelListings)
+    .set({ priceCheckedAt: null })
+    .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.channel, "ebay"), eq(channelListings.status, "published")));
+  return true;
 }
 
 export async function setProfitPolicy(db: Database, tenantId: string, policy: ProfitPolicy | null): Promise<void> {

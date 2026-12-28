@@ -200,6 +200,7 @@ vi.mock("@ai-ec/db", () => ({
     profitPolicySet: false,
   }),
   getProfitPolicy: (...args: unknown[]) => getProfitPolicyMock(...args),
+  saveEbayBuyerShipping: (...args: unknown[]) => saveEbayBuyerShippingMock(...args),
   // the real one, on the fake rows
   getPricingDefaults: async (...args: Parameters<typeof import("@ai-ec/db").getPricingDefaults>) =>
     (await vi.importActual<typeof import("@ai-ec/db")>("@ai-ec/db")).getPricingDefaults(...args),
@@ -393,7 +394,7 @@ const createFulfillmentPolicyMock = vi.fn().mockResolvedValue("fp-1");
 const createPaymentPolicyMock = vi.fn().mockResolvedValue("pp-1");
 const createReturnPolicyMock = vi.fn().mockResolvedValue("rp-1");
 const sellerPolicies = {
-  fulfillment: [{ id: "f-ems", name: "EMS", handlingDays: 3, services: [] }],
+  fulfillment: [{ id: "f-ems", name: "EMS", handlingDays: 3, services: [{ international: false, service: "x", free: false, cost: { value: "15.0", currency: "USD" } }] }],
   payment: [{ id: "p-1", name: "Pay", immediatePay: true }],
   return: [{ id: "r-30", name: "30 days", accepted: true, periodDays: 30, buyerPaysReturn: true }],
 };
@@ -446,6 +447,7 @@ const normalizeShopDomainMock = vi.fn((raw: string) => {
   return stripped;
 });
 
+const saveEbayBuyerShippingMock = vi.fn(async (..._args: unknown[]) => true);
 const getProfitPolicyMock = vi.fn().mockResolvedValue(null);
 const setProfitPolicyMock = vi.fn().mockResolvedValue(undefined);
 const getFxQuoteMock = vi.fn().mockResolvedValue(null);
@@ -1612,6 +1614,16 @@ describe("admin-api handler", () => {
       expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "profit_policy_updated" }));
     });
 
+    it("PATCH keeps what was read from eBay about shipping, and never takes it from the screen", async () => {
+      fakeDb = createFakeDb([]);
+      const read = { policyId: "f-ems", usdCents: 1500 };
+      getProfitPolicyMock.mockResolvedValueOnce({ ...body, ebayBuyerShipping: read });
+      await callHandler(makeEvent("PATCH", "/admin/tenant/profit-policy", {}, { ...body, ebayBuyerShipping: { policyId: "f-ems", usdCents: 9_999_999 } }));
+      expect(setProfitPolicyMock.mock.calls.at(-1)![2]).toMatchObject({ ebayBuyerShipping: read });
+      await callHandler(makeEvent("PATCH", "/admin/tenant/profit-policy", {}, { ...body, ebayBuyerShipping: read }));
+      expect((setProfitPolicyMock.mock.calls.at(-1)![2] as { ebayBuyerShipping?: unknown }).ebayBuyerShipping).toBeUndefined();
+    });
+
     it("PATCH rejects fees that are missing or add up to 100% or more", async () => {
       fakeDb = createFakeDb([]);
       const noFees = await callHandler(makeEvent("PATCH", "/admin/tenant/profit-policy", {}, { ...body, ebayFees: [] }));
@@ -1955,7 +1967,13 @@ describe("admin-api handler", () => {
     fakeDb = createFakeDb([[{ fulfillmentPolicyId: "f-ems", paymentPolicyId: "p-1", returnPolicyId: null }]]);
     const res = await callHandler(makeEvent("GET", "/admin/ebay/policies"));
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!)).toEqual({ ...sellerPolicies, selected: { fulfillmentPolicyId: "f-ems", paymentPolicyId: "p-1", returnPolicyId: null } });
+    expect(JSON.parse(res.body!)).toEqual({
+      ...sellerPolicies,
+      fulfillment: [{ ...sellerPolicies.fulfillment[0], buyerPays: { usdCents: 1500, dearestUsdCents: 1500, unknown: false } }],
+      selected: { fulfillmentPolicyId: "f-ems", paymentPolicyId: "p-1", returnPolicyId: null },
+    });
+    // What was just read is what the prices go by from now on.
+    expect(saveEbayBuyerShippingMock).toHaveBeenLastCalledWith(fakeDb, expect.any(String), "f-ems", 1500);
     expect(createFulfillmentPolicyMock).not.toHaveBeenCalled();
     expect(optInToBusinessPoliciesMock).not.toHaveBeenCalled();
   });
@@ -1977,6 +1995,7 @@ describe("admin-api handler", () => {
     const ok = await callHandler(makeEvent("PATCH", "/admin/ebay/policies", {}, { fulfillmentPolicyId: "f-ems", paymentPolicyId: "p-1", returnPolicyId: "r-30" }));
     expect(ok.statusCode).toBe(200);
     expect((fakeDb as { update: ReturnType<typeof vi.fn> }).update).toHaveBeenCalledTimes(1);
+    expect(saveEbayBuyerShippingMock).toHaveBeenLastCalledWith(fakeDb, expect.any(String), "f-ems", 1500);
     expect(recordAuditLogMock).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ action: "ebay_business_policies_selected", after: expect.objectContaining({ return: { id: "r-30", name: "30 days" } }) }),

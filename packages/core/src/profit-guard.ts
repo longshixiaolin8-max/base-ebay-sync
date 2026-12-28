@@ -83,6 +83,11 @@ export const ProfitPolicy = z
     minimumProfitJpy: z.number().int().min(0).max(10_000_000),
     /** Normal markup over the basis for the list price (3000 = +30%). */
     targetMarkupBps: z.number().int().min(0).max(50_000),
+    /**
+     * What every buyer pays for shipping besides the price, under the eBay shipping setting the shop
+     * uses (buyerShippingOf). Read from eBay, never typed in; it holds for that setting only.
+     */
+    ebayBuyerShipping: z.object({ policyId: z.string(), usdCents: z.number().int().min(0) }).optional(),
     repricing: RepricingPolicy,
     /** When the merchant last confirmed the fee values (ISO). */
     confirmedAt: z.string().datetime(),
@@ -212,6 +217,8 @@ export function payoutJpyPerUsdMicros(usdPerJpy: number, spreadBps: number): num
   return Math.floor(((1 / usdPerJpy) * (10_000 - spreadBps) * 1_000_000) / 10_000);
 }
 
+const LEAST_PRICE_USD_CENTS = 99;
+
 export function computePriceBands(
   policy: ProfitPolicy | null,
   product: GuardProduct,
@@ -240,6 +247,7 @@ export function computePriceBands(
   const micros = payoutJpyPerUsdMicros(fx!.usdPerJpy, policy.payoutFxSpreadBps);
   const ship = product.intlShipping!;
   const intlShippingUsdCents = "usdCents" in ship ? ship.usdCents : ceilDiv(ship.jpy * 100 * 1_000_000, micros);
+  const buyerShippingUsdCents = policy.ebayBuyerShipping?.usdCents ?? 0;
   const floorNetJpy = basisJpy + policy.minimumProfitJpy;
   const targetNetJpy = basisJpy + Math.max(policy.minimumProfitJpy, ceilDiv(basisJpy * policy.targetMarkupBps, 10_000));
   const model: ProfitParityInput = {
@@ -248,7 +256,7 @@ export function computePriceBands(
     baseFeesJpy: 0,
     baseFulfillmentCostJpy: 0,
     baseOtherCostJpy: 0,
-    ebayBuyerShippingUsdCents: 0,
+    ebayBuyerShippingUsdCents: buyerShippingUsdCents,
     ebayFulfillmentCostUsdCents: intlShippingUsdCents,
     ebayOtherCostUsdCents: 0,
     payoutJpyPerUsdMicros: micros,
@@ -259,7 +267,9 @@ export function computePriceBands(
     ],
   };
   try {
-    const floorUsdCents = computeProfitParityPrice(model, floorNetJpy).ebayItemPriceUsdCents;
+    // Dear shipping on a cheap item must not leave a price of a few cents.
+    const least = buyerShippingUsdCents > 0 ? LEAST_PRICE_USD_CENTS : 0;
+    const floorUsdCents = Math.max(least, computeProfitParityPrice(model, floorNetJpy).ebayItemPriceUsdCents);
     const targetUsdCents = Math.max(floorUsdCents, computeProfitParityPrice(model, targetNetJpy).ebayItemPriceUsdCents);
     return {
       ok: true,

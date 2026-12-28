@@ -90,6 +90,7 @@ import {
   listConnectedAccountIds,
   measureImageSize,
   recordAuditLog,
+  refreshEbayBuyerShipping,
   recordSyncError,
   resolveProductSyncErrors,
   type EbayAppCredentials,
@@ -1248,6 +1249,7 @@ export async function publish(
 
   const [inventory] = await db.select().from(inventoryMaster).where(eq(inventoryMaster.productId, productId)).limit(1);
 
+  await refreshEbayBuyerShipping(db, tenantId, adapter, accessToken);
   const { priceUsd: resolvedPrice } = await resolvePriceUsd(db, tenantId, "publish", product, draft, freshness, listing);
   const priceUsd = resolvedPrice!;
   const primaryCategory = draft.categoryCandidates[0];

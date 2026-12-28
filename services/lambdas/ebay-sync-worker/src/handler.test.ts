@@ -127,7 +127,9 @@ const checkBaseItemMock = vi.fn().mockResolvedValue("ok");
 const hasSubrequestBudgetMock = vi.fn((_needed: number) => true);
 const measureImageSizeMock = vi.fn(async (_url: string): Promise<{ width: number; height: number } | null> => ({ width: 1280, height: 1280 }));
 const checkConditionMock = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ status: "ok", send: _args[3] }));
+const refreshEbayBuyerShippingMock = vi.fn(async (..._args: unknown[]) => undefined);
 vi.mock("@ai-ec/lambda-shared", () => ({
+  refreshEbayBuyerShipping: (...args: unknown[]) => refreshEbayBuyerShippingMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   enqueue: (...args: unknown[]) => enqueueMock(...args),
   getQueueUrls: () => ({ aiGenerate: "ai-generate-url", ebaySync: "ebay-sync-url", inventorySync: "inv-url" }),
@@ -298,6 +300,15 @@ describe("publish", () => {
     expect(adapter.createListing).not.toHaveBeenCalled();
     await attempt();
     expect(adapter.createListing).toHaveBeenCalledWith("token", expect.objectContaining({ ebay: SELLER_SETUP }));
+  });
+
+  it("reads what the shop's eBay shipping setting charges buyers before it decides the price", async () => {
+    const adapter = ebayAdapter();
+    refreshEbayBuyerShippingMock.mockClear();
+    getProfitPolicyMock.mockClear();
+    await publish(createFakeDb([[product], [draft], [listing], [{ quantity: 5 }]]), TENANT_ID, adapter, "token", "p1");
+    expect(refreshEbayBuyerShippingMock).toHaveBeenCalledWith(expect.anything(), TENANT_ID, adapter, "token");
+    expect(refreshEbayBuyerShippingMock.mock.invocationCallOrder[0]).toBeLessThan(getProfitPolicyMock.mock.invocationCallOrder[0]!);
   });
 
   it("does not list a BASE item with variations, and never lists one BASE could not be asked about", async () => {

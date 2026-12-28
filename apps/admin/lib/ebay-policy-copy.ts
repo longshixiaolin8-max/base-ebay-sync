@@ -8,6 +8,8 @@ export interface FulfillmentPolicyView {
   name: string;
   handlingDays: number | null;
   services: Array<{ international: boolean; service: string; free: boolean; cost: { value: string; currency: string } | null }>;
+  /** From the server (buyerShippingOf): what every buyer pays at the least, and the dearest way of sending. */
+  buyerPays: { usdCents: number; dearestUsdCents: number; unknown: boolean };
 }
 export interface PaymentPolicyView {
   id: string;
@@ -44,20 +46,32 @@ export function shippingLines(p: FulfillmentPolicyView): string[] {
 }
 
 /**
- * Whether the buyer is charged for shipping besides the price, which has the shipping abroad in it
- * already: then the seller gets it twice, and more is left than of a sale on BASE. Null when the
- * setting has no way of sending to go by.
+ * What the seller's own shipping setting does to the price: the price follows it, so any of them
+ * will do. `ok: false` only where the seller has something to decide. Null when the setting has no
+ * way of sending to go by.
  */
 export function buyerShippingNote(p: FulfillmentPolicyView): { ok: boolean; text: string } | null {
   if (p.services.length === 0) return null;
-  const paid = p.services.filter((s) => !s.free && !(s.cost && Number(s.cost.value) === 0));
-  if (paid.length === 0) return { ok: true, text: "買い手には「送料無料」で見せます。送料は、商品の価格に入っています。" };
-  const dearest = paid.reduce((a, b) => (Number(b.cost?.value ?? 0) > Number(a.cost?.value ?? 0) ? b : a));
-  const what = dearest.cost ? `送料(最大 ${money(dearest.cost)})` : "eBay が計算した送料";
+  const { usdCents, dearestUsdCents, unknown } = p.buyerPays;
+  if (usdCents > 0) {
+    const amount = money({ value: (usdCents / 100).toFixed(2), currency: "USD" });
+    return { ok: true, text: `買い手は、価格のほかに送料 ${amount} を払います。その分を商品の価格から引いて計算するので、送料を二重に受け取ることはありません。` };
+  }
+  if (p.services.some((s) => s.free) || !unknown) {
+    return dearestUsdCents > 0 || unknown
+      ? { ok: true, text: "送料無料の送り方があるので、送料は商品の価格に入れたままにします。ほかの送り方を選んだ買い手は、その送料も払います。" }
+      : { ok: true, text: "買い手には「送料無料」で見せます。送料は、商品の価格に入っています。" };
+  }
   return {
     ok: false,
-    text: `いま選んでいる eBay の配送の設定「${p.name}」では、買い手が価格のほかに${what}も払います。価格には海外送料がもう入っているので、送料を二重に受け取ることになり、BASE より高くなります。eBay のセラーハブで「送料無料」の配送の設定を作り、それを選んでください。`,
+    text: "この設定では、買い手が払う送料が、売れるまで分かりません。商品の価格から前もって引けないので、海外送料を価格に入れると、二重に受け取ることになります。買い手が払う送料で足りるときは、「自動出品の設定」の海外送料を 0 にしてください。",
   };
+}
+
+/** A way of sending that starts inside the United States: from Japan there is no such service. */
+export function sentFromUsNote(p: FulfillmentPolicyView): string | null {
+  if (!p.services.some((s) => s.service.toUpperCase().startsWith("USPS"))) return null;
+  return `「${p.name}」には、アメリカの中から送る郵便(USPS)が入っています。日本から送るときは、eBay の設定で、日本からの送り方に変えてください。`;
 }
 
 export function returnLine(p: ReturnPolicyView): string {
