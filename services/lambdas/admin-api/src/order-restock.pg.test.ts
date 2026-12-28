@@ -3,7 +3,7 @@ import { channelListings, createDbClient, getLiveOrderProfit, inventoryMaster, l
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BaseItemAccess } from "./product-edit.js";
-import { orderRestockState, restockOrder } from "./order-restock.js";
+import { declineRestock, orderRestockState, restockOrder } from "./order-restock.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const NAME = "order-restock-test";
@@ -164,6 +164,20 @@ describe.skipIf(!DATABASE_URL)("putting a cancelled or returned order's stock ba
     await restockOrder(deps(), unknown, 1);
     expect(await costOf(unknown)).toBe(0);
     expect((await orderRestockState(db, tenantId, unknown)).restocked).not.toHaveProperty("costTakenOffJpy");
+  });
+
+  it("remembers that the stock stays out, once, and can still put it back", async () => {
+    const id = await order("RETURNED");
+    const first = await declineRestock(db, tenantId, "owner@example.com", id);
+    expect(await declineRestock(db, tenantId, "owner@example.com", id)).toEqual(first);
+    expect(await orderRestockState(db, tenantId, id)).toEqual({ eligible: true, quantity: 1, stock: 0, declinedAt: first.declinedAt });
+    expect(await stock()).toBe(0);
+    expect(setStock).not.toHaveBeenCalled();
+    await restockOrder(deps(), id, 0);
+    expect(await orderRestockState(db, tenantId, id)).not.toHaveProperty("declinedAt");
+    await expect(declineRestock(db, tenantId, "owner@example.com", id)).rejects.toMatchObject({ code: "nothing_to_restore" });
+    await expect(declineRestock(db, tenantId, "owner@example.com", await order("SHIPPED"))).rejects.toMatchObject({ code: "invalid_edit" });
+    await expect(declineRestock(db, otherTenantId, "x", await order("RETURNED"))).rejects.toMatchObject({ code: "product_not_found" });
   });
 
   it("never reaches another shop's order", async () => {

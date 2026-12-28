@@ -1,6 +1,7 @@
 import { PRICE_HOLD_MESSAGE_PREFIX, UNSHIPPED_ORDER_STATUSES } from "@ai-ec/core";
-import { and, asc, count, eq, gte, inArray, isNotNull, isNull, like, min, not, sql } from "drizzle-orm";
+import { and, asc, count, eq, inArray, isNotNull, isNull, like, min, not, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { awaitsRestockDecision } from "./orders.js";
 import { waitsForSeller } from "./rule-listing.js";
 import { openErrorCount } from "./sync-error-list.js";
 import { publishUnderWay } from "./waiting-approval.js";
@@ -42,15 +43,13 @@ export interface TodaySummary {
   doubleSales: number;
   /** eBay orders whose buyer asked to cancel, waiting for the seller on eBay (part of syncErrors). */
   cancelRequests: number;
-  /** Orders cancelled in the last CANCELLED_RESTOCK_DAYS whose stock was not put back yet. */
-  cancelledNotRestocked: number;
+  /** Orders cancelled or returned of late whose stock was neither put back nor left out (awaitsRestockDecision). */
+  awaitingRestock: number;
   profitPolicySet: boolean;
 }
 
 /** sync_errors code of a buyer's cancellation request on eBay (lambda-shared order-cancellations). */
 export const EBAY_CANCEL_REQUEST_ERROR_CODE = "ebay_cancel_requested";
-/** How long a cancelled order keeps asking for its stock to be put back. */
-export const CANCELLED_RESTOCK_DAYS = 14;
 
 /** An order unshipped this long after it was placed is shown as overdue. */
 export const UNSHIPPED_OVERDUE_DAYS = 3;
@@ -120,8 +119,7 @@ export async function getTodaySummary(db: Database, tenantId: string, now: Date 
     db.select({ p: tenants.profitPolicy }).from(tenants).where(eq(tenants.id, tenantId)).limit(1),
   ]);
 
-  const restockSince = new Date(now.getTime() - CANCELLED_RESTOCK_DAYS * 86_400_000);
-  const [cancelRequests, cancelledNotRestocked] = await Promise.all([
+  const [cancelRequests, awaitingRestock] = await Promise.all([
     db
       .select({ n: openErrorCount() })
       .from(syncErrors)
@@ -129,19 +127,12 @@ export async function getTodaySummary(db: Database, tenantId: string, now: Date 
     db
       .select({ n: count() })
       .from(orders)
-      .where(
-        and(
-          eq(orders.tenantId, tenantId),
-          eq(orders.status, "CANCELLED"),
-          gte(orders.cancelledAt, restockSince),
-          sql`NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.tenant_id = ${orders.tenantId} AND a.action = 'order_restocked' AND a.entity_type = 'order' AND a.entity_id = ${orders.id}::text)`,
-        ),
-      ),
+      .where(and(eq(orders.tenantId, tenantId), awaitsRestockDecision(now))),
   ]);
 
   return {
     cancelRequests: cancelRequests[0]?.n ?? 0,
-    cancelledNotRestocked: cancelledNotRestocked[0]?.n ?? 0,
+    awaitingRestock: awaitingRestock[0]?.n ?? 0,
     unshipped: {
       count: agg[0]?.n ?? 0,
       oldestPlacedAt: agg[0]?.oldest ?? null,

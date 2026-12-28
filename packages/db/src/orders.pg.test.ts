@@ -52,6 +52,10 @@ describe.skipIf(!DATABASE_URL)("findHandledSaleOrderIds (real Postgres)", () => 
       (await db.select({ s: orders.status }).from(orders).where(and(eq(orders.tenantId, tenantId), orderStatusCondition(status)))).map((o) => o.s).sort();
     expect(await list("UNSHIPPED")).toEqual(["ALLOCATED", "ORDER_RECEIVED", "PAID"]);
     expect(await list("SHIPPED")).toEqual(["SHIPPED"]);
+    const day = 86_400_000;
+    await db.update(orders).set({ returnedAt: new Date(Date.now() - day) }).where(and(eq(orders.tenantId, tenantId), eq(orders.status, "RETURNED")));
+    await db.update(orders).set({ cancelledAt: new Date(Date.now() - 15 * day) }).where(and(eq(orders.tenantId, tenantId), eq(orders.status, "CANCELLED")));
+    expect(await list("RESTOCK")).toEqual(["RETURNED"]);
     expect(await list("nonsense")).toHaveLength(6);
     expect(await list()).toHaveLength(6);
   });

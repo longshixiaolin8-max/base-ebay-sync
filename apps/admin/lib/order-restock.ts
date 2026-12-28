@@ -5,6 +5,7 @@ export interface OrderRestockState {
   quantity: number;
   stock: number | null;
   restocked?: { at: string; before: number; after: number; costTakenOffJpy?: number };
+  declinedAt?: string;
 }
 
 export const RESTOCK_STATUSES = ["CANCELLED", "RETURNED", "REFUNDED"] as const;
@@ -24,9 +25,14 @@ export function restockPrompt(state: OrderRestockState, status: string): string 
   );
 }
 
+const when = (iso: string) => new Date(iso).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+export function restockDeclinedText(at: string): string {
+  return `${when(at)} に、在庫に戻さないと決めました。あとから戻すこともできます。`;
+}
+
 export function restockDoneText(restocked: NonNullable<OrderRestockState["restocked"]>): string {
-  const at = new Date(restocked.at).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  return `${at} に在庫を戻しました(${restocked.before} 個 → ${restocked.after} 個)。${costText(restocked.costTakenOffJpy)}`;
+  return `${when(restocked.at)} に在庫を戻しました(${restocked.before} 個 → ${restocked.after} 個)。${costText(restocked.costTakenOffJpy)}`;
 }
 
 /** Said only when a cost was really taken off the returned order. */

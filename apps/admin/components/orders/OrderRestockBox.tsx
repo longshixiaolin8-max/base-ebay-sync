@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
-import { restockDoneText, restockPrompt, restockResultText, type OrderRestockState } from "@/lib/order-restock";
+import { restockDeclinedText, restockDoneText, restockPrompt, restockResultText, type OrderRestockState } from "@/lib/order-restock";
 
 /**
  * A cancelled or returned order: the item is back with the seller but still counted as sold.
@@ -53,6 +53,21 @@ export function OrderRestockBox({ orderId, status, onRestocked }: { orderId: str
     }
   }
 
+  async function decline() {
+    if (!state) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const { declinedAt } = await apiPost<{ declinedAt: string }>(`/admin/orders/${orderId}/restock/decline`, {});
+      setState({ ...state, declinedAt });
+      onRestocked();
+    } catch (err) {
+      setError(apiErrorText(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (!state && !error) return null;
   return (
     <div className="order-restock" role="status">
@@ -61,13 +76,21 @@ export function OrderRestockBox({ orderId, status, onRestocked }: { orderId: str
       {!done && state?.restocked && <p className="order-restock-done">{restockDoneText(state.restocked)}</p>}
       {state && !state.restocked && state.eligible && (
         <>
-          <p>{restockPrompt(state, status)}</p>
-          <p className="order-restock-note">BASE の管理画面でキャンセルした場合など、もう在庫が戻っているときは押さないでください。
-            {status !== "CANCELLED" && "そのときは「利益」の「この注文の仕入れ値を直す」で 0 円にすると、仕入れ値を2回引かずにすみます。"}
-          </p>
-          <button type="button" onClick={restock} disabled={busy}>
-            {busy ? "戻しています..." : `在庫を ${state.quantity} 個戻す`}
+          <p>{state.declinedAt ? restockDeclinedText(state.declinedAt) : restockPrompt(state, status)}</p>
+          {!state.declinedAt && (
+            <p className="order-restock-note">
+              壊れている、戻ってこない、BASE の管理画面などでもう在庫を戻した、というときは「在庫に戻さない」を押してください。
+              {status !== "CANCELLED" && "もう戻したときは、「利益」の「この注文の仕入れ値を直す」で 0 円にすると、仕入れ値を2回引かずにすみます。"}
+            </p>
+          )}
+          <button type="button" className={state.declinedAt ? "secondary" : ""} onClick={restock} disabled={busy}>
+            {busy ? "処理中..." : `在庫を ${state.quantity} 個戻す`}
           </button>
+          {!state.declinedAt && (
+            <button type="button" className="secondary" style={{ marginLeft: 8 }} onClick={decline} disabled={busy}>
+              在庫に戻さない
+            </button>
+          )}
         </>
       )}
       {state && !state.restocked && !state.eligible && state.reason && <p>{state.reason}</p>}

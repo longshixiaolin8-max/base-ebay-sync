@@ -17,6 +17,9 @@ describe("isValidOrderTransition", () => {
     expect(isValidOrderTransition("SHIPPED", "RETURN_REQUESTED")).toBe(true);
     expect(isValidOrderTransition("DELIVERED", "RETURN_REQUESTED")).toBe(true);
     expect(isValidOrderTransition("RETURN_REQUESTED", "RETURNED")).toBe(true);
+    // The item can simply be back: a request nobody noted is not asked for.
+    expect(isValidOrderTransition("SHIPPED", "RETURNED")).toBe(true);
+    expect(isValidOrderTransition("DELIVERED", "RETURNED")).toBe(true);
     expect(isValidOrderTransition("RETURNED", "REFUNDED")).toBe(true);
   });
 
@@ -24,6 +27,7 @@ describe("isValidOrderTransition", () => {
     expect(isValidOrderTransition("ORDER_RECEIVED", "DELIVERED")).toBe(false);
     expect(isValidOrderTransition("ORDER_RECEIVED", "RETURNED")).toBe(false);
     expect(isValidOrderTransition("SHIPPED", "PAID")).toBe(false);
+    expect(isValidOrderTransition("SHIPPED", "REFUNDED")).toBe(false);
     expect(isValidOrderTransition("SHIPPED", "CANCELLED")).toBe(false);
   });
 

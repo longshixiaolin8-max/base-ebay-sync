@@ -18,6 +18,8 @@ import { editStock, STOCK_MAX, type StockEditResult } from "./product-stock.js";
 export const RESTOCKABLE_STATUSES: readonly string[] = ["CANCELLED", "RETURNED", "REFUNDED"];
 
 export const ORDER_RESTOCKED_ACTION = "order_restocked";
+/** The seller said the item does not go back on sale (broken, never came back): off やること, still possible later. */
+export const ORDER_RESTOCK_DECLINED_ACTION = "order_restock_declined";
 
 export interface OrderRestockState {
   /** Whether the button is offered. */
@@ -30,6 +32,8 @@ export interface OrderRestockState {
   stock: number | null;
   /** Already put back from this order. */
   restocked?: { at: string; before: number; after: number; /** The cost (per item) no longer taken off this order. */ costTakenOffJpy?: number };
+  /** When the seller said the stock stays out, unless it was put back after all. */
+  declinedAt?: string;
 }
 
 async function loadOrder(db: Database, tenantId: string, orderId: string) {
@@ -40,6 +44,29 @@ async function loadOrder(db: Database, tenantId: string, orderId: string) {
     .limit(1);
   if (!order) throw new ProductEditError("product_not_found", "この注文が見つかりません。");
   return order;
+}
+
+async function declinedAt(db: Database, tenantId: string, orderId: string): Promise<string | undefined> {
+  const [row] = await db
+    .select({ at: auditLog.createdAt })
+    .from(auditLog)
+    .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.action, ORDER_RESTOCK_DECLINED_ACTION), eq(auditLog.entityType, "order"), eq(auditLog.entityId, orderId)))
+    .limit(1);
+  return row?.at.toISOString();
+}
+
+/** Nothing is written to BASE or eBay: the stock is as the sale left it. */
+export async function declineRestock(db: Database, tenantId: string, actor: string, orderId: string): Promise<{ declinedAt: string }> {
+  const order = await loadOrder(db, tenantId, orderId);
+  if (!RESTOCKABLE_STATUSES.includes(order.status)) throw new ProductEditError("invalid_edit", "キャンセル・返品済み・返金済みの注文だけです。");
+  if (await previousRestock(db, tenantId, orderId)) throw new ProductEditError("nothing_to_restore", "この注文の在庫はもう戻してあります。");
+  const before = await declinedAt(db, tenantId, orderId);
+  if (before) return { declinedAt: before };
+  const [row] = await db
+    .insert(auditLog)
+    .values({ tenantId, actor, action: ORDER_RESTOCK_DECLINED_ACTION, entityType: "order", entityId: orderId, after: { productId: order.productId } })
+    .returning({ at: auditLog.createdAt });
+  return { declinedAt: row!.at.toISOString() };
 }
 
 async function previousRestock(db: Database, tenantId: string, orderId: string): Promise<OrderRestockState["restocked"]> {
@@ -74,6 +101,8 @@ export async function orderRestockState(db: Database, tenantId: string, orderId:
   if (!RESTOCKABLE_STATUSES.includes(order.status)) return { ...base, eligible: false };
   const restocked = await previousRestock(db, tenantId, orderId);
   if (restocked) return { ...base, eligible: false, restocked };
+  const declined = await declinedAt(db, tenantId, orderId);
+  if (declined) Object.assign(base, { declinedAt: declined });
   if (stock === null) return { ...base, eligible: false, reason: "この商品の在庫の記録がありません。" };
   if (stock + order.quantity > STOCK_MAX) return { ...base, eligible: false, reason: `在庫数が上限(${STOCK_MAX.toLocaleString()}個)を超えるため戻せません。` };
   return { ...base, eligible: true };

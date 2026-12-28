@@ -85,6 +85,7 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   order_shipped_on_marketplace: "BASE か eBay の画面で発送されたので、注文を「発送済み」にしました",
   order_cancelled_on_marketplace: "BASE か eBay でキャンセルされたので、注文を「キャンセル」にしました",
   order_refunded_on_marketplace: "eBay で返金されたので、注文の利益から引きました",
+  order_restock_declined: "キャンセルや返品の分を、在庫に戻さないと決めました",
   order_restocked: "キャンセルや返品の分を、在庫に戻しました",
   order_cost_changed: "注文の仕入れ値を変えました",
   order_profit_finalized: "利益を確定しました",
