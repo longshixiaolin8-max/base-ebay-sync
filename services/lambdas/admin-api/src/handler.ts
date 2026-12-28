@@ -128,6 +128,7 @@ import {
   detectPriceAnomaly,
   priceSwingToAsk,
   listProductCandidates,
+  openShortages,
   productSlots,
   setCandidatePinned,
   setProductSelectionMode,
@@ -3725,15 +3726,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (typed) conditions.push(typed);
       const whereClause = and(...conditions);
 
-      const [usdPerJpy, recentOrdersForBaseline, unresolvedDoubleSale] = await Promise.all([
+      const [usdPerJpy, recentOrdersForBaseline, shortages] = await Promise.all([
         currentFxRate(),
         // 直近200件(現在のフィルタとは無関係)を「平均的な利益率」の基準として使う -- 現在
         // 表示中のページだけから平均を取ると、フィルタで絞るたびに基準自体が動いてしまう。
         db.select().from(orders).where(eq(orders.tenantId, tenantId)).orderBy(desc(orders.placedAt)).limit(200),
-        db
-          .select({ productId: syncErrors.productId })
-          .from(syncErrors)
-          .where(and(eq(syncErrors.tenantId, tenantId), eq(syncErrors.errorCode, "possible_double_sale"), eq(syncErrors.resolved, false))),
+        openShortages(db, tenantId),
       ]);
 
       // Revenue never changes after an order is placed (it's the buyer's paid price), so it's
@@ -3751,11 +3749,15 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const baselineMargins = recentOrdersForBaseline.map((o) => marginBasisPointsFor(o)).filter((m): m is number => m !== null);
       const avgMarginBasisPoints =
         baselineMargins.length > 0 ? Math.round(baselineMargins.reduce((a, b) => a + b, 0) / baselineMargins.length) : null;
-      const doubleSaleProductIds = new Set(unresolvedDoubleSale.map((r) => r.productId).filter((id): id is string => Boolean(id)));
       // "Below average" needs a minimum gap (5 percentage points), not just "any margin under
       // the mean" -- half of any distribution is below its own average by definition, and
       // flagging that would make the signal meaningless.
       const BELOW_AVERAGE_GAP_BPS = 500;
+
+      function shortageFor(order: typeof orders.$inferSelect) {
+        const s = shortages.get(order.productId);
+        return s?.waiting.some((o) => o.id === order.id) ? s : null;
+      }
 
       function enrich(r: { order: typeof orders.$inferSelect; product: typeof productMaster.$inferSelect | null }) {
         const live = getLiveOrderProfit(r.order, usdPerJpy);
@@ -3780,7 +3782,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             costMissing: isCostMissing(r.order),
             priceMissing: isPriceMissing(r.order),
           },
-          hasPossibleDoubleSale: doubleSaleProductIds.has(r.order.productId),
+          // Only on the orders that wait for an item: the sent and closed ones are not in question.
+          shortage: shortageFor(r.order),
           belowAverageMargin:
             avgMarginBasisPoints !== null && marginBasisPoints !== null && marginBasisPoints < avgMarginBasisPoints - BELOW_AVERAGE_GAP_BPS,
         };

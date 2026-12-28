@@ -1,6 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
+import { openShortages } from "./double-sales.js";
 import { transitionOrderStatus } from "./orders.js";
 import { orders, productMaster, syncErrors } from "./schema.js";
 
@@ -92,6 +93,14 @@ describe.skipIf(!DATABASE_URL)("a settled double sale (real Postgres)", () => {
     expect(await open()).toBe(0);
   });
 
+  it("cancelling a short order frees nothing for another one: it never had an item", async () => {
+    await order("ebay");
+    const a = await order("base", { short: 1 });
+    await order("ebay", { short: 1 });
+    await move(a, "CANCELLED");
+    expect(await open()).toBe(1);
+  });
+
   it("does not count an order cancelled before the short one came, nor a later or another product's order", async () => {
     await order("ebay", { status: "CANCELLED", cancelledAt: new Date(Date.now() - 7_200_000) });
     await order("ebay");
@@ -101,6 +110,26 @@ describe.skipIf(!DATABASE_URL)("a settled double sale (real Postgres)", () => {
     await move(later, "CANCELLED");
     await move(other, "CANCELLED");
     expect(await open()).toBe(1);
+  });
+
+  it("tells how many are missing and which orders wait for them", async () => {
+    const said = async () => {
+      const s = (await openShortages(db, tenantId)).get(productId);
+      return s ? [s.missing, s.waiting.map((o) => o.externalOrderId)] : null;
+    };
+    const first = await order("ebay");
+    expect(await said()).toBeNull(); // nothing is missing
+    const second = await order("base", { quantity: 3, short: 2 });
+    expect(await said()).toEqual([2, ["ebay-1", "base-2"]]);
+    await order("ebay", { short: 1 });
+    await order("ebay", { productId: await product("base-100000002") });
+    expect(await said()).toEqual([3, ["ebay-1", "base-2", "ebay-3"]]);
+    expect((await openShortages(db, tenantId)).size).toBe(1);
+    expect((await openShortages(db, "00000000-0000-4000-8000-000000000000")).size).toBe(0);
+    await move(first, "CANCELLED"); // its item is for one of the others
+    expect(await said()).toEqual([2, ["base-2", "ebay-3"]]);
+    await move(second, "SHIPPED"); // the last one can miss no more than it asked for
+    expect(await said()).toEqual([1, ["ebay-3"]]);
   });
 
   it("leaves other notices of the product alone", async () => {

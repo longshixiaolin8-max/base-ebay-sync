@@ -1,6 +1,6 @@
 import { isValidOrderTransition, OrderStatus } from "@ai-ec/core";
 import { describe, expect, it } from "vitest";
-import { doubleSaleNotice, dutyNotice, orderActionNote, orderActions, refundedOnEbayNote, shippedOnSiteNote, unknownFeeNote, validNextOrderStatuses } from "./order-copy";
+import { dutyNotice, orderActionNote, orderActions, refundedOnEbayNote, shippedOnSiteNote, shortageNotice, unknownFeeNote, validNextOrderStatuses } from "./order-copy";
 
 describe("order-copy", () => {
   it("offers exactly the changes the server accepts", () => {
@@ -45,12 +45,27 @@ describe("the duty to pay before sending", () => {
 });
 
 describe("more sold than there is", () => {
-  it("says which of the two to send first, only on orders still to be sent", () => {
-    const order = { channel: "ebay", status: "PAID" as const, hasPossibleDoubleSale: true };
-    expect(doubleSaleNotice(order)).toContain("この eBay の注文を先に送り、BASE の注文を取り消して");
-    expect(doubleSaleNotice({ ...order, channel: "base" })).toContain("eBay の注文を先に送り、この BASE の注文を取り消して");
-    expect(doubleSaleNotice({ ...order, hasPossibleDoubleSale: false })).toBeNull();
-    for (const status of ["SHIPPED", "DELIVERED", "CANCELLED", "RETURN_REQUESTED", "RETURNED", "REFUNDED"] as const) expect(doubleSaleNotice({ ...order, status }), status).toBeNull();
+  const o = (id: string, channel: string) => ({ id, channel, externalOrderId: `${channel}-${id}`, quantity: 1 });
+  const notice = (id: string, missing: number, ...waiting: Array<ReturnType<typeof o>>) => shortageNotice({ id, channel: waiting.find((w) => w.id === id)!.channel, shortage: { missing, waiting } });
+
+  it("names the other order, how many are missing, and gives up the BASE one", () => {
+    expect(notice("1", 1, o("1", "ebay"), o("2", "base"))).toBe("BASE の注文 base-2 と合わせて、在庫が1個足りません。用意できないときは、この eBay の注文を先に送り、BASE の注文を取り消してください(eBay で取り消すと、評価に響きます)。");
+    expect(notice("2", 1, o("1", "ebay"), o("2", "base"))).toContain("eBay の注文を先に送り、この BASE の注文を取り消してください");
+    expect(notice("1", 2, o("1", "ebay"), o("2", "base"), o("3", "base"), o("4", "base"))).toContain("BASE の注文 base-2、BASE の注文 base-3 など3件と合わせて、在庫が2個足りません。用意できないときは、この eBay の注文を先に送り、BASE の注文のどれかを取り消して");
+  });
+
+  it("does not tell the seller to cancel a BASE order when none is waiting", () => {
+    for (const text of [notice("1", 1, o("1", "ebay")), notice("1", 1, o("1", "ebay"), o("2", "ebay"))]) {
+      expect(text).toContain("取り消せる BASE の注文はありません");
+      expect(text).not.toContain("BASE の注文を取り消して");
+    }
+    expect(notice("1", 1, o("1", "ebay"))).toContain("この注文を送る在庫が、1個足りません。");
+  });
+
+  it("does not speak of eBay when only BASE orders wait, nor of anything when nothing is missing", () => {
+    expect(notice("1", 1, o("1", "base"))).toBe("この注文を送る在庫が、1個足りません。用意できないときは、この BASE の注文を取り消して返金してください。");
+    expect(notice("1", 1, o("1", "base"), o("2", "base"))).toContain("BASE の注文のどれかを取り消して返金してください。");
+    expect(shortageNotice({ id: "1", channel: "ebay", shortage: null })).toBeNull();
   });
 });
 

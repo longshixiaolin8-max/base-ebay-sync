@@ -88,10 +88,10 @@ export function todayTasks(s: TodaySummary): TodayTask[] {
   if (doubleSales > 0) {
     out.push({
       key: "doubleSale",
-      label: `同じ商品が BASE と eBay の両方で売れました ${doubleSales}件`,
+      label: `在庫より多く売れた注文があります ${doubleSales}件`,
       href: "/sync-errors/",
       urgent: true,
-      hint: "在庫が足りない注文があります。用意できないときは BASE の注文を取り消してください(eBay で取り消すと評価に響きます)",
+      hint: "どの注文が何個足りないかを確かめてください。用意できないときは、BASE の注文があれば、そちらを取り消してください(eBay で取り消すと評価に響きます)",
     });
   }
   const cancelRequests = s.cancelRequests ?? 0;
