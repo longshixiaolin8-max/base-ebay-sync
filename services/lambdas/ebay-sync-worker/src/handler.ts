@@ -70,6 +70,7 @@ import {
   BASE_ITEM_HOLD_MESSAGES,
   type BaseItemHold,
   checkBaseItemForEbay,
+  HIDDEN_ON_BASE_MESSAGE,
   claimJobs,
   completeJob,
   createEbayAdapter,
@@ -93,7 +94,7 @@ import {
   type EbayAppCredentials,
 } from "@ai-ec/lambda-shared";
 import { isNonRetryableEbaySellerSetupError } from "./retry-policy.js";
-import { desc, eq, and, notInArray } from "drizzle-orm";
+import { ne, desc, eq, and, notInArray } from "drizzle-orm";
 
 /**
  * V2 専用テンプレート: the draft's description with the shop's English template (for this
@@ -165,6 +166,14 @@ export class BaseItemHoldError extends Error {
   }
 }
 
+/** 非公開 on BASE, and auto-publish wants to list it: the seller decides (decision 212). */
+export class HiddenOnBaseError extends Error {
+  constructor() {
+    super(HIDDEN_ON_BASE_MESSAGE);
+    this.name = "HiddenOnBaseError";
+  }
+}
+
 /** eBay does not take this condition in the listing's category: waits for the merchant. */
 export class ConditionNotAllowedError extends Error {
   constructor(readonly check: Exclude<ConditionCheck, { status: "ok" }>) {
@@ -185,7 +194,7 @@ export class ListingSetupMissingError extends Error {
   }
 }
 
-async function enforceBaseItemListable(db: ReturnType<typeof getDb>, tenantId: string, sku: string): Promise<void> {
+async function enforceBaseItemListable(db: ReturnType<typeof getDb>, tenantId: string, sku: string, auto: boolean): Promise<void> {
   let result: Awaited<ReturnType<typeof checkBaseItemForEbay>>;
   try {
     result = await checkBaseItemForEbay(db, tenantId, sku);
@@ -196,6 +205,10 @@ async function enforceBaseItemListable(db: ReturnType<typeof getDb>, tenantId: s
     throw new Error("BASE の商品を確認できなかったため、eBay への出品を止めました。自動でもう一度試します。");
   }
   if (result === "quota") throw new BaseCheckDeferredError();
+  if (result === "hidden") {
+    if (auto) throw new HiddenOnBaseError();
+    return;
+  }
   if (result !== "ok") throw new BaseItemHoldError(result);
 }
 
@@ -263,6 +276,8 @@ interface EbaySyncMessage {
   approvedContent?: string;
   /** ebay_publish: the listing fee the seller was shown and approved (listingFeeAskedAbout). */
   acceptedFeeUsdCents?: number;
+  /** ebay_publish: sent by auto-publish; nobody approved this product by hand. */
+  auto?: boolean;
   /** ebay_publish: the time the seller chose (schedulePublish). Absent when approved for now. */
   scheduledFor?: string;
 }
@@ -824,7 +839,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
         // may be the same: the earlier listing's time tells them apart.
         const again = listing.publishedAt ? [String(listing.publishedAt.getTime())] : [];
         const key = buildIdempotencyKey(message.tenantId, ["ebay_publish", product.id, product.contentHash, ...again]);
-        await withIdempotency(idempotencyStore, key, () => publish(db, message.tenantId, adapter, accessToken, product.id, message.acceptedFeeUsdCents));
+        await withIdempotency(idempotencyStore, key, () => publish(db, message.tenantId, adapter, accessToken, product.id, message.acceptedFeeUsdCents, message.auto === true));
       } else if (!listing.externalId) {
         // An update queued before the listing was found to have ended: nothing is there to update.
         if (message.changeId) await settleChangeTarget(db, message.tenantId, message.changeId, "ebay", "failed", "eBay に出ていないため、送っていません。");
@@ -915,6 +930,24 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       }
       if (error instanceof BaseCheckDeferredError) {
         await deferJob(db, job.id, new Date(Date.now() + BASE_CHECK_RETRY_MS), error.message);
+        continue;
+      }
+      if (error instanceof HiddenOnBaseError) {
+        // Not an error to list: a shop with fifty items in preparation would get fifty of them.
+        await db
+          .update(channelListings)
+          .set({ status: "pending_approval", lastError: error.message, updatedAt: new Date() })
+          .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay"), ne(channelListings.status, "published")));
+        await recordAuditLog(db, {
+          tenantId: message.tenantId,
+          actor: "system:auto-publish",
+          action: "ebay_auto_publish_held",
+          entityType: "product",
+          entityId: message.productId,
+          after: { reasons: ["hidden_on_base"] },
+        });
+        await completeJob(db, job.id);
+        processed++;
         continue;
       }
       if (error instanceof BaseItemHoldError) {
@@ -1166,6 +1199,7 @@ export async function publish(
   accessToken: string,
   productId: string,
   acceptedFeeUsdCents = 0,
+  auto = false,
 ) {
   await enforceChannelNotIsolated(db, tenantId);
 
@@ -1195,7 +1229,7 @@ export async function publish(
 
   const freshness = await enforceContentConsistency(db, tenantId, product, draft);
 
-  await enforceBaseItemListable(db, tenantId, product.sku);
+  await enforceBaseItemListable(db, tenantId, product.sku, auto);
 
   // Before any eBay call: a listing whose every photo eBay may refuse is not attempted.
   const imagePlan = await resolveEbayImages(db, product);

@@ -51,6 +51,8 @@ interface BaseItem {
   modified: number;
   /** 商品コード (items/add identifier); absent or null when the shop set none. */
   identifier?: string | null;
+  /** 表示フラグ。1:表示、0:非表示 (docs.thebase.in/api/items, checked 2026-12-28). */
+  visible?: number | string;
   /** バリエーション (items/detail); the item's stock is their sum. */
   variations?: unknown[] | null;
   [imgSlot: `img${number}_origin`]: string | null | undefined;
@@ -334,9 +336,19 @@ export class BaseAdapter implements ChannelAdapter {
   async getProduct(accessToken: string, externalId: string): Promise<ExternalProduct | null> {
     // item_id is a path segment here, not a query param -- verified against BASE's own
     // reference (docs.thebase.in/docs/api/items/detail): GET /1/items/detail/:item_id.
-    const res = await this.authedFetch(accessToken, `/1/items/detail/${externalId}`);
-    const json = (await res.json()) as { item: BaseItem | null };
-    return json.item ? mapBaseItem(json.item) : null;
+    const item = await this.itemDetail(accessToken, externalId);
+    return item ? mapBaseItem(item) : null;
+  }
+
+  /** Null for an item the shop does not have (deleted): BASE answers 400 "no_item" (docs.thebase.in/api/items/detail). */
+  private async itemDetail(accessToken: string, itemId: string): Promise<BaseItem | null> {
+    try {
+      const res = await this.authedFetch(accessToken, `/1/items/detail/${itemId}`);
+      return ((await res.json()) as { item: BaseItem | null }).item ?? null;
+    } catch (err) {
+      if (err instanceof BaseApiError && err.status === 400 && /"error"\s*:\s*"no_item"/.test(err.body)) return null;
+      throw err;
+    }
   }
 
   /**
@@ -408,9 +420,8 @@ export class BaseAdapter implements ChannelAdapter {
    * empty. `images` on the product drops the empty slots; changing photos needs the numbers.
    */
   async getItemWithImageSlots(accessToken: string, itemId: string): Promise<{ item: ExternalProduct; slots: Array<string | null> } | null> {
-    const res = await this.authedFetch(accessToken, `/1/items/detail/${itemId}`);
-    const json = (await res.json()) as { item: BaseItem | null };
-    return json.item ? { item: mapBaseItem(json.item), slots: imageSlotsOf(json.item) } : null;
+    const item = await this.itemDetail(accessToken, itemId);
+    return item ? { item: mapBaseItem(item), slots: imageSlotsOf(item) } : null;
   }
 
   /**
@@ -644,5 +655,6 @@ function mapBaseItem(item: BaseItem): ExternalProduct {
     updatedAt: new Date(item.modified * 1000),
     ...(item.identifier ? { identifier: item.identifier } : {}),
     ...(Array.isArray(item.variations) && item.variations.length > 0 ? { hasVariations: true } : {}),
+    ...(item.visible !== undefined && Number(item.visible) === 0 ? { hidden: true } : {}),
   };
 }

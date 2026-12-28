@@ -134,6 +134,23 @@ describe("BaseAdapter", () => {
     expect((await new BaseAdapter(config).getProduct("token", "v2"))?.hasVariations).toBeUndefined();
   });
 
+  it("marks an item hidden from the shop, and only that", async () => {
+    const item = (over: object) => ({ item_id: "1", title: "T", detail: "", price: 1, stock: 3, modified: 1, ...over });
+    vi.stubGlobal("fetch", mockFetchOnce({ items: [item({ visible: 0 }), item({ visible: "0" }), item({ visible: 1 }), item({})], offset: 0, limit: 100 }));
+    expect((await new BaseAdapter(config).listProducts("token", {})).items.map((i) => i.hidden)).toEqual([true, true, undefined, undefined]);
+  });
+
+  it("says a deleted item is not there, and never takes another refusal for that", async () => {
+    const answer = (status: number, body: object) => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));
+    answer(400, { error: "no_item", error_description: "商品が見つかりませんでした。" });
+    expect(await new BaseAdapter(config).getProduct("token", "9")).toBeNull();
+    expect(await new BaseAdapter(config).getItemWithImageSlots("token", "9")).toBeNull();
+    for (const error of ["no_item_id", "invalid_request", "hour_api_limit"]) {
+      answer(400, { error, error_description: "no_item ではありません" });
+      await expect(new BaseAdapter(config).getProduct("token", "9"), error).rejects.toThrow("BASE API error 400");
+    }
+  });
+
   it("getProduct fetches the detail endpoint with item_id as a path segment, not a query param", async () => {
     // BASE's own reference (docs.thebase.in/docs/api/items/detail): GET /1/items/detail/:item_id.
     // items/detail also carries the full up-to-20 image slots, unlike items/search which is

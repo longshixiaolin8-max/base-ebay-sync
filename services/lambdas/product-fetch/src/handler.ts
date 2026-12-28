@@ -52,6 +52,7 @@ import {
 import { and, desc, eq, inArray, like } from "drizzle-orm";
 import { closeLeftOut, reportLeftOut } from "./limit-notice.js";
 import { reportLiveVariations } from "./live-variations.js";
+import { reportDeletedOnBase, reportHiddenOnBase } from "./off-base.js";
 
 /** Structural subset of Database a Drizzle transaction's `tx` handle also satisfies --
  *  mirrors InventoryWriteDb in packages/db/src/inventory.ts's own Phase-4 outbox helper. */
@@ -433,7 +434,7 @@ async function pollTenant(
       const run = await runWithApiQuota(
         db,
         baseQuotaScope(accountId),
-        (grant) => pollShop(db, tenantId, adapter, accountId, fromOffset, grant, canOnboardNewProducts, room, selection),
+        (grant) => pollShop(db, tenantId, adapter, accountId, fromOffset, grant, canOnboardNewProducts, room, selection, accountIds.length === 1),
         { minCalls: MIN_FETCHES_TO_START_TENANT },
       );
       if (run.ran && run.value !== undefined) {
@@ -481,13 +482,17 @@ async function pollShop(
   canOnboardNewProducts: boolean,
   room: { newProducts: number },
   selection: ImportSelection,
+  onlyShop: boolean,
 ): Promise<number | undefined> {
   const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
   let cursor: string | undefined = offset > 0 ? String(offset) : undefined;
+  // Every item of the shop, when its whole list is read in this one go; a list cut in two says nothing of what is missing.
+  const listed = offset === 0 && onlyShop ? new Set<string>() : null;
   do {
     if (grant.remaining() < MIN_FETCHES_TO_START_PAGE) return undefined;
     if (!hasSubrequestBudget(MIN_FETCHES_TO_START_PAGE)) return offset;
     const { items, nextCursor } = await adapter.listProducts(accessToken, { cursor });
+    for (const item of items) listed?.add(item.externalId);
     const known = await loadKnownProducts(db, tenantId, items.map((i) => skuOf(i.externalId)));
     // Items that are the BASE listing of a product of this service's own (listed from here to
     // each site directly) or that a listing is still making: not products of their own, so
@@ -503,6 +508,7 @@ async function pollShop(
     } catch (err) {
       console.error("live variations check failed", { tenantId, error: err instanceof Error ? err.message.slice(0, 300) : String(err) });
     }
+    await pollDeps.reportHiddenOnBase(db, tenantId, items).catch((err: unknown) => console.error("hidden on BASE notice", (err as Error).message));
     const page: ExternalProduct[] = [];
     let stop: "budget" | "quota" | undefined;
     for (const item of items) {
@@ -539,6 +545,10 @@ async function pollShop(
     cursor = nextCursor;
     offset = nextCursor ? Number(nextCursor) : offset;
   } while (cursor);
+  if (listed) {
+    const ask = async (id: string) => (grant.remaining() < 1 || !hasSubrequestBudget(1) ? undefined : adapter.getProduct(accessToken, id));
+    await pollDeps.reportDeletedOnBase(db, tenantId, listed, ask).catch((err: unknown) => console.error("deleted on BASE notice", (err as Error).message));
+  }
   return undefined;
 }
 
@@ -547,6 +557,8 @@ export const pollDeps = {
   upsertProducts: (...args: Parameters<typeof upsertProducts>) => upsertProducts(...args),
   reconcileAppBaseItems: (...args: Parameters<typeof reconcileAppBaseItems>) => reconcileAppBaseItems(...args),
   reportLiveVariations: (...args: Parameters<typeof reportLiveVariations>) => reportLiveVariations(...args),
+  reportHiddenOnBase: (...args: Parameters<typeof reportHiddenOnBase>) => reportHiddenOnBase(...args),
+  reportDeletedOnBase: (...args: Parameters<typeof reportDeletedOnBase>) => reportDeletedOnBase(...args),
   closeLeftOut: (...args: Parameters<typeof closeLeftOut>) => closeLeftOut(...args),
 };
 

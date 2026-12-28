@@ -106,6 +106,10 @@ const reconcileSpy = vi.spyOn(pollDeps, "reconcileAppBaseItems").mockResolvedVal
 // Likewise the notice about variations added to an item on eBay (live-variations.pg.test.ts).
 const variationsSpy = vi.spyOn(pollDeps, "reportLiveVariations").mockResolvedValue({ reported: 0, closed: 0 });
 
+// And those about items hidden or deleted on BASE (off-base.pg.test.ts).
+const hiddenSpy = vi.spyOn(pollDeps, "reportHiddenOnBase").mockResolvedValue({ reported: 0, closed: 0 });
+const deletedSpy = vi.spyOn(pollDeps, "reportDeletedOnBase").mockResolvedValue({ reported: 0, closed: 0 });
+
 // And the notice about products left out (limit-notice.pg.test.ts).
 const closeLeftOutSpy = vi.spyOn(pollDeps, "closeLeftOut").mockResolvedValue(undefined);
 
@@ -177,6 +181,39 @@ describe("product-fetch handler", () => {
     expect(variationsSpy).toHaveBeenCalledWith(db, expect.any(String), [varied]);
     expect(upsertSpy).toHaveBeenCalledTimes(2); // once per tenant
     expect(recordSyncErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("looks for deleted items only when one shop's whole list was read in one go", async () => {
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    getAppCredentialsMock.mockResolvedValue({ clientId: "id", clientSecret: "secret" });
+    const pages = () => listProductsMock.mockImplementation(async (_t: string, { cursor }: { cursor?: string }) => (cursor ? { items: [product("2", 1)] } : { items: [product("1", 1)], nextCursor: "100" }));
+    pages();
+    deletedSpy.mockClear();
+    hiddenSpy.mockClear();
+    await handler({ after: "tenant-b|0|0" });
+    expect(hiddenSpy).toHaveBeenCalledTimes(2); // once per page
+    expect(deletedSpy).toHaveBeenCalledOnce();
+    expect([...deletedSpy.mock.calls[0]![2]]).toEqual(["1", "2"]);
+    const ask = deletedSpy.mock.calls[0]![3];
+    getProductMock.mockResolvedValueOnce(null);
+    expect(await ask("9")).toBeNull();
+    budget = 0;
+    expect(await ask("9")).toBeUndefined();
+
+    budget = Infinity;
+    deletedSpy.mockClear();
+    await handler({ after: "tenant-b|0|100" }); // the rest of a list begun earlier
+    quotaLeft = 3;
+    listProductsMock.mockResolvedValue({ items: [product("1", 1)], nextCursor: "100" }); // BASE's limit is spent on the way
+    await handler({ after: "tenant-b|0|0" });
+    quotaLeft = Infinity;
+    pages();
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1", "acct-2"]); // which shop a product is from is not known
+    await handler({ after: "tenant-b|0|0" });
+    listConnectedAccountIdsMock.mockResolvedValue(["acct-1"]);
+    listProductsMock.mockReset().mockRejectedValue(new Error("BASE 500"));
+    await handler({ after: "tenant-b|0|0" });
+    expect(deletedSpy).not.toHaveBeenCalled();
   });
 
   it("closes, for every shop, the photo errors the photos no longer bear out once every shop is done; a failure there stops nothing", async () => {

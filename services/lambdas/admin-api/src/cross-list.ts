@@ -154,7 +154,7 @@ export interface AddToEbayDeps {
   tenantId: string;
   ebayConnected(): Promise<boolean>;
   /** What BASE says about the item before its draft is made; null when BASE could not be asked. */
-  baseItem(sku: string): Promise<"ok" | "quota" | BaseItemHold | null>;
+  baseItem(sku: string): Promise<"ok" | "hidden" | "quota" | BaseItemHold | null>;
   /** Asks for the product's eBay draft (the usual ai-generate job, rules first). */
   requestDraft(productId: string): Promise<void>;
   /** The seller asked for the English itself: one older than the product's text is made again. */
