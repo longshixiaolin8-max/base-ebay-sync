@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { apiErrorText, apiDelete, apiGet, apiPost } from "@/lib/api-client";
 import { previewLayout, type LayoutProposal, type LayoutView } from "@/lib/writing-style";
 import { blankHint } from "@/lib/seller-blank";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 
 /**
  * 商品説明の書き方: the shop's own layout for BASE descriptions, with blanks ({サイズ} …) the
@@ -107,6 +108,7 @@ export function WritingStyleSection(props: {
   }
 
   const changed = layout.trim() !== (saved?.layout ?? "").trim();
+  useUnsavedGuard(changed);
 
   return (
     <section className="card card-pad templates-section writing-style">

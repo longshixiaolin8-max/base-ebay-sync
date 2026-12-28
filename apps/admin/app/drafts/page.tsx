@@ -2,6 +2,7 @@
 
 import type { AuditLogEntry } from "@ai-ec/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { aspectWord } from "@/lib/aspect-label";
 import { lastEbayRefusal } from "@/lib/channel-status";
@@ -89,6 +90,9 @@ export default function DraftsPage() {
   const [saving, setSaving] = useState(false);
   const [approving, setApproving] = useState(false);
 
+  /** Whether the open draft holds something typed and not saved (read by the list, which loads on its own). */
+  const unsaved = useRef(false);
+
   const loadDrafts = useCallback(async () => {
     setListLoading(true);
     try {
@@ -102,7 +106,8 @@ export default function DraftsPage() {
       setDrafts(res.drafts);
       setKpi(res.kpi);
       setSelectedProductId((current) => {
-        if (current && res.drafts.some((d) => d.productId === current)) return current;
+        // Something typed and not saved: narrowing the list does not close it.
+        if (current && (unsaved.current || res.drafts.some((d) => d.productId === current))) return current;
         // A phone shows the list first; nothing is opened (or loaded) before a tap.
         return window.matchMedia(PHONE_QUERY).matches ? null : (res.drafts[0]?.productId ?? null);
       });
@@ -135,7 +140,21 @@ export default function DraftsPage() {
     if (isPhone) window.scrollTo(0, openKey ? 0 : listScroll.current);
   }, [isPhone, openKey]);
 
+  /** Before the open draft's fields are replaced by another product's. */
+  function leave(go: () => void) {
+    if (!dirty || window.confirm("保存していない変更があります。このまま別の商品に移ると消えます。よろしいですか？")) go();
+  }
+
+  function selectDraft(productId: string) {
+    if (productId !== selectedProductId) leave(() => setSelectedProductId(productId));
+  }
+
   function openReview(next: OpenReview) {
+    if (next.kind === "draft" && next.productId !== selectedProductId) leave(() => showReview(next));
+    else showReview(next);
+  }
+
+  function showReview(next: OpenReview) {
     listScroll.current = window.scrollY;
     window.history.pushState(null, "", openReviewSearch(next));
     setOpen(next);
@@ -218,6 +237,9 @@ export default function DraftsPage() {
     const notesDirty = internalNotes !== (detail.draft.internalNotes ?? "");
     return specDirty || conditionDirty || priceDirty || seoDirty || notesDirty;
   }, [detail, itemSpecifics, condition, priceInput, initialPriceInput, seoKeywords, internalNotes]);
+
+  unsaved.current = dirty;
+  useUnsavedGuard(dirty);
 
   /** Null when saving failed; otherwise the corrected values the English text still names. */
   async function saveEdits(): Promise<string[] | null> {
@@ -404,9 +426,6 @@ export default function DraftsPage() {
     const openHold = open?.kind === "hold" ? holds.holds.find((h) => h.productId === open.productId) : undefined;
     const openDraft = open?.kind === "draft" && detail?.product.id === open.productId && !detailLoading;
     const around = open ? neighbours(rows, open) : null;
-    const leave = (go: () => void) => {
-      if (!dirty || window.confirm("保存していない変更があります。このまま別の商品に移ると消えます。よろしいですか？")) go();
-    };
     const loadingOpen = open?.kind === "hold" ? !holds.loaded : detailLoading || listLoading;
     return (
       <>
@@ -504,7 +523,7 @@ export default function DraftsPage() {
                 <Card className="drafts-list-card">
                   {filters}
                   <div className="drafts-list-count">商品（{drafts.length}件）</div>
-                  <DraftListPanel drafts={drafts} selectedProductId={selectedProductId} onSelect={setSelectedProductId} />
+                  <DraftListPanel drafts={drafts} selectedProductId={selectedProductId} onSelect={selectDraft} />
                 </Card>
 
                 <div className="drafts-main-col">
