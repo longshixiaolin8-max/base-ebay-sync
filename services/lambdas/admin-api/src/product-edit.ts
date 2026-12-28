@@ -86,6 +86,8 @@ export class ProductEditError extends Error {
       | "has_variations"
       | "photos_changed"
       | "photo_not_added"
+      /** BASE has it, this service could not record it: sent again, it would be there twice. */
+      | "photo_on_base"
       | "ebay_not_connected",
     message: string,
   ) {

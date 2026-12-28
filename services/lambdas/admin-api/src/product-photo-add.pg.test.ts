@@ -150,6 +150,22 @@ describe.skipIf(!DATABASE_URL)("adding a photo to a product (real Postgres, fake
     expect((await row(id)).images).toEqual(r.images);
   });
 
+  it("a photo BASE has and this service could not record is told apart: it must not be sent again", async () => {
+    const id = await product("base-100000003", B, []);
+    const access = base.access;
+    const meanwhile: PhotoAddDeps["basePhotos"] = async () => ({
+      ...access,
+      read: () => access.read(),
+      addImage: async (item, no) => {
+        const answer = await access.addImage(item, no);
+        await db.update(productMaster).set({ images: B.slice(1) }).where(eq(productMaster.id, id));
+        return answer;
+      },
+    });
+    await expect(addProductPhoto({ ...deps(), basePhotos: meanwhile }, id, { seen: B, path: uploaded(id) })).rejects.toMatchObject({ code: "photo_on_base" });
+    expect(base.adds).toEqual([4]);
+  });
+
   it("a product of this service's own: eBay's picture servers hold the photo, and BASE gets it too when it is there", async () => {
     const only = await product("app-1", P, [["ebay", "published", "1"]]);
     const r = await addProductPhoto(deps(), only, { seen: P, path: uploaded(only) });

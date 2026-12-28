@@ -32,7 +32,7 @@ export interface PhotoAdd {
   path: string;
 }
 
-const CHANGED = "写真がほかの画面で先に変更されていました。画面を読み込み直してから、もう一度お試しください。";
+const CHANGED = "写真がほかの画面で先に変更されていたため、足しませんでした。もう一度足すと、いまの写真の最後に入ります。";
 const TOO_MANY = `写真は${PRODUCT_MAX_PHOTOS}枚までです。いらない写真を外してから、もう一度お試しください。`;
 
 /** One upload slot per photo. Files an earlier attempt left behind are cleared first. */
@@ -102,7 +102,7 @@ export async function addProductPhoto(deps: PhotoAddDeps, productId: string, raw
   await deps.storage.remove([path]).catch(() => undefined);
   if (!recorded) {
     if (home === "base") {
-      throw new ProductEditError("photos_changed", "写真は BASE に足しましたが、そのあいだに商品が変わっていました。数分後に BASE の内容が取り込まれると、この画面にも出ます。");
+      throw new ProductEditError("photo_on_base", "写真は BASE に足しましたが、そのあいだに商品が変わっていました。数分後に BASE の内容が取り込まれると、この画面にも出ます。");
     }
     throw new ProductEditError("photos_changed", CHANGED);
   }

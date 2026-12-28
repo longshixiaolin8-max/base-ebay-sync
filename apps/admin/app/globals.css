@@ -5736,6 +5736,12 @@ a.home-stat:hover {
 .photo-order-open {
   margin-top: 0.7rem;
 }
+.photo-add-again {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.7rem;
+}
 .photo-order-progress {
   position: relative;
   margin: 0.7rem 0 0;
