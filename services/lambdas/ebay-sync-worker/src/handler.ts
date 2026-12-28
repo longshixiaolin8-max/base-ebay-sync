@@ -40,6 +40,7 @@ import {
   priceSwingToAsk,
   getOrderById,
   getPricingDefaults,
+  getProductChange,
   getProfitPolicy,
   getSyncJobByIdempotencyKey,
   loadGuardProduct,
@@ -93,6 +94,7 @@ import {
   resolveProductSyncErrors,
   type EbayAppCredentials,
 } from "@ai-ec/lambda-shared";
+import { isSellersOwnListing, sellersOwnParts } from "./linked-listing.js";
 import { isNonRetryableEbaySellerSetupError } from "./retry-policy.js";
 import { ne, desc, eq, and, notInArray } from "drizzle-orm";
 
@@ -837,7 +839,9 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       if (message.type === "ebay_publish" && !alreadyLive) {
         // Listing it again after it ended is not the first listing repeated, though the content
         // may be the same: the earlier listing's time tells them apart.
-        const again = listing.publishedAt ? [String(listing.publishedAt.getTime())] : [];
+        // (One the seller made and linked here has no such time: when it was linked, instead.)
+        const earlier = listing.publishedAt ?? listing.lastSyncedAt;
+        const again = earlier ? [String(earlier.getTime())] : [];
         const key = buildIdempotencyKey(message.tenantId, ["ebay_publish", product.id, product.contentHash, ...again]);
         await withIdempotency(idempotencyStore, key, () => publish(db, message.tenantId, adapter, accessToken, product.id, message.acceptedFeeUsdCents, message.auto === true));
       } else if (!listing.externalId) {
@@ -849,7 +853,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       } else {
         const key = ebayUpdateKey(message.tenantId, product.id, job.id);
         await withIdempotency(idempotencyStore, key, () =>
-          update(db, message.tenantId, adapter, accessToken, product.id, listing.externalId!),
+          update(db, message.tenantId, adapter, accessToken, product.id, listing.externalId!, message.changeId),
         );
       }
       if (message.changeId) await settleChangeTarget(db, message.tenantId, message.changeId, "ebay", "applied");
@@ -1353,6 +1357,8 @@ export async function update(
   accessToken: string,
   productId: string,
   externalId: string,
+  /** The edit made here that this update sends, when there is one. */
+  changeId?: string,
 ) {
   await enforceChannelNotIsolated(db, tenantId);
 
@@ -1366,31 +1372,33 @@ export async function update(
     .orderBy(desc(aiListingDraft.createdAt))
     .limit(1);
 
-  let freshness: Exclude<DraftFreshness, "stale">;
-  try {
-    freshness = await enforceContentConsistency(db, tenantId, product, draft);
-  } catch (err) {
-    // The new English text can take until tomorrow (the day's AI limit); the stock cannot wait.
-    if (err instanceof StaleDraftError) {
-      const [live] = await db
-        .select()
-        .from(channelListings)
-        .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
-        .limit(1);
-      await sendStockAlone(adapter, accessToken, externalId, await liveQuantity(db, tenantId, product, live?.pausedReason));
-    }
-    throw err;
-  }
-
-  // The live listing keeps the photos it has when every BASE photo is too small (sending
-  // none would be refused, and sending them could get the listing blocked).
-  const imagePlan = await resolveEbayImages(db, product);
-
   const [listing] = await db
     .select()
     .from(channelListings)
     .where(and(eq(channelListings.productId, productId), eq(channelListings.channel, "ebay")))
     .limit(1);
+  // A listing the seller made on eBay and linked here keeps their text, price and photos: of the
+  // draft it gets only what they wrote or chose here (decision 215).
+  const own = isSellersOwnListing(listing) ? sellersOwnParts(draft, product) : null;
+
+  let freshness: DraftFreshness = draft ? draftFreshness(draft, product) : "stale";
+  if (!own || own.titleEn || own.descriptionHtmlEn) {
+    try {
+      freshness = await enforceContentConsistency(db, tenantId, product, draft);
+    } catch (err) {
+      // The new English text can take until tomorrow (the day's AI limit); the stock cannot wait.
+      if (err instanceof StaleDraftError) {
+        await sendStockAlone(adapter, accessToken, externalId, await liveQuantity(db, tenantId, product, listing?.pausedReason));
+      }
+      throw err;
+    }
+  }
+
+  // The live listing keeps the photos it has when every BASE photo is too small (sending
+  // none would be refused, and sending them could get the listing blocked).
+  const sendPhotos = !own || (changeId !== undefined && Boolean((await getProductChange(db, tenantId, changeId))?.fields.images));
+  const imagePlan = sendPhotos ? await resolveEbayImages(db, product) : null;
+
   try {
     await enforceUsualStock(db, tenantId, productId);
   } catch (err) {
@@ -1405,7 +1413,7 @@ export async function update(
   // change never reached eBay. Recompute it (as publish() does) whenever the yen price moved
   // since the last successful sync; otherwise leave eBay's price as it is. V15: with a profit
   // policy the guard decides (see resolvePriceUsd).
-  const { priceUsd } = priceHeld ? { priceUsd: undefined } : await resolvePriceUsd(db, tenantId, "update", product, draft, freshness, listing);
+  const { priceUsd } = priceHeld ? { priceUsd: undefined } : await resolvePriceUsd(db, tenantId, "update", product, own && !own.price ? undefined : draft, freshness, listing);
 
   // Also re-syncs quantity (with the safety-stock buffer applied) on every content update —
   // previously only the initial publish ever pushed a quantity, so a BASE restock after
@@ -1418,8 +1426,9 @@ export async function update(
   // re-wipe eBay's live listing back to the same missing-required-aspect state on the very
   // next price/quantity update after a successful publish.
   const primaryCategory = draft?.categoryCandidates[0];
-  const itemSpecifics =
-    draft && primaryCategory
+  const itemSpecifics = own
+    ? own.aspects
+    : draft && primaryCategory
       ? applyStandardAspectFallbacks(
           mergeMerchantAspects(draft.itemSpecifics, product.merchantAspects),
           await adapter.getRequiredItemAspects(await adapter.getApplicationAccessToken(), primaryCategory.ebayCategoryId),
@@ -1428,12 +1437,12 @@ export async function update(
 
   // A live listing already has a condition its category takes. One the category does not take
   // is left out (eBay keeps the current one) rather than stopping a price or stock change.
-  const conditionCheck = draft && primaryCategory ? await checkConditionForCategory(db, adapter, primaryCategory.ebayCategoryId, draft.condition) : null;
+  const conditionCheck = draft && primaryCategory && (!own || own.condition) ? await checkConditionForCategory(db, adapter, primaryCategory.ebayCategoryId, draft.condition) : null;
 
   const updatePayload = {
-    titleEn: draft?.titleEn,
-    descriptionHtmlEn: draft ? await withShopTemplate(db, tenantId, withoutKeywordLinesHtml(draft.descriptionHtmlEn), primaryCategory?.ebayCategoryId) : undefined,
-    images: imagePlan.use.length > 0 ? imagePlan.use : undefined,
+    titleEn: !own || own.titleEn ? draft?.titleEn : undefined,
+    descriptionHtmlEn: draft && (!own || own.descriptionHtmlEn) ? await withShopTemplate(db, tenantId, withoutKeywordLinesHtml(draft.descriptionHtmlEn), primaryCategory?.ebayCategoryId) : undefined,
+    images: imagePlan && imagePlan.use.length > 0 ? imagePlan.use : undefined,
     priceUsd: priceUsd === undefined ? undefined : Math.round(priceUsd * 100) / 100,
     quantity: availableQuantity,
     condition: conditionCheck?.status === "ok" ? conditionCheck.send : undefined,
@@ -1457,6 +1466,7 @@ export async function update(
       // PUT never gets restored. The DB draft (plus the same standard-placeholder fallback
       // applied above) is the source of truth here.
       itemSpecifics,
+      ...(own?.aspects ? { mergeItemSpecifics: true } : {}),
     });
   } catch (err) {
     // Same "no charge on failure" refund as publish() -- see reserveEbaySyncQuota's doc comment.

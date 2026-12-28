@@ -1299,6 +1299,7 @@ export class EbayAdapter implements ChannelAdapter {
       descriptionHtmlEn?: string;
       images?: string[];
       itemSpecifics?: Record<string, string | null>;
+      mergeItemSpecifics?: boolean;
     },
   ): Promise<{ priorBody: Record<string, unknown> }> {
     const currentRes = await this.authedFetch(accessToken, `/sell/inventory/v1/inventory_item/${externalId}`);
@@ -1323,7 +1324,7 @@ export class EbayAdapter implements ChannelAdapter {
           title: over.titleEn ?? current.product?.title,
           description: over.descriptionHtmlEn ?? current.product?.description,
           imageUrls: over.images ?? current.product?.imageUrls,
-          aspects: over.itemSpecifics ? toAspects(over.itemSpecifics) : current.product?.aspects,
+          aspects: over.itemSpecifics ? { ...(over.mergeItemSpecifics ? current.product?.aspects : {}), ...toAspects(over.itemSpecifics) } : current.product?.aspects,
         },
       };
     };
@@ -1360,6 +1361,7 @@ export class EbayAdapter implements ChannelAdapter {
         descriptionHtmlEn: input.descriptionHtmlEn,
         images: input.images,
         itemSpecifics: input.itemSpecifics,
+        mergeItemSpecifics: input.mergeItemSpecifics,
       });
       priorInventoryItemBody = priorBody;
       contentPutApplied = true;

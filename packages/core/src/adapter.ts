@@ -35,7 +35,10 @@ export interface CreateListingInput {
   maxListingFeeUsdCents?: number;
 }
 
-export interface UpdateListingInput extends Partial<Omit<CreateListingInput, "productId" | "sku" | "ebay" | "maxListingFeeUsdCents">> {}
+export interface UpdateListingInput extends Partial<Omit<CreateListingInput, "productId" | "sku" | "ebay" | "maxListingFeeUsdCents">> {
+  /** eBay only: itemSpecifics are added to those the listing has, instead of taking their place. */
+  mergeItemSpecifics?: boolean;
+}
 
 export interface ListProductsParams {
   since?: Date;

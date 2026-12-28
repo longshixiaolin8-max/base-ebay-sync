@@ -75,6 +75,8 @@ interface ChannelListing {
   channel: string;
   status: string;
   externalId: string | null;
+  /** When this service put it on eBay: null for one the seller made there and linked. */
+  publishedAt?: string | null;
   lastSyncedAt: string | null;
   lastError?: string | null;
   lastSyncedPriceUsdCents?: number | null;
@@ -459,6 +461,7 @@ function ProductDetailInner() {
               product={product}
               draft={draft}
               ebayPublished={listings.some((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId))}
+              sellersOwnOnEbay={onEbay?.publishedAt === null}
               baseListed={listings.some((l) => l.channel === "base" && l.status === "published" && Boolean(l.externalId))}
               stock={inventory?.onHand ?? null}
               onSaved={(message, ok, redrafting) => {

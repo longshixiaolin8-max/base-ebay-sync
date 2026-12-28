@@ -548,9 +548,13 @@ describe("ai-generate-worker handler", () => {
       buildRuleDraftMock.mockResolvedValue({ ok: true, listing: RULE_LISTING });
       // product, no previous draft, live eBay listing
       fakeDb.select = sequencedSelect([[PRODUCT], [], [{ status: "published", externalId: "base-1" }]]) as never;
+      const set = vi.fn((_values: unknown) => ({ where: async () => undefined }));
+      fakeDb.update = (() => ({ set })) as never;
       await handler();
       expect(enqueueMock).not.toHaveBeenCalled();
       expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "ebay_update_held_linked_listing" }));
+      // Nothing waits for an approval: approving would do nothing, and it would sit in 確認待ち.
+      expect(set).toHaveBeenLastCalledWith(expect.objectContaining({ status: "active" }));
     });
 
     it("updates a live listing this platform drafted before when the content changed", async () => {

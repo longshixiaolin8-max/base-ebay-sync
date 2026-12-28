@@ -2203,6 +2203,7 @@ describe("admin-api handler", () => {
       priceChanged: null,
       ebayImageCount: 1,
       baseImageCount: 2,
+      sellersOwn: false,
       photosMatchBase: false,
       skippedImageCount: 0,
       skippedImagesNote: null,
@@ -2286,12 +2287,16 @@ describe("admin-api handler", () => {
   });
 
   it("POST /admin/products/{id}/link-ebay-listing puts a new listing in the place of one that ended on eBay", async () => {
-    fakeDb = createFakeDb([[{ id: "product-1" }], [{ id: "listing-1", status: "delisted", externalId: null }], []]);
+    fakeDb = createFakeDb([[{ id: "product-1", priceJpy: 5000 }], [{ id: "listing-1", status: "delisted", externalId: null }], []]);
+    const set = vi.fn((_values: unknown) => ({ where: async () => undefined }));
+    (fakeDb as { update: ReturnType<typeof vi.fn> }).update.mockImplementation(() => ({ set }));
     const res = await callHandler(makeEvent("POST", "/admin/products/product-1/link-ebay-listing", {}, { externalId: "relisted-sku" }));
     expect(res.statusCode).toBe(201);
     const db = fakeDb as ReturnType<typeof createFakeDb>;
     expect(db.insert).not.toHaveBeenCalled();
     expect(db.update).toHaveBeenCalledTimes(1);
+    // Not put on eBay by this service: that is what keeps its text the seller's (decision 215).
+    expect(set).toHaveBeenCalledWith(expect.objectContaining({ externalId: "relisted-sku", publishedAt: null, lastSyncedPriceUsdCents: null, lastSyncedPriceJpy: 5000 }));
     expect(resolveProductSyncErrorsMock).toHaveBeenCalledWith(fakeDb, {
       tenantId: TENANT_A,
       productId: "product-1",
