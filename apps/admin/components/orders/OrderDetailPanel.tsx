@@ -12,19 +12,9 @@ import { EbayTrackingFields, OrderTrackingBox, TrackingHint } from "./OrderTrack
 import { ebayCarrierLabel } from "@ai-ec/core/ebay-tracking";
 import { canSendTracking, trackingProblem } from "@/lib/order-tracking";
 import { showsRestockBox } from "@/lib/order-restock";
+import { asksForRefund, NOTHING_TYPED, type OrderTyped } from "@/lib/order-typed";
 import type { OrderRow } from "./types";
 import type { OrderStatus } from "@ai-ec/core";
-
-export interface ExtraFields {
-  shippingCostJpy: string;
-  ebayFeeUsdCents: string;
-  paymentFeeUsdCents: string;
-  adSpendUsdCents: string;
-  fxCostUsdCents: string;
-  returnAmountUsdCents: string;
-  trackingNumber: string;
-  shippingCarrierCode: string;
-}
 
 interface OrderDetailPanelProps {
   order: OrderRow;
@@ -32,12 +22,9 @@ interface OrderDetailPanelProps {
   avgProfitMarginBasisPoints: number | null;
   activeTab: "info" | "customer" | "profit" | "timeline";
   onTabChange: (tab: "info" | "customer" | "profit" | "timeline") => void;
-  nextStatus: OrderStatus | null;
-  onNextStatusChange: (status: OrderStatus | null) => void;
-  extra: ExtraFields;
-  onExtraChange: (extra: ExtraFields) => void;
-  ddpConfirmed: boolean;
-  onDdpConfirmedChange: (confirmed: boolean) => void;
+  /** What was typed for this order and is not saved. */
+  typed: OrderTyped;
+  onTyped: (part: Partial<OrderTyped>) => void;
   onSubmitStatusChange: () => void;
   onFinalizeProfit: () => void;
   onTrackingSent: () => void;
@@ -63,12 +50,8 @@ export function OrderDetailPanel({
   avgProfitMarginBasisPoints,
   activeTab,
   onTabChange,
-  nextStatus,
-  onNextStatusChange,
-  extra,
-  onExtraChange,
-  ddpConfirmed,
-  onDdpConfirmedChange,
+  typed,
+  onTyped,
   onSubmitStatusChange,
   onFinalizeProfit,
   onTrackingSent,
@@ -77,6 +60,8 @@ export function OrderDetailPanel({
   busy,
   onClose,
 }: OrderDetailPanelProps) {
+  const { nextStatus, extra, ddpConfirmed } = typed;
+  const onExtraChange = (next: OrderTyped["extra"]) => onTyped({ extra: next });
   const actions = orderActions(order.status);
   const confirmNote = confirmWithoutCostNote([order]);
   const priceMissing = order.profit.priceMissing === true;
@@ -84,7 +69,7 @@ export function OrderDetailPanel({
   const cancelled = order.status === "CANCELLED";
   const actionNote = nextStatus ? orderActionNote(nextStatus, order) : null;
   const actionButton = (s: OrderStatus) => (
-    <button key={s} type="button" className={nextStatus === s ? "" : "secondary"} aria-pressed={nextStatus === s} onClick={() => onNextStatusChange(s)}>
+    <button key={s} type="button" className={nextStatus === s ? "" : "secondary"} aria-pressed={nextStatus === s} onClick={() => onTyped({ nextStatus: s, ddpConfirmed: false })}>
       {ORDER_ACTION_LABEL[s]}
     </button>
   );
@@ -213,6 +198,8 @@ export function OrderDetailPanel({
               key={`tracking-${order.id}`}
               orderId={order.id}
               current={{ trackingNumber: order.trackingNumber, carrier: order.shippingCarrierCode }}
+              typed={typed.resend}
+              onTyped={(resend) => onTyped({ resend })}
               onSent={onTrackingSent}
             />
           )}
@@ -261,7 +248,7 @@ export function OrderDetailPanel({
                         </label>
                       </>
                     )}
-                    {(nextStatus === "RETURNED" || nextStatus === "REFUNDED") && (
+                    {asksForRefund(nextStatus) && (
                       <label className="specifics-field">
                         <span>返金額(USD){nextStatus === "REFUNDED" ? "・空欄なら前に入れた額か全額" : ""}</span>
                         <input type="text" inputMode="decimal" value={extra.returnAmountUsdCents} onChange={(e) => onExtraChange({ ...extra, returnAmountUsdCents: e.target.value })} />
@@ -302,18 +289,22 @@ export function OrderDetailPanel({
                   {actionNote && <p className="inventory-detail-hint">{actionNote}</p>}
                   {nextStatus === "SHIPPED" && ddpUnconfirmed && (
                     <label className="specifics-field" style={{ marginTop: "0.75rem", flexDirection: "row", alignItems: "center", gap: "0.5rem" }}>
-                      <input type="checkbox" checked={ddpConfirmed} onChange={(e) => onDdpConfirmedChange(e.target.checked)} />
+                      <input type="checkbox" checked={ddpConfirmed} onChange={(e) => onTyped({ ddpConfirmed: e.target.checked })} />
                       <span>関税の前払い(DDP)ができる送り方で発送しました</span>
                     </label>
                   )}
-                  <button
-                    type="button"
-                    style={{ marginTop: "0.75rem" }}
-                    onClick={onSubmitStatusChange}
-                    disabled={busy || trackingBlocked || (nextStatus === "SHIPPED" && ddpUnconfirmed && !ddpConfirmed)}
-                  >
-                    {busy ? "更新中..." : `「${ORDER_STATUS_LABEL[nextStatus]}」にする`}
-                  </button>
+                  <div className="parcel-buttons" style={{ marginTop: "0.75rem" }}>
+                    <button type="button" className="secondary" onClick={() => onTyped({ nextStatus: null, extra: NOTHING_TYPED.extra, ddpConfirmed: false })} disabled={busy}>
+                      やめる
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onSubmitStatusChange}
+                      disabled={busy || trackingBlocked || (nextStatus === "SHIPPED" && ddpUnconfirmed && !ddpConfirmed)}
+                    >
+                      {busy ? "更新中..." : `「${ORDER_STATUS_LABEL[nextStatus]}」にする`}
+                    </button>
+                  </div>
                 </div>
               )}
             </>
@@ -405,6 +396,8 @@ export function OrderDetailPanel({
               quantity={order.quantity}
               costJpy={order.costJpy}
               productCostJpy={order.product?.costJpy ?? null}
+              typed={typed.cost}
+              onTyped={(cost) => onTyped({ cost })}
               onSaved={onCostSaved}
             />
           )}

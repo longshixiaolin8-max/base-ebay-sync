@@ -1,7 +1,6 @@
 "use client";
 
 import { trackingResultText, type TrackingSyncStatus } from "@/lib/order-tracking";
-import type { OrderStatus } from "@ai-ec/core";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
@@ -16,7 +15,7 @@ import { CartIcon, ClockIcon, CoinIcon, TagIcon, TrendUpIcon } from "@/component
 import { RevenueTrendChart } from "@/components/orders/RevenueTrendChart";
 import { ChannelProfitChart } from "@/components/orders/ChannelProfitChart";
 import { OrdersTable } from "@/components/orders/OrdersTable";
-import { OrderDetailPanel, type ExtraFields } from "@/components/orders/OrderDetailPanel";
+import { OrderDetailPanel } from "@/components/orders/OrderDetailPanel";
 import { OrderFilters, type OrderFilterValues } from "@/components/orders/OrderFilters";
 import { PhoneOrderList } from "@/components/orders/PhoneOrderList";
 import { Fold } from "@/components/drafts/Fold";
@@ -27,17 +26,8 @@ import { japanDate, shortDate } from "@/lib/japan-date";
 import { useOpenedRow } from "@/lib/use-opened-row";
 import type { OrderRow, OrdersSummary } from "@/components/orders/types";
 import { orderCosts } from "@/lib/order-extra";
-
-const EMPTY_EXTRA: ExtraFields = {
-  shippingCostJpy: "",
-  ebayFeeUsdCents: "",
-  paymentFeeUsdCents: "",
-  adSpendUsdCents: "",
-  fxCostUsdCents: "",
-  returnAmountUsdCents: "",
-  trackingNumber: "",
-  shippingCarrierCode: "",
-};
+import { extraFor, holdsTyped, NOTHING_TYPED, typedNow, type OrderTyped } from "@/lib/order-typed";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 
 function jpy(n: number): string {
   return `${n < 0 ? "-" : ""}¥${Math.abs(n).toLocaleString()}`;
@@ -98,9 +88,14 @@ export default function OrdersPage() {
 
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<"info" | "customer" | "profit" | "timeline">("info");
-  const [nextStatus, setNextStatus] = useState<OrderStatus | null>(null);
-  const [extra, setExtra] = useState<ExtraFields>(EMPTY_EXTRA);
-  const [ddpConfirmed, setDdpConfirmed] = useState(false);
+  /** By order: another one can be looked at, and the list searched, with something typed. */
+  const [typed, setTyped] = useState<Record<string, OrderTyped>>({});
+  const type = (id: string, part: Partial<OrderTyped>) => setTyped((all) => ({ ...all, [id]: { ...(all[id] ?? NOTHING_TYPED), ...part } }));
+  /** The orders typed in, as last read: a search may have taken them out of the list. */
+  const seen = useRef(new Map<string, OrderRow>());
+  for (const o of orders) if (typed[o.id]) seen.current.set(o.id, o);
+  const unsaved = [...seen.current.values()].filter((o) => holdsTyped(typedNow(o, typed[o.id] ?? NOTHING_TYPED)));
+  useUnsavedGuard(unsaved.length > 0);
   const [busy, setBusy] = useState(false);
 
   // Only the latest request may fill the list or the totals: a filter set right after the first
@@ -167,15 +162,21 @@ export default function OrdersPage() {
   const { isPhone, sideRef, openOnPhone, backToList } = useOpenedRow(selectedOrderId, setSelectedOrderId);
 
   useEffect(() => {
-    setNextStatus(null);
-    setExtra(EMPTY_EXTRA);
-    setDdpConfirmed(false);
     setActiveTab(profitStatus === "cost_missing" ? "profit" : "info"); // where the cost is entered
   }, [selectedOrderId, profitStatus]);
 
-  function handleNextStatusChange(status: OrderStatus | null) {
-    setNextStatus(status);
-    setDdpConfirmed(false);
+  const selectedOrder = orders.find((o) => o.id === selectedOrderId) ?? null;
+  const selectedTyped = selectedOrder && typedNow(selectedOrder, typed[selectedOrder.id] ?? NOTHING_TYPED);
+  const leftOpen = unsaved.filter((o) => o.id !== selectedOrder?.id);
+
+  function openLeft(o: OrderRow) {
+    if (!orders.some((x) => x.id === o.id)) {
+      clearFilters();
+      setQ(o.externalOrderId);
+      setFrom(japanDate(364));
+    }
+    if (isPhone) openOnPhone(o.id);
+    else setSelectedOrderId(o.id);
   }
 
   function toggleSelect(id: string) {
@@ -225,7 +226,10 @@ export default function OrdersPage() {
   }
 
   async function handleSubmitStatusChange() {
-    if (!selectedOrderId || !nextStatus) return;
+    const id = selectedOrderId;
+    if (!id || !selectedTyped?.nextStatus) return;
+    const { nextStatus, ddpConfirmed } = selectedTyped;
+    const extra = extraFor(nextStatus, selectedTyped.extra);
     const read = orderCosts(extra);
     if (!read.ok) return notify(read.message);
     const extraPayload = read.costs;
@@ -235,7 +239,7 @@ export default function OrdersPage() {
       const res = await apiPost<{
         ebayTrackingSyncStatus?: TrackingSyncStatus;
         shippingNoticeEmailStatus?: "sent" | "skipped" | "failed";
-      }>(`/admin/orders/${selectedOrderId}/status`, {
+      }>(`/admin/orders/${id}/status`, {
         status: nextStatus,
         extra: Object.keys(extraPayload).length > 0 ? extraPayload : undefined,
         trackingNumber: extra.trackingNumber.trim() || undefined,
@@ -254,8 +258,7 @@ export default function OrdersPage() {
       } else {
         notify(`注文を「${ORDER_STATUS_LABEL[nextStatus]}」に更新しました。`, "success");
       }
-      setNextStatus(null);
-      setExtra(EMPTY_EXTRA);
+      type(id, { nextStatus: null, extra: NOTHING_TYPED.extra, ddpConfirmed: false });
       await Promise.all([loadOrders(), loadSummary()]);
     } catch (err) {
       notify(`状態を変えられませんでした: ${apiErrorText(err)}`);
@@ -296,7 +299,6 @@ export default function OrdersPage() {
     }
   }
 
-  const selectedOrder = orders.find((o) => o.id === selectedOrderId) ?? null;
   const orderCountDelta = summary ? deltaBadge(summary.kpi.orderCount.deltaPct) : null;
   const revenueDelta = summary ? deltaBadge(summary.kpi.revenueJpy.deltaPct) : null;
   const ebayRevenueDelta = summary ? deltaBadge(summary.kpi.ebayRevenueJpy.deltaPct) : null;
@@ -312,32 +314,38 @@ export default function OrdersPage() {
     setPageSize(n);
     setPage(1);
   };
-  const detail = selectedOrder && (
+  const detail = selectedOrder && selectedTyped && (
     <OrderDetailPanel
       order={selectedOrder}
       usdPerJpy={usdPerJpy}
       avgProfitMarginBasisPoints={avgProfitMarginBasisPoints}
       activeTab={activeTab}
       onTabChange={setActiveTab}
-      nextStatus={nextStatus}
-      onNextStatusChange={handleNextStatusChange}
-      extra={extra}
-      onExtraChange={setExtra}
-      ddpConfirmed={ddpConfirmed}
-      onDdpConfirmedChange={setDdpConfirmed}
+      typed={selectedTyped}
+      onTyped={(part) => type(selectedOrder.id, part)}
       onSubmitStatusChange={handleSubmitStatusChange}
       onFinalizeProfit={handleFinalizeProfit}
-      onTrackingSent={() => void loadOrders()}
+      onTrackingSent={() => void loadOrders().then(() => type(selectedOrder.id, { resend: null }))}
       onRestocked={() => void Promise.all([loadOrders(), loadSummary()])}
       onCostSaved={() => {
         notify("仕入れ値を保存しました。利益を計算し直しています。", "success");
-        void Promise.all([loadOrders(), loadSummary()]);
+        void Promise.all([loadOrders(), loadSummary()]).then(() => type(selectedOrder.id, { cost: null }));
         // It has just left the list of orders without a cost: on to the next one.
         if (isPhone && profitStatus === "cost_missing") backToList();
       }}
       busy={busy}
       onClose={isPhone ? undefined : () => setSelectedOrderId(null)}
     />
+  );
+  const leftNote = leftOpen.length > 0 && (
+    <p className="inventory-detail-hint cost-missing-hint">
+      打ったまま、まだ保存していない注文があります。
+      {leftOpen.slice(0, 3).map((o) => (
+        <button key={o.id} type="button" className="secondary" onClick={() => openLeft(o)}>
+          {o.externalOrderId} を開く
+        </button>
+      ))}
+    </p>
   );
   const shownTotal = listFailed || (listLoading && orders.length === 0) ? null : total;
   const waiting = summaryFailed ? "—" : "...";
@@ -423,6 +431,7 @@ export default function OrdersPage() {
                   </button>
                 )}
               </div>
+              {leftNote}
               {listFailed ? (
                 <Card>
                   <LoadFailed onRetry={() => void loadOrders()} />
@@ -456,6 +465,7 @@ export default function OrdersPage() {
 
         {figures}
         {costHint}
+        {leftNote}
 
         <div className="inventory-main-layout">
           <div className="inventory-main-col">
