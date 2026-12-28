@@ -6,11 +6,13 @@ import { billingErrorMessage } from "@/lib/billing-error-copy";
 // Browser-safe subpath: the package root also exports node:crypto-based helpers.
 import { PLAN_CATALOG, productLimitNoticeLevel, sellablePlanIds } from "@ai-ec/core/pricing";
 import { formatStripeAmount, planLabel } from "@/lib/format";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
 import type { BillingDetails, BillingStatus, TenantInfo, UsageStatus } from "./types";
 import { EbayFreeListingsRow } from "./EbayFreeListings";
+import { UnsavedNote } from "./UnsavedNote";
 
 const STATUS_LABEL: Record<BillingStatus["status"], string> = {
   trialing: "無料体験中",
@@ -102,6 +104,8 @@ export default function PlanTab() {
   const [tenant, setTenant] = useState<TenantInfo | null>(null);
   const [tenantForm, setTenantForm] = useState<Pick<TenantInfo, "name" | "address" | "timezone" | "language" | "contactEmail"> | null>(null);
   const [savingTenant, setSavingTenant] = useState(false);
+  const unsaved = tenant !== null && tenantForm !== null && (["name", "address", "timezone", "language", "contactEmail"] as const).some((k) => (tenantForm[k] ?? "") !== (tenant[k] ?? ""));
+  useUnsavedGuard(unsaved);
   const [loading, setLoading] = useState(true);
   const [openingPortal, setOpeningPortal] = useState(false);
   const [openingCheckout, setOpeningCheckout] = useState(false);
@@ -254,6 +258,7 @@ export default function PlanTab() {
             <button type="button" onClick={saveTenant} disabled={savingTenant}>
               {savingTenant ? "保存中..." : "保存"}
             </button>
+            <UnsavedNote unsaved={unsaved} />
           </div>
         </Card>
       )}

@@ -3,11 +3,13 @@
 import { useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { typedNumber } from "@/lib/typed-number";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import type { PricingDefaults } from "./types";
 import { ProfitParitySimulator } from "./ProfitParitySimulator";
 import { ProfitPolicyCard } from "./ProfitPolicyCard";
+import { UnsavedNote } from "./UnsavedNote";
 
 interface FormState {
   domestic: string;
@@ -31,6 +33,9 @@ export default function PricingTab() {
   const [saving, setSaving] = useState(false);
   /** With the settings above saved, their own rate decides the price and the one here does nothing. */
   const [policySaved, setPolicySaved] = useState<boolean | null>(null);
+
+  const unsaved = form !== null && defaults !== null && JSON.stringify(form) !== JSON.stringify(toFormState(defaults));
+  useUnsavedGuard(unsaved);
 
   useEffect(() => {
     apiGet<PricingDefaults>("/admin/tenant/pricing-defaults")
@@ -122,6 +127,7 @@ export default function PricingTab() {
           <button type="button" onClick={save} disabled={saving}>
             {saving ? "保存中..." : "保存"}
           </button>
+          <UnsavedNote unsaved={unsaved} />
         </div>
       </Card>
 

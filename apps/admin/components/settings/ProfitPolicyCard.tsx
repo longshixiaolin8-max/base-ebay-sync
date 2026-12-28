@@ -4,9 +4,11 @@ import { useEffect, useState } from "react";
 import { EBAY_FEE_PRESET_CHECKED_ON } from "@ai-ec/core/ebay-fee-preset";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { presetFeeRows } from "@/lib/auto-publish-setup";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { SameProfitChoice } from "./SameProfitChoice";
+import { UnsavedNote } from "./UnsavedNote";
 import { UsDutyField } from "./UsDutyField";
 import {
   EMPTY_FEE_ROW,
@@ -35,6 +37,10 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
   const { notify } = useToast();
   const [data, setData] = useState<ProfitPolicyResponse | null>(null);
   const [form, setForm] = useState<ProfitPolicyForm>({ ...EMPTY_PROFIT_POLICY_FORM });
+  /** The form as it was read or last saved. */
+  const [savedForm, setSavedForm] = useState(form);
+  const unsaved = JSON.stringify(form) !== JSON.stringify(savedForm);
+  useUnsavedGuard(unsaved);
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +50,10 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
       .then((res) => {
         setData(res);
         onPolicy?.(res.policy !== null);
-        if (res.policy) setForm(policyToForm(res.policy));
+        if (!res.policy) return;
+        const read = policyToForm(res.policy);
+        setForm(read);
+        setSavedForm(read);
       })
       .catch((err) => notify(`赤字防止の設定を読み込めませんでした: ${apiErrorText(err)}`));
   }, []);
@@ -75,6 +84,7 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
     try {
       const res = await apiPatch<{ policy: ProfitPolicyResponse["policy"] }>("/admin/tenant/profit-policy", r.body);
       setData((d) => (d ? { ...d, policy: res.policy } : d));
+      setSavedForm(form);
       onPolicy?.(res.policy !== null);
       notify("赤字防止の設定を保存しました。次回の出品・更新から適用されます。", "success");
     } catch (err) {
@@ -92,6 +102,7 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
       setData((d) => (d ? { ...d, policy: null } : d));
       onPolicy?.(false);
       setForm({ ...EMPTY_PROFIT_POLICY_FORM });
+      setSavedForm({ ...EMPTY_PROFIT_POLICY_FORM });
       notify("赤字防止の設定を削除しました。", "success");
     } catch (err) {
       setError(`削除できませんでした: ${apiErrorText(err)}`);
@@ -235,6 +246,7 @@ export function ProfitPolicyCard({ onPolicy }: { onPolicy?: (saved: boolean) => 
       <div className="settings-form-actions">
         <button type="button" onClick={save} disabled={saving}>{saving ? "保存中..." : "保存"}</button>
         {data.policy && <button type="button" className="secondary" onClick={clear} disabled={saving}>設定を削除</button>}
+        <UnsavedNote unsaved={unsaved} />
       </div>
     </Card>
   );

@@ -5,11 +5,13 @@ import { useEffect, useState } from "react";
 import type { AutoPublishPolicy } from "@ai-ec/core/auto-publish";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { holdReasonText } from "@/lib/hold-reason";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Switch } from "@/components/ui/Switch";
 import { typedYen } from "@/lib/order-extra";
+import { UnsavedNote } from "./UnsavedNote";
 
 interface AutoPublishState {
   policy: AutoPublishPolicy;
@@ -27,6 +29,11 @@ export default function AutoPublishTab() {
   const [state, setState] = useState<AutoPublishState | null>(null);
   const [form, setForm] = useState<{ min: string; max: string } | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Compared as numbers: 「3,500」 stays as typed after it is saved.
+  const unsaved =
+    form !== null && state !== null && (typedYen(form.min) !== (state.policy.minPriceJpy ?? null) || typedYen(form.max) !== (state.policy.maxPriceJpy ?? null));
+  useUnsavedGuard(unsaved);
 
   useEffect(() => {
     apiGet<AutoPublishState>("/admin/tenant/auto-publish")
@@ -126,6 +133,7 @@ export default function AutoPublishTab() {
           >
             {saving ? "保存中..." : "条件を保存"}
           </button>
+          <UnsavedNote unsaved={unsaved} />
         </div>
         <p style={{ fontSize: "0.8rem", color: "var(--fg-muted)", margin: "0.8rem 0 0" }}>今日の自動出品: {state.publishedToday}件。自動で出品する件数はご利用のプランの上限までです(今の利用状況は「プラン」のタブで見られます)。</p>
       </Card>
