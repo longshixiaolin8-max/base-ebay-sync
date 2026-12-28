@@ -1,9 +1,8 @@
-import { and, eq, inArray, sql, type SQL } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { calculateChannelAvailableQuantity } from "./inventory.js";
 import type { InventoryBreakdown } from "./inventory-breakdown.js";
 import { RESERVED_ORDER_STATUSES } from "./orders.js";
-import { inventoryMaster } from "./schema.js";
 import { searchCondition } from "./search.js";
 
 export interface CatalogFilter {
@@ -222,26 +221,4 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
   }
 
   return { products, total, kpi };
-}
-
-/**
- * The home dashboard's stock card: the same totals as summing getInventoryBreakdown over
- * these products (available = inventory_master.quantity; low stock = available at or below
- * the safety buffer; a product with no inventory row is skipped), in one query instead of
- * four per product.
- */
-export async function getInventoryTotals(
-  db: Database,
-  tenantId: string,
-  productIds: string[],
-): Promise<{ totalAvailable: number; lowStockCount: number }> {
-  if (productIds.length === 0) return { totalAvailable: 0, lowStockCount: 0 };
-  const [row] = await db
-    .select({
-      totalAvailable: sql<number>`coalesce(sum(${inventoryMaster.quantity}), 0)::int`,
-      lowStockCount: sql<number>`(count(*) filter (where ${inventoryMaster.quantity} <= ${inventoryMaster.safetyStockBuffer}))::int`,
-    })
-    .from(inventoryMaster)
-    .where(and(eq(inventoryMaster.tenantId, tenantId), inArray(inventoryMaster.productId, productIds)));
-  return { totalAvailable: Number(row?.totalAvailable ?? 0), lowStockCount: Number(row?.lowStockCount ?? 0) };
 }

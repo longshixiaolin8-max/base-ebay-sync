@@ -191,7 +191,6 @@ import {
   orderStatusCondition,
   getInventoryBreakdown,
   listCatalogProducts,
-  getInventoryTotals,
   getLatestSyncedAt,
   getLiveOrderProfit,
   getAiUsage,
@@ -211,6 +210,8 @@ import {
   schedulePublish,
   inventoryMaster,
   listOrdersForProduct,
+  profitColumns,
+  type ProfitOrder,
   listTenantsOpsSummary,
   markSnsStatus,
   oauthConnections,
@@ -3756,7 +3757,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         currentFxRate(),
         // 直近200件(現在のフィルタとは無関係)を「平均的な利益率」の基準として使う -- 現在
         // 表示中のページだけから平均を取ると、フィルタで絞るたびに基準自体が動いてしまう。
-        db.select().from(orders).where(eq(orders.tenantId, tenantId)).orderBy(desc(orders.placedAt)).limit(200),
+        db.select(profitColumns).from(orders).where(eq(orders.tenantId, tenantId)).orderBy(desc(orders.placedAt)).limit(200),
         openShortages(db, tenantId),
       ]);
 
@@ -3764,7 +3765,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // always safe to recompute live -- only the cost/profit side is frozen at finalization.
       // This lets a finalized order still get a real, consistent margin figure here (finalized_
       // net_profit_usd_cents / this same live revenue) instead of one being unavailable.
-      function marginBasisPointsFor(order: typeof orders.$inferSelect): number | null {
+      function marginBasisPointsFor(order: ProfitOrder): number | null {
         // Without the cost every order would look like 100%, and pull the average up for the rest.
         if (!countsAsSale(order) || isCostMissing(order)) return null;
         const live = getLiveOrderProfit(order, usdPerJpy);
@@ -3785,7 +3786,22 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         return s?.waiting.some((o) => o.id === order.id) ? s : null;
       }
 
-      function enrich(r: { order: typeof orders.$inferSelect; product: typeof productMaster.$inferSelect | null }) {
+      const isBelowAverage = (marginBasisPoints: number | null) =>
+        avgMarginBasisPoints !== null && marginBasisPoints !== null && marginBasisPoints < avgMarginBasisPoints - BELOW_AVERAGE_GAP_BPS;
+
+      // What the list shows of the product: not its description, and one photo.
+      const orderWithProduct = {
+        order: orders,
+        product: {
+          id: productMaster.id,
+          sku: productMaster.sku,
+          title: productMaster.title,
+          costJpy: productMaster.costJpy,
+          images: sql<string[]>`jsonb_path_query_array(${productMaster.images}, '$[0]')`.mapWith(productMaster.images),
+        },
+      };
+
+      function enrich<P>(r: { order: typeof orders.$inferSelect; product: P }) {
         const live = getLiveOrderProfit(r.order, usdPerJpy);
         const sold = countsAsSale(r.order);
         const marginBasisPoints = marginBasisPointsFor(r.order);
@@ -3810,8 +3826,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           },
           // Only on the orders that wait for an item: the sent and closed ones are not in question.
           shortage: shortageFor(r.order),
-          belowAverageMargin:
-            avgMarginBasisPoints !== null && marginBasisPoints !== null && marginBasisPoints < avgMarginBasisPoints - BELOW_AVERAGE_GAP_BPS,
+          belowAverageMargin: isBelowAverage(marginBasisPoints),
         };
       }
 
@@ -3820,33 +3835,38 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // for display, so the standalone order list does the same rather than making the
       // frontend show a bare UUID or fire one lookup per row. A left join, not inner -- an
       // order whose product was since deleted must still appear rather than silently vanish.
-      let enriched: ReturnType<typeof enrich>[];
+      let enriched: object[];
       let total: number;
 
       if (profitStatus === "below_average") {
-        // belowAverageMargin isn't a stored column -- it's computed from a baseline average
-        // that itself ignores the current filters, so it can't be pushed into the SQL WHERE
-        // like the other filters are. Fetch every order matching the other filters, compute
-        // it in memory, then filter and paginate that list here instead of in Postgres --
-        // otherwise `total`/pagination would reflect the unfiltered count while the visible
-        // page silently showed only the handful of rows that happened to match.
+        // Not a stored column: it is measured against an average the filters do not change. So the
+        // figures of every order the other filters let through are read, and only then the page.
         const allMatching = await db
-          .select({ order: orders, product: productMaster })
+          .select(profitColumns)
           .from(orders)
           .leftJoin(productMaster, eq(productMaster.id, orders.productId))
           .where(whereClause)
-          .orderBy(desc(orders.placedAt));
-        const allEnriched = allMatching.map((r) => enrich(r)).filter((r) => r.belowAverageMargin);
-        total = allEnriched.length;
-        enriched = allEnriched.slice(offset, offset + limit);
+          .orderBy(desc(orders.placedAt), orders.id);
+        const ids = allMatching.filter((o) => isBelowAverage(marginBasisPointsFor(o))).map((o) => o.id);
+        total = ids.length;
+        const page = ids.slice(offset, offset + limit);
+        const rows = page.length
+          ? await db
+              .select(orderWithProduct)
+              .from(orders)
+              .leftJoin(productMaster, eq(productMaster.id, orders.productId))
+              .where(and(eq(orders.tenantId, tenantId), inArray(orders.id, page)))
+              .orderBy(desc(orders.placedAt), orders.id)
+          : [];
+        enriched = rows.map((r) => enrich(r));
       } else {
         const [rows, totalRows] = await Promise.all([
           db
-            .select({ order: orders, product: productMaster })
+            .select(orderWithProduct)
             .from(orders)
             .leftJoin(productMaster, eq(productMaster.id, orders.productId))
             .where(whereClause)
-            .orderBy(desc(orders.placedAt))
+            .orderBy(desc(orders.placedAt), orders.id)
             .limit(limit)
             .offset(offset),
           db
@@ -3882,7 +3902,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
       const usdPerJpy = await currentFxRate();
       const placed = await db
-        .select()
+        .select(profitColumns)
         .from(orders)
         .where(
           and(
@@ -4073,7 +4093,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
       const [placedOrders, draftsInRange, approvalLogs, ebayPublishedCount, inventoryTotalRows, baseConfidence, ebayConfidence, syncErrorsInRange] =
         await Promise.all([
-          db.select().from(orders).where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, ordersSince))),
+          db.select(profitColumns).from(orders).where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, ordersSince))),
           db
             .select({ productId: aiListingDraft.productId, createdAt: aiListingDraft.createdAt, categoryCandidates: aiListingDraft.categoryCandidates })
             .from(aiListingDraft)
@@ -4399,7 +4419,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const rangeStart = new Date(startOfJstDay(new Date()).getTime() - (days - 1) * DAY_MS); // as in the summary above
       const usdPerJpy = await currentFxRate();
 
-      const placedOrders = await db.select().from(orders).where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, rangeStart)));
+      const placedOrders = await db.select(profitColumns).from(orders).where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, rangeStart)));
 
       const byProduct = new Map<string, { revenueUsdCents: number; netProfitUsdCents: number; orderCount: number; unitsSold: number; costMissingOrders: number }>();
       for (const o of placedOrders.filter(countsAsSale)) {
@@ -5193,17 +5213,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(200, { ...(await listCommerceProducts(db, tenantId, usdPerJpy, limit)), usdPerJpy });
     }
 
-    // --- Dashboard summary (UI): month-to-date/previous-month KPIs, a daily revenue/profit
-    // trend, recent orders, and an inventory rollup, all in one call for the dashboard page. ---
-
+    // The home screen's figures: this month and the last, 14 days of sales, and what is on sale.
     if (method === "GET" && path === "/admin/dashboard/summary") {
       const TREND_DAYS = 14;
-      // A dashboard-wide inventory rollup costs one breakdown call per product (same N+1
-      // pattern /admin/commerce-dashboard already accepts) -- bounded the same way, via an
-      // overridable default, rather than left unbounded for a large catalog.
-      const productLimit = boundedDashboardLimit(event.queryStringParameters?.productLimit, 100, 100);
-      if (productLimit === null) return json(400, { error: "invalid_product_limit" });
-
       const now = new Date();
       const monthStart = startOfJstMonth(now);
       const prevMonthStart = startOfJstMonth(now, -1);
@@ -5211,44 +5223,28 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const since = trendStart < prevMonthStart ? trendStart : prevMonthStart;
 
       const usdPerJpy = await currentFxRate();
-      const relevantOrders = await db
-        .select()
+      const placed = await db
+        .select(profitColumns)
         .from(orders)
         .where(and(eq(orders.tenantId, tenantId), gte(orders.placedAt, since)));
-      // Only what the recent-orders list shows (title/SKU): the full rows carry every image
-      // URL and description, which cost CPU to parse for nothing.
-      const products = await db
-        .select({ id: productMaster.id, title: productMaster.title, sku: productMaster.sku })
-        .from(productMaster)
-        .where(eq(productMaster.tenantId, tenantId))
-        .limit(productLimit);
-      const productById = new Map(products.map((p) => [p.id, p]));
+      const sales = placed.filter(countsAsSale).map((order) => {
+        const live = getLiveOrderProfit(order, usdPerJpy);
+        return {
+          channel: order.channel,
+          placedAt: order.placedAt,
+          revenueUsdCents: live.revenueUsdCents,
+          netProfitUsdCents: order.profitFinalizedAt ? (order.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents,
+        };
+      });
 
-      // Computed once per order (rather than re-derived every time it's touched below) so a
-      // single order's profit is asked of getLiveOrderProfit exactly once.
-      const profitByOrderId = new Map(
-        relevantOrders.map((order) => {
-          const live = getLiveOrderProfit(order, usdPerJpy);
-          return [
-            order.id,
-            {
-              revenueUsdCents: live.revenueUsdCents,
-              netProfitUsdCents: order.profitFinalizedAt ? (order.finalizedNetProfitUsdCents ?? 0) : live.netProfitUsdCents,
-            },
-          ];
-        }),
-      );
-      const profitFor = (order: (typeof relevantOrders)[number]) => profitByOrderId.get(order.id)!;
-
-      const summarize = (rows: typeof relevantOrders) => {
+      const summarize = (rows: typeof sales) => {
         let revenueUsdCents = 0;
         let netProfitUsdCents = 0;
         const ordersByChannel: Record<string, number> = {};
-        for (const order of rows) {
-          const p = profitFor(order);
-          revenueUsdCents += p.revenueUsdCents;
-          netProfitUsdCents += p.netProfitUsdCents;
-          ordersByChannel[order.channel] = (ordersByChannel[order.channel] ?? 0) + 1;
+        for (const sale of rows) {
+          revenueUsdCents += sale.revenueUsdCents;
+          netProfitUsdCents += sale.netProfitUsdCents;
+          ordersByChannel[sale.channel] = (ordersByChannel[sale.channel] ?? 0) + 1;
         }
         return {
           revenueUsdCents,
@@ -5259,103 +5255,27 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         };
       };
 
-      const sales = relevantOrders.filter(countsAsSale); // recentOrders also shows the cancelled ones
-      const currentMonthOrders = sales.filter((o) => o.placedAt >= monthStart);
-      const previousMonthOrders = sales.filter((o) => o.placedAt >= prevMonthStart && o.placedAt < monthStart);
-
-      const trend: Array<{
-        date: string;
-        revenueUsdCents: number;
-        netProfitUsdCents: number;
-        channelRevenueUsdCents: Record<string, number>;
-        channelNetProfitUsdCents: Record<string, number>;
-      }> = [];
-      for (let i = 0; i < TREND_DAYS; i++) {
-        const dayStart = new Date(trendStart.getTime() + i * 24 * 60 * 60 * 1000);
-        const dayEnd = new Date(dayStart.getTime() + 24 * 60 * 60 * 1000);
-        const dayOrders = sales.filter((o) => o.placedAt >= dayStart && o.placedAt < dayEnd);
-        let revenueUsdCents = 0;
-        let netProfitUsdCents = 0;
+      const trend = Array.from({ length: TREND_DAYS }, (_, i) => {
+        const dayStart = new Date(trendStart.getTime() + i * DAY_MS);
+        const dayEnd = new Date(dayStart.getTime() + DAY_MS);
         const channelRevenueUsdCents: Record<string, number> = {};
-        const channelNetProfitUsdCents: Record<string, number> = {};
-        for (const order of dayOrders) {
-          const p = profitFor(order);
-          revenueUsdCents += p.revenueUsdCents;
-          netProfitUsdCents += p.netProfitUsdCents;
-          channelRevenueUsdCents[order.channel] = (channelRevenueUsdCents[order.channel] ?? 0) + p.revenueUsdCents;
-          channelNetProfitUsdCents[order.channel] = (channelNetProfitUsdCents[order.channel] ?? 0) + p.netProfitUsdCents;
+        for (const sale of sales) {
+          if (sale.placedAt < dayStart || sale.placedAt >= dayEnd) continue;
+          channelRevenueUsdCents[sale.channel] = (channelRevenueUsdCents[sale.channel] ?? 0) + sale.revenueUsdCents;
         }
-        trend.push({
-          date: jstDate(dayStart),
-          revenueUsdCents,
-          netProfitUsdCents,
-          channelRevenueUsdCents,
-          channelNetProfitUsdCents,
-        });
-      }
+        return { date: jstDate(dayStart), channelRevenueUsdCents };
+      });
 
-      const recentOrders = [...relevantOrders]
-        .sort((a, b) => b.placedAt.getTime() - a.placedAt.getTime())
-        .slice(0, 5)
-        .map((o) => {
-          const product = productById.get(o.productId);
-          return {
-            id: o.id,
-            productId: o.productId,
-            productTitle: product?.title ?? null,
-            sku: product?.sku ?? null,
-            channel: o.channel,
-            revenueUsdCents: profitFor(o).revenueUsdCents,
-            status: o.status,
-            placedAt: o.placedAt.toISOString(),
-          };
-        });
-
-      // Same totals as summing getInventoryBreakdown over these products (available =
-      // inventory_master.quantity; a product with no inventory row is skipped), in one query
-      // instead of four per product (STATE.md decision 55).
-      const { totalAvailable, lowStockCount } = await getInventoryTotals(
-        db,
-        tenantId,
-        products.map((p) => p.id),
-      );
-
-      // Dashboard KPI row (UI): a real rolling 24h window, distinct from the calendar-day
-      // trend buckets above -- computed from relevantOrders (already covers this range,
-      // since `since` is always at least a full month back) rather than a separate query.
-      const last24hStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-      const last24hOrders = sales.filter((o) => o.placedAt >= last24hStart);
-      const last24h = {
-        revenueUsdCents: last24hOrders.reduce((sum, o) => sum + profitFor(o).revenueUsdCents, 0),
-        orderCount: last24hOrders.length,
-      };
-
-      // "公開中eBay出品数" KPI: a real count, not the commerce-dashboard's per-product N+1
-      // breakdown (that endpoint answers a different question -- this dashboard just needs
-      // the one number).
-      const ebayPublishedCount = await countChannelListingsByStatus(db, tenantId, "ebay", "published");
       // The home screen shows both sides, so a BASE shop is not left looking at "eBay 0".
+      const ebayPublishedCount = await countChannelListingsByStatus(db, tenantId, "ebay", "published");
       const basePublishedCount = await countChannelListingsByStatus(db, tenantId, "base", "published");
 
-      // Per-channel "最終同期" timestamp for the sync-topology card, from the same table's
-      // own bookkeeping (channel_listings.last_synced_at) rather than a guessed cadence.
-      const lastSyncedRows = await db
-        .select({ channel: channelListings.channel, lastSyncedAt: sql<string | null>`max(${channelListings.lastSyncedAt})` })
-        .from(channelListings)
-        .where(eq(channelListings.tenantId, tenantId))
-        .groupBy(channelListings.channel);
-      const lastSyncedByChannel = Object.fromEntries(lastSyncedRows.map((r) => [r.channel, r.lastSyncedAt]));
-
       return json(200, {
-        currentMonth: summarize(currentMonthOrders),
-        previousMonth: summarize(previousMonthOrders),
+        currentMonth: summarize(sales.filter((o) => o.placedAt >= monthStart)),
+        previousMonth: summarize(sales.filter((o) => o.placedAt >= prevMonthStart && o.placedAt < monthStart)),
         trend,
-        recentOrders,
-        inventory: { totalAvailable, lowStockCount },
-        last24h,
         ebayPublishedCount,
         basePublishedCount,
-        lastSyncedAt: { base: lastSyncedByChannel.base ?? null, ebay: lastSyncedByChannel.ebay ?? null },
       });
     }
 

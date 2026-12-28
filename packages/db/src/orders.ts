@@ -19,6 +19,33 @@ import { orders, syncErrors } from "./schema.js";
 
 export type OrderRow = typeof orders.$inferSelect;
 
+/**
+ * What a figure about sales needs of an order: select(profitColumns), not select(). The figures
+ * read months of orders at a time, and the rest (the buyer's name and mail address, the parcel,
+ * eleven dates) is most of a row (decision 247).
+ */
+export const profitColumns = {
+  id: orders.id,
+  productId: orders.productId,
+  channel: orders.channel,
+  status: orders.status,
+  quantity: orders.quantity,
+  placedAt: orders.placedAt,
+  returnRequestedAt: orders.returnRequestedAt,
+  costJpy: orders.costJpy,
+  salePriceJpy: orders.salePriceJpy,
+  salePriceUsdCents: orders.salePriceUsdCents,
+  ebayFeeUsdCents: orders.ebayFeeUsdCents,
+  paymentFeeUsdCents: orders.paymentFeeUsdCents,
+  shippingCostJpy: orders.shippingCostJpy,
+  adSpendUsdCents: orders.adSpendUsdCents,
+  fxCostUsdCents: orders.fxCostUsdCents,
+  returnAmountUsdCents: orders.returnAmountUsdCents,
+  finalizedNetProfitUsdCents: orders.finalizedNetProfitUsdCents,
+  profitFinalizedAt: orders.profitFinalizedAt,
+};
+export type ProfitOrder = Pick<OrderRow, keyof typeof profitColumns>;
+
 export class InvalidOrderTransitionError extends Error {
   constructor(from: OrderStatus, to: OrderStatus) {
     super(`Cannot transition order from ${from} to ${to}`);
@@ -357,7 +384,7 @@ export async function getOrderById(db: Database, tenantId: string, orderId: stri
   return row;
 }
 
-function buildProfitInputs(order: OrderRow, usdPerJpy: number): OrderProfitInputs {
+function buildProfitInputs(order: ProfitOrder, usdPerJpy: number): OrderProfitInputs {
   return {
     costJpy: order.costJpy,
     quantity: order.quantity,
@@ -378,7 +405,7 @@ function buildProfitInputs(order: OrderRow, usdPerJpy: number): OrderProfitInput
  * A cancelled order keeps the price it had, for showing, and earns nothing; leave it out of
  * any total (countsAsSale). A refunded one with no amount entered gave everything back.
  */
-export function getLiveOrderProfit(order: OrderRow, usdPerJpy: number): OrderProfitResult {
+export function getLiveOrderProfit(order: ProfitOrder, usdPerJpy: number): OrderProfitResult {
   if (isPriceMissing(order)) return { revenueUsdCents: 0, costUsdCents: 0, netProfitUsdCents: 0, profitMarginBasisPoints: null };
   const profit = computeOrderProfit(buildProfitInputs(order, usdPerJpy));
   if (!countsAsSale(order)) return { revenueUsdCents: profit.revenueUsdCents, costUsdCents: 0, netProfitUsdCents: 0, profitMarginBasisPoints: null };

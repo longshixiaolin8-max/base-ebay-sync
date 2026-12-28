@@ -79,7 +79,6 @@ const listCommerceProductsMock = vi.fn();
 const lastSaleDatesMock = vi.fn(async (..._args: unknown[]) => new Map<string, Date>());
 const getInventoryBreakdownMock = vi.fn();
 const listCatalogProductsMock = vi.fn();
-const getInventoryTotalsMock = vi.fn().mockResolvedValue({ totalAvailable: 0, lowStockCount: 0 });
 const getLiveOrderProfitMock = vi.fn();
 const getSnsContentMock = vi.fn();
 const listOrdersForProductMock = vi.fn();
@@ -264,7 +263,6 @@ vi.mock("@ai-ec/db", () => ({
   lastSaleDates: (...args: unknown[]) => lastSaleDatesMock(...args),
   getInventoryBreakdown: (...args: unknown[]) => getInventoryBreakdownMock(...args),
   listCatalogProducts: (...args: unknown[]) => listCatalogProductsMock(...args),
-  getInventoryTotals: (...args: unknown[]) => getInventoryTotalsMock(...args),
   getLiveOrderProfit: (...args: unknown[]) => getLiveOrderProfitMock(...args),
   getSnsContent: (...args: unknown[]) => getSnsContentMock(...args),
   InvalidOrderTransitionError: InvalidOrderTransitionErrorFake,
@@ -279,6 +277,7 @@ vi.mock("@ai-ec/db", () => ({
     "adSpendUsdCents",
     "fxCostUsdCents",
   ],
+  profitColumns: {},
   listOrdersForProduct: (...args: unknown[]) => listOrdersForProductMock(...args),
   markSnsStatus: (...args: unknown[]) => markSnsStatusMock(...args),
   transitionOrderStatus: (...args: unknown[]) => transitionOrderStatusMock(...args),
@@ -2833,10 +2832,8 @@ describe("admin-api handler", () => {
       const baselineOrder = { ...lowMarginOrder, id: "o-baseline" };
       fakeDb = createFakeDb([
         [baselineOrder], // recentOrdersForBaseline -- drives a non-null avgProfitMarginBasisPoints
-        [
-          { order: lowMarginOrder, product: { id: "p1", sku: "SKU-1", title: "Product One", images: [] } },
-          { order: highMarginOrder, product: { id: "p1", sku: "SKU-1", title: "Product One", images: [] } },
-        ], // allMatching (no limit/offset applied to this query -- filtering/pagination happens in JS)
+        [lowMarginOrder, highMarginOrder], // allMatching: the figures of every one, no limit
+        [{ order: lowMarginOrder, product: { id: "p1", sku: "SKU-1", title: "Product One", images: [] } }], // the page
       ]);
       getLiveOrderProfitMock.mockImplementation((order: { id: string }) => {
         // The baseline (which sets the average) and "o-high" both score a high margin; only
@@ -2985,13 +2982,11 @@ describe("admin-api handler", () => {
       });
       const get = async (path: string, query?: Record<string, string>) => JSON.parse((await callHandler(makeEvent("GET", path, query))).body!);
 
-      it("on the home screen, though it stays in the recent orders", async () => {
-        fakeDb = createFakeDb([[sold, cancelled], [{ id: "p1", title: "T1", sku: "s" }], []]);
+      it("on the home screen", async () => {
+        fakeDb = createFakeDb([[sold, cancelled]]);
         const home = await get("/admin/dashboard/summary");
         expect(home.currentMonth).toMatchObject({ revenueUsdCents: 6700, netProfitUsdCents: 5360, orderCount: 1, ordersByChannel: { base: 1 } });
-        expect(home.last24h).toEqual({ revenueUsdCents: 6700, orderCount: 1 });
-        expect(home.trend.reduce((s: number, d: { revenueUsdCents: number }) => s + d.revenueUsdCents, 0)).toBe(6700);
-        expect(home.recentOrders.map((o: { id: string }) => o.id)).toEqual(["sold", "cancelled"]);
+        expect(home.trend.reduce((s: number, d: { channelRevenueUsdCents: { base?: number } }) => s + (d.channelRevenueUsdCents.base ?? 0), 0)).toBe(6700);
       });
 
       it("in the orders page's figures, whose cost counts every unit sold", async () => {
@@ -3690,85 +3685,30 @@ describe("admin-api handler", () => {
       expect(listCommerceProductsMock).toHaveBeenCalledWith(expect.anything(), TENANT_A, 0.0067, 100);
     });
 
-    it("GET /admin/dashboard/summary aggregates this-month/last-month KPIs, a daily trend, recent orders, and inventory", async () => {
+    it("GET /admin/dashboard/summary adds up this month and the last, 14 days, and what is on sale", async () => {
       const now = new Date();
-      const thisMonthPlacedAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 12));
-      fakeDb = createFakeDb([
-        [
-          {
-            id: "o1",
-            productId: "p1",
-            channel: "ebay",
-            status: "DELIVERED",
-            placedAt: thisMonthPlacedAt,
-            profitFinalizedAt: null,
-            finalizedNetProfitUsdCents: null,
-          },
-        ], // relevantOrders
-        [{ id: "p1", title: "T1", sku: "sku-1" }], // products
-        [{ channel: "base", lastSyncedAt: "2024-04-30T14:24:00.000Z" }], // lastSyncedRows
-      ]);
+      const placedAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 12));
+      fakeDb = createFakeDb([[{ id: "o1", productId: "p1", channel: "ebay", status: "DELIVERED", placedAt, profitFinalizedAt: null, finalizedNetProfitUsdCents: null }]]);
       countChannelListingsByStatusMock.mockResolvedValueOnce(5).mockResolvedValueOnce(3); // eBay, then BASE
-      getInventoryTotalsMock.mockResolvedValueOnce({ totalAvailable: 2, lowStockCount: 1 });
       getLiveOrderProfitMock.mockReturnValueOnce({ revenueUsdCents: 10000, costUsdCents: 6000, netProfitUsdCents: 4000, profitMarginBasisPoints: 4000 });
 
       const res = await callHandler(makeEvent("GET", "/admin/dashboard/summary"));
       expect(res.statusCode).toBe(200);
       const parsed = JSON.parse(res.body!);
-      expect(parsed.currentMonth).toMatchObject({
-        revenueUsdCents: 10000,
-        netProfitUsdCents: 4000,
-        orderCount: 1,
-        ordersByChannel: { ebay: 1 },
-      });
+      expect(parsed.currentMonth).toMatchObject({ revenueUsdCents: 10000, netProfitUsdCents: 4000, orderCount: 1, ordersByChannel: { ebay: 1 } });
       expect(parsed.previousMonth).toMatchObject({ revenueUsdCents: 0, netProfitUsdCents: 0, orderCount: 0 });
-      expect(parsed.recentOrders).toEqual([
-        expect.objectContaining({ id: "o1", productTitle: "T1", sku: "sku-1", channel: "ebay", revenueUsdCents: 10000 }),
-      ]);
-      expect(parsed.inventory).toEqual({ totalAvailable: 2, lowStockCount: 1 });
-      expect(getInventoryBreakdownMock).not.toHaveBeenCalled();
-      expect(getInventoryTotalsMock).toHaveBeenLastCalledWith(expect.anything(), expect.any(String), ["p1"]);
       expect(parsed.trend).toHaveLength(14);
-      expect(parsed.ebayPublishedCount).toBe(5);
-      expect(parsed.basePublishedCount).toBe(3);
-      expect(parsed.lastSyncedAt).toEqual({ base: "2024-04-30T14:24:00.000Z", ebay: null });
+      expect([parsed.ebayPublishedCount, parsed.basePublishedCount]).toEqual([5, 3]);
     });
 
-    it("GET /admin/dashboard/summary's last24h window only counts orders placed in the trailing 24h, separately from the calendar-day trend", async () => {
-      const now = new Date();
-      const withinLast24h = new Date(now.getTime() - 2 * 60 * 60 * 1000);
-      const overADayAgo = new Date(now.getTime() - 30 * 60 * 60 * 1000);
-      fakeDb = createFakeDb([
-        [
-          { id: "recent", productId: "p1", channel: "base", status: "PAID", placedAt: withinLast24h, profitFinalizedAt: null, finalizedNetProfitUsdCents: null },
-          { id: "old", productId: "p1", channel: "base", status: "PAID", placedAt: overADayAgo, profitFinalizedAt: null, finalizedNetProfitUsdCents: null },
-        ], // relevantOrders
-        [{ id: "p1", title: "T1", sku: "sku-1" }], // products
-        [], // lastSyncedRows
-      ]);
-      getLiveOrderProfitMock
-        .mockReturnValueOnce({ revenueUsdCents: 500, costUsdCents: 100, netProfitUsdCents: 400, profitMarginBasisPoints: 8000 })
-        .mockReturnValueOnce({ revenueUsdCents: 900, costUsdCents: 100, netProfitUsdCents: 800, profitMarginBasisPoints: 8888 });
-
-      const res = await callHandler(makeEvent("GET", "/admin/dashboard/summary"));
-      const parsed = JSON.parse(res.body!);
-      expect(parsed.last24h).toEqual({ revenueUsdCents: 500, orderCount: 1 });
-      expect(parsed.ebayPublishedCount).toBe(0);
-      expect(parsed.lastSyncedAt).toEqual({ base: null, ebay: null });
-    });
-
-    it("GET /admin/dashboard/summary returns zeroed KPIs and an empty recent-orders list with no real orders yet", async () => {
-      fakeDb = createFakeDb([[], [], []]);
+    it("GET /admin/dashboard/summary returns zeros with no orders yet", async () => {
+      fakeDb = createFakeDb([[]]);
 
       const res = await callHandler(makeEvent("GET", "/admin/dashboard/summary"));
       expect(res.statusCode).toBe(200);
       const parsed = JSON.parse(res.body!);
       expect(parsed.currentMonth).toMatchObject({ revenueUsdCents: 0, orderCount: 0, profitMarginBasisPoints: null });
-      expect(parsed.recentOrders).toEqual([]);
-      expect(parsed.inventory).toEqual({ totalAvailable: 0, lowStockCount: 0 });
-      expect(parsed.last24h).toEqual({ revenueUsdCents: 0, orderCount: 0 });
       expect(parsed.ebayPublishedCount).toBe(0);
-      expect(parsed.lastSyncedAt).toEqual({ base: null, ebay: null });
       expect(getLiveOrderProfitMock).not.toHaveBeenCalled();
     });
   });
