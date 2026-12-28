@@ -15,6 +15,7 @@ import { NOTHING_KEPT, type KeptEdit } from "@/components/products/kept-edit";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { ProductEditPanel } from "@/components/products/ProductEditPanel";
 import { ProductPhotoAdd } from "@/components/products/ProductPhotoAdd";
+import type { PhotoStop } from "@/lib/photo-add-run";
 import { photoEditPlace, ProductPhotoOrder } from "@/components/products/ProductPhotoOrder";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiGet, apiPost, apiErrorText, isDraftChanged } from "@/lib/api-client";
@@ -141,10 +142,10 @@ function ProductDetailInner() {
   const [customsRisk, setCustomsRisk] = useState<CustomsRiskResult | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  /** What stopped adding photos part way: kept here because the page reloads with the ones that went in. */
   const [priceChanged, setPriceChanged] = useState<{ id: string; changed: PriceChanged | null } | null>(null);
   const onEbayPrice = useCallback((id: string, changed: PriceChanged | null) => setPriceChanged({ id, changed }), []);
-  const [photoStop, setPhotoStop] = useState<{ id: string; text: string } | null>(null);
+  /** What stopped adding photos part way: kept here because the page reloads with the ones that went in. */
+  const [photoStop, setPhotoStop] = useState<PhotoStop | null>(null);
 
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [savingDraft, setSavingDraft] = useState(false);
@@ -426,14 +427,14 @@ function ProductDetailInner() {
               <ProductPhotos images={product.images} title={product.title} />
               <ProductPhotoAdd
                 productId={product.id}
-                stopped={photoStop?.id === product.id ? photoStop.text : null}
+                stop={photoStop?.productId === product.id ? photoStop : null}
                 images={product.images}
                 place={photoEditPlace(product, listings.some((l) => l.channel === "base" && l.status === "published" && Boolean(l.externalId)))}
                 ebayPublished={listings.some((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId))}
-                onSaved={(message, ok) => {
-                  setPhotoStop(ok ? null : { id: product.id, text: message });
-                  if (ok) notify(message, "success");
-                  void load();
+                onEnd={({ added, message, stop, images }) => {
+                  setPhotoStop(stop);
+                  if (message) notify(message, "success");
+                  if (added > 0 || images.join() !== product.images.join()) void load();
                 }}
               />
               <ProductPhotoOrder
