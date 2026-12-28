@@ -66,8 +66,8 @@ export default function HomePage() {
       apiGet<ChannelState>("/admin/sync/state?channel=base").catch(() => null),
       apiGet<ChannelState>("/admin/sync/state?channel=ebay").catch(() => null),
     ]).then(([base, ebay]) => setChannels({ base, ebay }));
-    apiGet<{ auditLog: AuditLogEntry[] }>("/admin/audit-log")
-      .then((r) => setActivity(r.auditLog.slice(0, 6)))
+    apiGet<{ auditLog: AuditLogEntry[] }>("/admin/audit-log?limit=6")
+      .then((r) => setActivity(r.auditLog))
       .catch(() => {});
   }, [notify]);
 

@@ -1,8 +1,11 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { aiListingDraft, auditLog, orders, productMaster, syncErrors } from "./schema.js";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** What 「操作の記録」 shows. */
+export const AUDIT_LOG_MAX = 200;
 
 /** The records that belong to one product, by the kind of thing an entry names. */
 const OF_PRODUCT = { ai_listing_draft: aiListingDraft, order: orders, sync_error: syncErrors } as const;
@@ -11,10 +14,28 @@ const OF_PRODUCT = { ai_listing_draft: aiListingDraft, order: orders, sync_error
  * The newest records of one shop, each with the name of the product it is about. Never those
  * without a shop (tenant_id NULL): they are the platform's own, and a password reset carries the
  * email address of whoever asked for it. The address of the person who runs the service, on what
- * they did for the shop, is left out as well.
+ * they did for the shop, is left out as well. With `productId`, the newest about that product and
+ * its English, however many the shop has had since.
  */
-export async function listShopAuditLog(db: Database, tenantId: string, limit = 200) {
-  const entries = await db.select().from(auditLog).where(eq(auditLog.tenantId, tenantId)).orderBy(desc(auditLog.createdAt)).limit(limit);
+export async function listShopAuditLog(db: Database, tenantId: string, { limit = AUDIT_LOG_MAX, productId }: { limit?: number; productId?: string } = {}) {
+  if (productId !== undefined && !UUID.test(productId)) return [];
+  const about =
+    productId === undefined
+      ? undefined
+      : or(
+          and(eq(auditLog.entityType, "product"), eq(auditLog.entityId, productId)),
+          and(
+            eq(auditLog.entityType, "ai_listing_draft"),
+            inArray(
+              auditLog.entityId,
+              db
+                .select({ id: sql<string>`${aiListingDraft.id}::text` })
+                .from(aiListingDraft)
+                .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, productId))),
+            ),
+          ),
+        );
+  const entries = await db.select().from(auditLog).where(and(eq(auditLog.tenantId, tenantId), about)).orderBy(desc(auditLog.createdAt)).limit(limit);
   const idsOf = (type: string) => [...new Set(entries.filter((e) => e.entityType === type && UUID.test(e.entityId)).map((e) => e.entityId))];
 
   const titles = new Map<string, string>();

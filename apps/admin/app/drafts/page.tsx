@@ -42,6 +42,8 @@ import type {
 } from "@/components/drafts/types";
 
 interface DraftDetail {
+  /** What was done to it, newest first. Null when it could not be read. */
+  history: AuditLogEntry[] | null;
   product: ProductDetailRow;
   listings: ChannelListingRow[];
   draft: AiListingDraftRow;
@@ -89,8 +91,6 @@ export default function DraftsPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   /** What stopped adding photos part way. */
   const [photoStop, setPhotoStop] = useState<{ id: string; text: string } | null>(null);
-  /** Null when it could not be read. */
-  const [auditLog, setAuditLog] = useState<AuditLogEntry[] | null>([]);
 
   const [itemSpecifics, setItemSpecifics] = useState<Record<string, string | null>>({});
   const [condition, setCondition] = useState("");
@@ -190,14 +190,6 @@ export default function DraftsPage() {
     setOpen(null);
   }
 
-  useEffect(() => {
-    if (ready) {
-      apiGet<{ auditLog: AuditLogEntry[] }>("/admin/audit-log")
-        .then((res) => setAuditLog(res.auditLog))
-        .catch(() => setAuditLog(null));
-    }
-  }, [ready]);
-
   const loadDetail = useCallback(
     async (productId: string) => {
       // Asked again after a save, when another product was chosen meanwhile: that one stays.
@@ -206,13 +198,14 @@ export default function DraftsPage() {
       setDetailLoading(true);
       setDetailFailed(false);
       try {
-        const [d, inv, pre, profit] = await Promise.all([
+        const [d, inv, pre, profit, history] = await Promise.all([
           apiGet<{ product: ProductDetailRow; listings: ChannelListingRow[]; draft: AiListingDraftRow | null; otherProductNames?: string[]; scheduledPublish?: ScheduledPublish | null }>(
             `/admin/products/${productId}`,
           ),
           apiGet<InventoryBreakdown | null>(`/admin/products/${productId}/inventory-breakdown`).catch(() => null),
           apiGet<PreflightCheck>(`/admin/products/${productId}/preflight-check`).catch(() => null),
           apiGet<ProfitPreviewData>(`/admin/products/${productId}/profit-preview`).catch(() => null),
+          apiGet<{ auditLog: AuditLogEntry[] }>(`/admin/audit-log?product=${productId}&limit=10`).then((r) => r.auditLog).catch(() => null),
         ]);
         // A slower answer about the product before must not replace the one chosen since.
         if (request !== detailRequest.current) return;
@@ -220,7 +213,7 @@ export default function DraftsPage() {
           setDetail(null);
           return;
         }
-        setDetail({ product: d.product, listings: d.listings, draft: d.draft, otherProductNames: d.otherProductNames, scheduledPublish: d.scheduledPublish });
+        setDetail({ product: d.product, listings: d.listings, draft: d.draft, otherProductNames: d.otherProductNames, scheduledPublish: d.scheduledPublish, history });
         setItemSpecifics(d.draft.itemSpecifics);
         setCondition(d.draft.condition);
         // The price eBay gets unless the seller saved one: the price settings' target (fees,
@@ -439,7 +432,7 @@ export default function DraftsPage() {
       ebayPriceUsdCents={shownPrice.kind === "ok" && (profitPreview?.ok || detail.draft.priceSetBy === "merchant") ? shownPrice.usdCents : null}
     />
   );
-  const history = detail && <DraftHistoryPanel entries={auditLog} productId={detail.product.id} draftId={detail.draft.id} />;
+  const history = detail && <DraftHistoryPanel entries={detail.history} />;
   const keywords = <SeoKeywordsEditor keywords={seoKeywords} onChange={setSeoKeywords} />;
   const notes = (
     <textarea

@@ -1,7 +1,7 @@
 import { eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
-import { auditLog } from "./schema.js";
+import { aiListingDraft, auditLog } from "./schema.js";
 import { listShopAuditLog } from "./shop-audit-log.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -39,8 +39,39 @@ describe.skipIf(!DATABASE_URL)("listShopAuditLog (real Postgres)", () => {
 
   it("shows a shop its own records, newest first, and never another shop's or the platform's", async () => {
     expect((await listShopAuditLog(db, shop)).map((e) => e.action)).toEqual(["second", "first"]);
-    expect((await listShopAuditLog(db, shop, 1)).map((e) => e.action)).toEqual(["second"]);
+    expect((await listShopAuditLog(db, shop, { limit: 1 })).map((e) => e.action)).toEqual(["second"]);
     expect(JSON.stringify(await listShopAuditLog(db, other))).not.toContain("someone@example.com");
+  });
+
+  it("finds a product's own records behind any number of newer ones, and never another shop's", async () => {
+    const made = async (tenantId: string, sku: string) => {
+      const [p] = await db.execute<{ id: string }>(sql`INSERT INTO product_master (tenant_id, sku, source_channel, title, price_jpy, content_hash) VALUES (${tenantId}, ${sku}, 'base', '見本', 100, 'h') RETURNING id`);
+      const [d] = await db.insert(aiListingDraft).values({ tenantId, productId: p!.id, titleEn: "t", descriptionHtmlEn: "d", categoryCandidates: [], itemSpecifics: {}, confidenceFlags: {}, condition: "USED_GOOD", sourceContentHash: "h" }).returning({ id: aiListingDraft.id });
+      return { product: p!.id, draft: d!.id };
+    };
+    const [mine, sister, theirs] = [await made(shop, "base-100000011"), await made(shop, "base-100000012"), await made(other, "base-100000011")];
+    const old = new Date(Date.now() - 86_400_000);
+    const entry = (tenantId: string, entityType: string, entityId: string, action: string, createdAt = old) => ({ tenantId, actor: "x", action, entityType, entityId, createdAt });
+    await db.insert(auditLog).values([
+      entry(shop, "product", mine.product, "made"),
+      entry(shop, "ai_listing_draft", mine.draft, "english", new Date(old.getTime() + 1000)),
+      // The same number under another kind is something else.
+      entry(shop, "order", mine.product, "order"),
+      entry(other, "product", theirs.product, "theirs"),
+      ...Array.from({ length: 205 }, (_, i) => entry(shop, "product", sister.product, "newer", new Date(old.getTime() + 2000 + i))),
+    ]);
+    try {
+      const of = async (tenantId: string, productId: string, limit?: number) => (await listShopAuditLog(db, tenantId, { productId, limit })).map((e) => e.action);
+      expect(await of(shop, mine.product)).toEqual(["english", "made"]);
+      expect(await of(shop, mine.product, 1)).toEqual(["english"]);
+      expect(await of(shop, theirs.product)).toEqual([]);
+      for (const none of ["", "base-100000011", "' OR 1=1 --"]) expect(await of(shop, none), none).toEqual([]);
+      expect(await listShopAuditLog(db, shop)).toHaveLength(200);
+    } finally {
+      const ids = [mine, sister, theirs].flatMap((x) => [x.product, x.draft]);
+      await db.delete(auditLog).where(inArray(auditLog.entityId, ids));
+      await db.execute(sql`DELETE FROM product_master WHERE tenant_id IN (${shop}, ${other})`);
+    }
   });
 
   it("names the product an entry is about, only when it is this shop's own", async () => {
@@ -64,7 +95,7 @@ describe.skipIf(!DATABASE_URL)("listShopAuditLog (real Postgres)", () => {
       entry("order", mine, 1, "operator:someone@example.com"),
     ]);
     try {
-      const got = await listShopAuditLog(db, shop, 5);
+      const got = await listShopAuditLog(db, shop, { limit: 5 });
       expect(got.map((e) => [e.action, e.productTitle])).toEqual([
         ["product", "見本の腕輪"],
         ["order", "見本の腕輪"],
