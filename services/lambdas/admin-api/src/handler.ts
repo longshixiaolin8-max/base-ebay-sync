@@ -125,6 +125,7 @@ import {
   searchWords,
   startOfJstDay,
   startOfJstMonth,
+  readEmailAddress,
 } from "@ai-ec/core";
 import {
   clearAutoReprice,
@@ -1097,8 +1098,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(200, row);
     }
 
-    // 請求・設定ページのテナント情報カードの編集アクション。name/address/timezone/language/
-    // contactEmail はすべて表示専用の情報(同期・価格計算パイプラインはまだ何も読まない)。
+    // 請求・設定ページのテナント情報カードの編集アクション。contactEmail は売り越し・支払いの
+    // お知らせの宛先、name は購入者への発送のお知らせに入る。address/timezone/language は表示だけ。
     if (method === "PATCH" && path === "/admin/tenant") {
       const body = JSON.parse(event.body ?? "{}") as {
         name?: string;
@@ -1108,11 +1109,24 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         contactEmail?: string | null;
       };
       const patch: Partial<typeof tenants.$inferInsert> = {};
-      if (typeof body.name === "string" && body.name.trim()) patch.name = body.name.trim();
+      if (Object.values(body).some((v) => v !== null && (typeof v !== "string" || v.length > 500))) {
+        return json(400, { error: "invalid_text", message: "入れた内容が長すぎるか、文字ではありません。" });
+      }
+      if ("name" in body) {
+        // It goes into the subject of mails: one line.
+        const name = body.name?.replace(/\s+/g, " ").trim() ?? "";
+        if (!name || name.length > 120) return json(400, { error: "invalid_name", message: "事業者名は、1文字以上120文字までで入れてください。" });
+        patch.name = name;
+      }
       if ("address" in body) patch.address = body.address?.trim() || null;
       if ("timezone" in body) patch.timezone = body.timezone?.trim() || null;
       if ("language" in body) patch.language = body.language?.trim() || null;
-      if ("contactEmail" in body) patch.contactEmail = body.contactEmail?.trim() || null;
+      if ("contactEmail" in body) {
+        const typed = body.contactEmail?.trim();
+        const contactEmail = typed ? readEmailAddress(typed) : null;
+        if (typed && !contactEmail) return json(400, { error: "invalid_contact_email", message: "連絡先メールアドレスの形が正しくありません。「@」や「.」の抜けがないか確かめて、1つだけ入れてください。" });
+        patch.contactEmail = contactEmail;
+      }
       if (Object.keys(patch).length === 0) return json(400, NOTHING_TO_CHANGE);
 
       const [updated] = await db.update(tenants).set(patch).where(eq(tenants.id, tenantId)).returning({

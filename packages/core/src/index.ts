@@ -6,6 +6,7 @@ export * from "./sync.js";
 export * from "./adapter.js";
 export * from "./idempotency.js";
 export * from "./hash.js";
+export * from "./email-address.js";
 export * from "./failsafe.js";
 export * from "./pricing.js";
 export * from "./margin-learning.js";
