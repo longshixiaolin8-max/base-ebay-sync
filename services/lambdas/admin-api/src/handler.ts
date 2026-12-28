@@ -289,7 +289,7 @@ import {
   memoizedLearned,
   newRuleRunStats,
 } from "@ai-ec/lambda-shared";
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, min, ne, or, sql } from "drizzle-orm";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 
 const USD_PER_JPY_FALLBACK = 0.0067;
@@ -759,6 +759,9 @@ const LIVE_SUBSCRIPTION = new Set(["active", "trialing", "past_due", "unpaid", "
 
 /** Far above any listing here, and within what the column holds. */
 const MAX_PRICE_USD_CENTS = 100_000_000;
+
+/** The eBay orders of one answer: four calls to eBay, 50 orders each. */
+const EBAY_TO_SHIP_PAGE = 200;
 
 export function checkoutTrialData(
   billing: { status: string; trialEndsAt: Date | null },
@@ -2005,14 +2008,19 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // stops the parcel; the buyers' addresses only when asked for (never stored, logged or cached).
     if (method === "GET" && path === "/admin/orders/ebay-to-ship") {
       const withAddresses = event.queryStringParameters?.addresses === "1";
+      const offset = Number(event.queryStringParameters?.offset ?? 0);
+      if (!Number.isInteger(offset) || offset < 0 || offset > 100_000) return json(400, { error: "invalid_offset" });
       const rows = await db
         .select({ externalOrderId: orders.externalOrderId })
         .from(orders)
         .where(and(eq(orders.tenantId, tenantId), eq(orders.channel, "ebay"), orderStatusCondition("UNSHIPPED")))
-        .orderBy(asc(orders.placedAt))
-        .limit(1000);
-      const ids = [...new Set(rows.map((r) => r.externalOrderId))].slice(0, 200); // four calls at most
-      if (ids.length === 0) return json(200, { orders: {} });
+        .groupBy(orders.externalOrderId) // an order has a row for each product in it
+        .orderBy(asc(min(orders.placedAt)), asc(orders.externalOrderId))
+        .limit(EBAY_TO_SHIP_PAGE)
+        .offset(offset);
+      const ids = rows.map((r) => r.externalOrderId);
+      const nextOffset = ids.length === EBAY_TO_SHIP_PAGE ? offset + EBAY_TO_SHIP_PAGE : null;
+      if (ids.length === 0) return json(200, { orders: {}, nextOffset });
       const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
       if (!accountId) return json(409, { error: "no_ebay_account_connected", message: "先に eBay をつないでください。" });
       const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
@@ -2024,7 +2032,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
             found[id] = withAddresses ? { ...rest, address, referenceId } : rest;
           }
         }
-        const res = json(200, { orders: found }) as { headers: Record<string, string> };
+        const res = json(200, { orders: found, nextOffset }) as { headers: Record<string, string> };
         return { ...res, headers: { ...res.headers, "Cache-Control": "no-store" } };
       } catch (err) {
         console.error("ebay orders to ship failed", { tenantId, error: err instanceof Error ? err.name : "unknown" });

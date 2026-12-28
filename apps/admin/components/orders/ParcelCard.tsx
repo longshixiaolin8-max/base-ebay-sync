@@ -14,7 +14,7 @@ import { typedYen } from "@/lib/order-extra";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 
 /** One parcel: what goes in, where, by when, and "sent" with its tracking number. */
-export function ParcelCard({ parcel, now, onSent }: { parcel: Parcel; now: number; onSent: () => Promise<void> }) {
+export function ParcelCard({ parcel, now, unread, onSent }: { parcel: Parcel; now: number; unread: string | null; onSent: () => Promise<void> }) {
   const { notify } = useToast();
   const [open, setOpen] = useState(false);
   const [tracking, setTracking] = useState({ trackingNumber: "", carrier: "" });
@@ -83,6 +83,7 @@ export function ParcelCard({ parcel, now, onSent }: { parcel: Parcel; now: numbe
           {s}
         </p>
       ))}
+      {unread && <p className="auth-error">{unread}</p>}
       <ul className="parcel-lines">
         {parcel.lines.map((l) => (
           <li key={l.id}>

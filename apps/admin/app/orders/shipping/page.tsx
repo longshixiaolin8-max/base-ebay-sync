@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { ParcelCard } from "@/components/orders/ParcelCard";
 import type { OrderRow } from "@/components/orders/types";
@@ -10,7 +10,8 @@ import { Card } from "@/components/ui/Card";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { apiErrorText, apiGet } from "@/lib/api-client";
 import type { OrderShipToData } from "@/lib/order-ship-to";
-import { type EbayToShip, parcelsOf, picksOf } from "@/lib/shipping-list";
+import { type EbayToShip, type Parcel, parcelsOf, picksOf } from "@/lib/shipping-list";
+import { type EbayToShipPage, readEach, readEbayPages, unreadNote } from "@/lib/shipping-read";
 import { useRequireAuth } from "@/lib/use-require-auth";
 
 const PAGE = 200;
@@ -26,6 +27,13 @@ export default function ShippingListPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [ebayError, setEbayError] = useState<string | null>(null);
   const [baseError, setBaseError] = useState<string | null>(null);
+  /** The BASE orders that could not be read. */
+  const [baseFailed, setBaseFailed] = useState<ReadonlySet<string>>(new Set());
+  const [ebayTried, setEbayTried] = useState(false);
+  /** The eBay addresses were asked for, and came. */
+  const [ebayAddressed, setEbayAddressed] = useState(false);
+  /** The eBay orders asked about: one that comes in later is asked about then. */
+  const ebayAsked = useRef(new Set<string>());
   const [reading, setReading] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
@@ -47,14 +55,20 @@ export default function ShippingListPage() {
     }
   }, []);
 
-  const readEbay = useCallback(async (addresses: boolean) => {
+  const readEbay = useCallback(async (all: OrderRow[], addresses: boolean) => {
+    for (const o of all) if (o.channel === "ebay") ebayAsked.current.add(o.externalOrderId);
     setReading(true);
     setEbayError(null);
     try {
-      setEbay((await apiGet<{ orders: Record<string, EbayToShip> }>(`/admin/orders/ebay-to-ship${addresses ? "?addresses=1" : ""}`)).orders);
+      await readEbayPages(
+        (offset) => apiGet<EbayToShipPage>(`/admin/orders/ebay-to-ship?offset=${offset}${addresses ? "&addresses=1" : ""}`),
+        (page) => setEbay((prev) => ({ ...prev, ...page })),
+      );
+      if (addresses) setEbayAddressed(true);
     } catch (err) {
       setEbayError(apiErrorText(err));
     } finally {
+      setEbayTried(true);
       setReading(false);
     }
   }, []);
@@ -62,7 +76,7 @@ export default function ShippingListPage() {
   const open = useCallback(() => {
     setLoadError(null);
     void load().then((all) => {
-      if (all.some((o) => o.channel === "ebay")) void readEbay(false);
+      if (all.some((o) => o.channel === "ebay")) void readEbay(all, false);
     });
   }, [load, readEbay]);
 
@@ -75,22 +89,26 @@ export default function ShippingListPage() {
   const stopped = parcels.filter((p) => p.stops.length > 0).length;
   const hasEbay = parcels.some((p) => p.channel === "ebay");
   const baseToRead = parcels.filter((p) => p.channel === "base" && !p.base);
-  const ebayToRead = hasEbay && !parcels.some((p) => p.ebay?.address !== undefined);
+  const ebayToRead = hasEbay && !ebayAddressed;
 
   async function readAddresses() {
-    if (ebayToRead) await readEbay(true);
+    if (ebayToRead) await readEbay(orders ?? [], true);
     setReading(true);
     setBaseError(null);
-    try {
-      for (const p of baseToRead.slice(0, BASE_AT_ONCE)) {
-        const shipTo = await apiGet<OrderShipToData>(`/admin/orders/${p.lines[0]!.id}/ship-to`);
-        setBase((prev) => ({ ...prev, [p.externalOrderId]: shipTo }));
-      }
-    } catch (err) {
-      setBaseError(apiErrorText(err));
-    } finally {
-      setReading(false);
-    }
+    const readBase = async (p: Parcel) => {
+      const shipTo = await apiGet<OrderShipToData>(`/admin/orders/${p.lines[0]!.id}/ship-to`);
+      setBase((prev) => ({ ...prev, [p.externalOrderId]: shipTo }));
+    };
+    const { failed, done, stopped } = await readEach(baseToRead, baseFailed, readBase, BASE_AT_ONCE);
+    setBaseFailed((prev) => new Set([...prev, ...failed].filter((id) => !done.includes(id))));
+    setBaseError(stopped ?? (failed.length > 0 ? `BASE の${failed.length}件の発送先を読めませんでした。その荷物に印を付けています。もう一度押すと、読み直します。` : null));
+    setReading(false);
+  }
+
+  async function afterSent() {
+    const all = await load();
+    // Reading the list again can bring orders that came in since.
+    if (all.some((o) => o.channel === "ebay" && !ebayAsked.current.has(o.externalOrderId))) void readEbay(all, ebayAddressed);
   }
 
   return (
@@ -108,7 +126,7 @@ export default function ShippingListPage() {
               <span className="no-print parcel-buttons">
                 {(ebayToRead || baseToRead.length > 0) && (
                   <button type="button" className="secondary" onClick={() => void readAddresses()} disabled={reading}>
-                    {reading ? "読んでいます..." : Object.keys(base).length > 0 ? "残りの発送先も見る" : "発送先をまとめて見る"}
+                    {reading ? "読んでいます..." : Object.keys(base).length > 0 || baseFailed.size > 0 || ebayAddressed ? "残りの発送先も見る" : "発送先をまとめて見る"}
                   </button>
                 )}
                 <button type="button" className="secondary" onClick={() => window.print()}>
@@ -155,7 +173,7 @@ export default function ShippingListPage() {
             <p className="inventory-detail-hint no-print">発送先・備考・希望の日時は、「発送先をまとめて見る」を押したときだけ BASE と eBay から読みます。このサービスには保存しません。</p>
             <ul className="parcels">
               {parcels.map((p) => (
-                <ParcelCard key={p.key} parcel={p} now={now} onSent={async () => void (await load())} />
+                <ParcelCard key={p.key} parcel={p} now={now} unread={reading ? null : unreadNote(p, { ebay: ebayTried, baseFailed })} onSent={afterSent} />
               ))}
             </ul>
           </>

@@ -2034,7 +2034,7 @@ describe("admin-api handler", () => {
   it("GET /admin/orders/ebay-to-ship reads the shop's own orders 50 at a time, and gives addresses only when asked", async () => {
     const one = { address: { line1: "1 Main St" }, referenceId: "R1", shipBy: "2026-12-30T07:59:59.000Z", cancelled: false };
     getOrdersToShipMock.mockImplementation(async (_t: string, ids: string[]) => new Map(ids.map((id) => [id, one])));
-    const rows = [...Array.from({ length: 60 }, (_, i) => ({ externalOrderId: `12-${i}` })), { externalOrderId: "12-0" }];
+    const rows = Array.from({ length: 60 }, (_, i) => ({ externalOrderId: `12-${i}` }));
     fakeDb = createFakeDb([rows]);
     const quiet = (await callHandler(makeEvent("GET", "/admin/orders/ebay-to-ship"))) as { statusCode: number; body: string; headers: Record<string, string> };
     expect(quiet.statusCode).toBe(200);
@@ -2044,7 +2044,7 @@ describe("admin-api handler", () => {
     expect(getOrdersToShipMock.mock.calls.map((c) => c[1].length)).toEqual([50, 10]);
 
     fakeDb = createFakeDb([rows.slice(0, 1)]);
-    expect(JSON.parse((await callHandler(makeEvent("GET", "/admin/orders/ebay-to-ship", { addresses: "1" }))).body!)).toEqual({ orders: { "12-0": one } });
+    expect(JSON.parse((await callHandler(makeEvent("GET", "/admin/orders/ebay-to-ship", { addresses: "1" }))).body!)).toEqual({ orders: { "12-0": one }, nextOffset: null });
 
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     getOrdersToShipMock.mockReset().mockRejectedValueOnce(new Error("1 Main St"));
@@ -2054,7 +2054,7 @@ describe("admin-api handler", () => {
     logged.mockRestore();
     getOrdersToShipMock.mockClear();
     fakeDb = createFakeDb([[]]);
-    expect(JSON.parse((await callHandler(makeEvent("GET", "/admin/orders/ebay-to-ship"))).body!)).toEqual({ orders: {} });
+    expect(JSON.parse((await callHandler(makeEvent("GET", "/admin/orders/ebay-to-ship"))).body!)).toEqual({ orders: {}, nextOffset: null });
     expect(getOrdersToShipMock).not.toHaveBeenCalled();
   });
 
