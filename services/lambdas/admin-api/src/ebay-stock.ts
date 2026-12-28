@@ -7,6 +7,7 @@
  * the order may not have reached this service yet: raising it would sell that unit again.
  */
 import { auditLog, calculateChannelAvailableQuantity, channelListings, type Database, inventoryMaster, productMaster, syncErrors } from "@ai-ec/db";
+import { recordSyncError } from "@ai-ec/lambda-shared";
 import { and, eq } from "drizzle-orm";
 
 export interface EbayStockPort {
@@ -85,6 +86,38 @@ async function closeReports(db: Pick<Database, "update">, tenantId: string, prod
 export async function ebayStockState(db: Database, tenantId: string, productId: string, port: EbayStockPort): Promise<EbayStockState> {
   const { sku, expected } = await expectedOnEbay(db, tenantId, productId);
   return { live: await readLive(port, sku), expected };
+}
+
+export type LinkedStock = { status: "same" | "lowered" | "ebay_has_fewer"; live: number; expected: number } | { status: "failed" };
+
+/**
+ * A listing just joined to a product (decision 217): nothing sends its stock until the next
+ * change, so more on eBay than there are is lowered now. Fewer stays, and is put on the seller's
+ * list: what was sold on eBay before the link never reached this service. The link itself holds
+ * whatever happens here; the daily check looks at the numbers again.
+ */
+export async function matchStockAfterLink(db: Database, tenantId: string, actor: string, productId: string, port: EbayStockPort): Promise<LinkedStock> {
+  let seen: EbayStockState | undefined;
+  try {
+    seen = await ebayStockState(db, tenantId, productId, port);
+    if (seen.live === seen.expected) return { status: "same", ...seen };
+    if (seen.live > seen.expected) {
+      await matchEbayStock(db, tenantId, actor, productId, seen, port);
+      return { status: "lowered", ...seen };
+    }
+  } catch (err) {
+    console.error("stock after link failed", { tenantId, productId, error: err instanceof Error ? err.message.slice(0, 500) : String(err) });
+    if (!seen) return { status: "failed" };
+  }
+  await recordSyncError(db, {
+    tenantId,
+    channel: "ebay",
+    productId,
+    errorCode: "inventory_drift",
+    errorMessage: `ebay reports quantity=${seen.live} but expected ${seen.expected} (just linked)`,
+    payload: { liveQuantity: seen.live, expectedQuantity: seen.expected, channel: "ebay" },
+  });
+  return seen.live < seen.expected ? { status: "ebay_has_fewer", ...seen } : { status: "failed" };
 }
 
 /** `body` is what the seller was shown: { live, expected }. Anything else now, and nothing is sent. */

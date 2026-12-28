@@ -24,7 +24,7 @@ import { pushTrackingToEbay } from "./order-tracking.js";
 import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
 import { ebaySiteListings } from "./ebay-site-listings.js";
 import { linkEbayListing, unmanagedListings } from "./link-ebay-listing.js";
-import { EBAY_STOCK_STATUS, EbayStockError, type EbayStockPort, ebayStockState, matchEbayStock } from "./ebay-stock.js";
+import { EBAY_STOCK_STATUS, EbayStockError, type EbayStockPort, ebayStockState, matchEbayStock, matchStockAfterLink } from "./ebay-stock.js";
 import { sendWatcherOffer, WATCHER_OFFER_STATUS, WatcherOfferError, type WatcherOfferPort, watcherOfferState } from "./watcher-offer.js";
 import { RETRY_ERROR_STATUS, retryFailedSyncJob, retrySyncError } from "./retry-job.js";
 import { editProduct, isEbayPublished, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
@@ -3312,11 +3312,14 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
       if (!accountId) return json(409, { error: "no_ebay_account_connected" });
       const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
-      const refused = await linkEbayListing(db, tenantId, actorFromEvent(event), id, externalId, async (sku) =>
-        (await adapter.getListingState(await getValidAccessToken(db, tenantId, adapter, accountId), sku)).state,
-      );
+      const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
+      const refused = await linkEbayListing(db, tenantId, actorFromEvent(event), id, externalId, async (sku) => (await adapter.getListingState(accessToken, sku)).state);
       if (refused) return json(refused.status, { error: refused.error });
-      return json(201, { productId: id, externalId });
+      const stock = await matchStockAfterLink(db, tenantId, actorFromEvent(event), id, {
+        read: (sku) => adapter.getInventory(accessToken, sku),
+        write: (sku, quantity) => adapter.setInventory(accessToken, sku, quantity),
+      });
+      return json(201, { productId: id, externalId, stock });
     }
 
     if (method === "GET" && path === "/admin/ebay/category-suggestions") {
