@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { INTERNAL_ERROR_MESSAGE, toApiError } from "./api-client";
+import { apiErrorText, INTERNAL_ERROR_MESSAGE, isDraftChanged, toApiError } from "./api-client";
 
 describe("toApiError", () => {
   it("hides internal SQL details from 5xx internal_error bodies", () => {
@@ -20,6 +20,16 @@ describe("toApiError", () => {
     expect(toApiError(503, body).message).toBe(body);
     expect(toApiError(502, "Bad Gateway").message).toBe("Bad Gateway");
     expect(toApiError(500, "", "Internal Server Error").message).toBe("Internal Server Error");
+  });
+});
+
+describe("isDraftChanged", () => {
+  it("tells an approval of English written again from every other refusal", () => {
+    const changed = toApiError(409, JSON.stringify({ error: "draft_changed", message: "新しい文を確かめてください。" }));
+    expect([isDraftChanged(changed), apiErrorText(changed)]).toEqual([true, "新しい文を確かめてください。"]);
+    expect(isDraftChanged(toApiError(409, JSON.stringify({ error: "already_published" })))).toBe(false);
+    expect(isDraftChanged(toApiError(500, JSON.stringify({ error: "internal_error", message: "draft_changed" })))).toBe(false);
+    expect(isDraftChanged(new Error('"draft_changed"'))).toBe(false);
   });
 });
 

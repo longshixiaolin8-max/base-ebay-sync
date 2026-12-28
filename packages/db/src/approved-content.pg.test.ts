@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { approvedContentKey } from "./approved-content.js";
+import { approvedContentKey, contentToApprove } from "./approved-content.js";
 import { createDbClient, type Database } from "./client.js";
 
 /** Real-Postgres test (skipped without DATABASE_URL, always run in CI). */
@@ -59,5 +59,30 @@ describe.skipIf(!DATABASE_URL)("approvedContentKey (real Postgres)", () => {
     await changed();
     await draft("Rewritten title");
     await changed();
+  });
+
+  it("knows whether the seller has read what they approve", async () => {
+    const latest = async () => idOf(await db.execute<{ id: string }>(sql`SELECT id FROM ai_listing_draft WHERE product_id = ${productId} ORDER BY created_at DESC LIMIT 1`));
+    const ask = (seen: string | null, tenant = tenantId) => contentToApprove(db, tenant, productId, seen);
+    await draft("Silver Ring");
+    const shown = await latest();
+    expect(await ask(shown)).toEqual({ key: await key(), changed: false });
+
+    // The seller's own correction, saved on the draft they are looking at.
+    await db.execute(sql`UPDATE ai_listing_draft SET condition = 'NEW' WHERE id = ${shown}`);
+    expect((await ask(shown)).changed).toBe(false);
+    await db.execute(sql`UPDATE ai_listing_draft SET condition = 'USED_GOOD' WHERE id = ${shown}`);
+
+    // Written again word for word: nothing new to read.
+    await draft("Silver Ring");
+    expect(await ask(shown)).toEqual({ key: await key(), changed: false });
+
+    await draft("Gold Ring");
+    expect(await ask(shown)).toEqual({ key: await key(), changed: true });
+    expect((await ask(await latest())).changed).toBe(false);
+    // Not told what was shown (the list), another shop's product, a draft that is no longer there.
+    expect((await ask(null)).changed).toBe(false);
+    expect(await ask(shown, "00000000-0000-4000-8000-000000000000")).toEqual({ key: null, changed: true });
+    expect((await ask("00000000-0000-4000-8000-000000000000")).changed).toBe(true);
   });
 });

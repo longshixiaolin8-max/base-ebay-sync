@@ -5,6 +5,9 @@ import { getApiBaseUrl, getCurrentSession } from "./supabase-client";
 
 export { apiErrorText, INTERNAL_ERROR_MESSAGE } from "./api-error-text";
 
+/** An approval stopped because the English was written again after this screen showed it. */
+export const isDraftChanged = (err: unknown): boolean => err instanceof ApiError && err.status === 409 && err.message.includes('"draft_changed"');
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,

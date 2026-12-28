@@ -17,7 +17,7 @@ import { ProductEditPanel } from "@/components/products/ProductEditPanel";
 import { ProductPhotoAdd } from "@/components/products/ProductPhotoAdd";
 import { photoEditPlace, ProductPhotoOrder } from "@/components/products/ProductPhotoOrder";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
+import { apiGet, apiPost, apiErrorText, isDraftChanged } from "@/lib/api-client";
 import { typedNumber } from "@/lib/typed-number";
 import { ebayConditionLabel, type ConditionCheck } from "@/lib/ai-draft-copy";
 import { DraftChecks, LastRefusal, OtherProduct, RefusalText } from "@/components/products/DraftChecks";
@@ -355,11 +355,15 @@ function ProductDetailInner() {
     if (!id || approving) return; // guards against a double click firing two approvals
     setApproving(true);
     try {
-      await apiPost(`/admin/products/${id}/approve-ebay-listing`);
+      await apiPost(`/admin/products/${id}/approve-ebay-listing`, draft ? { draftId: draft.id } : {});
       setApproved(true);
       notify("eBayへの出品を承認しました。", "success");
     } catch (err) {
-      notify(`承認に失敗しました: ${apiErrorText(err)}`);
+      notify(isDraftChanged(err) ? apiErrorText(err) : `承認に失敗しました: ${apiErrorText(err)}`);
+      if (isDraftChanged(err)) {
+        setConfirming(false);
+        void load();
+      }
     } finally {
       setApproving(false);
     }
@@ -765,6 +769,11 @@ function ProductDetailInner() {
                     reason={listings.find((l) => l.channel === "ebay")?.lastError ?? null}
                     available={inventory?.available ?? null}
                     condition={draft?.condition ?? null}
+                    draftId={draft?.id ?? null}
+                    onDraftChanged={(why) => {
+                      notify(why);
+                      void load();
+                    }}
                     onConditionChange={(condition) => setDraft((d) => (d ? { ...d, condition } : d))}
                   />
                 ) : product.status !== "ai_generated" ? (
