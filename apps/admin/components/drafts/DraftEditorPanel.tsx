@@ -2,6 +2,7 @@ import { EBAY_ITEM_CONDITIONS, ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import type { AiListingDraftRow, PreflightCheck, ProductDetailRow, ScheduledPublish } from "./types";
 import { Badge } from "@/components/ui/Badge";
+import { draftPrice } from "./draft-price";
 import { priceFollowedNote } from "./price-to-send";
 import { TakeHomeLine, type ProfitPreviewData } from "./ProfitPreview";
 import { MarketPrices } from "@/components/products/MarketPrices";
@@ -28,6 +29,8 @@ interface DraftEditorPanelProps {
   condition: string;
   onConditionChange: (value: string) => void;
   priceInput: string;
+  /** The price the box opened with. */
+  priceBefore: string;
   onPriceChange: (value: string) => void;
   profitPreview: ProfitPreviewData | null;
   onSave: () => void;
@@ -62,6 +65,7 @@ export function DraftEditorPanel({
   condition,
   onConditionChange,
   priceInput,
+  priceBefore,
   onPriceChange,
   profitPreview,
   onSave,
@@ -154,15 +158,26 @@ export function DraftEditorPanel({
   /** The price the settings give (fees, shipping and profit in it), to go back to after trying another. */
   const target = profitPreview?.ok ? (profitPreview.targetUsdCents / 100).toFixed(2) : null;
   const followed = priceFollowedNote(draft, product.priceJpy, profitPreview);
+  const typedPrice = draftPrice(priceInput, priceBefore, profitPreview);
+  const typedCents = typedPrice.kind === "ok" ? typedPrice.usdCents : null;
+  /** A price under the lowest profit is raised to it when sent. */
+  const sentCents = typedCents !== null && profitPreview?.ok ? Math.max(typedCents, profitPreview.floorUsdCents) : typedCents;
+  const priceCaution = typedPrice.kind === "ok" ? typedPrice.caution : null;
   const price = (
     <>
       <label className="draft-price-field">
         <span>eBay で売る値段（ドル）</span>
-        <input type="number" inputMode="decimal" step="0.01" min="0" value={priceInput} onChange={(e) => onPriceChange(e.target.value)} />
+        {/* Not a number-type box: scrolling over it changes the price, and "1,5" is read as 15. */}
+        <input type="text" inputMode="decimal" value={priceInput} onChange={(e) => onPriceChange(e.target.value)} />
       </label>
-      {followed && Math.round(Number(priceInput) * 100) === draft.suggestedPriceUsd && <p className="inventory-detail-hint">{followed}</p>}
-      <TakeHomeLine preview={profitPreview} priceInput={priceInput} />
-      {target !== null && Number(priceInput) !== Number(target) && (
+      {followed && typedCents === draft.suggestedPriceUsd && <p className="inventory-detail-hint">{followed}</p>}
+      {typedPrice.kind === "problem" ? (
+        <p className="auth-error" role="alert">{typedPrice.text}</p>
+      ) : (
+        <TakeHomeLine preview={profitPreview} priceInput={typedPrice.kind === "ok" ? typedPrice.plain : ""} />
+      )}
+      {priceCaution && <p className="auth-error" role="status">{priceCaution}</p>}
+      {profitPreview?.ok && target !== null && typedCents !== profitPreview.targetUsdCents && (
         <button type="button" className="secondary" onClick={() => onPriceChange(target)}>
           おすすめの価格に戻す（${target}）
         </button>
@@ -295,7 +310,8 @@ export function DraftEditorPanel({
           {whenProblem && <p className="auth-error" role="alert">{whenProblem}</p>}
           <p className="review-confirm">
             {when !== null && japanInputToIso(when) ? `${japanTimeText(japanInputToIso(when)!)}（日本時間）に、` : ""}
-            {priceInput.trim() ? `約$${priceInput} で ` : ""}eBay に出します。よろしいですか？
+            {sentCents !== null ? `約$${(sentCents / 100).toFixed(2)} で ` : ""}eBay に出します。よろしいですか？
+            {priceCaution && ` ${priceCaution}`}
             {guesses.length > 0 && ` 推測のままの内容: ${guesses.map((g) => `${aspectWord(g.name)} ${guessWords(g)}`).join("、")}`}
           </p>
           <button type="button" className="secondary" onClick={() => setConfirming(false)} disabled={approving}>

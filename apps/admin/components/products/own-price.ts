@@ -1,6 +1,6 @@
 import type { ProfitPreviewData } from "../drafts/ProfitPreview";
 import type { PriceChanged } from "../../lib/ebay-page";
-import { typedNumber } from "../../lib/typed-number";
+import { typedDollars } from "../../lib/typed-dollars";
 import { needsMarginPrice } from "./price-advice";
 
 /** What the seller typed as the dollar price of a live listing. */
@@ -26,12 +26,9 @@ export function changedPriceChoices(profit: ProfitPreviewData | null, changed: P
 export const farApart = (a: number, b: number): boolean => a >= b * 2 || a * 2 <= b;
 
 export function ownPrice(text: string, profit: ProfitPreviewData | null, nowUsdCents: number | null): OwnPrice {
-  // Yen in a box for dollars would be about 150 times the price meant.
-  if (/[円¥￥]/.test(text)) return { kind: "problem", text: "円ではなく、ドルの値段を入れてください。" };
-  const typed = typedNumber(text);
-  if (typed === null) return { kind: "empty" };
-  const usdCents = typed === "invalid" || text.includes("%") || text.includes("％") ? 0 : Math.round(typed * 100);
-  if (usdCents <= 0) return { kind: "problem", text: "値段は、0より大きいドルの数字で入れてください。" };
+  const typed = typedDollars(text);
+  if (typed.kind !== "ok") return typed;
+  const { usdCents } = typed;
   if (profit?.ok && usdCents < profit.floorUsdCents) {
     return { kind: "problem", text: `決めておいた最低の利益を下回るため、$${(profit.floorUsdCents / 100).toFixed(2)} より安くはできません。` };
   }
