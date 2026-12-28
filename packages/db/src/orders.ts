@@ -13,6 +13,7 @@ import {
 } from "@ai-ec/core";
 import { and, desc, eq, inArray, isNotNull, isNull, ne, sql, type SQL } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { closeSettledDoubleSales } from "./double-sales.js";
 import { NotFoundError } from "./not-found.js";
 import { orders, syncErrors } from "./schema.js";
 
@@ -275,6 +276,10 @@ export async function transitionOrderStatus(
     .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId), eq(orders.status, fromStatus)))
     .returning();
   if (!updated) throw new OrderStatusConflictError(orderId, fromStatus);
+  if (toStatus === "CANCELLED" || toStatus === "SHIPPED") {
+    // The order has changed whatever happens here; a leftover notice can still be closed by hand.
+    await closeSettledDoubleSales(db, tenantId, updated.productId).catch((err) => console.error("settled double sales", (err as Error).message));
+  }
   return updated;
 }
 
