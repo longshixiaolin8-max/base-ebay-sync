@@ -44,6 +44,13 @@ export interface PlanDefinition {
   aiCostBudgetJpyPerMonth: number;
   /** eBay publish + revise calls per month (rate-limited external API, not free to spam). */
   maxEbaySyncsPerMonth: number;
+  /**
+   * Photos sent through this service per month (Japan time). Each one is stored once and read
+   * about three times (BASE, eBay, the screen), and that traffic is what the platform pays for:
+   * without a ceiling a seller re-registering every product costs more than the plan's price.
+   * Photos a shop puts on BASE itself are not counted. Numbers approved by the operator 2026-12-28.
+   */
+  maxPhotoUploadsPerMonth: number;
   /** Relative scheduling weight; Standard is never starved (see Decisions in docs). */
   schedulingWeight: number;
   /** BASE shops one contract can connect; usage limits are shared across them. */
@@ -70,6 +77,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     maxAiGenerationsPerDay: 5,
     aiCostBudgetJpyPerMonth: 0,
     maxEbaySyncsPerMonth: 300,
+    maxPhotoUploadsPerMonth: 400,
     schedulingWeight: 1,
     maxStores: 1,
     maxEbayAccounts: 1,
@@ -89,6 +97,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     aiCostBudgetJpyPerMonth: 700,
     // eBay publish+revise calls: ~3-4 per managed product per month (provisional; V14 §2).
     maxEbaySyncsPerMonth: 6000,
+    maxPhotoUploadsPerMonth: 3000,
     schedulingWeight: 1,
     maxStores: 1,
     maxEbayAccounts: 1,
@@ -107,6 +116,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     maxAiGenerationsPerDay: 300,
     aiCostBudgetJpyPerMonth: 2200,
     maxEbaySyncsPerMonth: 30000,
+    maxPhotoUploadsPerMonth: 10000,
     schedulingWeight: 2,
     maxStores: 2,
     maxEbayAccounts: 2,
@@ -127,6 +137,7 @@ export const PLAN_CATALOG: Record<PlanId, PlanDefinition> = {
     maxAiGenerationsPerDay: 1500,
     aiCostBudgetJpyPerMonth: 11000,
     maxEbaySyncsPerMonth: 150000,
+    maxPhotoUploadsPerMonth: 40000,
     schedulingWeight: 4,
     // Shared across all of the contract's stores (V14 §2).
     maxStores: 5,

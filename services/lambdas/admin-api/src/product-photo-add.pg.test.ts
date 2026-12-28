@@ -102,7 +102,7 @@ describe.skipIf(!DATABASE_URL)("adding a photo to a product (real Postgres, fake
     expect(enqueueEbayUpdate).not.toHaveBeenCalled();
   }
 
-  const TABLES = ["new_listings", "base_photo_reorders", "product_change_targets", "product_changes", "channel_listings", "product_master"];
+  const TABLES = ["usage_counters", "new_listings", "base_photo_reorders", "product_change_targets", "product_changes", "channel_listings", "product_master"];
   beforeAll(async () => {
     db = createDbClient({ connectionString: DATABASE_URL! });
     tenantId = (await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES (${NAME}) RETURNING id`))[0]!.id;

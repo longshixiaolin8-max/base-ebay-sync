@@ -417,6 +417,7 @@ export default function PlanTab() {
             />
           )}
           <UsageRow label="eBay同期(今月)" used={usage.ebaySyncs.used} limit={usage.ebaySyncs.limit} />
+          {usage.photoUploads && <UsageRow label="送った写真(今月)" used={usage.photoUploads.used} limit={usage.photoUploads.limit} />}
           {usage.ebayListings?.planCanExceed && <EbayFreeListingsRow listings={usage.ebayListings} />}
           {usage.autoPublishToday && (
             <UsageRow label="eBayへの自動出品(今日)" used={usage.autoPublishToday.used} limit={usage.autoPublishToday.limit} />

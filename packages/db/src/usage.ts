@@ -1,4 +1,4 @@
-import { startOfJstDay } from "@ai-ec/core";
+import { startOfJstDay, startOfJstMonth } from "@ai-ec/core";
 import { and, eq, gt, ne, or, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { inventoryMaster, productMaster, usageCounters } from "./schema.js";
@@ -148,6 +148,23 @@ export async function tryReserveMonthlyEbaySync(db: Database, tenantId: string, 
 
 export async function releaseMonthlyEbaySyncReservation(db: Database, tenantId: string, now: Date = new Date()): Promise<void> {
   return releaseMonthlyUsageReservation(db, tenantId, EBAY_SYNC_METRIC, now);
+}
+
+const PHOTO_UPLOAD_METRIC = "photo_upload";
+
+/** Photos sent through this service in the current month, Japan time. */
+export async function getMonthlyPhotoUploadCount(db: Database, tenantId: string, now: Date = new Date()): Promise<number> {
+  return getUsageCount(db, tenantId, PHOTO_UPLOAD_METRIC, startOfJstMonth(now));
+}
+
+/** Counts `photos` more photos this month, all of them or (over the limit) none. */
+export async function tryReservePhotoUploads(db: Database, tenantId: string, photos: number, limit: number, now: Date = new Date()): Promise<boolean> {
+  return tryAddWithin(db, tenantId, PHOTO_UPLOAD_METRIC, startOfJstMonth(now), photos, limit);
+}
+
+/** Gives back photos whose upload could not even be prepared. `now` is when they were counted. */
+export async function releasePhotoUploads(db: Database, tenantId: string, photos: number, now: Date): Promise<void> {
+  await adjustCounter(db, tenantId, PHOTO_UPLOAD_METRIC, startOfJstMonth(now), -photos);
 }
 
 // ---------------------------------------------------------------------------------------
