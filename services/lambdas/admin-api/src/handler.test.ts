@@ -300,6 +300,7 @@ vi.mock("@ai-ec/db", () => ({
   getTenantMarginHistory: (...args: unknown[]) => getTenantMarginHistoryMock(...args),
   markEbayTrackingSynced: (...args: unknown[]) => markEbayTrackingSyncedMock(...args),
   approvedContentKey: async () => "approved-1",
+  contentToApprove: async (_db: unknown, _tenant: string, _product: string, seen: string | null) => ({ key: "approved-1", changed: seen === OLD_DRAFT }),
   cancelScheduledPublish: (...args: unknown[]) => cancelScheduledPublishMock(...args),
   scheduledPublishes: (...args: unknown[]) => scheduledPublishesMock(...args),
   schedulePublish: (...args: unknown[]) => schedulePublishMock(...args),
@@ -575,6 +576,7 @@ function createFakeDb(selectResults: unknown[]) {
   };
 }
 
+const OLD_DRAFT = "00000000-0000-4000-8000-0000000000d1";
 const TENANT_A = "tenant-a";
 
 function makeEvent(
@@ -1316,6 +1318,20 @@ describe("admin-api handler", () => {
       fakeDb,
       expect.objectContaining({ actor: "admin@example.com", action: "ebay_listing_publish_approved" }),
     );
+  });
+
+  it("approve-ebay-listing sends nothing when the English was written again after the screen showed it", async () => {
+    const approve = async (draftId: unknown) => {
+      fakeDb = createFakeDb([[{ status: "pending_approval" }], [{ sku: "base-1", images: [] }]]);
+      return callHandler(makeEvent("POST", "/admin/products/p1/approve-ebay-listing", undefined, { draftId }));
+    };
+    const res = await approve(OLD_DRAFT);
+    expect([res.statusCode, JSON.parse(res.body!).error]).toEqual([409, "draft_changed"]);
+    for (const bad of [1, "", "d1", ["x"], `${OLD_DRAFT}0`]) expect((await approve(bad)).statusCode).toBe(400);
+    expect(enqueueMock).not.toHaveBeenCalled();
+    getProfitPolicyMock.mockResolvedValueOnce({ ebayFees: [] });
+    expect((await approve("00000000-0000-4000-8000-0000000000d2")).statusCode).toBe(202);
+    expect(enqueueMock).toHaveBeenCalledOnce();
   });
 
   it("approve-ebay-listing for a chosen time queues nothing now, and a time it cannot read is never now", async () => {

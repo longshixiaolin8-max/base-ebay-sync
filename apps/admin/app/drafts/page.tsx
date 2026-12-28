@@ -3,7 +3,7 @@
 import type { AuditLogEntry } from "@ai-ec/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
-import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
+import { apiGet, apiPost, apiErrorText, isDraftChanged } from "@/lib/api-client";
 import { aspectWord } from "@/lib/aspect-label";
 import { lastEbayRefusal } from "@/lib/channel-status";
 import { japanTimeText } from "@/lib/publish-schedule";
@@ -312,7 +312,7 @@ export default function DraftsPage() {
         );
         return;
       }
-      await apiPost(`/admin/products/${selectedProductId}/approve-ebay-listing`, publishAt ? { publishAt } : {});
+      await apiPost(`/admin/products/${selectedProductId}/approve-ebay-listing`, { ...(publishAt ? { publishAt } : {}), ...(detail ? { draftId: detail.draft.id } : {}) });
       // On a phone the next product follows at once; the last one ends at the list.
       const next = open ? neighbours(reviewRows(drafts, holds.holds), open).next : null;
       const done = publishAt ? `${japanTimeText(publishAt)} に eBay に出す予約をしました。` : "eBayへの出品を承認しました。";
@@ -322,7 +322,8 @@ export default function DraftsPage() {
       else if (open) backToList();
       void loadDrafts();
     } catch (err) {
-      notify(`承認に失敗しました: ${apiErrorText(err)}`);
+      notify(isDraftChanged(err) ? apiErrorText(err) : `承認に失敗しました: ${apiErrorText(err)}`);
+      if (isDraftChanged(err)) void loadDetail(selectedProductId);
     } finally {
       setApproving(false);
     }

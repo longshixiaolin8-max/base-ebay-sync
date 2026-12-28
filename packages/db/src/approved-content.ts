@@ -37,8 +37,32 @@ export function sellerMustConfirm(listing: { status: string; lastError: string |
  * stock, photos) follows the shop and is not part of it. Null when there is no draft.
  */
 export async function approvedContentKey(db: Database, tenantId: string, productId: string): Promise<string | null> {
+  return (await contentOf(db, tenantId, productId))?.key ?? null;
+}
+
+/**
+ * What an approval pressed now covers. `changed`: the English was written again after the
+ * screen showed `seenDraftId`, and says something else, so the seller has not read it. Written
+ * again with the same words is not a change; nor is the seller's own correction, saved in place.
+ */
+export async function contentToApprove(
+  db: Database,
+  tenantId: string,
+  productId: string,
+  seenDraftId: string | null,
+): Promise<{ key: string | null; changed: boolean }> {
+  const latest = await contentOf(db, tenantId, productId);
+  const key = latest?.key ?? null;
+  if (seenDraftId === null || latest?.draftId === seenDraftId) return { key, changed: false };
+  const seen = await contentOf(db, tenantId, productId, seenDraftId);
+  return { key, changed: seen === null || seen.key !== key };
+}
+
+/** The product's latest draft, or the one asked for. */
+async function contentOf(db: Database, tenantId: string, productId: string, draftId?: string): Promise<{ draftId: string; key: string } | null> {
   const [row] = await db
     .select({
+      draftId: aiListingDraft.id,
       titleEn: aiListingDraft.titleEn,
       descriptionHtmlEn: aiListingDraft.descriptionHtmlEn,
       categories: aiListingDraft.categoryCandidates,
@@ -50,7 +74,7 @@ export async function approvedContentKey(db: Database, tenantId: string, product
     })
     .from(aiListingDraft)
     .innerJoin(productMaster, eq(productMaster.id, aiListingDraft.productId))
-    .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, productId)))
+    .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, productId), draftId ? eq(aiListingDraft.id, draftId) : undefined))
     .orderBy(desc(aiListingDraft.createdAt))
     .limit(1);
   if (!row) return null;
@@ -63,7 +87,7 @@ export async function approvedContentKey(db: Database, tenantId: string, product
     row.priceSetBy === "merchant" ? row.priceUsd : null,
     sorted(row.merchantAspects),
   ];
-  return createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32);
+  return { draftId: row.draftId, key: createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 32) };
 }
 
 function sorted(values: Record<string, unknown> | null): Array<[string, unknown]> {

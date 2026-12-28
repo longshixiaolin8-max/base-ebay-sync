@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import type { ConditionCheck } from "@/lib/ai-draft-copy";
-import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
+import { apiErrorText, apiGet, apiPost, isDraftChanged } from "@/lib/api-client";
 import { ebayRefusalJa } from "@/lib/ebay-refusal-copy";
 import { RefusalText } from "./DraftChecks";
 import { EbayConditionChoice } from "./EbayConditionChoice";
@@ -26,6 +26,8 @@ export function EbayEnded({
   reason,
   available,
   condition,
+  draftId,
+  onDraftChanged,
   onConditionChange,
 }: {
   productId: string;
@@ -34,6 +36,10 @@ export function EbayEnded({
   available: number | null;
   /** The draft's condition; null without a draft. */
   condition: string | null;
+  /** The English this page shows; the approval covers that one only. */
+  draftId: string | null;
+  /** The page says why and shows the new English; this part may be drawn again. */
+  onDraftChanged: (why: string) => void;
   onConditionChange: (condition: string) => void;
 }) {
   const [check, setCheck] = useState<ConditionCheck | null>(null);
@@ -53,9 +59,14 @@ export function EbayEnded({
     setState("sending");
     setError(null);
     try {
-      await apiPost(`/admin/products/${productId}/approve-ebay-listing`);
+      await apiPost(`/admin/products/${productId}/approve-ebay-listing`, draftId ? { draftId } : {});
       setState("sent");
     } catch (err) {
+      if (isDraftChanged(err)) {
+        setState("idle");
+        onDraftChanged(apiErrorText(err));
+        return;
+      }
       setError(apiErrorText(err));
       setState("confirming");
     }

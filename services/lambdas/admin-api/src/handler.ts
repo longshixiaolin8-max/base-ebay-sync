@@ -206,6 +206,7 @@ import {
   setEbayOrderTracking,
   setOrderCost,
   approvedContentKey,
+  contentToApprove,
   cancelScheduledPublish,
   scheduledPublishes,
   schedulePublish,
@@ -2333,8 +2334,22 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!ebayListing) return json(404, { error: "no_ebay_draft_for_product" });
       if (ebayListing.status === "published") return json(409, { error: "already_published" });
-      const when = parsePublishAt((JSON.parse(event.body || "{}") as { publishAt?: unknown } | null)?.publishAt, new Date());
+      const asked = JSON.parse(event.body || "{}") as { publishAt?: unknown; draftId?: unknown } | null;
+      const when = parsePublishAt(asked?.publishAt, new Date());
       if (!when.ok) return json(400, { error: "invalid_publish_at", message: when.message });
+      // Only English the seller has read goes on eBay: the screen says which draft it showed.
+      // Absent when several are approved at once from the list, which shows no English.
+      const seenDraftId = asked?.draftId ?? null;
+      if (seenDraftId !== null && !(typeof seenDraftId === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(seenDraftId))) {
+        return json(400, { error: "invalid_draft_id" });
+      }
+      const content = await contentToApprove(db, tenantId, id, seenDraftId);
+      if (content.changed) {
+        return json(409, {
+          error: "draft_changed",
+          message: "この画面を開いたあとに、英語の文が作り直されました。まだ eBay に出していません。新しい文を確かめて、もう一度承認してください。",
+        });
+      }
 
       // Without profit settings the screens have no price to show unless the draft holds one:
       // nothing goes on eBay at a price nobody saw (decision 172).
@@ -2375,7 +2390,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       }
 
       const queues = getQueueUrls();
-      const approvedContent = await approvedContentKey(db, tenantId, id);
+      const approvedContent = content.key;
       // It was waiting with this fee shown: approving it accepts that amount, and no more.
       const acceptedFee = listingFeeAskedAbout(ebayListing.lastError);
       const publish = { type: "ebay_publish" as const, tenantId, productId: id, ...(approvedContent ? { approvedContent } : {}), ...(acceptedFee !== null ? { acceptedFeeUsdCents: acceptedFee } : {}) };
