@@ -88,6 +88,24 @@ describe.skipIf(!DATABASE_URL)("同時に売れたときの知らせ (real Postg
     expect(sent).toHaveLength(2);
   });
 
+  it("tells of every product of one order, not only the first", async () => {
+    const [other] = await db.execute<{ id: string }>(
+      sql`INSERT INTO product_master (tenant_id, sku, source_channel, title, price_jpy, images, status, content_hash)
+          VALUES (${tenantId}, 'base-2', 'base', 'リング', 5000, '[]'::jsonb, 'sold_out', 'h2') RETURNING id`,
+    );
+    await alertDoubleSale(db, sale("o-5", "base"));
+    expect(await alertDoubleSale(db, { ...sale("o-5", "base"), productId: other!.id })).toEqual({ recorded: true, emailed: true });
+    expect(sent[1]!.bodyText).toContain("リング");
+  });
+
+  it("says how many are missing when only part of the order is", async () => {
+    await alertDoubleSale(db, { ...sale("o-6"), quantitySold: 3, short: 1 });
+    expect(sent[0]!.subject).toContain("在庫より多く売れました");
+    expect(sent[0]!.bodyText).toContain("3個の注文に対して、1個足りません");
+    const [row] = await db.execute<{ payload: object }>(sql`SELECT payload FROM sync_errors WHERE tenant_id = ${tenantId}`);
+    expect(row!.payload).toMatchObject({ quantitySold: 3, short: 1 });
+  });
+
   it("keeps the record but sends no email when the shop turned the inventory alert off", async () => {
     await db.execute(sql`UPDATE tenants SET notification_preferences = '{"inventoryDiffAlert": false}'::jsonb WHERE id = ${tenantId}`);
     expect(await alertDoubleSale(db, sale("o-3"))).toEqual({ recorded: true, emailed: false });

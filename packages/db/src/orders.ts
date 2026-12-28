@@ -485,14 +485,42 @@ export const RESERVED_ORDER_STATUSES: OrderStatus[] = [...UNSHIPPED_ORDER_STATUS
 /** Cancelled or returned orders stay on やること this long, unless the seller decides sooner. */
 export const RESTOCK_DECISION_DAYS = 14;
 
+/** Units of an order there was no stock for, as alertDoubleSale recorded them (older records: the whole order). */
+const shortUnits = (o: "orders" | "s") =>
+  sql.raw(`coalesce((SELECT max(least(${o}.quantity, coalesce((e.payload->>'short')::int, (e.payload->>'quantitySold')::int, ${o}.quantity)))
+    FROM sync_errors e WHERE e.tenant_id = ${o}.tenant_id AND e.error_code = 'possible_double_sale' AND e.product_id = ${o}.product_id
+      AND e.channel = ${o}.channel AND e.payload->>'externalOrderId' = ${o}.external_order_id), 0)`);
+
+/** What a cancelled order never took: there was no stock for it. A returned one had been sent, so it is all there. */
+const NEVER_TAKEN = sql`CASE WHEN orders.status = 'CANCELLED' THEN ${shortUnits("orders")} ELSE 0 END`;
+
 /**
- * Cancelled or returned of late, and the seller has neither put the stock back nor said it stays out
+ * What came back but belongs to a later order that is short: one still to be sent, or sent after
+ * this one's item came back. (Sent before that, it was sent with another piece.)
+ */
+const OWED_TO_OTHERS = sql`coalesce((SELECT sum(${shortUnits("s")}) FROM orders s
+  WHERE s.tenant_id = orders.tenant_id AND s.product_id = orders.product_id AND s.id <> orders.id AND s.created_at >= orders.created_at
+    AND (s.status IN (${sql.join(UNSHIPPED_ORDER_STATUSES.map((v) => sql`${v}`), sql`, `)})
+      OR (s.status <> 'CANCELLED' AND s.shipped_at > coalesce(orders.cancelled_at, orders.returned_at, orders.refunded_at)))), 0)::int`;
+
+/** How many units a cancelled or returned order can give back to the stock, and why not all of them. */
+export async function unitsToPutBack(db: Database, tenantId: string, orderId: string): Promise<{ units: number; neverTaken: number; owed: number }> {
+  const [row] = await db.execute<{ quantity: number; never: number; owed: number }>(
+    sql`SELECT orders.quantity, ${NEVER_TAKEN} AS never, ${OWED_TO_OTHERS} AS owed FROM orders WHERE orders.tenant_id = ${tenantId} AND orders.id = ${orderId}`,
+  );
+  if (!row) return { units: 0, neverTaken: 0, owed: 0 };
+  return { units: Math.max(0, row.quantity - row.never - row.owed), neverTaken: row.never, owed: row.owed };
+}
+
+/**
+ * Cancelled or returned of late, with units to put back, and the seller has neither put the stock back nor said it stays out
  * (services/lambdas/admin-api/src/order-restock.ts writes both to the audit log).
  */
 export function awaitsRestockDecision(now = new Date()): SQL {
   const since = new Date(now.getTime() - RESTOCK_DECISION_DAYS * 86_400_000).toISOString();
   return sql`(${orders.status} IN ('CANCELLED', 'RETURNED', 'REFUNDED')
     AND greatest(${orders.cancelledAt}, ${orders.returnedAt}, ${orders.refundedAt}) >= ${since}::timestamptz
+    AND orders.quantity > ${NEVER_TAKEN} + ${OWED_TO_OTHERS}
     AND NOT EXISTS (SELECT 1 FROM audit_log a WHERE a.tenant_id = ${orders.tenantId} AND a.action IN ('order_restocked', 'order_restock_declined')
       AND a.entity_type = 'order' AND a.entity_id = ${orders.id}::text))`;
 }

@@ -416,22 +416,24 @@ export async function dispatchPhaseB(
   sale: SaleEvent,
   phaseA: ApplySaleWithOutboxResult,
 ): Promise<void> {
-  if (phaseA.sale.alreadyZero) {
-    // Another event already drove this to zero first — the double-sell guard stops a second
-    // decrement, but the order recorded in Phase A is a real, already-paid sale that this
-    // product can't actually fulfill. Nothing left to zero out (every other channel already
-    // reads 0), so the only useful action left is making sure a human notices fast: the
-    // record (shown at the top of the home page's to-do list) and an email, once per order.
+  // A result kept from before `short` existed only says alreadyZero.
+  const short = phaseA.sale.short ?? (phaseA.sale.alreadyZero ? sale.quantitySold : 0);
+  if (short > 0) {
+    // A real, already-paid order this product can't (fully) fulfill: another sale took the stock
+    // first. The one useful thing is that a human notices fast: the record (shown at the top of
+    // the home page's to-do list) and an email, once per order and product.
     await alertDoubleSale(db, {
       tenantId,
       productId,
       channel: sale.channel,
       externalOrderId: sale.externalOrderId,
       quantitySold: sale.quantitySold,
+      short,
       occurredAt: sale.occurredAt,
     });
-    return;
   }
+  // Nothing was taken, so nothing is left to lower: every other channel already reads 0.
+  if (phaseA.sale.alreadyZero) return;
 
   const outboxJobs = await resolveOutboxJobs(db, phaseA);
   if (outboxJobs.length === 0) return; // no other channel published — nothing to dispatch

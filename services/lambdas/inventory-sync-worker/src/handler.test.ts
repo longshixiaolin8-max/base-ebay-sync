@@ -136,6 +136,25 @@ describe("dispatchPhaseB", () => {
     expect(setInventory).not.toHaveBeenCalled();
   });
 
+  it("an order that found only part of its units is reported, and the other site is still told", async () => {
+    alertDoubleSaleMock.mockClear();
+    const setInventory = vi.fn().mockResolvedValue(undefined);
+    const adapters = { base: {}, ebay: { setInventory } } as unknown as Record<string, ChannelAdapter>;
+    const phaseA: ApplySaleWithOutboxResult = { sale: { quantity: 0, soldOut: true, alreadyZero: false, short: 1 }, outboxJobs: [{ channel: "ebay", jobId: "job-1" }] };
+    const db = createFakeDb([[{ id: "job-1", status: "pending", attempts: 0 }], [{ status: "published", externalId: "ebay-sku-1" }], [{ sourceChannel: "base" }], [{ quantity: 0, safetyStockBuffer: 0 }]]);
+
+    await dispatchPhaseB(db, TENANT_ID, adapters as never, "product-1", { ...sale, quantitySold: 3 }, phaseA);
+
+    expect(alertDoubleSaleMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ productId: "product-1", quantitySold: 3, short: 1 }));
+    expect(setInventory).toHaveBeenCalledWith("token-123", "ebay-sku-1", 0);
+  });
+
+  it("says nothing when no stock was left here but nothing sold elsewhere (the shop put more in on BASE)", async () => {
+    alertDoubleSaleMock.mockClear();
+    await dispatchPhaseB(createFakeDb([]), TENANT_ID, {} as never, "product-1", sale, { sale: { quantity: 0, soldOut: true, alreadyZero: true, short: 0 }, outboxJobs: [] });
+    expect(alertDoubleSaleMock).not.toHaveBeenCalled();
+  });
+
   it("records a possible-double-sale error and does not dispatch when the sale lost the race (alreadyZero)", async () => {
     const setInventory = vi.fn();
     const adapters = { base: {}, ebay: { setInventory } } as unknown as Record<string, ChannelAdapter>;

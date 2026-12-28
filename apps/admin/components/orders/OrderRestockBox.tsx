@@ -76,6 +76,7 @@ export function OrderRestockBox({ orderId, status, onRestocked }: { orderId: str
       {!done && state?.restocked && <p className="order-restock-done">{restockDoneText(state.restocked)}</p>}
       {state && !state.restocked && state.eligible && (
         <>
+          {state.note && <p>{state.note}</p>}
           <p>{state.declinedAt ? restockDeclinedText(state.declinedAt) : restockPrompt(state, status)}</p>
           {!state.declinedAt && (
             <p className="order-restock-note">

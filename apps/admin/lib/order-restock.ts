@@ -2,6 +2,7 @@
 export interface OrderRestockState {
   eligible: boolean;
   reason?: string;
+  note?: string;
   quantity: number;
   stock: number | null;
   restocked?: { at: string; before: number; after: number; costTakenOffJpy?: number };

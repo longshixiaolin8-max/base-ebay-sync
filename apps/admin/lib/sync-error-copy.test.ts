@@ -74,6 +74,13 @@ describe("laterOrderText", () => {
     expect(laterOrderText({ errorCode: "possible_double_sale", channel: "base", payload: null })).toBe("後から入った注文: BASE");
   });
 
+  it("says how many are missing when only part of the order is", () => {
+    const e = (payload: Record<string, unknown>) => laterOrderText({ errorCode: "possible_double_sale", channel: "ebay", payload: { externalOrderId: "1", ...payload } });
+    expect(e({ quantitySold: 3, short: 1 })).toBe("後から入った注文: eBay の注文 1(3個の注文に対して、1個足りません)");
+    expect(e({ quantitySold: 1, short: 1 })).toBe("後から入った注文: eBay の注文 1");
+    expect(e({ quantitySold: 1 })).toBe("後から入った注文: eBay の注文 1");
+  });
+
   it("is only for double sales", () => {
     expect(laterOrderText({ errorCode: "inventory_drift", channel: "ebay", payload: { externalOrderId: "1" } })).toBeNull();
   });
