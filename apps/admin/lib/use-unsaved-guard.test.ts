@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { question } from "./use-unsaved-guard";
+import { question, wayBack } from "./use-unsaved-guard";
 
 type Parts = { tab?: boolean; link?: { path: string; search?: string; origin?: string; target?: string } };
 /** A click on something inside a tab that is not open, or inside a link. */
@@ -37,5 +37,34 @@ describe("leaving a form that is not saved", () => {
       expect(code, name).toMatch(/useUnsavedGuard\(unsaved\)/);
       expect(code, name).toContain("<UnsavedNote unsaved={unsaved} />");
     }
+  });
+});
+
+describe("the back button on a form that is not saved", () => {
+  const at = (path: string, id: string | null = null, n: number | null = null) => ({ path, id, n });
+
+  it("goes back to the form, however far the step was and whichever way", () => {
+    expect(wayBack(at("/products/detail", "p1", 5), at("/orders", null, 4))).toBe(1);
+    expect(wayBack(at("/products/detail", "p1", 5), at("/", null, 2))).toBe(3);
+    expect(wayBack(at("/products/detail", "p1", 5), at("/orders", null, 6))).toBe(-1);
+    expect(wayBack(at("/products/detail", "p1", 5), at("/products/detail", "p2", 4))).toBe(1);
+  });
+
+  it("takes one step where the browser does not count", () => {
+    expect(wayBack(at("/billing"), at("/orders"))).toBe(1);
+    expect(wayBack(at("/billing", null, 3), at("/orders"))).toBe(1);
+  });
+
+  it("does not ask when the form stays: the list on a phone, another tab of the page", () => {
+    expect(wayBack(at("/drafts", "p1", 5), at("/drafts", null, 4))).toBe(0);
+    expect(wayBack(at("/drafts", null, 4), at("/drafts", "p1", 5))).toBe(0);
+    expect(wayBack(at("/billing", null, 5), at("/billing", null, 4))).toBe(0);
+  });
+
+  it("is loaded on every page before the router starts to listen", () => {
+    const read = (path: string) => readFileSync(join(__dirname, "..", path), "utf8");
+    expect(read("app/layout.tsx")).toContain("<MobileNavProvider>");
+    expect(read("components/MobileNav.tsx")).toContain('import "@/lib/use-unsaved-guard";');
+    expect(read("lib/use-unsaved-guard.ts")).toMatch(/^if \(typeof window !== "undefined"\) window\.addEventListener\("popstate", onPop, true\);$/m);
   });
 });
