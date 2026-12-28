@@ -42,6 +42,8 @@ interface OrderDetailPanelProps {
   onFinalizeProfit: () => void;
   onTrackingSent: () => void;
   onCostSaved: () => void;
+  /** The stock was put back: a returned order's profit changed with it. */
+  onRestocked: () => void;
   busy: boolean;
   /** Absent on a phone, where "back to the list" is above the panel. */
   onClose?: () => void;
@@ -71,6 +73,7 @@ export function OrderDetailPanel({
   onFinalizeProfit,
   onTrackingSent,
   onCostSaved,
+  onRestocked,
   busy,
   onClose,
 }: OrderDetailPanelProps) {
@@ -203,7 +206,7 @@ export function OrderDetailPanel({
             />
           )}
 
-          {showsRestockBox(order.status) && <OrderRestockBox orderId={order.id} status={order.status} />}
+          {showsRestockBox(order.status) && <OrderRestockBox orderId={order.id} status={order.status} onRestocked={onRestocked} />}
 
           <div className="section-eyebrow" style={{ marginTop: "1rem" }}>
             この注文はどうなりましたか

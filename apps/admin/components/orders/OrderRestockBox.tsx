@@ -9,7 +9,7 @@ import { restockDoneText, restockPrompt, restockResultText, type OrderRestockSta
  * One press puts the order's units back on BASE and eBay (the same as setting the stock on
  * the product page), once per order.
  */
-export function OrderRestockBox({ orderId, status }: { orderId: string; status: string }) {
+export function OrderRestockBox({ orderId, status, onRestocked }: { orderId: string; status: string; onRestocked: () => void }) {
   const [state, setState] = useState<OrderRestockState | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
@@ -33,7 +33,7 @@ export function OrderRestockBox({ orderId, status }: { orderId: string; status: 
     setBusy(true);
     setError(null);
     try {
-      const result = await apiPost<{ before: number; after: number; base?: { status: string; message?: string }; ebay?: { status: string } }>(
+      const result = await apiPost<{ before: number; after: number; costTakenOffJpy?: number; base?: { status: string; message?: string }; ebay?: { status: string } }>(
         `/admin/orders/${orderId}/restock`,
         { seen: state.stock },
       );
@@ -41,7 +41,8 @@ export function OrderRestockBox({ orderId, status }: { orderId: string; status: 
         setError(restockResultText(result));
       } else {
         setDone(restockResultText(result));
-        setState({ ...state, eligible: false, stock: result.after, restocked: { at: new Date().toISOString(), before: result.before, after: result.after } });
+        setState({ ...state, eligible: false, stock: result.after, restocked: { at: new Date().toISOString(), before: result.before, after: result.after, costTakenOffJpy: result.costTakenOffJpy } });
+        onRestocked();
       }
     } catch (err) {
       setError(apiErrorText(err));
@@ -61,7 +62,9 @@ export function OrderRestockBox({ orderId, status }: { orderId: string; status: 
       {state && !state.restocked && state.eligible && (
         <>
           <p>{restockPrompt(state, status)}</p>
-          <p className="order-restock-note">BASE の管理画面でキャンセルした場合など、もう在庫が戻っているときは押さないでください。</p>
+          <p className="order-restock-note">BASE の管理画面でキャンセルした場合など、もう在庫が戻っているときは押さないでください。
+            {status !== "CANCELLED" && "そのときは「利益」の「この注文の仕入れ値を直す」で 0 円にすると、仕入れ値を2回引かずにすみます。"}
+          </p>
           <button type="button" onClick={restock} disabled={busy}>
             {busy ? "戻しています..." : `在庫を ${state.quantity} 個戻す`}
           </button>

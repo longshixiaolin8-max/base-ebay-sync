@@ -339,6 +339,7 @@ export default function OrdersPage() {
       onSubmitStatusChange={handleSubmitStatusChange}
       onFinalizeProfit={handleFinalizeProfit}
       onTrackingSent={() => void loadOrders()}
+      onRestocked={() => void Promise.all([loadOrders(), loadSummary()])}
       onCostSaved={() => {
         notify("仕入れ値を保存しました。利益を計算し直しています。", "success");
         void Promise.all([loadOrders(), loadSummary()]);
