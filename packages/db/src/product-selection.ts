@@ -1,6 +1,7 @@
-import { and, asc, count, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { channelListings, inventoryEvents, inventoryMaster, jobs, orders, productCandidates, productMaster, tenants } from "./schema.js";
+import { searchCondition } from "./search.js";
 import { countManagedProducts } from "./usage.js";
 
 /**
@@ -78,21 +79,46 @@ export async function removeProductCandidates(db: Pick<Database, "delete">, tena
   await db.delete(productCandidates).where(and(eq(productCandidates.tenantId, tenantId), inArray(productCandidates.sku, skus)));
 }
 
-export async function listProductCandidates(db: Database, tenantId: string, limit = 200) {
-  const [rows, [total], [pinned]] = await Promise.all([
+/** Not seen on BASE for this long before a candidate is let go: one item can slip between two pages of a single read. */
+const GONE_AFTER_MS = 60 * 60 * 1000;
+
+/**
+ * Lets go of candidates that are no longer waiting to be taken in: BASE does not list them
+ * any more, or they are products here already. A picked one left behind would keep every
+ * other new product out, because while anything is picked only picked ones come in.
+ * `listed` is the whole shop, read in one go. An empty list says nothing.
+ */
+export async function forgetGoneCandidates(db: Pick<Database, "select" | "delete">, tenantId: string, listed: ReadonlySet<string>, now = new Date()): Promise<number> {
+  // Table names written out: in a select from one table the column objects lose theirs.
+  const isProduct = sql<boolean>`(EXISTS (SELECT 1 FROM product_master p WHERE p.tenant_id = product_candidates.tenant_id AND p.sku = product_candidates.sku)
+    OR EXISTS (SELECT 1 FROM channel_listings l WHERE l.tenant_id = product_candidates.tenant_id AND l.channel = 'base' AND l.external_id = product_candidates.external_id))`;
+  const rows = await db
+    .select({ sku: productCandidates.sku, externalId: productCandidates.externalId, isProduct })
+    .from(productCandidates)
+    .where(and(eq(productCandidates.tenantId, tenantId), or(lt(productCandidates.lastSeenAt, new Date(now.getTime() - GONE_AFTER_MS)), isProduct)));
+  const gone = rows.filter((r) => r.isProduct || (listed.size > 0 && !listed.has(r.externalId))).map((r) => r.sku);
+  await removeProductCandidates(db, tenantId, gone);
+  return gone.length;
+}
+
+/** The candidates in which `typed` is found (all of them when nothing is typed), picked ones first. `total` counts all, `found` the matching ones. */
+export async function listProductCandidates(db: Database, tenantId: string, typed?: string, limit = 200) {
+  const matching = and(eq(productCandidates.tenantId, tenantId), searchCondition([productCandidates.title, productCandidates.sku], typed));
+  const [rows, [found], [total], [pinned]] = await Promise.all([
     db
       .select()
       .from(productCandidates)
-      .where(eq(productCandidates.tenantId, tenantId))
+      .where(matching)
       .orderBy(sql`${productCandidates.pinnedAt} IS NULL`, desc(productCandidates.lastSeenAt), asc(productCandidates.sku))
       .limit(limit),
+    db.select({ n: count() }).from(productCandidates).where(matching),
     db.select({ n: count() }).from(productCandidates).where(eq(productCandidates.tenantId, tenantId)),
     db
       .select({ n: count() })
       .from(productCandidates)
       .where(and(eq(productCandidates.tenantId, tenantId), isNotNull(productCandidates.pinnedAt))),
   ]);
-  return { candidates: rows, total: total?.n ?? 0, pinned: pinned?.n ?? 0 };
+  return { candidates: rows, found: found?.n ?? 0, total: total?.n ?? 0, pinned: pinned?.n ?? 0 };
 }
 
 /** Pin (import first) or unpin a candidate. False when the candidate is unknown. */

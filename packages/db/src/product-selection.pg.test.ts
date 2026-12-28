@@ -1,7 +1,7 @@
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
-import { getImportSelection, isLeftOutBaseProduct, listProductCandidates, recordProductCandidates, setCandidatePinned, unimportProduct } from "./product-selection.js";
+import { forgetGoneCandidates, getImportSelection, isLeftOutBaseProduct, listProductCandidates, recordProductCandidates, setCandidatePinned, unimportProduct } from "./product-selection.js";
 
 /** Real-Postgres test (skipped without DATABASE_URL, always run in CI). */
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -65,6 +65,42 @@ describe.skipIf(!DATABASE_URL)("V17 product selection (real Postgres)", () => {
     expect(await isLeftOutBaseProduct(db, tenantId, "1")).toBe(false);
     expect(await isLeftOutBaseProduct(db, "00000000-0000-4000-8000-000000000000", "10")).toBe(false);
     expect(list.candidates.find((x) => x.sku === "base-10")!.title).toBe("a renamed");
+  });
+
+  it("finds one of many by name or number, and counts what was found apart from all", async () => {
+    const c = (sku: string, title: string) => ({ sku, externalId: sku.slice(5), title, priceJpy: 800, imageUrl: null, quantity: 1 });
+    await recordProductCandidates(db, tenantId, [c("base-31", "銀のリング 100%"), c("base-32", "銀のブローチ"), c("base-33", "金のリング")]);
+    const find = async (typed?: string, limit?: number) => {
+      const r = await listProductCandidates(db, tenantId, typed, limit);
+      return [r.candidates.map((x) => x.sku).sort(), r.found, r.total];
+    };
+    const all = (await find())[2] as number;
+    expect((await find())[1]).toBe(all);
+    expect(await find("りんぐ")).toEqual([["base-31", "base-33"], 2, all]);
+    expect(await find("銀 リング")).toEqual([["base-31"], 1, all]);
+    expect(await find("%")).toEqual([["base-31"], 1, all]);
+    expect(await find("base-32")).toEqual([["base-32"], 1, all]);
+    expect(await find("無い名前")).toEqual([[], 0, all]);
+    expect((await find("リング", 1)).slice(1)).toEqual([2, all]);
+  });
+
+  it("lets go of candidates BASE no longer lists or that are products already, so an old pick stops nothing", async () => {
+    const c = (sku: string) => ({ sku, externalId: sku.slice(5), title: sku, priceJpy: 800, imageUrl: null, quantity: 1 });
+    const left = async () => (await listProductCandidates(db, tenantId)).candidates.map((x) => x.sku).sort();
+    await db.execute(sql`DELETE FROM product_candidates WHERE tenant_id = ${tenantId}`);
+    const hoursAgo = (n: number) => new Date(Date.now() - n * 3600_000);
+    await recordProductCandidates(db, tenantId, [c("base-41"), c("base-42")], hoursAgo(3));
+    await recordProductCandidates(db, tenantId, [c("base-43"), c("base-44")]);
+    await setCandidatePinned(db, tenantId, "base-41", true);
+    expect(await forgetGoneCandidates(db, tenantId, new Set())).toBe(0); // an empty answer says nothing
+    expect(await forgetGoneCandidates(db, "00000000-0000-4000-8000-000000000000", new Set(["1"]))).toBe(0);
+    // 41 is gone; 42 is still listed; 43 was seen a moment ago (slipped between two pages).
+    expect(await forgetGoneCandidates(db, tenantId, new Set(["42", "44"]))).toBe(1);
+    expect(await left()).toEqual(["base-42", "base-43", "base-44"]);
+    expect((await getImportSelection(db, tenantId)).pinned.size).toBe(0);
+    await product("base-44"); // taken in another way
+    expect(await forgetGoneCandidates(db, tenantId, new Set(["42", "43", "44"]))).toBe(1);
+    expect(await left()).toEqual(["base-42", "base-43"]);
   });
 
   it("takes a never-listed product back out to the candidates, and refuses one that is live or sold", async () => {
