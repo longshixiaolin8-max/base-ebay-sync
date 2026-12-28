@@ -8,6 +8,8 @@
  * - a sale changed the stock here or on BASE since the seller looked ("stock_changed");
  * - an eBay sale is still on its way to BASE ("stock_busy");
  * - the BASE item has variations, whose stock is set per variation ("has_variations").
+ * An item deleted on BASE has no stock there: this service's number is the stock then, as for a
+ * product on eBay alone (decision 213).
  * An eBay sale processed between the check and the write is kept: it comes off the new number
  * (applySellerStockEdit). A stock edit is recorded in the product's history but is not
  * retried or undone later: by then sales may have moved the number.
@@ -59,6 +61,10 @@ function changed(now: number): ProductEditError {
   );
 }
 
+function busy(): ProductEditError {
+  return new ProductEditError("stock_busy", "eBay で売れた分を BASE に反映しているところです。数分後にもう一度試してください。");
+}
+
 export async function editStock(deps: ProductEditDeps, productId: string, edit: StockEdit): Promise<StockEditResult> {
   const { db, tenantId } = deps;
   const product = await loadProduct(db, tenantId, productId);
@@ -74,16 +80,14 @@ export async function editStock(deps: ProductEditDeps, productId: string, edit: 
     .limit(1);
   if (!inventory) throw new ProductEditError("product_not_found", "この商品の在庫の記録がまだありません。取り込みが終わってからもう一度試してください。");
   if (home === "app") return editAppStock(deps, productId, product, inventory, edit);
-  if (inventory.ebaySoldSinceBaseSync > 0) {
-    throw new ProductEditError("stock_busy", "eBay で売れた分を BASE に反映しているところです。数分後にもう一度試してください。");
-  }
   if (inventory.quantity !== edit.seen) throw changed(inventory.quantity);
   if (edit.stock === edit.seen) return { changeId: null, fields: {}, quantity: inventory.quantity };
 
   const access = await deps.baseItem(itemId!);
   if (!access) throw new ProductEditError("base_not_connected", "BASE が接続されていません。設定から BASE を接続してください。");
   const remote = await access.getItem();
-  if (!remote) throw new ProductEditError("product_not_found", "BASE にこの商品が見つかりません(削除された可能性があります)。");
+  if (!remote) return writeStock(deps, productId, product, edit, null);
+  if (inventory.ebaySoldSinceBaseSync > 0) throw busy();
   if (remote.hasVariations) {
     throw new ProductEditError("has_variations", "色・サイズなどのバリエーションがある商品の在庫は、BASE で種類ごとに変えてください。");
   }
@@ -138,16 +142,19 @@ async function editAppStock(
   const baseItemId = await baseListingIdOf(db, tenantId, productId);
   let access: BaseItemAccess | null = null;
   if (baseItemId) {
-    if (inventory.ebaySoldSinceBaseSync > 0) {
-      throw new ProductEditError("stock_busy", "eBay で売れた分を BASE に反映しているところです。数分後にもう一度試してください。");
-    }
     access = await deps.baseItem(baseItemId);
     if (!access) throw new ProductEditError("base_not_connected", "BASE が接続されていません。設定から BASE を接続してください。");
     const remote = await access.getItem();
-    if (!remote) throw new ProductEditError("product_not_found", "BASE にこの商品が見つかりません(削除された可能性があります)。");
-    if (remote.quantity !== edit.seen) throw changed(remote.quantity);
+    if (remote && inventory.ebaySoldSinceBaseSync > 0) throw busy();
+    if (remote && remote.quantity !== edit.seen) throw changed(remote.quantity);
+    if (!remote) access = null;
   }
+  return writeStock(deps, productId, product, edit, access);
+}
 
+/** The number, on BASE first when the item is there, then here, then on eBay. */
+async function writeStock(deps: ProductEditDeps, productId: string, product: { contentHash: string }, edit: StockEdit, access: BaseItemAccess | null): Promise<StockEditResult> {
+  const { db, tenantId } = deps;
   const fields = { stock: { before: edit.seen, after: edit.stock } } as unknown as FieldDiff;
   const changeId = await recordProductChange(db, {
     tenantId,

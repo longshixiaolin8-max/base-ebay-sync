@@ -23,6 +23,7 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
   let otherTenantId: string;
   let productId: string;
   let remote: ExternalProduct;
+  let deleted = false;
   const setStock = vi.fn<(stock: number) => Promise<void>>();
   const enqueueEbayUpdate = vi.fn<(productId: string, changeId: string | null) => Promise<void>>();
   const deps = (t?: string) => ({
@@ -30,7 +31,7 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
     tenantId: t ?? tenantId,
     actor: "owner@example.com",
     baseItem: async (): Promise<BaseItemAccess> => ({
-      getItem: async () => remote,
+      getItem: async () => (deleted ? null : remote),
       editItem: async () => undefined,
       setStock: async (stock: number) => {
         await setStock(stock);
@@ -60,6 +61,7 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
     productId = p!.id;
     await db.insert(inventoryMaster).values({ tenantId, productId, quantity: 2, lastBaseSeq: new Date("2026-12-18T00:00:00Z") });
     await db.insert(channelListings).values({ tenantId, productId, channel: "ebay", status: "published", externalId: "base-100000001" });
+    deleted = false;
     setStock.mockReset().mockResolvedValue(undefined);
     enqueueEbayUpdate.mockReset().mockResolvedValue(undefined);
   });
@@ -108,6 +110,18 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
     remote = { ...remote, quantity: 1, hasVariations: true };
     await expect(editStock(deps(), productId, { seen: 1, stock: 5 })).rejects.toMatchObject({ code: "has_variations" });
     expect(setStock).not.toHaveBeenCalled();
+  });
+
+  it("deleted on BASE and still on eBay: the number here is the stock, also after a sale BASE cannot be told about", async () => {
+    deleted = true;
+    await applySale(db, tenantId, productId, 1, { channel: "ebay", externalEventId: "o1" });
+    await expect(editStock(deps(), productId, { seen: 2, stock: 5 })).rejects.toMatchObject({ code: "stock_changed" });
+    const r = await editStock(deps(), productId, { seen: 1, stock: 3 });
+    expect(r).toMatchObject({ ebay: { status: "queued" }, quantity: 3 });
+    expect(r.base).toBeUndefined();
+    expect(setStock).not.toHaveBeenCalled();
+    expect(await inventory()).toMatchObject({ quantity: 3, soldOut: false });
+    expect((await listProductChanges(db, tenantId, productId))[0]!.targets.map((t) => t.channel)).toEqual(["ebay"]);
   });
 
   it("keeps an eBay sale processed while BASE was being written: it comes off the new number", async () => {
@@ -197,7 +211,7 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
       const withBase = () => ({
         ...deps(),
         baseItem: async (): Promise<BaseItemAccess> => ({
-          getItem: async () => remote,
+          getItem: async () => (deleted ? null : remote),
           editItem: async (f: Record<string, unknown>) => {
             if (failEdit) {
               failEdit = false;
@@ -238,6 +252,13 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
           ["base", "applied"],
           ["ebay", "pending"],
         ]);
+      });
+
+      it("stock: with its BASE item deleted, it goes on as a product on eBay alone", async () => {
+        deleted = true;
+        await db.update(inventoryMaster).set({ ebaySoldSinceBaseSync: 1 }).where(eq(inventoryMaster.productId, appId));
+        expect(await editStock(withBase(), appId, { seen: 1, stock: 3 })).toMatchObject({ ebay: { status: "queued" }, quantity: 3 });
+        expect(setStock).not.toHaveBeenCalled();
       });
 
       it("stock: units held back on another site after a sale do not make BASE's own number look wrong", async () => {

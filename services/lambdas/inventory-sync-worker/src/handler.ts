@@ -544,6 +544,11 @@ async function dispatchToChannel(
         },
         writeBaseStock: (quantity) => pushStock(db, "base", accountId, () => adapter.setInventory(accessToken, itemId, quantity)),
       });
+      if (written.gone) {
+        await db.update(syncJobs).set({ status: "completed", updatedAt: new Date() }).where(eq(syncJobs.id, job.id));
+        if (job.attempts > 0) await closeRecovered(db, tenantId, job.id, "channel_inventory_push_failed");
+        return;
+      }
       pushedQuantity = written.written;
     } else if (otherListing.pausedReason) {
       // V15: a listing paused by the profit guard (selling would be a loss) is held at 0
