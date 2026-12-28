@@ -141,6 +141,87 @@ describe.skipIf(!DATABASE_URL)("eBay sales reaching BASE (real Postgres, fake BA
     expect(await row()).toMatchObject({ quantity: 3, ebaySoldSinceBaseSync: 0 });
   });
 
+  describe("orders there was not enough stock for", () => {
+    const at = (minutes: number) => new Date(Date.parse("2026-12-20T00:00:00Z") + minutes * 60_000);
+    const only = async (quantity: number) => {
+      base = { ...base, stock: quantity };
+      await db.update(inventoryMaster).set({ quantity }).where(eq(inventoryMaster.productId, productId));
+    };
+    const baseOrder = (n: number, minutes: number) => {
+      base = { ...base, stock: base.stock - n, modified: at(minutes) };
+      return () => applySale(db, tenantId, productId, n, { channel: "base", externalEventId: `bo-${minutes}`, sequenceAt: at(minutes) });
+    };
+
+    it("says how many units an order is short when only part of it was left", async () => {
+      await only(2);
+      await baseOrder(1, 1)();
+      expect(await ebaySale(2)).toMatchObject({ quantity: 0, soldOut: true, alreadyZero: false, short: 1 });
+      expect(await ebaySale(2)).toMatchObject({ alreadyZero: true, short: 2 });
+    });
+
+    it("an order for exactly what is left is not short", async () => {
+      await only(2);
+      expect(await ebaySale(2)).toMatchObject({ quantity: 0, short: 0 });
+    });
+
+    it("notices the double sale when BASE's stock was read before its order", async () => {
+      await only(1);
+      const order = baseOrder(1, 5);
+      await ebaySale();
+      await baseReport(); // BASE says 0, and does not know of the eBay sale: one unit too many is sold
+      expect(await order()).toMatchObject({ quantity: 0, alreadyZero: false, short: 1 });
+    });
+
+    it("counts one missing unit once, whichever of BASE's orders comes first", async () => {
+      await only(2);
+      const first = baseOrder(1, 5);
+      const second = baseOrder(1, 6);
+      await ebaySale();
+      await baseReport();
+      expect([(await first()).short, (await second()).short]).toEqual([1, 0]);
+    });
+
+    it("is quiet when BASE's stock covers what sold on eBay, and when the shop put more in on BASE", async () => {
+      await only(2);
+      const order = baseOrder(1, 5);
+      await ebaySale();
+      await baseReport();
+      expect(await order()).toMatchObject({ quantity: 0, short: 0 });
+
+      // Sold out, told to BASE; the shop adds one there and it sells before the next report.
+      await writeSoldElsewhereToBase(db, tenantId, productId, io());
+      base = { ...base, stock: 1 };
+      const again = baseOrder(1, 30);
+      await baseReport();
+      expect(await again()).toMatchObject({ short: 0 });
+    });
+
+    it("is quiet when BASE sold stock the shop had just put in there, before any report of it", async () => {
+      await only(1);
+      base = { ...base, stock: 4 };
+      expect(await baseOrder(3, 5)()).toMatchObject({ quantity: 0, short: 0 });
+      base = { ...base, stock: 1 };
+      expect(await baseOrder(1, 6)()).toMatchObject({ alreadyZero: true, short: 0 });
+    });
+
+    it("still says so when the unit sold on eBay was written to BASE after BASE's order", async () => {
+      await only(1);
+      const order = baseOrder(1, 5);
+      await ebaySale();
+      await writeSoldElsewhereToBase(db, tenantId, productId, io());
+      expect(await order()).toMatchObject({ alreadyZero: true, short: 1 });
+    });
+
+    it("a sale on eBay from before BASE's last report, long told to BASE, is not a reason", async () => {
+      await only(1);
+      await ebaySale();
+      await writeSoldElsewhereToBase(db, tenantId, productId, io());
+      await baseReport();
+      base = { ...base, stock: 1 };
+      expect(await baseOrder(1, 60 * 24 * 30)()).toMatchObject({ short: 0 });
+    });
+  });
+
   it("an item with variations is given the true quantity, as before", async () => {
     base = { ...base, stock: 9, hasVariations: true };
     await ebaySale();

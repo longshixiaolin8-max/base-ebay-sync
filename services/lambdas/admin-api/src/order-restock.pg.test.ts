@@ -1,6 +1,6 @@
 import { contentHash, type ExternalProduct } from "@ai-ec/core";
-import { channelListings, createDbClient, getLiveOrderProfit, inventoryMaster, listProductChanges, orders, productMaster, type Database } from "@ai-ec/db";
-import { eq, sql } from "drizzle-orm";
+import { awaitsRestockDecision, channelListings, createDbClient, getLiveOrderProfit, inventoryMaster, listProductChanges, orders, productMaster, syncErrors, type Database } from "@ai-ec/db";
+import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BaseItemAccess } from "./product-edit.js";
 import { declineRestock, orderRestockState, restockOrder } from "./order-restock.js";
@@ -46,7 +46,7 @@ describe.skipIf(!DATABASE_URL)("putting a cancelled or returned order's stock ba
   });
 
   beforeEach(async () => {
-    for (const table of ["audit_log", "orders", "product_change_targets", "product_changes", "inventory_events", "channel_listings", "inventory_master", "product_master"]) {
+    for (const table of ["audit_log", "sync_errors", "orders", "product_change_targets", "product_changes", "inventory_events", "channel_listings", "inventory_master", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id = ${tenantId}`);
     }
     const images = ["https://base-ec2.akamaized.net/images/item/origin/a.jpg"];
@@ -65,7 +65,7 @@ describe.skipIf(!DATABASE_URL)("putting a cancelled or returned order's stock ba
 
   afterAll(async () => {
     if (!db) return;
-    for (const table of ["audit_log", "orders", "product_change_targets", "product_changes", "inventory_events", "channel_listings", "inventory_master", "product_master"]) {
+    for (const table of ["audit_log", "sync_errors", "orders", "product_change_targets", "product_changes", "inventory_events", "channel_listings", "inventory_master", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
     }
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
@@ -178,6 +178,73 @@ describe.skipIf(!DATABASE_URL)("putting a cancelled or returned order's stock ba
     await expect(declineRestock(db, tenantId, "owner@example.com", id)).rejects.toMatchObject({ code: "nothing_to_restore" });
     await expect(declineRestock(db, tenantId, "owner@example.com", await order("SHIPPED"))).rejects.toMatchObject({ code: "invalid_edit" });
     await expect(declineRestock(db, otherTenantId, "x", await order("RETURNED"))).rejects.toMatchObject({ code: "product_not_found" });
+  });
+
+  describe("an order there was no stock for", () => {
+    /** As alertDoubleSale records it (services/lambdas/shared/src/double-sale-alert.ts). */
+    const short = async (id: string, payload: { quantitySold: number; short?: number }) => {
+      const o = (await db.select().from(orders).where(eq(orders.id, id)))[0]!;
+      await db.insert(syncErrors).values({ tenantId, channel: o.channel, productId, errorCode: "possible_double_sale", errorMessage: "x", resolved: true, payload: { ...payload, externalOrderId: o.externalOrderId } });
+    };
+    const set = (id: string, values: Partial<typeof orders.$inferInsert>) => db.update(orders).set(values).where(eq(orders.id, id));
+    const at = (day: number) => new Date(Date.UTC(2026, 11, day));
+    const waiting = async () => (await db.select({ id: orders.id }).from(orders).where(and(eq(orders.tenantId, tenantId), awaitsRestockDecision(at(27))))).map((r) => r.id);
+
+    it("gives nothing back when it is cancelled: the one piece goes to the other buyer", async () => {
+      const taken = await order("PAID");
+      const second = await order("CANCELLED");
+      await set(second, { cancelledAt: at(21) });
+      await short(second, { quantitySold: 1 });
+      const state = await orderRestockState(db, tenantId, second);
+      expect(state).toMatchObject({ eligible: false, quantity: 0 });
+      expect(state.reason).toContain("在庫は減っていない");
+      await expect(restockOrder(deps(), second, 0)).rejects.toMatchObject({ code: "nothing_to_restore" });
+      expect(setStock).not.toHaveBeenCalled();
+      expect(await waiting()).toEqual([]);
+
+      // Both cancelled: the piece is free again, once.
+      await set(taken, { status: "CANCELLED", cancelledAt: at(22) });
+      expect(await orderRestockState(db, tenantId, taken)).toMatchObject({ eligible: true, quantity: 1 });
+      expect((await orderRestockState(db, tenantId, second)).eligible).toBe(false);
+      expect(await waiting()).toEqual([taken]);
+    });
+
+    it("keeps the piece for the order that is short when the other one is cancelled", async () => {
+      const taken = await order("CANCELLED");
+      await set(taken, { cancelledAt: at(21) });
+      const second = await order("PAID");
+      await short(second, { quantitySold: 1, short: 1 });
+      const state = await orderRestockState(db, tenantId, taken);
+      expect(state).toMatchObject({ eligible: false, quantity: 0 });
+      expect(state.reason).toContain("在庫が足りない注文");
+      expect(await waiting()).toEqual([]);
+      // Sent with that piece: still nothing to put back.
+      await set(second, { status: "SHIPPED", shippedAt: at(22) });
+      expect((await orderRestockState(db, tenantId, taken)).eligible).toBe(false);
+      // It was sent before the other was cancelled, so from another piece: this one is free.
+      await set(second, { shippedAt: at(20) });
+      expect((await orderRestockState(db, tenantId, taken)).eligible).toBe(true);
+      // It came back: the piece is there.
+      await set(second, { status: "RETURNED", returnedAt: at(26) });
+      expect(await orderRestockState(db, tenantId, second)).toMatchObject({ eligible: true, quantity: 1 });
+    });
+
+    it("puts back only the units it took", async () => {
+      const id = await order("CANCELLED", 3);
+      await short(id, { quantitySold: 3, short: 1 });
+      expect(await orderRestockState(db, tenantId, id)).toMatchObject({ eligible: true, quantity: 2 });
+      expect((await restockOrder(deps(), id, 0)).after).toBe(2);
+      expect(setStock).toHaveBeenCalledWith(2);
+    });
+
+    it("an old short order does not hold back the stock of later ones", async () => {
+      const old = await order("DELIVERED");
+      await short(old, { quantitySold: 1 });
+      await set(old, { shippedAt: null });
+      const later = await order("CANCELLED");
+      await set(later, { cancelledAt: at(25) });
+      expect(await orderRestockState(db, tenantId, later)).toMatchObject({ eligible: true, quantity: 1 });
+    });
   });
 
   it("never reaches another shop's order", async () => {

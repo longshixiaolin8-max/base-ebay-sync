@@ -9,7 +9,7 @@
  * A returned item back in stock is not spent (decision 205): its purchase cost leaves the returned
  * order's profit, and is counted on the order that sells it next. Otherwise it came off twice.
  */
-import { auditLog, type Database, inventoryMaster, orders, setOrderCost } from "@ai-ec/db";
+import { auditLog, type Database, inventoryMaster, orders, setOrderCost, unitsToPutBack } from "@ai-ec/db";
 import { and, desc, eq } from "drizzle-orm";
 import { type ProductEditDeps, ProductEditError } from "./product-edit.js";
 import { editStock, STOCK_MAX, type StockEditResult } from "./product-stock.js";
@@ -26,7 +26,9 @@ export interface OrderRestockState {
   eligible: boolean;
   /** Why not, in Japanese, when the order's state allows it but something else does not. */
   reason?: string;
-  /** Units the order took. */
+  /** Why it is fewer than the order's own quantity, in Japanese. */
+  note?: string;
+  /** Units that go back: what the order took from the stock, less what another order is waiting for. */
   quantity: number;
   /** The product's stock now (what the seller sees), or null without an inventory record. */
   stock: number | null;
@@ -53,6 +55,17 @@ async function declinedAt(db: Database, tenantId: string, orderId: string): Prom
     .where(and(eq(auditLog.tenantId, tenantId), eq(auditLog.action, ORDER_RESTOCK_DECLINED_ACTION), eq(auditLog.entityType, "order"), eq(auditLog.entityId, orderId)))
     .limit(1);
   return row?.at.toISOString();
+}
+
+/** The item sold on both sites: one of the orders got no stock, and what the other gives up is for it. */
+function notAllText(quantity: number, back: { units: number; neverTaken: number; owed: number }): string | undefined {
+  if (back.units >= quantity) return undefined;
+  const byHand = "数が違うときは、商品のページで在庫数を直してください。";
+  const why = [
+    back.neverTaken > 0 && (back.neverTaken >= quantity ? "この注文は、在庫が足りなくなったあとに入りました。在庫は減っていないので、戻すものはありません。" : `この注文のうち ${back.neverTaken} 個は、もともと在庫が足りず、減らしていません。`),
+    back.owed > 0 && back.neverTaken < quantity && `同じ商品に、在庫が足りない注文がほかにあります。${Math.min(back.owed, quantity - back.neverTaken)} 個はその注文の分なので、在庫には戻しません。`,
+  ].filter(Boolean);
+  return [...why, byHand].join("");
 }
 
 /** Nothing is written to BASE or eBay: the stock is as the sale left it. */
@@ -97,20 +110,25 @@ export async function orderRestockState(db: Database, tenantId: string, orderId:
     .where(and(eq(inventoryMaster.tenantId, tenantId), eq(inventoryMaster.productId, order.productId)))
     .limit(1);
   const stock = inventory?.quantity ?? null;
-  const base = { quantity: order.quantity, stock };
+  const base: Omit<OrderRestockState, "eligible"> = { quantity: order.quantity, stock };
   if (!RESTOCKABLE_STATUSES.includes(order.status)) return { ...base, eligible: false };
   const restocked = await previousRestock(db, tenantId, orderId);
   if (restocked) return { ...base, eligible: false, restocked };
+  const back = await unitsToPutBack(db, tenantId, orderId);
+  base.quantity = back.units;
+  const notAll = notAllText(order.quantity, back);
+  if (back.units === 0) return { ...base, eligible: false, reason: notAll };
+  if (notAll) base.note = notAll;
   const declined = await declinedAt(db, tenantId, orderId);
-  if (declined) Object.assign(base, { declinedAt: declined });
+  if (declined) base.declinedAt = declined;
   if (stock === null) return { ...base, eligible: false, reason: "この商品の在庫の記録がありません。" };
-  if (stock + order.quantity > STOCK_MAX) return { ...base, eligible: false, reason: `在庫数が上限(${STOCK_MAX.toLocaleString()}個)を超えるため戻せません。` };
+  if (stock + back.units > STOCK_MAX) return { ...base, eligible: false, reason: `在庫数が上限(${STOCK_MAX.toLocaleString()}個)を超えるため戻せません。` };
   return { ...base, eligible: true };
 }
 
 /**
  * Puts the order's units back. `seen` is the stock the seller saw next to the button: the new
- * number is seen + the order's quantity, and nothing is written when the stock is no longer
+ * number is seen + the units it gives back, and nothing is written when the stock is no longer
  * `seen` (a sale or a change on BASE since).
  */
 export async function restockOrder(
@@ -127,7 +145,9 @@ export async function restockOrder(
   if (await previousRestock(db, tenantId, orderId)) {
     throw new ProductEditError("nothing_to_restore", "この注文の在庫はもう戻してあります。");
   }
-  const after = seen + order.quantity;
+  const back = await unitsToPutBack(db, tenantId, orderId);
+  if (back.units === 0) throw new ProductEditError("nothing_to_restore", notAllText(order.quantity, back) ?? "戻す在庫がありません。");
+  const after = seen + back.units;
   if (after > STOCK_MAX) throw new ProductEditError("invalid_edit", `在庫数が上限(${STOCK_MAX.toLocaleString()}個)を超えるため戻せません。`);
   const result = await editStock(deps, order.productId, { seen, stock: after });
   // Recorded once BASE (or this service, for a product without BASE) holds the new number; a

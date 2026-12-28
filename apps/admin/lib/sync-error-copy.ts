@@ -100,9 +100,9 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
   },
   possible_double_sale: {
     title: "同じ商品が両方で売れました",
-    summary: "在庫が0になった後に、もう一方のサイトでも同じ商品の注文が入りました。在庫が足りない注文があります。",
+    summary: "片方で売れて在庫が足りなくなった後に、もう一方のサイトでも同じ商品の注文が入りました。在庫が足りない注文があります。",
     cause:
-      "片方で売れてから、もう一方のサイトの在庫を0にするまでの短い間に、両方で買われました。在庫が二重に引かれることはありませんが、入った注文はこのサービスからは取り消せません。",
+      "片方で売れてから、もう一方のサイトの在庫を減らすまでの短い間に、両方で買われました。在庫が二重に引かれることはありませんが、入った注文はこのサービスからは取り消せません。",
     steps: [...DOUBLE_SALE_STEPS],
   },
   ebay_cancel_requested: {
@@ -347,5 +347,7 @@ export function laterOrderText(e: Pick<SyncError, "errorCode" | "channel" | "pay
   if (e.errorCode !== DOUBLE_SALE || !e.channel) return null;
   const orderId = typeof e.payload?.externalOrderId === "string" ? e.payload.externalOrderId : null;
   const name = siteName(e.channel);
-  return orderId ? `後から入った注文: ${name} の注文 ${orderId}` : `後から入った注文: ${name}`;
+  const { quantitySold: ordered, short } = e.payload ?? {};
+  const missing = typeof ordered === "number" && typeof short === "number" && short < ordered ? `(${ordered}個の注文に対して、${short}個足りません)` : "";
+  return `後から入った注文: ${name}${orderId ? ` の注文 ${orderId}` : ""}${missing}`;
 }

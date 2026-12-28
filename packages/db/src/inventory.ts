@@ -1,5 +1,5 @@
 import type { ChannelType } from "@ai-ec/core";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, ne, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { NotFoundError } from "./not-found.js";
 import { channelListings, inventoryEvents, inventoryMaster, productMaster, syncJobs } from "./schema.js";
@@ -27,6 +27,9 @@ export interface ApplySaleResult {
   /** True if the product was already sold out before this call — the other channel's
    *  "sold" event arrived second and this call is a no-op (this IS the double-sell guard). */
   alreadyZero: boolean;
+  /** Units of this sale there was no stock for: 0 for an ordinary sale, for BASE, only units that sold elsewhere
+   *  as well. Missing on a result kept (idempotency store) from before this was worked out. */
+  short?: number;
 }
 
 /**
@@ -76,6 +79,7 @@ export async function applySale(
     // the V14.2 load test: 3 of 26 sold items ended one short on both channels). Recorded,
     // not applied; the other channel is still told the current stock.
     if (channel === "base" && current.lastBaseSeq && sequenceAt.getTime() <= current.lastBaseSeq.getTime()) {
+      const short = Math.min(quantitySold, await unitsMissingAtReport(db, tenantId, productId));
       await db.insert(inventoryEvents).values({
         tenantId,
         productId,
@@ -85,13 +89,19 @@ export async function applySale(
         quantityDelta: quantitySold,
         externalEventId: externalEventId ?? null,
         applied: false,
-        skippedReason: "covered_by_stock_report",
+        skippedReason: COVERED_BY_REPORT,
+        createdAt: new Date(),
       });
-      return { quantity: current.quantity, soldOut: current.soldOut || current.quantity <= 0, alreadyZero: false };
+      return { quantity: current.quantity, soldOut: current.soldOut || current.quantity <= 0, alreadyZero: false, short };
     }
 
+    // BASE sells only what BASE has: its order can lack stock only through units sold elsewhere.
+    // Otherwise the shop put more in on BASE, and the next report brings the number here.
+    const reallyShort = async (units: number) =>
+      units <= 0 ? 0 : channel === "base" ? Math.min(units, await unitsSoldElsewhere(db, tenantId, productId, current.ebaySoldSinceBaseSync)) : units;
+
     if (current.soldOut || current.quantity <= 0) {
-      return { quantity: 0, soldOut: true, alreadyZero: true };
+      return { quantity: 0, soldOut: true, alreadyZero: true, short: await reallyShort(quantitySold) };
     }
 
     const newQuantity = Math.max(0, current.quantity - quantitySold);
@@ -119,12 +129,61 @@ export async function applySale(
         applied: true,
         createdAt: new Date(), // when it was applied, not when the transaction began
       });
-      return { quantity: newQuantity, soldOut: newQuantity === 0, alreadyZero: false };
+      return { quantity: newQuantity, soldOut: newQuantity === 0, alreadyZero: false, short: await reallyShort(quantitySold - current.quantity) };
     }
     // version mismatch — another worker updated concurrently; loop and retry the CAS.
   }
 
   throw new ConcurrentInventoryUpdateError(productId);
+}
+
+const COVERED_BY_REPORT = "covered_by_stock_report";
+
+const eventsOf = (tenantId: string, productId: string) => and(eq(inventoryEvents.tenantId, tenantId), eq(inventoryEvents.productId, productId));
+
+async function lastReport(db: InventoryWriteDb, tenantId: string, productId: string) {
+  const [report] = await db
+    .select({ absolute: inventoryEvents.absoluteQuantity, consumed: inventoryEvents.ebaySoldConsumed, at: inventoryEvents.createdAt })
+    .from(inventoryEvents)
+    .where(and(eventsOf(tenantId, productId), eq(inventoryEvents.eventType, "base_stock_report"), eq(inventoryEvents.applied, true)))
+    .orderBy(desc(inventoryEvents.createdAt))
+    .limit(1);
+  return report;
+}
+
+/** Units sold elsewhere that BASE may not have known of when it took an order: not told yet, or since its last report. */
+async function unitsSoldElsewhere(db: InventoryWriteDb, tenantId: string, productId: string, notToldYet: number): Promise<number> {
+  const report = await lastReport(db, tenantId, productId);
+  const [since] = await db
+    .select({ units: sql<number>`coalesce(sum(${inventoryEvents.quantityDelta}), 0)::int` })
+    .from(inventoryEvents)
+    .where(
+      and(
+        eventsOf(tenantId, productId),
+        eq(inventoryEvents.eventType, "sale"),
+        eq(inventoryEvents.applied, true),
+        ne(inventoryEvents.channel, "base"),
+        report ? gte(inventoryEvents.createdAt, report.at) : undefined,
+      ),
+    );
+  return Math.max(notToldYet, (report?.consumed ?? 0) + (since?.units ?? 0));
+}
+
+/**
+ * A BASE order counted in BASE's own report took no stock here, so nothing showed that its item
+ * had sold on eBay as well. The report did: BASE had fewer left than eBay had sold. Those missing
+ * units belong to the first BASE orders handled after it, each unit once.
+ */
+async function unitsMissingAtReport(db: InventoryWriteDb, tenantId: string, productId: string): Promise<number> {
+  const mine = eventsOf(tenantId, productId);
+  const report = await lastReport(db, tenantId, productId);
+  const missing = (report?.consumed ?? 0) - (report?.absolute ?? 0);
+  if (!report || missing <= 0) return 0;
+  const [told] = await db
+    .select({ units: sql<number>`coalesce(sum(${inventoryEvents.quantityDelta}), 0)::int` })
+    .from(inventoryEvents)
+    .where(and(mine, eq(inventoryEvents.skippedReason, COVERED_BY_REPORT), gte(inventoryEvents.createdAt, report.at)));
+  return Math.max(0, missing - (told?.units ?? 0));
 }
 
 export interface ApplySaleWithOutboxResult {

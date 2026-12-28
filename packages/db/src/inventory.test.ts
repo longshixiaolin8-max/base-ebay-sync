@@ -125,6 +125,8 @@ function fakeDb(row: FakeInventoryRow): FakeDb {
       from: (table: { name?: string }) => ({
         where: () => ({
           limit: async () => [row.select()],
+          // The last stock report: none.
+          orderBy: () => ({ limit: async () => [] }),
           // reconstructInventory's inventory_events query has no .limit() and only wants
           // applied events, matching its real `where(eq(applied, true))` filter. A real row
           // always has createdAt: here, the order the events were added in.
@@ -155,7 +157,7 @@ describe("applySale", () => {
     const row = new FakeInventoryRow(5);
     const result = await applySale(asDatabase(fakeDb(row)), "tenant-a", "product-1", 2, { channel: "base" });
 
-    expect(result).toEqual({ quantity: 3, soldOut: false, alreadyZero: false });
+    expect(result).toEqual({ quantity: 3, soldOut: false, alreadyZero: false, short: 0 });
     expect(row.version).toBe(1);
   });
 
@@ -163,7 +165,7 @@ describe("applySale", () => {
     const row = new FakeInventoryRow(2);
     const result = await applySale(asDatabase(fakeDb(row)), "tenant-a", "product-1", 5, { channel: "base" });
 
-    expect(result).toEqual({ quantity: 0, soldOut: true, alreadyZero: false });
+    expect(result).toEqual({ quantity: 0, soldOut: true, alreadyZero: false, short: 0 });
   });
 
   it("does not subtract a BASE sale the last BASE stock report already counted", async () => {
@@ -174,7 +176,7 @@ describe("applySale", () => {
     const db = fakeDb(row);
     const result = await applySale(asDatabase(db), "tenant-a", "product-1", 1, { channel: "base", sequenceAt: new Date("2027-01-04T00:15:00Z") });
 
-    expect(result).toEqual({ quantity: 9, soldOut: false, alreadyZero: false });
+    expect(result).toEqual({ quantity: 9, soldOut: false, alreadyZero: false, short: 0 });
     expect(row.version).toBe(0);
     expect(db.events).toEqual([expect.objectContaining({ eventType: "sale", applied: false, skippedReason: "covered_by_stock_report" })]);
   });
@@ -190,7 +192,7 @@ describe("applySale", () => {
     const row = new FakeInventoryRow(0);
     const result = await applySale(asDatabase(fakeDb(row)), "tenant-a", "product-1", 1, { channel: "base" });
 
-    expect(result).toEqual({ quantity: 0, soldOut: true, alreadyZero: true });
+    expect(result).toEqual({ quantity: 0, soldOut: true, alreadyZero: true, short: 0 });
     expect(row.version).toBe(0); // no write attempted
   });
 
@@ -222,7 +224,7 @@ describe("applySale", () => {
     expect(staleWrite).toBeUndefined();
 
     const result = await applySale(asDatabase(fakeDb(row)), "tenant-a", "product-1", 1, { channel: "base" });
-    expect(result).toEqual({ quantity: 0, soldOut: true, alreadyZero: true });
+    expect(result).toEqual({ quantity: 0, soldOut: true, alreadyZero: true, short: 0 });
     expect(row.quantity).toBe(0); // never went negative despite two sales for one unit
   });
 
@@ -244,7 +246,7 @@ describe("applySale", () => {
 
     const result = await applySale(asDatabase(db), "tenant-a", "product-1", 1, { channel: "base" });
 
-    expect(result).toEqual({ quantity: 2, soldOut: false, alreadyZero: false });
+    expect(result).toEqual({ quantity: 2, soldOut: false, alreadyZero: false, short: 0 });
     expect(calls).toBeGreaterThan(1);
   });
 
@@ -301,6 +303,7 @@ function outboxFakeDb(options: {
           };
           return {
             limit: async () => rows(),
+            orderBy: () => ({ limit: async () => [] }), // the last stock report: none
             then: (resolve: (v: unknown[]) => void) => resolve(rows()),
           };
         },
@@ -353,7 +356,7 @@ describe("applySaleWithOutbox", () => {
       otherChannels: ["ebay"],
     });
 
-    expect(first.sale).toEqual({ quantity: 4, soldOut: false, alreadyZero: false });
+    expect(first.sale).toEqual({ quantity: 4, soldOut: false, alreadyZero: false, short: 0 });
     expect(first.outboxJobs).toEqual([{ channel: "ebay", jobId: "new-job-1" }]);
     expect(row.quantity).toBe(4);
 
