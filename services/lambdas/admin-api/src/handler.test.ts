@@ -4225,6 +4225,31 @@ describe("admin-api handler", () => {
       expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ action: "tenant_settings_updated", entityType: "tenant" }));
     });
 
+    it("PATCH /admin/tenant refuses an address no notice can reach, and a shop without a name", async () => {
+      fakeDb = createFakeDb([]);
+      for (const [body, error] of [
+        [{ name: "New Name", contactEmail: "abc" }, "invalid_contact_email"],
+        [{ contactEmail: "a@example.com, b@example.com" }, "invalid_contact_email"],
+        [{ name: " \u3000", contactEmail: "a@example.com" }, "invalid_name"],
+        [{ name: null }, "invalid_name"],
+        [{ name: "あ".repeat(121) }, "invalid_name"],
+        [{ contactEmail: ["a@example.com"] }, "invalid_text"],
+        [{ address: 12 }, "invalid_text"],
+      ] as const) {
+        const res = await callHandler(makeEvent("PATCH", "/admin/tenant", {}, body));
+        expect([res.statusCode, JSON.parse(res.body!).error], JSON.stringify(body)).toEqual([400, error]);
+      }
+    });
+
+    it("PATCH /admin/tenant stores the address as it is sent to, and lets it be cleared", async () => {
+      for (const [typed, stored] of [["seller＠example．com", "seller@example.com"], ["", null], [null, null]] as const) {
+        fakeDb = createFakeDb([[{ id: TENANT_A, name: "Acme", contactEmail: stored }]]);
+        recordAuditLogMock.mockClear();
+        expect((await callHandler(makeEvent("PATCH", "/admin/tenant", {}, { contactEmail: typed }))).statusCode).toBe(200);
+        expect(recordAuditLogMock).toHaveBeenCalledWith(fakeDb, expect.objectContaining({ after: { contactEmail: stored } }));
+      }
+    });
+
     it("GET /admin/tenant/notification-preferences defaults every toggle to true when nothing has been saved yet", async () => {
       fakeDb = createFakeDb([[{ notificationPreferences: null, contactEmail: "shop@example.com" }]]);
       const res = await callHandler(makeEvent("GET", "/admin/tenant/notification-preferences"));

@@ -5,6 +5,7 @@ import { apiErrorText, apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { billingErrorMessage } from "@/lib/billing-error-copy";
 // Browser-safe subpath: the package root also exports node:crypto-based helpers.
 import { PLAN_CATALOG, productLimitNoticeLevel, sellablePlanIds } from "@ai-ec/core/pricing";
+import { likelyAddress } from "@/lib/email-typo";
 import { formatStripeAmount, planLabel } from "@/lib/format";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { useToast } from "@/components/Toast";
@@ -93,8 +94,11 @@ export function UsageRow({ label, used, limit, unit = "" }: { label: string; use
   );
 }
 
-const TIMEZONE_OPTIONS = ["Asia/Tokyo", "UTC", "America/Los_Angeles", "America/New_York"];
-const LANGUAGE_OPTIONS: Record<string, string> = { ja: "日本語", en: "English" };
+/** The address and what it is for: nothing else in this card changes how the service works. */
+const TENANT_FIELDS = ["name", "address", "contactEmail"] as const;
+type TenantForm = Pick<TenantInfo, (typeof TENANT_FIELDS)[number]>;
+const HINT = { fontSize: "0.75rem", color: "var(--fg-subtle)", fontWeight: 400 } as const;
+const formOf = ({ name, address, contactEmail }: TenantInfo): TenantForm => ({ name, address, contactEmail });
 
 export default function PlanTab() {
   const { notify } = useToast();
@@ -102,10 +106,11 @@ export default function PlanTab() {
   const [usage, setUsage] = useState<UsageStatus | null>(null);
   const [details, setDetails] = useState<BillingDetails | null>(null);
   const [tenant, setTenant] = useState<TenantInfo | null>(null);
-  const [tenantForm, setTenantForm] = useState<Pick<TenantInfo, "name" | "address" | "timezone" | "language" | "contactEmail"> | null>(null);
+  const [tenantForm, setTenantForm] = useState<TenantForm | null>(null);
   const [savingTenant, setSavingTenant] = useState(false);
-  const unsaved = tenant !== null && tenantForm !== null && (["name", "address", "timezone", "language", "contactEmail"] as const).some((k) => (tenantForm[k] ?? "") !== (tenant[k] ?? ""));
+  const unsaved = tenant !== null && tenantForm !== null && TENANT_FIELDS.some((k) => (tenantForm[k] ?? "") !== (tenant[k] ?? ""));
   useUnsavedGuard(unsaved);
+  const meant = likelyAddress(tenantForm?.contactEmail ?? "");
   const [loading, setLoading] = useState(true);
   const [openingPortal, setOpeningPortal] = useState(false);
   const [openingCheckout, setOpeningCheckout] = useState(false);
@@ -126,7 +131,7 @@ export default function PlanTab() {
     apiGet<TenantInfo>("/admin/tenant")
       .then((res) => {
         setTenant(res);
-        setTenantForm({ name: res.name, address: res.address, timezone: res.timezone, language: res.language, contactEmail: res.contactEmail });
+        setTenantForm(formOf(res));
       })
       .catch((err) => notify(`テナント情報を読み込めませんでした: ${apiErrorText(err)}`));
   }, []);
@@ -195,6 +200,8 @@ export default function PlanTab() {
     try {
       const updated = await apiPatch<TenantInfo>("/admin/tenant", tenantForm);
       setTenant(updated);
+      // As it was stored: a full-width "＠" is now a plain one. What was typed meanwhile stays.
+      setTenantForm((now) => (now === tenantForm ? formOf(updated) : now));
       notify("テナント情報を更新しました。", "success");
     } catch (err) {
       notify(`テナント情報の更新に失敗しました: ${apiErrorText(err)}`);
@@ -216,6 +223,7 @@ export default function PlanTab() {
           <label className="settings-field">
             事業者名
             <input value={tenantForm.name} onChange={(e) => setTenantForm({ ...tenantForm, name: e.target.value })} />
+            <span style={HINT}>BASE の購入者に送る発送のお知らせにも、この名前が入ります。</span>
           </label>
           <label className="settings-field">
             所在地
@@ -226,34 +234,29 @@ export default function PlanTab() {
             />
           </label>
           <label className="settings-field">
-            タイムゾーン
-            <select value={tenantForm.timezone ?? "Asia/Tokyo"} onChange={(e) => setTenantForm({ ...tenantForm, timezone: e.target.value })}>
-              {TIMEZONE_OPTIONS.map((tz) => (
-                <option key={tz} value={tz}>
-                  {tz}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="settings-field">
-            表示言語
-            <select value={tenantForm.language ?? "ja"} onChange={(e) => setTenantForm({ ...tenantForm, language: e.target.value })}>
-              {Object.entries(LANGUAGE_OPTIONS).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="settings-field">
             連絡先メールアドレス
             <input
-              type="email"
+              type="text"
+              inputMode="email"
+              autoComplete="email"
+              autoCapitalize="none"
+              spellCheck={false}
               value={tenantForm.contactEmail ?? ""}
               onChange={(e) => setTenantForm({ ...tenantForm, contactEmail: e.target.value })}
               placeholder="未設定"
             />
+            <span style={HINT}>売り越しや支払いのお知らせの宛先です。空欄だと届きません。</span>
           </label>
+          {meant && (
+            <p className="settings-disabled-note" style={{ background: "var(--warn-soft)" }}>
+              <span>
+                「{meant}」ではありませんか？{" "}
+                <button type="button" className="secondary" onClick={() => setTenantForm({ ...tenantForm, contactEmail: meant })}>
+                  直す
+                </button>
+              </span>
+            </p>
+          )}
           <div className="settings-form-actions">
             <button type="button" onClick={saveTenant} disabled={savingTenant}>
               {savingTenant ? "保存中..." : "保存"}
