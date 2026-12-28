@@ -74,14 +74,19 @@ describe.skipIf(!DATABASE_URL)("rule-based listing storage (real Postgres)", () 
     await draft(a, "Silver Bracelet", "111");
     await draft(b, "Gold Bracelet", "222"); // newer: wins for "bracelet"
     await draft(c, "Pearl Necklace", "333"); // never published: not learned
+    const d = await product("rl-d", "d");
+    await draft(d, "Pearl Earrings", "444");
     await db.insert(channelListings).values([
-      { tenantId, productId: a, channel: "ebay", status: "published", externalId: "e-a" },
-      { tenantId, productId: b, channel: "ebay", status: "published", externalId: "e-b" },
+      { tenantId, productId: a, channel: "ebay", status: "published", externalId: "e-a", publishedAt: new Date() },
+      { tenantId, productId: b, channel: "ebay", status: "published", externalId: "e-b", publishedAt: new Date() },
+      // Made on eBay by the seller and linked: nobody approved the category in the draft here.
+      { tenantId, productId: d, channel: "ebay", status: "published", externalId: "e-d" },
       { tenantId, productId: c, channel: "ebay", status: "pending_approval" },
     ]);
     const learned = await learnedCategories(db, tenantId);
     expect(learned.get("bracelet|")?.ebayCategoryId).toBe("222");
     expect(learned.has("necklace|")).toBe(false);
+    expect(JSON.stringify([...learned])).not.toContain("444");
   });
 
   it("keeps one review-queue row per product and clears it", async () => {
@@ -111,9 +116,11 @@ describe.skipIf(!DATABASE_URL)("rule-based listing storage (real Postgres)", () 
   it("asks about a live product whose change on BASE cannot be put into English, not about one that is up to date", async () => {
     const outdated = await product("rl-outdated", "見本の腕輪");
     const upToDate = await product("rl-uptodate", "見本の指輪");
-    for (const p of [outdated, upToDate]) {
+    const sellersOwn = await product("rl-own", "見本の首飾り"); // made on eBay by the seller and linked
+    await upsertListingHold(db, { tenantId, productId: sellersOwn, contentHash: "h2", gaps: ["condition_not_stated"], missingAspects: [], reason: "needs_merchant" });
+    for (const p of [outdated, upToDate, sellersOwn]) {
       await draft(p, "Sample", "111"); // written from the content "h"
-      await db.insert(channelListings).values({ tenantId, productId: p, channel: "ebay", status: "published", externalId: `e-${p}` });
+      await db.insert(channelListings).values({ tenantId, productId: p, channel: "ebay", status: "published", externalId: `e-${p}`, publishedAt: p === sellersOwn ? null : new Date() });
     }
     await upsertListingHold(db, { tenantId, productId: outdated, contentHash: "h2", gaps: ["condition_not_stated"], missingAspects: [], reason: "needs_merchant" });
     await upsertListingHold(db, { tenantId, productId: upToDate, contentHash: "h", gaps: ["condition_not_stated"], missingAspects: [], reason: "needs_merchant" });
@@ -122,7 +129,7 @@ describe.skipIf(!DATABASE_URL)("rule-based listing storage (real Postgres)", () 
     // Written again since, from what BASE says now: only the latest text counts.
     await db.insert(aiListingDraft).values({ tenantId, productId: outdated, sourceContentHash: "h2", titleEn: "S", descriptionHtmlEn: "", categoryCandidates: [], itemSpecifics: {}, condition: "NEW", confidenceFlags: {}, createdAt: new Date(Date.now() + 60_000) });
     expect(await listListingHolds(db, tenantId)).toEqual([]);
-    for (const p of [outdated, upToDate]) await clearListingHold(db, p);
+    for (const p of [outdated, upToDate, sellersOwn]) await clearListingHold(db, p);
   });
 
   it("writes a large cached value once per statement and overwrites it", async () => {

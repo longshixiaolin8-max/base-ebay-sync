@@ -42,7 +42,9 @@ function liveOnEbay(productId: typeof listingHolds.productId) {
  */
 export function waitsForSeller() {
   const written = sql`(select d.source_content_hash from ${aiListingDraft} d where d.product_id = ${listingHolds.productId} order by d.created_at desc limit 1)`;
-  return sql`(not ${liveOnEbay(listingHolds.productId)} or ${written} <> ${listingHolds.contentHash})`;
+  // The seller's own listing, linked here, keeps the English it has whatever BASE says (decision 215).
+  const ours = sql`exists (select 1 from ${channelListings} cl where cl.product_id = ${listingHolds.productId} and cl.channel = 'ebay' and cl.published_at is not null)`;
+  return sql`(not ${liveOnEbay(listingHolds.productId)} or (${ours} and ${written} <> ${listingHolds.contentHash}))`;
 }
 
 /**
@@ -57,7 +59,7 @@ export async function learnedCategories(db: Db, tenantId: string, limit = 500): 
     .from(aiListingDraft)
     .innerJoin(
       channelListings,
-      and(eq(channelListings.productId, aiListingDraft.productId), eq(channelListings.channel, "ebay"), isNotNull(channelListings.externalId)),
+      and(eq(channelListings.productId, aiListingDraft.productId), eq(channelListings.channel, "ebay"), isNotNull(channelListings.externalId), isNotNull(channelListings.publishedAt)),
     )
     .where(and(eq(aiListingDraft.tenantId, tenantId), sql`${channelListings.status} <> 'delisted'`))
     .orderBy(desc(aiListingDraft.createdAt))

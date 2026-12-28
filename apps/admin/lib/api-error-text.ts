@@ -18,6 +18,8 @@ const CODE_TEXT: Record<string, string> = {
   already_published: "この商品は、もう出品されています。画面を開き直してください。",
   not_published_to_ebay: "この商品は、まだ eBay に出品されていません。",
   product_already_has_an_ebay_listing: "この商品は、もう eBay の出品とつながっています。",
+  ebay_publish_under_way: "この商品は、いま eBay に出品しているところです。終わってから「商品」のページで確かめてください。",
+  ebay_listing_not_on_sale: "この出品は、いま eBay で売られていないため、つなげません。eBay で終わっていないか確かめてください。",
   ebay_listing_already_linked_to_another_product: "この eBay の出品は、ほかの商品とつながっています。",
   ebay_unavailable: "eBay から答えがありませんでした。時間をおいて、もう一度お試しください。",
   pricing_unavailable: "いまは価格を計算できません。時間をおいて、もう一度お試しください。",

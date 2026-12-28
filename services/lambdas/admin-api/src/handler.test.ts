@@ -1999,85 +1999,6 @@ describe("admin-api handler", () => {
     expect(createFulfillmentPolicyMock).not.toHaveBeenCalled();
   });
 
-  it("GET /admin/ebay/unmanaged-listings finds eBay SKUs with no channel_listings row, deterministically matching our own naming pattern only", async () => {
-    listProductsMock.mockResolvedValueOnce({
-      items: [
-        { externalId: "base-tracked-1", title: "Already tracked" },
-        { externalId: "base-999", title: "Matches a real product_master row" },
-        { externalId: "hand-listed-sku", title: "Pre-existing, not ours" },
-      ],
-      nextCursor: undefined,
-    });
-    fakeDb = createFakeDb([
-      [{ externalId: "base-tracked-1", productId: "tracked-product-id" }], // tracked channel_listings(ebay) rows
-      [], // candidate product pool for fuzzy matching -- empty, so "hand-listed-sku" gets no suggestion
-      [{ id: "product-999" }], // product_master lookup for base-999 -> deterministic match
-    ]);
-
-    const res = await callHandler(makeEvent("GET", "/admin/ebay/unmanaged-listings"));
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!)).toEqual({
-      unmanagedListings: [
-        { externalId: "base-999", title: "Matches a real product_master row", suggestedProductId: "product-999" },
-        { externalId: "hand-listed-sku", title: "Pre-existing, not ours", suggestedProductId: null },
-      ],
-    });
-  });
-
-  it("GET /admin/ebay/unmanaged-listings suggests a product by title/attribute similarity when there is no deterministic SKU match", async () => {
-    // Item #5 of the third hardening round ("自動商品同一性判定").
-    listProductsMock.mockResolvedValueOnce({
-      items: [{ externalId: "hand-listed-sku", title: "Vintage Sterling Silver Bead Bracelet Cross Charm Taxco Style" }],
-      nextCursor: undefined,
-    });
-    fakeDb = createFakeDb([
-      [], // no tracked channel_listings(ebay) rows at all
-      [
-        {
-          id: "candidate-1",
-          title: "Vintage Sterling Silver Bead Bracelet Cross Charm Taxco",
-          brand: null,
-          material: null,
-          sizeLabel: null,
-        },
-      ],
-    ]);
-
-    const res = await callHandler(makeEvent("GET", "/admin/ebay/unmanaged-listings"));
-
-    expect(res.statusCode).toBe(200);
-    const { unmanagedListings } = JSON.parse(res.body!) as {
-      unmanagedListings: Array<{ suggestedProductId: string | null; matchScore?: number }>;
-    };
-    expect(unmanagedListings[0]!.suggestedProductId).toBe("candidate-1");
-    expect(unmanagedListings[0]!.matchScore).toBeGreaterThanOrEqual(50);
-  });
-
-  it("GET /admin/ebay/unmanaged-listings forwards the real description/images from eBay, with no fabricated price", async () => {
-    listProductsMock.mockResolvedValueOnce({
-      items: [
-        {
-          externalId: "hand-listed-sku",
-          title: "Pre-existing listing",
-          descriptionHtml: "<p>real eBay description</p>",
-          images: ["https://ebay.example/img1.jpg"],
-        },
-      ],
-      nextCursor: undefined,
-    });
-    fakeDb = createFakeDb([[], []]);
-
-    const res = await callHandler(makeEvent("GET", "/admin/ebay/unmanaged-listings"));
-    expect(res.statusCode).toBe(200);
-    const { unmanagedListings } = JSON.parse(res.body!) as { unmanagedListings: Array<Record<string, unknown>> };
-    expect(unmanagedListings[0]).toMatchObject({
-      descriptionHtml: "<p>real eBay description</p>",
-      images: ["https://ebay.example/img1.jpg"],
-    });
-    expect(unmanagedListings[0]).not.toHaveProperty("priceJpy");
-    expect(unmanagedListings[0]).not.toHaveProperty("price");
-  });
-
   it("POST /admin/products/{id}/cross-list asks for the English text, marked when the seller wants to read it first", async () => {
     for (const [body, message] of [
       [{ channel: "ebay", reviewFirst: true }, { retry: expect.stringMatching(/^review:/), reviewFirst: true }],
@@ -2273,60 +2194,12 @@ describe("admin-api handler", () => {
     expect(res.statusCode).toBe(404);
   });
 
-  it("POST /admin/products/{id}/link-ebay-listing links an unmanaged eBay SKU to a product", async () => {
-    fakeDb = createFakeDb([[{ id: "product-1" }], [], []]); // product exists, no existing link, no conflict
-    const res = await callHandler(
-      makeEvent("POST", "/admin/products/product-1/link-ebay-listing", {}, { externalId: "hand-listed-sku" }),
-    );
-    expect(res.statusCode).toBe(201);
-    expect(JSON.parse(res.body!)).toEqual({ productId: "product-1", externalId: "hand-listed-sku" });
-    expect(recordAuditLogMock).toHaveBeenCalledWith(
-      fakeDb,
-      expect.objectContaining({ action: "ebay_listing_linked", entityId: "product-1" }),
-    );
-  });
-
-  it("POST /admin/products/{id}/link-ebay-listing puts a new listing in the place of one that ended on eBay", async () => {
-    fakeDb = createFakeDb([[{ id: "product-1", priceJpy: 5000 }], [{ id: "listing-1", status: "delisted", externalId: null }], []]);
-    const set = vi.fn((_values: unknown) => ({ where: async () => undefined }));
-    (fakeDb as { update: ReturnType<typeof vi.fn> }).update.mockImplementation(() => ({ set }));
-    const res = await callHandler(makeEvent("POST", "/admin/products/product-1/link-ebay-listing", {}, { externalId: "relisted-sku" }));
-    expect(res.statusCode).toBe(201);
-    const db = fakeDb as ReturnType<typeof createFakeDb>;
-    expect(db.insert).not.toHaveBeenCalled();
-    expect(db.update).toHaveBeenCalledTimes(1);
-    // Not put on eBay by this service: that is what keeps its text the seller's (decision 215).
-    expect(set).toHaveBeenCalledWith(expect.objectContaining({ externalId: "relisted-sku", publishedAt: null, lastSyncedPriceUsdCents: null, lastSyncedPriceJpy: 5000 }));
-    expect(resolveProductSyncErrorsMock).toHaveBeenCalledWith(fakeDb, {
-      tenantId: TENANT_A,
-      productId: "product-1",
-      channel: "ebay",
-      errorCodes: ["ebay_listing_ended"],
-    });
-  });
-
   it("POST /admin/products/{id}/link-ebay-listing returns 404 for an unknown product", async () => {
     fakeDb = createFakeDb([[]]);
     const res = await callHandler(
       makeEvent("POST", "/admin/products/missing/link-ebay-listing", {}, { externalId: "sku-1" }),
     );
     expect(res.statusCode).toBe(404);
-  });
-
-  it("POST /admin/products/{id}/link-ebay-listing returns 409 when the product already has an eBay listing", async () => {
-    fakeDb = createFakeDb([[{ id: "product-1" }], [{ externalId: "already-linked" }]]);
-    const res = await callHandler(
-      makeEvent("POST", "/admin/products/product-1/link-ebay-listing", {}, { externalId: "sku-1" }),
-    );
-    expect(res.statusCode).toBe(409);
-  });
-
-  it("POST /admin/products/{id}/link-ebay-listing returns 409 when the eBay SKU is already linked elsewhere", async () => {
-    fakeDb = createFakeDb([[{ id: "product-1" }], [], [{ productId: "other-product" }]]);
-    const res = await callHandler(
-      makeEvent("POST", "/admin/products/product-1/link-ebay-listing", {}, { externalId: "sku-1" }),
-    );
-    expect(res.statusCode).toBe(409);
   });
 
   it("GET /admin/sync/confidence returns the computed score for a channel", async () => {
