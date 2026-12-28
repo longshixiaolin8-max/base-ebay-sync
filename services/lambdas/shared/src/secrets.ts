@@ -1,4 +1,4 @@
-import type { ChannelAdapter, OAuthTokenSet } from "@ai-ec/core";
+import { type ChannelAdapter, ebayCheckStretch, type OAuthTokenSet } from "@ai-ec/core";
 import { oauthConnections, type Database } from "@ai-ec/db";
 import { eq, and } from "drizzle-orm";
 import { decrypt, encrypt } from "./crypto.js";
@@ -257,6 +257,23 @@ export async function deleteOAuthConnectionsForTenant(
     db,
     and(eq(oauthConnections.tenantId, tenantId), eq(oauthConnections.channel, channel)),
   );
+}
+
+/** Which shops are connected to a site. Ids only, for planning how often to ask it: no shop is shown another's. */
+export async function listConnectedTenantIds(db: Database, channel: string): Promise<Set<string>> {
+  const rows = await db.selectDistinct({ tenantId: oauthConnections.tenantId }).from(oauthConnections).where(eq(oauthConnections.channel, channel));
+  return new Set(rows.map((r) => r.tenantId));
+}
+
+/**
+ * How many times longer than its plan's interval each shop waits between looks at its eBay
+ * orders, so that all shops together stay inside eBay's calls a day (ebayCheckStretch). The
+ * connected shops are only counted once there are enough shops for it to matter.
+ */
+export async function currentEbayCheckStretch(db: Database, shops: ReadonlyArray<{ id: string; plan: string }>): Promise<number> {
+  if (ebayCheckStretch(shops.map((s) => s.plan)) === 1) return 1;
+  const connected = await listConnectedTenantIds(db, "ebay");
+  return ebayCheckStretch(shops.filter((s) => connected.has(s.id)).map((s) => s.plan));
 }
 
 export async function listConnectedAccountIds(db: Database, tenantId: string, channel: string): Promise<string[]> {

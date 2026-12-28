@@ -145,7 +145,7 @@ export default function OnboardingPage() {
       notify("eBay で売れたら、すぐ知らせてもらうようにしました。", "success");
     } catch (err) {
       console.error("eBay notification setup failed:", (err as Error).message);
-      notify("eBay がこの設定を受け付けませんでした。eBay の売上は、今までどおり1分ごとに確認しています。");
+      notify("eBay がこの設定を受け付けませんでした。eBay の売上は、今までどおりこのサービスが数分おきに確認しています。");
     } finally {
       setBusy(null);
     }

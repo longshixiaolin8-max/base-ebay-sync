@@ -15,13 +15,16 @@ const getAppCredentialsMock = vi.fn();
 const listConnectedAccountIdsMock = vi.fn();
 const pollChannelSalesMock = vi.fn().mockResolvedValue({ complete: true });
 let budget = Infinity;
+const createEbayAdapterMock = vi.fn((..._args: unknown[]): unknown => undefined);
 const checkOrderCancellationsMock = vi.fn(async (..._args: unknown[]) => ({ cancelled: 0, requested: 0 }));
+const stretchMock = vi.fn(async (..._args: unknown[]) => 1);
 const cancelCheckDueMock = vi.fn((..._args: unknown[]) => false);
 vi.mock("@ai-ec/lambda-shared", () => ({
+  currentEbayCheckStretch: (...args: unknown[]) => stretchMock(...args),
   cancelCheckDue: (...args: unknown[]) => cancelCheckDueMock(...args),
   checkOrderCancellations: (...args: unknown[]) => checkOrderCancellationsMock(...args),
   baseQuotaScope: (shop: string) => `base:${shop}`,
-  createEbayAdapter: vi.fn(),
+  createEbayAdapter: (...args: unknown[]) => createEbayAdapterMock(...args),
   emitChannelIsolatedMetric: (...args: unknown[]) => emitChannelIsolatedMetricMock(...args),
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
   getDb: vi.fn(),
@@ -34,7 +37,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   resolveRecoveredSyncErrors: (...args: unknown[]) => resolveRecoveredSyncErrorsMock(...args),
 }));
 
-const { handler, rotateForMinute, pollChannelIfHealthy, isPollDue, staggerMinute, pollIntervalMinutes, parseSalesPollCursor } = await import("./handler.js");
+const { handler, rotateForMinute, pollChannelIfHealthy, isPollDue, staggerMinute, parseSalesPollCursor } = await import("./handler.js");
 
 describe("handler", () => {
   it("skips a channel the tenant has not connected: no credentials read, no error recorded", async () => {
@@ -129,6 +132,30 @@ describe("handler: cadence and subrequest budget", () => {
     }
   });
 
+  it.each([["standard", 1, 8], ["free", 5, 40]])("with many shops, asks eBay less often and BASE as often as before (%s)", async (plan, baseEvery, ebayEvery) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      stretchMock.mockResolvedValue(8);
+      const asked = { base: 0, ebay: 0 };
+      for (let m = 0; m < 40; m++) {
+        setup([{ id: "shop", plan }]);
+        createEbayAdapterMock.mockReturnValue("ebay");
+        vi.setSystemTime(new Date((1_000_000 * 40 + m) * 60_000));
+        await handler();
+        for (const [, adapter, since] of pollChannelSalesMock.mock.calls as [string, unknown, Date][]) {
+          const site = adapter === "ebay" ? "ebay" : "base";
+          asked[site]++;
+          // Each look goes back to before the one before it.
+          expect(Date.now() - since.getTime()).toBe(((site === "ebay" ? ebayEvery : baseEvery) + 4) * 60_000);
+        }
+      }
+      expect(asked).toEqual({ base: 40 / baseEvery, ebay: 40 / ebayEvery });
+    } finally {
+      stretchMock.mockResolvedValue(1);
+      vi.useRealTimers();
+    }
+  });
+
   it("hands on to a follow-up call when the budget cannot start the next tenant", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(0); // minute 0: the rotation starts at the first tenant
@@ -165,10 +192,9 @@ describe("handler: cadence and subrequest budget", () => {
   });
 
   it("gives every plan but Free a 1-minute interval, and spreads Free tenants over the 5 minutes", () => {
-    expect(pollIntervalMinutes("standard")).toBe(1);
-    expect(pollIntervalMinutes("pro")).toBe(1);
-    expect(pollIntervalMinutes("free")).toBe(5);
     expect(isPollDue("x", "standard", 7)).toBe(true);
+    expect(isPollDue("x", "pro", 7)).toBe(true);
+    expect([0, 1, 2, 3, 4].filter((m) => isPollDue("x", "free", m))).toHaveLength(1);
     const counts = [0, 0, 0, 0, 0];
     for (let i = 0; i < 1000; i++) counts[staggerMinute(`tenant-${i}`, 5)]! += 1;
     for (const c of counts) expect(c).toBeGreaterThan(150); // ~200 each

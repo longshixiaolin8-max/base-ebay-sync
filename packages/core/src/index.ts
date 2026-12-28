@@ -30,6 +30,7 @@ export * from "./scaling.js";
 export * from "./scaling-simulation.js";
 export * from "./api-quota.js";
 export * from "./admission.js";
+export * from "./order-check-pace.js";
 export * from "./stable-slot.js";
 export * from "./listing-glossary.js";
 export * from "./rule-listing.js";

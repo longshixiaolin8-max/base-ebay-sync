@@ -1,6 +1,7 @@
 import {
   DEFAULT_COST_COEFFICIENTS,
   DEFAULT_RESERVE_POLICY,
+  EBAY_ORDER_CALLS_PER_DAY,
   PLAN_CATALOG,
   type ResourceReading,
   type ScalingDecision,
@@ -22,6 +23,7 @@ import {
   auditLog,
   getScalingHistory,
   getScalingPolicy,
+  listWorkerEligibleTenants,
   jstDay,
   measurePlatformUsage,
   recordScalingSnapshot,
@@ -34,6 +36,7 @@ import {
   type PhotoStorage,
   createStripeClient,
   getAppCredentials,
+  currentEbayCheckStretch,
   getDb,
   recordAuditLog,
   sendEmail,
@@ -251,6 +254,52 @@ export async function alertOnLowCapacity(
   return result;
 }
 
+export const EBAY_CHECKS_WIDENED_ACTION = "ebay_order_checks_widened";
+
+/**
+ * With many shops, each one's eBay orders are looked up less often than once a minute, so that
+ * all of them stay inside eBay's calls a day (ebayCheckStretch). Tells the operator once a week:
+ * only eBay can raise the limit, when asked.
+ */
+export async function alertOnWidenedEbayChecks(
+  db: Database,
+  notify: GovernorDeps["notify"],
+  now: Date,
+  listShops: typeof listWorkerEligibleTenants = listWorkerEligibleTenants,
+): Promise<number> {
+  const stretch = await currentEbayCheckStretch(db, await listShops(db));
+  if (stretch === 1) return stretch;
+  const since = new Date(now.getTime() - FREE_TENANT_ALERT_INTERVAL_DAYS * 86_400_000);
+  const [recent] = await db
+    .select({ id: auditLog.id })
+    .from(auditLog)
+    .where(and(eq(auditLog.action, EBAY_CHECKS_WIDENED_ACTION), gte(auditLog.createdAt, since)))
+    .limit(1);
+  if (recent) return stretch;
+  await recordAuditLog(db, {
+    tenantId: null,
+    actor: "system:capacity-governor",
+    action: EBAY_CHECKS_WIDENED_ACTION,
+    entityType: "platform",
+    entityId: "capacity",
+    after: { stretch },
+  });
+  try {
+    await notify(
+      `[容量管理] eBay の注文の確認を ${stretch} 分ごとに広げています`,
+      [
+        `お店が増えたため、eBay の注文の確認を、有料プランは ${stretch} 分ごと、フリーは ${stretch * 5} 分ごとにしています。BASE の確認は変わりません。`,
+        `eBay が受け付ける注文の確認は、全部のお店を合わせて1日 ${EBAY_ORDER_CALLS_PER_DAY.toLocaleString("en-US")} 回までです。超えると、どのお店の売れた商品も分からなくなるため、自動で間隔を広げます。`,
+        "間隔が広いほど、eBay で売れた1点ものが BASE でも売れてしまうことが起きやすくなります。",
+        "短く戻すには、eBay に上限を上げてもらう申請が必要です(無料): https://developer.ebay.com/grow/application-growth-check",
+      ].join("\n"),
+    );
+  } catch (err) {
+    console.error("capacity-governor: widened-checks notify failed", (err as Error).message);
+  }
+  return stretch;
+}
+
 /** Sum of the AI budgets of tenants that can use AI: the platform's AI ceiling this month. */
 async function platformAiBudgetJpy(db: Database): Promise<number> {
   const rows = await db
@@ -394,6 +443,7 @@ export async function governCapacity(db: Database, deps: GovernorDeps, now: Date
   }
   const freeTenants = await alertOnFreeTenants(db, deps.notify, now);
   const capacity = await alertOnLowCapacity(db, deps.notify, now, deps.measureAdmission);
+  await alertOnWidenedEbayChecks(db, deps.notify, now);
   const cleanedListingPhotos = deps.photoStorage ? await cleanListingPhotos(db, deps.photoStorage, now) : 0;
   return { takenOn, decision, changed, stripe: stripeStatus, freeTenants, capacity, prunedJobs, cleanedListingPhotos, prunedChanges };
 }

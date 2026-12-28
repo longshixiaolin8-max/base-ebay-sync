@@ -1,4 +1,5 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
+import { pollIntervalMinutes } from "@ai-ec/core";
 import { isChannelIsolated, listWorkerEligibleTenants } from "@ai-ec/db";
 import {
   type CancelCheckSites,
@@ -6,6 +7,7 @@ import {
   checkOrderCancellations,
   baseQuotaScope,
   createEbayAdapter,
+  currentEbayCheckStretch,
   emitChannelIsolatedMetric,
   getAppCredentials,
   listConnectedAccountIds,
@@ -32,16 +34,6 @@ import {
 // A single pass per invocation, relying on the 1-minute EventBridge schedule alone for
 // cadence, is the right tradeoff: double-sell risk within a <75s window is already rare
 // regardless of 15s vs 60s granularity, and the cost difference is not.
-/**
- * Poll interval per plan, in minutes. Paid plans are polled every minute. The Free plan is
- * polled every 5 minutes, each Free tenant at its own minute (staggerMinute), so the load
- * is spread evenly: Free tenants cost a fifth of the poll requests of paid ones
- * (docs/commerce-os/CAPACITY-WORKERS.md, "sales-poller").
- */
-export function pollIntervalMinutes(plan: string): number {
-  return plan === "free" ? 5 : 1;
-}
-
 /** Lookback = interval + this margin, so consecutive polls overlap: an order BASE or eBay
  *  lists a little late is still seen. 1 + 4 = the 5 minutes paid tenants always had. */
 export const LOOKBACK_MARGIN_MS = 4 * 60 * 1000;
@@ -62,8 +54,9 @@ export function staggerMinute(tenantId: string, interval: number): number {
   return h % interval;
 }
 
-export function isPollDue(tenantId: string, plan: string, minuteIndex: number): boolean {
-  const interval = pollIntervalMinutes(plan);
+/** `stretch`: how much longer the interval is on this site than the plan's (ebayCheckStretch); a stretched minute is always one of the plan's own. */
+export function isPollDue(tenantId: string, plan: string, minuteIndex: number, stretch = 1): boolean {
+  const interval = pollIntervalMinutes(plan) * stretch;
   return interval === 1 || minuteIndex % interval === staggerMinute(tenantId, interval);
 }
 
@@ -121,20 +114,21 @@ export async function handler(opts: { after?: string } = {}): Promise<{ next?: s
   const minuteIndex = resume?.minuteIndex ?? Math.floor(Date.now() / 60_000);
   const sorted = [...(await listWorkerEligibleTenants(db))].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const tenants = rotateForMinute(sorted, minuteIndex);
+  const stretch = await currentEbayCheckStretch(db, sorted);
   const resumeAt = resume ? tenants.findIndex((t) => t.id === resume.tenantId) : 0;
 
   for (const tenant of tenants.slice(Math.max(0, resumeAt))) {
     if (!isPollDue(tenant.id, tenant.plan, minuteIndex)) continue;
     if (!hasSubrequestBudget(MIN_FETCHES_TO_START_TENANT)) return { next: formatSalesPollCursor(minuteIndex, tenant.id) };
 
-    const since = new Date(Date.now() - pollIntervalMinutes(tenant.plan) * 60_000 - LOOKBACK_MARGIN_MS);
+    const since = (times: number) => new Date(Date.now() - pollIntervalMinutes(tenant.plan) * times * 60_000 - LOOKBACK_MARGIN_MS);
     const canFetchMore = () => hasSubrequestBudget(1);
     let complete = true;
 
     if (await hasConnectedAccount(db, tenant.id, "base")) {
       await pollChannelIfHealthy(db, tenant.id, "base", async () => {
         const baseCreds = await getAppCredentials<{ clientId: string; clientSecret: string }>("base");
-        const result = await pollChannelSales(tenant.id, new BaseAdapter(baseCreds), since, db, queues.inventorySync, {
+        const result = await pollChannelSales(tenant.id, new BaseAdapter(baseCreds), since(1), db, queues.inventorySync, {
           canFetchMore,
           catchUp: CATCH_UP,
           quotaScope: baseQuotaScope,
@@ -143,10 +137,10 @@ export async function handler(opts: { after?: string } = {}): Promise<{ next?: s
       });
     }
 
-    if (await hasConnectedAccount(db, tenant.id, "ebay")) {
+    if (isPollDue(tenant.id, tenant.plan, minuteIndex, stretch) && (await hasConnectedAccount(db, tenant.id, "ebay"))) {
       await pollChannelIfHealthy(db, tenant.id, "ebay", async () => {
         const ebayCreds = await getAppCredentials<EbayAppCredentials>("ebay");
-        const result = await pollChannelSales(tenant.id, createEbayAdapter(ebayCreds), since, db, queues.inventorySync, { canFetchMore, catchUp: CATCH_UP });
+        const result = await pollChannelSales(tenant.id, createEbayAdapter(ebayCreds), since(stretch), db, queues.inventorySync, { canFetchMore, catchUp: CATCH_UP });
         if (!result.complete) complete = false;
       });
     }

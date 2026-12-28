@@ -3,7 +3,7 @@ import { getScalingHistory, getServiceState, setScalingPolicy } from "@ai-ec/db"
 import { getDb } from "@ai-ec/lambda-shared";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { type StripeMoney, alertOnFreeTenants, alertOnLowCapacity, governCapacity } from "./handler.js";
+import { type StripeMoney, alertOnFreeTenants, alertOnLowCapacity, alertOnWidenedEbayChecks, governCapacity } from "./handler.js";
 
 /**
  * Mock test of the daily governor on a real Postgres (V14.1 模擬試験): fake Stripe, real
@@ -124,6 +124,34 @@ describe.skipIf(!DATABASE_URL)("capacity governor (real Postgres, fake Stripe)",
     const r = await governCapacity(db, { readStripe: stripeOk(), notify, measureAdmission: roomy }, new Date(Date.UTC(2027, 2, 4, 1)));
     expect(r.decision.resources.map((x) => x.resource).sort()).toEqual(["aiCost", "dbStorage", "jobsPerDay"]);
     expect(await getScalingHistory(db, 30)).toHaveLength(4);
+  });
+
+  it("tells the operator once a week that eBay orders are looked up less often, counting only shops connected to eBay", async () => {
+    const name = "governor-ebay-pace";
+    const made = await db.execute<{ id: string }>(sql`INSERT INTO tenants (name, plan) SELECT ${name}, 'standard' FROM generate_series(1, 61) RETURNING id`);
+    const shops = made.map((t) => ({ id: t.id, plan: "standard" }));
+    const list = async () => shops as never;
+    const connect = (ids: string[], channel: string) =>
+      db.execute(sql`INSERT INTO oauth_connections (tenant_id, channel, external_account_id, encrypted_token, expires_at) SELECT id, ${channel}, 'default', 'x', now() FROM tenants WHERE id IN (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})`);
+    const ids = shops.map((s) => s.id);
+    const t0 = new Date();
+    try {
+      // 61 shops, 58 of them on eBay (the others only on BASE): every minute still fits.
+      await connect(ids, "base");
+      await connect(ids.slice(0, 58), "ebay");
+      expect(await alertOnWidenedEbayChecks(db, notify, t0, list)).toBe(1);
+      expect(notify).not.toHaveBeenCalled();
+      await connect(ids.slice(58), "ebay");
+      expect(await alertOnWidenedEbayChecks(db, notify, t0, list)).toBe(2);
+      await alertOnWidenedEbayChecks(db, notify, new Date(t0.getTime() + 86_400_000), list);
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify.mock.calls[0]![0]).toContain("2 分ごと");
+      expect(notify.mock.calls[0]![1]).toContain("フリーは 10 分ごと");
+    } finally {
+      await db.execute(sql`DELETE FROM oauth_connections WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${name})`);
+      await db.execute(sql`DELETE FROM tenants WHERE name = ${name}`);
+      await db.execute(sql`DELETE FROM audit_log WHERE action = 'ebay_order_checks_widened'`);
+    }
   });
 
   it("reports the tenant slots left, and tells the operator once a week when few Standard slots remain", async () => {
