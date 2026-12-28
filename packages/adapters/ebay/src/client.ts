@@ -413,19 +413,34 @@ interface EbayOrdersResponse {
  * account" plus "https://ebaypayonboardingweb.ebay.com/seller-reg?client=THIRD_PARTY_API".
  * Without this, that actionable detail was buried in a raw JSON blob only visible by
  * querying the database directly; no seller using this platform could self-serve it.
+ *
+ * errorId 25019 says the same thing whatever is wrong ("may contain improper words, or the
+ * listing or seller may be in violation of eBay policy"). What it really is comes as a sentence
+ * in the parameters (seen live 2026-12-28: a payout account not verified yet), so that is the
+ * message.
  */
 function parseEbayErrorDetail(body: string): { userMessage: string; actionUrl?: string } | null {
-  let parsed: { errors?: Array<{ message?: string; longMessage?: string; parameters?: Array<{ value?: string }> }> };
+  let parsed: { errors?: Array<{ errorId?: number; message?: string; longMessage?: string; parameters?: Array<{ value?: string }> }> };
   try {
     parsed = JSON.parse(body);
   } catch {
     return null;
   }
   const first = parsed.errors?.[0];
-  const userMessage = first?.longMessage ?? first?.message;
+  const userMessage = (first?.errorId === 25019 ? sentenceIn(first.parameters) : null) ?? first?.longMessage ?? first?.message;
   if (!userMessage) return null;
   const actionUrl = first?.parameters?.map((p) => p.value).find((v) => typeof v === "string" && /^https?:\/\//.test(v));
   return { userMessage, actionUrl };
+}
+
+/** The first parameter that is a sentence for people: not markup, a link, a code or a number. */
+function sentenceIn(parameters: Array<{ value?: string }> | undefined): string | null {
+  for (const { value } of parameters ?? []) {
+    if (typeof value !== "string" || /[<>]|^https?:/.test(value)) continue;
+    const text = value.replace(/\{URL\d+\}[\s|]*/g, "").replace(/\s+/g, " ").trim();
+    if (text.split(" ").length >= 5) return text;
+  }
+  return null;
 }
 
 /**

@@ -1470,6 +1470,31 @@ describe("EbayAdapter", () => {
       }
     });
 
+    it("takes what 25019 really means from its parameters, not the words it always comes with", () => {
+      const general = "Cannot revise listing. The title and/or description may contain improper words, or the listing or seller may be in violation of eBay policy.";
+      const said = (...values: string[]) =>
+        new EbayApiError(400, JSON.stringify({ errors: [{ errorId: 25019, message: general, parameters: values.map((value, i) => ({ name: String(i), value })) }] }));
+      const link = "https://www.payoneer.com/solutions/marketplaces-networks/ebay-payout/";
+      const real = said(
+        `<p>eBay has partnered with Payoneer to deliver payouts to you.</p><p><a href=${link}>Other</a></p>`,
+        "eBay has partnered with Payoneer to deliver payouts to you. Payoneer will contact you to verify your status. {URL0} | {URL1}| {URL2} After you confirm your account is ready, come back to eBay.",
+        "SRM_ROW_Payoneer_KYC_failure_block",
+        "1192182",
+        link,
+        "Australia",
+      );
+      expect(real.userMessage).toBe(
+        "eBay has partnered with Payoneer to deliver payouts to you. Payoneer will contact you to verify your status. After you confirm your account is ready, come back to eBay.",
+      );
+      expect(real.actionUrl).toBe(link);
+      // Nothing but codes, names and links: eBay's general words are all there is.
+      expect(said("SRM_ROW_block", "1192182", link, "United Kingdom").userMessage).toBe(general);
+      expect(said().userMessage).toBe(general);
+      // Other errors say it in the message itself; a sentence among their parameters is not it.
+      const other = new EbayApiError(400, JSON.stringify({ errors: [{ errorId: 25002, message: "A user error has occurred.", parameters: [{ value: "one two three four five six" }] }] }));
+      expect(other.userMessage).toBe("A user error has occurred.");
+    });
+
     it("leaves userMessage/actionUrl undefined for a body that isn't eBay's error JSON shape", () => {
       const error = new EbayApiError(500, "Internal Server Error");
       expect(error.userMessage).toBeUndefined();
