@@ -9,6 +9,7 @@ const DATABASE_URL = process.env.DATABASE_URL;
 const NAME = "changed-before-publish-test";
 let db: Database;
 
+let baseSays: "ok" | "hidden" = "ok";
 const createListing = vi.fn(async (..._args: unknown[]) => ({ externalId: "base-100000001" }));
 const claimed: { id: string; payload: unknown; attempts: number }[] = [];
 vi.mock("@ai-ec/lambda-shared", async (original) => ({
@@ -17,7 +18,7 @@ vi.mock("@ai-ec/lambda-shared", async (original) => ({
   getAppCredentials: async () => ({}),
   listConnectedAccountIds: async () => ["account"],
   getValidAccessToken: async () => "token",
-  checkBaseItemForEbay: async () => "ok",
+  checkBaseItemForEbay: async () => baseSays,
   measureImageSize: async () => ({ width: 1280, height: 1280 }),
   checkConditionForCategory: async () => ({ status: "ok", send: "NEW" }),
   fetchFxRate: async () => ({ fxRateUsdPerJpy: 0.0065 }),
@@ -27,6 +28,7 @@ vi.mock("@ai-ec/lambda-shared", async (original) => ({
     ({ createListing, getApplicationAccessToken: async () => "app", getRequiredItemAspects: async () => [] }) as unknown as EbayAdapter,
 }));
 const { handler } = await import("./handler.js");
+const { HIDDEN_ON_BASE_MESSAGE } = await import("@ai-ec/lambda-shared");
 
 const text = { title: "見本の腕輪", descriptionHtml: "見本です。", images: ["https://img.example/1.jpg"] };
 const hashAt = (priceJpy: number, title = text.title) => contentHash({ ...text, title, priceJpy });
@@ -61,6 +63,7 @@ describe.skipIf(!DATABASE_URL)("a product changed on BASE between the approval a
   });
   beforeEach(async () => {
     claimed.length = 0;
+    baseSays = "ok";
     await clear();
     tenant = (await one<{ id: string }>(sql`INSERT INTO tenants (name, plan, status, ebay_location_key, ebay_fulfillment_policy_id, ebay_payment_policy_id, ebay_return_policy_id) VALUES (${NAME}, 'pro', 'active', 'shop', 'f', 'p', 'r') RETURNING id`)).id;
     product = (await one<{ id: string }>(sql`INSERT INTO product_master (tenant_id, sku, source_channel, title, description_ja, price_jpy, images, content_hash, status) VALUES (${tenant}, 'base-100000001', 'base', ${text.title}, ${text.descriptionHtml}, 10000, ${JSON.stringify(text.images)}::jsonb, ${hashAt(10000)}, 'active') RETURNING id`)).id;
@@ -87,6 +90,19 @@ describe.skipIf(!DATABASE_URL)("a product changed on BASE between the approval a
     expect([await run(), await listing()]).toEqual(["completed", { status: "pending_approval", error: PLAN_STOPPED_AT_SCHEDULE }]);
     expect(createListing).not.toHaveBeenCalled();
     await db.execute(sql`UPDATE tenants SET status = 'active' WHERE id = ${tenant}`);
+    await run();
+    expect(createListing).toHaveBeenCalledOnce();
+    expect(await listing()).toEqual({ status: "published", error: null });
+  });
+
+  it("does not list by itself what is hidden on BASE; the seller's own approval does", async () => {
+    baseSays = "hidden";
+    const approved = job.payload as object;
+    job.payload = { ...approved, auto: true };
+    expect([await run(), await listing()]).toEqual(["completed", { status: "pending_approval", error: HIDDEN_ON_BASE_MESSAGE }]);
+    expect(createListing).not.toHaveBeenCalled();
+    expect(await db.execute(sql`SELECT 1 FROM sync_errors WHERE tenant_id = ${tenant}`)).toHaveLength(0);
+    job.payload = approved;
     await run();
     expect(createListing).toHaveBeenCalledOnce();
     expect(await listing()).toEqual({ status: "published", error: null });

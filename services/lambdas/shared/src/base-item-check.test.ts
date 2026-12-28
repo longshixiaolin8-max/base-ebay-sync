@@ -40,6 +40,13 @@ describe("checkBaseItemForEbay", () => {
     expect(await check()).toBe("not_connected");
   });
 
+  it("tells an item hidden from the shop apart, after what cannot be listed at all", async () => {
+    getProduct.mockResolvedValueOnce({ externalId: "123", hidden: true });
+    expect(await check()).toBe("hidden");
+    getProduct.mockResolvedValueOnce({ externalId: "123", hidden: true, hasVariations: true });
+    expect(await check()).toBe("variations");
+  });
+
   it("waits while BASE's limit is spent, and never says ok when BASE cannot be read", async () => {
     usage.hour = 5_000;
     expect(await check()).toBe("quota");

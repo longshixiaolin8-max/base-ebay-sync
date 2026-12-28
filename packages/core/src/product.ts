@@ -67,6 +67,8 @@ export interface ExternalProduct {
   identifier?: string;
   /** BASE: the item has variations (色・サイズ): its stock is the sum of theirs, set per variation. */
   hasVariations?: boolean;
+  /** BASE: 非公開, not shown in the shop. */
+  hidden?: boolean;
 }
 
 export interface SaleEvent {

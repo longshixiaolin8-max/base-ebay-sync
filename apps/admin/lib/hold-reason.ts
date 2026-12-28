@@ -14,6 +14,7 @@ const HOLD_REASON: Record<string, string> = {
   ...AUTO_PUBLISH_HOLD_LABELS,
   ...PRICE_HOLD,
   daily_cap_reached: "1日の自動出品数の上限に達しました",
+  hidden_on_base: "BASE で非公開の商品です",
   plan_limit_reached: "ご利用のプランの上限に達しました",
 };
 

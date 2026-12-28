@@ -23,8 +23,11 @@ export const BASE_ITEM_HOLD_MESSAGES: Record<BaseItemHold, string> = {
   not_connected: "BASE とのつながりが切れているため、eBay への出品を止めました。設定から BASE をつなぎ直してから、もう一度承認してください。",
 };
 
-/** "quota": BASE's hourly or daily limit is spent; ask again later. Throws when BASE cannot be read. */
-export async function checkBaseItemForEbay(db: Database, tenantId: string, sku: string): Promise<"ok" | "quota" | BaseItemHold> {
+/** Auto-publish does not put on eBay what the shop does not show yet; the seller may, by approving it (decision 212). */
+export const HIDDEN_ON_BASE_MESSAGE = "BASE で非公開の商品なので、自動では eBay に出していません。eBay に出してよければ、承認してください。";
+
+/** "hidden": 非公開 in the shop. "quota": BASE's hourly or daily limit is spent; ask again later. Throws when BASE cannot be read. */
+export async function checkBaseItemForEbay(db: Database, tenantId: string, sku: string): Promise<"ok" | "hidden" | "quota" | BaseItemHold> {
   if (!sku.startsWith("base-")) return "ok"; // made here for eBay: no variations
   const [accountId] = await listConnectedAccountIds(db, tenantId, "base");
   if (!accountId) return "not_connected";
@@ -33,5 +36,6 @@ export async function checkBaseItemForEbay(db: Database, tenantId: string, sku: 
   const run = await runWithApiQuota(db, baseQuotaScope(accountId), () => adapter.getProduct(accessToken, sku.slice("base-".length)), { share: 1 });
   if (!run.ran) return "quota";
   if (!run.value) return "not_found";
-  return run.value.hasVariations ? "variations" : "ok";
+  if (run.value.hasVariations) return "variations";
+  return run.value.hidden ? "hidden" : "ok";
 }
