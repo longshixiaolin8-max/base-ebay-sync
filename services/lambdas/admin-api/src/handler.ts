@@ -278,6 +278,7 @@ import {
   signState,
   signWebhookDestinationToken,
   verifyBearerToken,
+  type CallerRefusedError,
   type EbayAppCredentials,
   type ShopifyAppCredentials,
   type StripeAppCredentials,
@@ -637,20 +638,14 @@ const identityByEvent = new WeakMap<APIGatewayProxyEventV2, { tenantId: string; 
  * Verifies the request's bearer access token against Supabase Auth (replacing what API
  * Gateway's HttpJwtAuthorizer + Cognito used to do upstream of this Lambda), and caches the
  * result for this one event so actorFromEvent below stays a cheap, synchronous read
- * everywhere else in this file. Fails closed into MissingTenantClaimError -- never falls
- * back to any default tenant -- so an invalid token or a user with no tenant_id in
- * app_metadata can never silently act as a different tenant.
+ * everywhere else in this file. Fails closed -- never falls back to any default tenant: a
+ * token that is not accepted (CallerRefusedError) or a user with no tenant_id in app_metadata
+ * (MissingTenantClaimError) can never silently act as a different tenant.
  */
 async function verifyAndCacheIdentity(event: APIGatewayProxyEventV2): Promise<string> {
-  let tenantId: string | undefined;
-  let actor = "unknown-admin";
-  try {
-    const identity = await verifyBearerToken(event.headers?.["authorization"] ?? event.headers?.["Authorization"]);
-    tenantId = identity.tenantId;
-    actor = identity.email || actor;
-  } catch {
-    // fall through to the fail-closed check below
-  }
+  const identity = await verifyBearerToken(event.headers?.["authorization"] ?? event.headers?.["Authorization"]);
+  const tenantId = identity.tenantId;
+  const actor = identity.email || "unknown-admin";
   if (!tenantId) {
     emitSecurityDenialMetric("tenant_claim_missing");
     throw new MissingTenantClaimError();
@@ -5449,6 +5444,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (err instanceof MissingTenantClaimError) {
       return json(403, { error: "missing_tenant_claim" });
     }
+    // Told apart, so that a screen asks to sign in again only when that helps.
+    const refusal = (err as Partial<CallerRefusedError>).refusal;
+    if (refusal === "unavailable") {
+      console.error("admin-api: sign-in not checked", (err as Error).message);
+      return json(503, { error: "sign_in_unavailable", message: "いまログインを確かめられません。少し待ってから、もう一度お試しください。" });
+    }
+    if (refusal === "sign_in") return json(401, { error: "sign_in_required" });
     // A V2 feature deployed before its migration (0038-0040): say so plainly instead of a
     // database error. Nothing was written (the statement that needed the table failed first).
     if (isUndefinedTable(err)) {

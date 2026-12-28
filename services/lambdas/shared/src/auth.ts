@@ -23,19 +23,52 @@ export interface VerifiedIdentity {
 }
 
 /**
+ * Why a caller is turned away. "sign_in": no sign-in, one that ended, or a password without the
+ * code of an account that has one. "unavailable": Supabase could not be asked, which says nothing
+ * about the sign-in.
+ */
+export class CallerRefusedError extends Error {
+  constructor(
+    readonly refusal: "sign_in" | "unavailable",
+    message: string,
+  ) {
+    super(message);
+    this.name = "CallerRefusedError";
+  }
+}
+
+/** "aal2" once the code was given too; a token without the claim is password only
+ *  (https://supabase.com/docs/guides/auth/auth-mfa). Read only from a token Supabase accepted. */
+function assuranceLevel(token: string): string {
+  try {
+    const claims = JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString("utf8")) as { aal?: unknown } | null;
+    return typeof claims?.aal === "string" ? claims.aal : "aal1";
+  } catch {
+    return "aal1";
+  }
+}
+
+/**
  * Verifies a bearer access token against Supabase's own auth server -- this replaces
  * what API Gateway's HttpJwtAuthorizer used to do upstream of every Lambda invocation.
  * It's a network round-trip per call rather than a local JWT/JWKS check, which costs a
  * little latency but needs no key material of its own to manage.
+ *
+ * The code of the second step is checked here as well as on the screens: a password alone is
+ * enough to get a token from Supabase and call this API without any screen (decision 240).
  */
 export async function verifyBearerToken(authHeader: string | undefined): Promise<VerifiedIdentity> {
   if (!authHeader?.startsWith("Bearer ")) {
-    throw new Error("Missing or malformed Authorization header");
+    throw new CallerRefusedError("sign_in", "Missing or malformed Authorization header");
   }
   const token = authHeader.slice("Bearer ".length);
   const { data, error } = await supabaseAdmin().auth.getUser(token);
+  if (error?.name === "AuthRetryableFetchError") throw new CallerRefusedError("unavailable", `Supabase Auth did not answer: ${error.message}`);
   if (error || !data.user) {
-    throw new Error(`Invalid or expired access token${error ? `: ${error.message}` : ""}`);
+    throw new CallerRefusedError("sign_in", `Invalid or expired access token${error ? `: ${error.message}` : ""}`);
+  }
+  if (data.user.factors?.some((f) => f.status === "verified") && assuranceLevel(token) !== "aal2") {
+    throw new CallerRefusedError("sign_in", "The second step was not completed");
   }
   return {
     userId: data.user.id,

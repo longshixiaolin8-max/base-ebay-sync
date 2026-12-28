@@ -6,8 +6,11 @@
 export const INTERNAL_ERROR_MESSAGE = "サーバーで一時的な問題が起きました。少し待ってからもう一度お試しください。";
 export const OFFLINE_MESSAGE = "通信できませんでした。電波の状態を確かめて、もう一度お試しください。";
 
+const SIGN_IN_AGAIN = "ログインの期限が切れました。この画面を閉じずに、別のタブでもう一度ログインしてから、同じボタンを押してください。打った内容は残ります。";
+
 /** Codes the server sends without a sentence, for what a seller can run into. */
 const CODE_TEXT: Record<string, string> = {
+  sign_in_required: SIGN_IN_AGAIN,
   no_ebay_account_connected: "eBay がつながっていません。「BASE・eBayの接続」でつないでください。",
   no_base_account_connected: "BASE がつながっていません。「BASE・eBayの接続」でつないでください。",
   channel_not_configured: "このサイトとの接続は、まだ使えません。",
@@ -41,7 +44,7 @@ function statusText(status: number | undefined): string {
   if (status >= 500) return INTERNAL_ERROR_MESSAGE;
   switch (status) {
     case 401:
-      return "ログインの期限が切れました。この画面を閉じずに、別のタブでもう一度ログインしてから、同じボタンを押してください。打った内容は残ります。";
+      return SIGN_IN_AGAIN;
     case 403:
       return "このアカウントでは、この操作はできません。";
     case 404:

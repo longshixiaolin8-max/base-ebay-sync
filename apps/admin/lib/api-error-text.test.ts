@@ -7,6 +7,11 @@ import { apiErrorText, INTERNAL_ERROR_MESSAGE, OFFLINE_MESSAGE } from "./api-err
 const api = (status: number, body: unknown) => apiErrorText(toApiError(status, typeof body === "string" ? body : JSON.stringify(body), "Status Line"));
 
 describe("apiErrorText", () => {
+  it("says how to go on after the sign-in ended, with no code at the end", () => {
+    expect(api(401, { error: "sign_in_required" })).toBe(apiErrorText({ status: 401 }));
+    expect(api(401, { error: "sign_in_required" })).toMatch(/別のタブで.*打った内容は残ります。$/);
+  });
+
   it("shows the server's own Japanese sentence as it is", () => {
     expect(api(409, { error: "already_published", message: "写真が足りません" })).toBe("写真が足りません");
     expect(apiErrorText(new Error("在庫が変わりました。"))).toBe("在庫が変わりました。");

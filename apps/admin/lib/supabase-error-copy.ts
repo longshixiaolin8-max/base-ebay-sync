@@ -17,6 +17,7 @@ const SUPABASE_ERROR_MESSAGE: Record<string, string> = {
   over_request_rate_limit: "リクエストが多すぎます。しばらくしてからもう一度お試しください。",
   over_sms_send_rate_limit: "リクエストが多すぎます。しばらくしてからもう一度お試しください。",
   over_email_send_rate_limit: "リクエストが多すぎます。しばらくしてからもう一度お試しください。",
+  insufficient_aal: "6桁のコードまで済ませたログインが必要です。一度ログアウトして、ログインし直してください。",
   same_password: "現在のパスワードと同じです。別のパスワードを設定してください。",
 };
 
