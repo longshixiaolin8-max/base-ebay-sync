@@ -5134,6 +5134,7 @@ describe("admin-api handler", () => {
       const body = JSON.parse(res.body!);
       expect(body.policy).toEqual(DEFAULT_SCALING_POLICY);
       expect(body.latest).toMatchObject({ takenOn: "2026-12-07" });
+      expect(body.business).toBeNull(); // that day was recorded before members were counted
       expect(body.serviceState).toEqual(SERVICE_NORMAL);
       expect(body.upgradeOptions.map((o: { id: string }) => o.id)).toEqual(expect.arrayContaining(["supabase_pro", "cloudflare_workers_paid"]));
 

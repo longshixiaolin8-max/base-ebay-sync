@@ -3,6 +3,7 @@ import {
   DEFAULT_RESERVE_POLICY,
   EBAY_ORDER_CALLS_PER_DAY,
   PLAN_CATALOG,
+  type MemberCounts,
   type ResourceReading,
   type ScalingDecision,
   type ScalingResource,
@@ -25,6 +26,7 @@ import {
   getScalingPolicy,
   listWorkerEligibleTenants,
   jstDay,
+  measureMembers,
   measurePlatformUsage,
   recordScalingSnapshot,
   tenants,
@@ -64,6 +66,8 @@ export interface StripeMoney {
   overduePayouts: number;
   /** Sum of active subscriptions' monthly prices (JPY is zero-decimal in Stripe). */
   monthlyRecurringRevenueJpy: number;
+  /** How many subscriptions that sum adds up. */
+  chargedContracts: number;
 }
 
 const PAYOUT_GRACE_MS = 2 * 86_400_000;
@@ -83,13 +87,16 @@ export async function readStripeMoney(now: Date = new Date()): Promise<StripeMon
     (p) => (p.status === "pending" || p.status === "in_transit") && p.arrival_date * 1000 < now.getTime() - PAYOUT_GRACE_MS,
   ).length;
   let mrr = 0;
+  let chargedContracts = 0;
   for await (const sub of stripe.subscriptions.list({ status: "active", limit: 100 })) {
+    const before = mrr;
     for (const item of sub.items.data) {
       if (item.price.currency !== "jpy" || item.price.recurring?.interval !== "month") continue;
       mrr += (item.price.unit_amount ?? 0) * (item.quantity ?? 1);
     }
+    if (mrr > before) chargedContracts += 1;
   }
-  return { availableJpy: jpy(balance.available), pendingJpy: jpy(balance.pending), overduePayouts, monthlyRecurringRevenueJpy: mrr };
+  return { availableJpy: jpy(balance.available), pendingJpy: jpy(balance.pending), overduePayouts, monthlyRecurringRevenueJpy: mrr, chargedContracts };
 }
 
 export interface GovernorDeps {
@@ -413,7 +420,20 @@ export async function governCapacity(db: Database, deps: GovernorDeps, now: Date
     usdJpyMarket: null,
   });
 
-  const previous = await recordScalingSnapshot(db, takenOn, readings, decision);
+  // Kept with the day so "how many were paying a month ago" can be answered later. The day's
+  // decision matters more: it is recorded even when the counts could not be read.
+  let members: MemberCounts | undefined;
+  try {
+    members = {
+      ...(await measureMembers(db, now)),
+      mrrJpy: stripe?.monthlyRecurringRevenueJpy ?? null,
+      chargedContracts: stripe?.chargedContracts ?? null,
+    };
+  } catch (err) {
+    console.error("capacity-governor: member count failed", (err as Error).message);
+  }
+
+  const previous = await recordScalingSnapshot(db, takenOn, readings, members ? { ...decision, members } : decision);
   const changed = !previous || actionKey(previous.decision) !== actionKey(decision);
   if (changed) {
     await recordAuditLog(db, {
