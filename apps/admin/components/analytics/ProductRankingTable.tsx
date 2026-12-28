@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { EmptyState, SkeletonRows } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { ChevronIcon } from "@/components/icons";
 import { Tabs } from "@/components/ui/Tabs";
 import { useIsPhone } from "@/lib/use-is-phone";
@@ -13,12 +13,16 @@ const beforeCost = (p: RankedProduct) => (p.costMissingOrders === 0 ? null : p.c
 export function ProductRankingTable({
   products,
   loading,
+  failed,
+  onRetry,
   sort,
   onSortChange,
   formatJpy,
 }: {
   products: RankedProduct[];
   loading: boolean;
+  failed: boolean;
+  onRetry: () => void;
   sort: "revenue" | "profit" | "orders" | "turnover";
   onSortChange: (s: "revenue" | "profit" | "orders" | "turnover") => void;
   formatJpy: (jpy: number) => string;
@@ -42,6 +46,8 @@ export function ProductRankingTable({
 
       {loading ? (
         <SkeletonRows />
+      ) : failed ? (
+        <LoadFailed onRetry={onRetry} />
       ) : products.length === 0 ? (
         <EmptyState>この期間はまだ注文がありません。</EmptyState>
       ) : isPhone ? (

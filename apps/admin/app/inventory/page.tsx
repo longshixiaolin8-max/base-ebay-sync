@@ -1,12 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { bulkRebuildConfirm, bulkRebuildNothing, type StockRebuild } from "@/lib/stock-rebuild-copy";
 import { useOpenedRow } from "@/lib/use-opened-row";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { Topbar } from "@/components/Topbar";
-import { EmptyState, SkeletonRows } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { useToast } from "@/components/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { KpiCard } from "@/components/ui/KpiCard";
@@ -28,6 +28,10 @@ export default function InventoryPage() {
   const [healthByChannel, setHealthByChannel] = useState<InventoryHealthByChannel | null>(null);
   const [trend, setTrend] = useState<InventoryTrendPoint[]>([]);
   const [listLoading, setListLoading] = useState(true);
+  const [listFailed, setListFailed] = useState(false);
+  /** Only the latest answer counts, for the list and for the opened product. */
+  const listRequest = useRef(0);
+  const detailRequest = useRef(0);
 
   const [q, setQ] = useState("");
   const [diffStatus, setDiffStatus] = useState("all");
@@ -39,17 +43,23 @@ export default function InventoryPage() {
   const [bulkReconstructing, setBulkReconstructing] = useState(false);
 
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
+  const selectedNow = useRef<string | null>(null);
+  selectedNow.current = selectedProductId;
   const { isPhone, sideRef, openOnPhone, backToList } = useOpenedRow(selectedProductId, setSelectedProductId);
   const [detail, setDetail] = useState<ProductDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailFailed, setDetailFailed] = useState(false);
   const [activeTab, setActiveTab] = useState<"overview" | "history">("overview");
   const [syncTrace, setSyncTrace] = useState<SyncTraceEntry[]>([]);
   const [syncTraceLoading, setSyncTraceLoading] = useState(false);
+  const [syncTraceFailed, setSyncTraceFailed] = useState(false);
+  const traceRequest = useRef(0);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [possibleDoubleSaleErrorId, setPossibleDoubleSaleErrorId] = useState<string | null>(null);
   const [mismatchErrorId, setMismatchErrorId] = useState<string | null>(null);
 
   const loadProducts = useCallback(async () => {
+    const request = ++listRequest.current;
     setListLoading(true);
     try {
       const params = new URLSearchParams({ limit: String(pageSize), offset: String((page - 1) * pageSize) });
@@ -63,45 +73,61 @@ export default function InventoryPage() {
         inventoryHealthByChannel: InventoryHealthByChannel;
         inventoryTrend: InventoryTrendPoint[];
       }>(`/admin/products/list?${params.toString()}`);
+      if (request !== listRequest.current) return;
+      setListFailed(false);
       setProducts(res.products);
       setTotal(res.total);
       setInventoryKpi(res.inventoryKpi);
       setHealthByChannel(res.inventoryHealthByChannel);
       setTrend(res.inventoryTrend);
     } catch (err) {
+      if (request !== listRequest.current) return;
+      setListFailed(true);
+      setSelectedIds(new Set()); // chosen in a list that is no longer shown
       notify(`在庫一覧を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
-      setListLoading(false);
+      if (request === listRequest.current) setListLoading(false);
     }
   }, [page, pageSize, q, diffStatus, channel, notify]);
 
   const loadDetail = useCallback(async (productId: string) => {
+    // Asked again after a correction, when another product was opened meanwhile: that one stays.
+    if (productId !== selectedNow.current) return;
+    const request = ++detailRequest.current;
     setDetailLoading(true);
+    setDetailFailed(false);
     try {
       const [d, errors] = await Promise.all([
         apiGet<ProductDetail>(`/admin/products/${productId}`),
         apiGet<{ syncErrors: SyncErrorRow[] }>(`/admin/sync-errors?resolved=false&productId=${productId}`),
       ]);
+      if (request !== detailRequest.current) return;
       setDetail(d);
       const doubleSale = errors.syncErrors.find((e) => e.errorCode === "possible_double_sale");
       setPossibleDoubleSaleErrorId(doubleSale?.id ?? null);
       setMismatchErrorId(errors.syncErrors.find((e) => e.errorCode === "inventory_drift")?.id ?? null);
     } catch (err) {
+      if (request !== detailRequest.current) return;
+      setDetailFailed(true);
       notify(`商品詳細を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
-      setDetailLoading(false);
+      if (request === detailRequest.current) setDetailLoading(false);
     }
   }, [notify]);
 
   const loadSyncTrace = useCallback(async (productId: string, limit: number) => {
+    const request = ++traceRequest.current;
     setSyncTraceLoading(true);
+    setSyncTraceFailed(false);
     try {
       const res = await apiGet<SyncTraceEntry[] | { entries: SyncTraceEntry[] }>(`/admin/products/${productId}/sync-trace?limit=${limit}`);
-      setSyncTrace(Array.isArray(res) ? res : res.entries);
+      if (request === traceRequest.current) setSyncTrace(Array.isArray(res) ? res : res.entries);
     } catch (err) {
-      notify(`イベント履歴を読み込めませんでした: ${apiErrorText(err)}`);
+      if (request !== traceRequest.current) return;
+      setSyncTraceFailed(true);
+      notify(`これまでの動きを読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
-      setSyncTraceLoading(false);
+      if (request === traceRequest.current) setSyncTraceLoading(false);
     }
   }, [notify]);
 
@@ -110,9 +136,11 @@ export default function InventoryPage() {
   }, [ready, loadProducts]);
 
   useEffect(() => {
+    setDetail(null); // never the numbers of the product before
+    setSyncTrace([]);
     if (!selectedProductId) {
-      setDetail(null);
-      setSyncTrace([]);
+      detailRequest.current++;
+      traceRequest.current++;
       setActiveTab("overview");
       setHistoryExpanded(false);
       return;
@@ -182,8 +210,10 @@ export default function InventoryPage() {
   const table = (
     <InventoryTable
       products={products}
-      total={total}
+      total={listFailed || (listLoading && products.length === 0) ? null : total}
       loading={listLoading}
+      failed={listFailed}
+      onRetry={() => void loadProducts()}
       q={q}
       onQChange={(v) => {
         setQ(v);
@@ -220,10 +250,14 @@ export default function InventoryPage() {
       row={selectedRow}
       detail={detail}
       loading={detailLoading}
+      failed={detailFailed}
+      onRetry={() => void loadDetail(selectedRow.id)}
       activeTab={activeTab}
       onTabChange={setActiveTab}
       syncTrace={syncTrace}
       syncTraceLoading={syncTraceLoading}
+      syncTraceFailed={syncTraceFailed}
+      onRetryTrace={() => void loadSyncTrace(selectedRow.id, historyExpanded ? 100 : 20)}
       onExpandHistory={handleExpandHistory}
       historyExpanded={historyExpanded}
       onNotify={notify}
@@ -235,7 +269,8 @@ export default function InventoryPage() {
       onClose={isPhone ? undefined : () => setSelectedProductId(null)}
     />
   );
-  const charts = (
+  const waiting = listFailed ? "—" : "...";
+  const charts = listFailed && !healthByChannel ? null : (
     <div className="inventory-charts-row">
       <div className="card card-pad">
         <h2 style={{ marginBottom: "0.75rem" }}>サイトごとの様子</h2>
@@ -266,7 +301,7 @@ export default function InventoryPage() {
               ← 一覧に戻る
             </button>
           </div>
-          {panel ?? <div className="card card-pad">{listLoading ? <SkeletonRows /> : <EmptyState>この商品は、いまの一覧にありません。</EmptyState>}</div>}
+          {panel ?? <div className="card card-pad">{listLoading ? <SkeletonRows /> : listFailed ? <LoadFailed onRetry={() => void loadProducts()} /> : <EmptyState>この商品は、いまの一覧にありません。</EmptyState>}</div>}
         </div>
       </>
     );
@@ -279,10 +314,10 @@ export default function InventoryPage() {
         <PageHeader title="在庫の監視" lead="BASE と eBay に出ている在庫の数が合っているかを、自動で見守ります。" />
 
         <div className="kpi-grid">
-          <KpiCard icon={BoxIcon} color="blue" value={inventoryKpi?.monitored ?? "..."} label="見守っている商品" />
-          <KpiCard icon={AlertIcon} color="orange" value={inventoryKpi?.reconstructPendingCount ?? "..."} label="数の食い違い" />
-          <KpiCard icon={AlertIcon} color="red" value={inventoryKpi?.possibleDoubleSaleCount ?? "..."} label="売り越しの疑い" />
-          <KpiCard icon={ShieldIcon} color="green" value={inventoryKpi?.safetyStockAppliedCount ?? "..."} label="取り置きがある商品" />
+          <KpiCard icon={BoxIcon} color="blue" value={inventoryKpi?.monitored ?? waiting} label="見守っている商品" />
+          <KpiCard icon={AlertIcon} color="orange" value={inventoryKpi?.reconstructPendingCount ?? waiting} label="数の食い違い" />
+          <KpiCard icon={AlertIcon} color="red" value={inventoryKpi?.possibleDoubleSaleCount ?? waiting} label="売り越しの疑い" />
+          <KpiCard icon={ShieldIcon} color="green" value={inventoryKpi?.safetyStockAppliedCount ?? waiting} label="取り置きがある商品" />
         </div>
 
         {!isPhone && charts}

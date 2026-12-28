@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiErrorText, apiDelete, apiGet, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { SkeletonRows } from "@/components/Skeleton";
+import { LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { type ListingTemplate } from "@/lib/new-listing";
@@ -127,10 +127,14 @@ export default function TemplatesPage() {
     setTemplates(list);
   }, []);
 
-  useEffect(() => {
-    if (!ready) return;
+  const open = useCallback(() => {
+    setError(null);
     load().catch((err) => setError(apiErrorText(err)));
-  }, [ready, load]);
+  }, [load]);
+
+  useEffect(() => {
+    if (ready) open();
+  }, [ready, open]);
 
   async function save(channel: "base" | "ebay", ebayCategoryId: string, body: string) {
     setSaving(true);
@@ -185,7 +189,7 @@ export default function TemplatesPage() {
     return (
       <>
         <Topbar />
-        <div className="page">{error ? <p className="new-listing-error">{error}</p> : <SkeletonRows count={3} />}</div>
+        <div className="page">{error ? <LoadFailed onRetry={open} /> : <SkeletonRows count={3} />}</div>
       </>
     );
   }

@@ -8,7 +8,7 @@ import { ERROR_CODE_LABEL } from "@/lib/sync-error-copy";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { ScalingPanel } from "@/components/ScalingPanel";
 import { ScheduledRunsPanel } from "@/components/ScheduledRunsPanel";
-import { EmptyState, SkeletonRows } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 
@@ -42,6 +42,7 @@ export default function OpsPage() {
   const [tenants, setTenants] = useState<TenantOpsSummary[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [forbidden, setForbidden] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [expandedTenantId, setExpandedTenantId] = useState<string | null>(null);
   const [tenantErrors, setTenantErrors] = useState<ListedSyncError[]>([]);
   const [errorsLoading, setErrorsLoading] = useState(false);
@@ -49,6 +50,7 @@ export default function OpsPage() {
 
   async function load() {
     setLoading(true);
+    setLoadFailed(false);
     try {
       const res = await apiGet<{ tenants: TenantOpsSummary[] }>("/admin/ops/tenants");
       setTenants(res.tenants);
@@ -56,6 +58,7 @@ export default function OpsPage() {
       if (err instanceof ApiError && err.status === 403) {
         setForbidden(true);
       } else {
+        setLoadFailed(true);
         notify(`テナント一覧を読み込めませんでした: ${apiErrorText(err)}`);
       }
     } finally {
@@ -133,6 +136,10 @@ export default function OpsPage() {
         ) : forbidden ? (
           <div className="table-wrapper">
             <EmptyState>このアカウントには運営ダッシュボードへのアクセス権限がありません。</EmptyState>
+          </div>
+        ) : loadFailed ? (
+          <div className="table-wrapper">
+            <LoadFailed onRetry={() => void load()} />
           </div>
         ) : !tenants || tenants.length === 0 ? (
           <div className="table-wrapper">

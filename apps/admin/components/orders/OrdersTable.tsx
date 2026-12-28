@@ -1,4 +1,4 @@
-import { EmptyState, SkeletonRows } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Pagination } from "@/components/ui/Pagination";
 import { confirmWithoutCostNote } from "@/lib/cost-missing";
@@ -10,8 +10,11 @@ import type { OrderRow } from "./types";
 
 interface OrdersTableProps {
   orders: OrderRow[];
-  total: number;
+  /** Null while it is not known. */
+  total: number | null;
   loading: boolean;
+  failed: boolean;
+  onRetry: () => void;
   usdPerJpy: number | null;
   q: string;
   onQChange: (v: string) => void;
@@ -38,6 +41,8 @@ export function OrdersTable({
   orders,
   total,
   loading,
+  failed,
+  onRetry,
   usdPerJpy,
   q,
   onQChange,
@@ -61,7 +66,7 @@ export function OrdersTable({
   return (
     <div className="card card-pad">
       <div className="orders-table-toolbar">
-        <h2>注文一覧(全{total.toLocaleString()}件)</h2>
+        <h2>注文一覧{total !== null && `(全${total.toLocaleString()}件)`}</h2>
       </div>
       <div className="orders-table-filters">
         <input type="text" className="inventory-search-input" aria-label="注文を探す" placeholder="注文番号・商品名で探す" value={q} onChange={(e) => onQChange(e.target.value)} />
@@ -80,6 +85,8 @@ export function OrdersTable({
 
       {loading ? (
         <SkeletonRows />
+      ) : failed ? (
+        <LoadFailed onRetry={onRetry} />
       ) : visibleOrders.length === 0 ? (
         <EmptyState>該当する注文はありません。</EmptyState>
       ) : (
@@ -140,7 +147,7 @@ export function OrdersTable({
         </div>
       )}
 
-      <Pagination page={page} totalPages={Math.max(1, Math.ceil(total / pageSize))} onPageChange={onPageChange} pageSize={pageSize} onPageSizeChange={onPageSizeChange} totalCount={total} />
+      {total !== null && <Pagination page={page} totalPages={Math.max(1, Math.ceil(total / pageSize))} onPageChange={onPageChange} pageSize={pageSize} onPageSizeChange={onPageSizeChange} totalCount={total} />}
     </div>
   );
 }

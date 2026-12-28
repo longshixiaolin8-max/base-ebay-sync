@@ -1,13 +1,13 @@
 "use client";
 
 import type { AuditLogEntry } from "@ai-ec/core";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { auditActorText, auditEntryText } from "@/lib/audit-action-copy";
 import { auditDetails, type AuditDetail } from "@/lib/audit-details";
 import { japanDate } from "@/lib/japan-date";
-import { SkeletonRows, EmptyState } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { DownloadIcon } from "@/components/icons";
@@ -51,18 +51,27 @@ export default function AuditLogPage() {
   const { notify } = useToast();
   const [rows, setRows] = useState<Row[]>([]);
   const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [period, setPeriod] = useState<"all" | "this_month" | "last_month">("all");
   const [who, setWho] = useState("all");
   const [what, setWhat] = useState("all");
 
-  useEffect(() => {
-    if (!ready) return;
+  const load = useCallback(() => {
+    setLoading(true);
+    setFailed(false);
     apiGet<{ auditLog: AuditLogEntry[] }>("/admin/audit-log")
       .then((res) => setRows(res.auditLog.map(toRow)))
-      .catch((err) => notify(`操作の記録を読み込めませんでした: ${apiErrorText(err)}`))
+      .catch((err) => {
+        setFailed(true);
+        notify(`操作の記録を読み込めませんでした: ${apiErrorText(err)}`);
+      })
       .finally(() => setLoading(false));
-  }, [ready, notify]);
+  }, [notify]);
+
+  useEffect(() => {
+    if (ready) load();
+  }, [ready, load]);
 
   const people = useMemo(() => uniqueSorted(rows.map((r) => r.who)), [rows]);
   const kinds = useMemo(() => uniqueSorted(rows.map((r) => r.what)), [rows]);
@@ -138,6 +147,10 @@ export default function AuditLogPage() {
 
         {!ready || loading ? (
           <SkeletonRows />
+        ) : failed ? (
+          <div className="table-wrapper">
+            <LoadFailed onRetry={load} />
+          </div>
         ) : filtered.length === 0 ? (
           <div className="table-wrapper">
             <EmptyState>{rows.length === 0 ? "まだ記録がありません。" : "この条件に合う記録はありません。"}</EmptyState>

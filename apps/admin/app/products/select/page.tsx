@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiErrorText, apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { SkeletonRows, EmptyState } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 
@@ -39,6 +39,7 @@ export default function SelectProductsPage() {
   const { notify } = useToast();
   const [data, setData] = useState<CandidatesResponse | null>(null);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
 
   const [query, setQuery] = useState("");
   const latest = useRef(0);
@@ -48,8 +49,16 @@ export default function SelectProductsPage() {
     const typed = query.trim();
     apiGet<CandidatesResponse>(`/admin/product-candidates${typed ? `?q=${encodeURIComponent(typed)}` : ""}`)
       // An older answer must not replace the one for what is typed now.
-      .then((r) => mine === latest.current && setData(r))
-      .catch((err) => mine === latest.current && notify(`候補を読み込めませんでした: ${apiErrorText(err)}`));
+      .then((r) => {
+        if (mine !== latest.current) return;
+        setData(r);
+        setFailed(false);
+      })
+      .catch((err) => {
+        if (mine !== latest.current) return;
+        setFailed(true);
+        notify(`候補を読み込めませんでした: ${apiErrorText(err)}`);
+      });
   }, [notify, query]);
 
   useEffect(() => {
@@ -100,8 +109,12 @@ export default function SelectProductsPage() {
           空き枠は、売り切れ商品のアーカイブ、またはまだどこにも出品・販売していない商品の「取り込みを外す」（商品詳細）で作れます。
         </p>
 
-        {!data ? (
+        {!data && !failed ? (
           <SkeletonRows count={4} />
+        ) : !data ? (
+          <div className="card card-pad">
+            <LoadFailed onRetry={load} />
+          </div>
         ) : (
           <>
             <div className="card card-pad" style={{ marginBottom: "1rem" }}>
@@ -130,7 +143,9 @@ export default function SelectProductsPage() {
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                 />
-                {data.candidates.length === 0 ? (
+                {failed ? (
+                  <LoadFailed onRetry={load} />
+                ) : data.candidates.length === 0 ? (
                   <EmptyState>当てはまる商品がありません。言葉を変えて検索してください。</EmptyState>
                 ) : (
                   <ul className="review-list">

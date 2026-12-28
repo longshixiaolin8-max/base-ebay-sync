@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { typedNumber } from "@/lib/typed-number";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
+import { LoadFailed } from "@/components/Skeleton";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import type { PricingDefaults } from "./types";
@@ -30,6 +31,7 @@ export default function PricingTab() {
   const [defaults, setDefaults] = useState<PricingDefaults | null>(null);
   const [form, setForm] = useState<FormState | null>(null);
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
   /** With the settings above saved, their own rate decides the price and the one here does nothing. */
   const [policySaved, setPolicySaved] = useState<boolean | null>(null);
@@ -38,6 +40,7 @@ export default function PricingTab() {
   useUnsavedGuard(unsaved);
 
   useEffect(() => {
+    setLoading(true);
     apiGet<PricingDefaults>("/admin/tenant/pricing-defaults")
       .then((res) => {
         setDefaults(res);
@@ -45,7 +48,7 @@ export default function PricingTab() {
       })
       .catch((err) => notify(`送料の設定を読み込めませんでした: ${apiErrorText(err)}`))
       .finally(() => setLoading(false));
-  }, []);
+  }, [attempt]);
 
   async function save() {
     if (!form) return;
@@ -75,7 +78,12 @@ export default function PricingTab() {
   }
 
   if (loading) return <div className="card card-pad">読み込み中...</div>;
-  if (!defaults || !form) return null;
+  if (!defaults || !form)
+    return (
+      <div className="card card-pad">
+        <LoadFailed what="送料の設定を" onRetry={() => setAttempt((n) => n + 1)} />
+      </div>
+    );
 
   return (
     <div className="settings-grid">

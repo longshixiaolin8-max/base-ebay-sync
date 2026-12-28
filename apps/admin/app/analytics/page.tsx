@@ -6,6 +6,7 @@ import { useRequireAuth } from "@/lib/use-require-auth";
 import Link from "next/link";
 import { monthChange } from "@/lib/analytics-view";
 import { COST_MISSING_ORDERS_HREF, costMissingNote } from "@/lib/cost-missing";
+import { LoadFailed } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { PageHeader } from "@/components/ui/PageHeader";
@@ -46,9 +47,11 @@ export default function AnalyticsPage() {
 
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(true);
+  const [summaryFailed, setSummaryFailed] = useState(false);
 
   const [ranking, setRanking] = useState<RankedProduct[]>([]);
   const [rankingLoading, setRankingLoading] = useState(true);
+  const [rankingFailed, setRankingFailed] = useState(false);
   const [rankingSort, setRankingSort] = useState<"revenue" | "profit" | "orders" | "turnover">("revenue");
 
   const summaryRequest = useRef(0);
@@ -58,11 +61,14 @@ export default function AnalyticsPage() {
     const request = ++summaryRequest.current;
     setSummaryLoading(true);
     setSummary(null);
+    setSummaryFailed(false);
     try {
       const res = await apiGet<AnalyticsSummary>(`/admin/analytics/summary?days=${days}&granularity=${granularity}`);
       if (request === summaryRequest.current) setSummary(res);
     } catch (err) {
-      if (request === summaryRequest.current) notify(`分析データを読み込めませんでした: ${apiErrorText(err)}`);
+      if (request !== summaryRequest.current) return;
+      setSummaryFailed(true);
+      notify(`分析データを読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       if (request === summaryRequest.current) setSummaryLoading(false);
     }
@@ -72,11 +78,14 @@ export default function AnalyticsPage() {
     const request = ++rankingRequest.current;
     setRankingLoading(true);
     setRanking([]);
+    setRankingFailed(false);
     try {
       const res = await apiGet<{ products: RankedProduct[] }>(`/admin/analytics/products?days=${days}&sort=${rankingSort}&limit=10`);
       if (request === rankingRequest.current) setRanking(res.products);
     } catch (err) {
-      if (request === rankingRequest.current) notify(`商品ランキングを読み込めませんでした: ${apiErrorText(err)}`);
+      if (request !== rankingRequest.current) return;
+      setRankingFailed(true);
+      notify(`商品ランキングを読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
       if (request === rankingRequest.current) setRankingLoading(false);
     }
@@ -91,6 +100,7 @@ export default function AnalyticsPage() {
   }, [ready, loadRanking]);
 
   const kpi = summary?.kpi;
+  const waiting = summaryFailed ? "—" : "...";
   const categorySegments = summary?.categoryRevenue.map((c, i) => ({ label: c.category, value: c.revenueJpy, colorVar: DONUT_COLORS[i % DONUT_COLORS.length]! })) ?? [];
   // The figures above are this month's, the ones below the chosen period's: whichever holds more.
   const costNote = costMissingNote(Math.max(summary?.costMissingOrders?.month ?? 0, summary?.costMissingOrders?.range ?? 0));
@@ -116,11 +126,11 @@ export default function AnalyticsPage() {
         />
 
         <div className="kpi-grid">
-          <KpiCard icon={CoinIcon} color="green" value={kpi ? jpy(kpi.monthlyRevenueJpy.value ?? 0) : "..."} label="今月の売上" sub={change(kpi?.monthlyRevenueJpy.deltaPct)} />
-          <KpiCard icon={TrendUpIcon} color="green" value={kpi ? jpy(kpi.monthlyProfitJpy.value ?? 0) : "..."} label="今月の利益" sub={change(kpi?.monthlyProfitJpy.deltaPct)} />
+          <KpiCard icon={CoinIcon} color="green" value={kpi ? jpy(kpi.monthlyRevenueJpy.value ?? 0) : waiting} label="今月の売上" sub={change(kpi?.monthlyRevenueJpy.deltaPct)} />
+          <KpiCard icon={TrendUpIcon} color="green" value={kpi ? jpy(kpi.monthlyProfitJpy.value ?? 0) : waiting} label="今月の利益" sub={change(kpi?.monthlyProfitJpy.deltaPct)} />
           <KpiCard icon={TagIcon} color="orange" value={kpi?.ebayListingConversionRate.value != null ? `${kpi.ebayListingConversionRate.value}%` : "—"} label="eBayで売れた割合" sub={change(kpi?.ebayListingConversionRate.deltaPct, "ポイント")} />
           <KpiCard icon={ChartIcon} color="blue" value={kpi?.turnoverRate.value != null ? `${kpi.turnoverRate.value}回` : "—"} label="在庫の入れかわり" sub={change(kpi?.turnoverRate.deltaPct, "回")} />
-          <KpiCard icon={ShieldIcon} color="green" value={kpi ? `${kpi.syncSuccessRate.value}%` : "..."} label="BASE・eBayとの連携" />
+          <KpiCard icon={ShieldIcon} color="green" value={kpi ? `${kpi.syncSuccessRate.value}%` : waiting} label="BASE・eBayとの連携" />
           <KpiCard icon={SparkleIcon} color="purple" value={kpi?.aiDraftApprovalRate.value != null ? `${kpi.aiDraftApprovalRate.value}%` : "—"} label="承認した出品文" sub={change(kpi?.aiDraftApprovalRate.deltaPct, "ポイント")} />
         </div>
         <div className="analytics-block">
@@ -146,6 +156,12 @@ export default function AnalyticsPage() {
           </p>
         )}
 
+        {summaryFailed ? (
+          <div className="card card-pad analytics-block">
+            <LoadFailed what="売上と利益を" onRetry={() => void loadSummary()} />
+          </div>
+        ) : (
+        <>
         <div className="inventory-charts-row">
           <div className="card card-pad">
             <h2 style={{ marginBottom: "0.75rem" }}>売上の動き</h2>
@@ -191,8 +207,10 @@ export default function AnalyticsPage() {
         </div>
 
         <LocalRevenueTools summary={summary?.days === days && summary.granularity === granularity ? summary : null} loading={summaryLoading} formatJpy={jpy} onError={(message) => notify(message)} />
+        </>
+        )}
 
-        <ProductRankingTable products={ranking} loading={rankingLoading} sort={rankingSort} onSortChange={setRankingSort} formatJpy={jpy} />
+        <ProductRankingTable products={ranking} loading={rankingLoading} failed={rankingFailed} onRetry={() => void loadRanking()} sort={rankingSort} onSortChange={setRankingSort} formatJpy={jpy} />
       </div>
     </>
   );

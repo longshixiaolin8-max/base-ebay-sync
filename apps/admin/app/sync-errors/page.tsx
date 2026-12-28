@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { relativeTime } from "@/lib/format";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { SkeletonRows, EmptyState } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { DOUBLE_SALE, ERROR_CODE_LABEL, errorLine, laterOrderText, siteName, type ListedSyncError } from "@/lib/sync-error-copy";
@@ -80,12 +80,7 @@ export default function SyncErrorsPage() {
           <SkeletonRows />
         ) : loadError ? (
           <div className="table-wrapper">
-            <EmptyState>
-              読み込めませんでした。
-              <button type="button" className="secondary" style={{ marginLeft: "0.6rem" }} onClick={() => load()}>
-                もう一度読み込む
-              </button>
-            </EmptyState>
+            <LoadFailed onRetry={() => void load()} />
           </div>
         ) : errors.length === 0 ? (
           <div className="table-wrapper">

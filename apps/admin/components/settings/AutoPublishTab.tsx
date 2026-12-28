@@ -6,6 +6,7 @@ import type { AutoPublishPolicy } from "@ai-ec/core/auto-publish";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import { holdReasonText } from "@/lib/hold-reason";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
+import { LoadFailed } from "@/components/Skeleton";
 import { useToast } from "@/components/Toast";
 import { Card } from "@/components/ui/Card";
 import { Checkbox } from "@/components/ui/Checkbox";
@@ -28,6 +29,8 @@ export default function AutoPublishTab() {
   const { notify } = useToast();
   const [state, setState] = useState<AutoPublishState | null>(null);
   const [form, setForm] = useState<{ min: string; max: string } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [saving, setSaving] = useState(false);
 
   // Compared as numbers: 「3,500」 stays as typed after it is saved.
@@ -36,13 +39,17 @@ export default function AutoPublishTab() {
   useUnsavedGuard(unsaved);
 
   useEffect(() => {
+    setFailed(false);
     apiGet<AutoPublishState>("/admin/tenant/auto-publish")
       .then((s) => {
         setState(s);
         setForm({ min: s.policy.minPriceJpy?.toString() ?? "", max: s.policy.maxPriceJpy?.toString() ?? "" });
       })
-      .catch((err) => notify(`自動出品の設定を取得できませんでした: ${apiErrorText(err)}`));
-  }, []);
+      .catch((err) => {
+        setFailed(true);
+        notify(`自動出品の設定を取得できませんでした: ${apiErrorText(err)}`);
+      });
+  }, [attempt]);
 
   async function save(patch: Partial<AutoPublishPolicy>) {
     if (!state) return;
@@ -68,7 +75,7 @@ export default function AutoPublishTab() {
     void save({ minPriceJpy: min, maxPriceJpy: max });
   }
 
-  if (!state || !form) return <div className="card card-pad">読み込み中...</div>;
+  if (!state || !form) return <div className="card card-pad">{failed ? <LoadFailed what="自動出品の設定を" onRetry={() => setAttempt((n) => n + 1)} /> : "読み込み中..."}</div>;
   const { policy } = state;
 
   return (

@@ -7,7 +7,7 @@ import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { choicesFor, startingDecisions, stockAfterLinkText, stockPlan, type Decision, type Decisions, type LinkableProduct, type UnmanagedListing } from "@/lib/link-existing";
 import { getCurrentUser } from "@/lib/supabase-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
-import { SkeletonRows, EmptyState } from "@/components/Skeleton";
+import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { LinkIcon } from "@/components/icons";
@@ -234,12 +234,7 @@ function LinkExistingListingsInner() {
           <SkeletonRows />
         ) : loadFailed ? (
           <div className="table-wrapper">
-            <EmptyState>
-              読み込みに失敗しました。
-              <button type="button" className="secondary" style={{ marginLeft: "0.6rem" }} onClick={() => load()}>
-                再試行
-              </button>
-            </EmptyState>
+            <LoadFailed onRetry={() => void load()} />
           </div>
         ) : !listings || listings.length === 0 ? (
           <div className="table-wrapper">
