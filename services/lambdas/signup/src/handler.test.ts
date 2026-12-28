@@ -352,7 +352,7 @@ describe("public signup", () => {
       expect.objectContaining({
         tenantId,
         action: "terms_accepted",
-        after: { termsVersion: "2026-10-03", privacyVersion: "2026-10-03" },
+        after: { termsVersion: "2026-10-03", privacyVersion: "2026-10-11" },
       }),
     );
     // Card-free trial: nothing is created in Stripe at signup.

@@ -68,8 +68,10 @@ function json(
 }
 
 const FREE_TRIAL_DAYS = 30;
+// What the consent record says the shop agreed to: the versions the pages show
+// (apps/admin/lib/legal-config.ts, checked by its test).
 const TERMS_VERSION = "2026-10-03";
-const PRIVACY_VERSION = "2026-10-03";
+const PRIVACY_VERSION = "2026-10-11";
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
