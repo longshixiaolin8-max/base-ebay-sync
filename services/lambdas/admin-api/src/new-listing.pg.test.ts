@@ -220,6 +220,7 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
     ebayConnected = true;
     budget = Infinity;
     const scoped = sql`tenant_id IN (${tenantId}, ${otherTenantId})`;
+    await db.execute(sql`DELETE FROM usage_counters WHERE ${scoped}`);
     await db.execute(sql`DELETE FROM new_listings WHERE ${scoped}`);
     await db.execute(sql`DELETE FROM listing_templates WHERE ${scoped}`);
     await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (${tenantId}, ${otherTenantId})`);
@@ -232,6 +233,7 @@ describe.skipIf(!DATABASE_URL)("new listing from the app (real Postgres, fake BA
   afterAll(async () => {
     if (!db) return;
     const scoped = sql`tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`;
+    await db.execute(sql`DELETE FROM usage_counters WHERE ${scoped}`);
     await db.execute(sql`DELETE FROM new_listings WHERE ${scoped}`);
     await db.execute(sql`DELETE FROM listing_templates WHERE ${scoped}`);
     await db.execute(sql`DELETE FROM jobs WHERE payload->>'tenantId' IN (SELECT id::text FROM tenants WHERE name = ${NAME})`);

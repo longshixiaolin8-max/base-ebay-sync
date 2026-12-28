@@ -6,6 +6,7 @@ import { BoxIcon, CoinIcon, MenuIcon, SyncIcon, TrendUpIcon } from "@/components
 import { publicApiGet } from "@/lib/api-client";
 import { formatStripeAmount } from "@/lib/format";
 import { BrandMark } from "@/components/BrandMark";
+import { PLAN_CATALOG } from "@ai-ec/core/pricing";
 
 interface PublicPricing {
   unitAmount: number;
@@ -57,6 +58,9 @@ const STEPS = [
   "お支払い方法を登録し（カード番号はStripeが扱います）、BASEとeBayにログインしてつなぐ",
   "出品内容を確認してeBayへ出品（慣れたら自動出品も可能）。在庫・注文は自動で同期",
 ];
+
+/** What the advertised plan really allows: the same numbers the server stops at. */
+const STANDARD = PLAN_CATALOG.standard;
 
 function priceLabel(pricing: PublicPricing | null): string {
   if (!pricing) return "料金を取得中";
@@ -198,8 +202,9 @@ export default function LandingPage() {
             <span className="landing-plan-price-amount">{signupReady ? priceLabel(pricing) : "新規受付準備中"}</span>
           </div>
           <ul className="landing-plan-limits">
-            <li>商品登録数 300点まで</li>
-            <li>AI出品ドラフト生成 月100回まで</li>
+            <li>商品登録数 {STANDARD.maxManagedProducts.toLocaleString()}点まで</li>
+            <li>AI出品ドラフト生成 月{STANDARD.maxAiGenerationsPerMonth.toLocaleString()}回(1日{STANDARD.maxAiGenerationsPerDay}回)まで</li>
+            <li>このサービスから送る写真 月{STANDARD.maxPhotoUploadsPerMonth.toLocaleString()}枚まで(BASE に載せてある写真は数えません)</li>
             <li>BASE / eBay連携、在庫・注文同期、分析、監査ログ、同期エラー管理</li>
           </ul>
           <p className="landing-plan-note">

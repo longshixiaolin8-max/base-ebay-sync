@@ -3,11 +3,14 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createDbClient, type Database } from "./client.js";
 import {
   getAiUsage,
+  getMonthlyPhotoUploadCount,
   nextAiAdmissionTime,
   releaseAiProcessing,
+  releasePhotoUploads,
   settleAiProcessing,
   startOfJstDay,
   tryReserveAiProcessing,
+  tryReservePhotoUploads,
 } from "./usage.js";
 
 describe("startOfJstDay / nextAiAdmissionTime", () => {
@@ -53,6 +56,24 @@ describe.skipIf(!DATABASE_URL)("AI processing admission (real Postgres)", () => 
   });
 
   const limits = { monthlyLimit: 2000, dailyLimit: 100, budgetMilliJpy: 700_000, reserveMilliJpy: 2_000 };
+
+  it("photos: requests at the same moment never go past the month's number, and a request is counted whole or not at all", async () => {
+    const answers = await Promise.all(Array.from({ length: 30 }, () => tryReservePhotoUploads(db, tenantId, 7, 100, now)));
+    expect(answers.filter(Boolean)).toHaveLength(14);
+    expect(await getMonthlyPhotoUploadCount(db, tenantId, now)).toBe(98);
+    expect(await tryReservePhotoUploads(db, tenantId, 3, 100, now)).toBe(false);
+    expect(await tryReservePhotoUploads(db, tenantId, 2, 100, now)).toBe(true);
+    await releasePhotoUploads(db, tenantId, 2, now);
+    expect(await getMonthlyPhotoUploadCount(db, tenantId, now)).toBe(98);
+    // More than a whole month in one request is refused on the month's first request too.
+    expect(await tryReservePhotoUploads(db, tenantId, 101, 100, new Date("2027-02-08T03:00:00Z"))).toBe(false);
+  });
+
+  it("photos: the month starts at midnight in Japan", async () => {
+    expect(await tryReservePhotoUploads(db, tenantId, 5, 5, new Date("2026-12-31T14:59:59Z"))).toBe(true);
+    expect(await tryReservePhotoUploads(db, tenantId, 5, 5, new Date("2026-12-31T14:59:59Z"))).toBe(false);
+    expect(await tryReservePhotoUploads(db, tenantId, 5, 5, new Date("2026-12-31T15:00:00Z"))).toBe(true);
+  });
 
   it("reserves count, day count and worst-case cost together, then settles to the measured cost", async () => {
     const r = await tryReserveAiProcessing(db, tenantId, limits, now);

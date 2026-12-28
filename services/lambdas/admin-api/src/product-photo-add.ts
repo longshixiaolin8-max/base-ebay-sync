@@ -16,6 +16,7 @@ import { baseItemContentHash, hasPendingChange, listingStillSending, PRODUCT_MAX
 import { newPhotoPath, ownsPhotoPath, photoPathPrefix, photoType, type PhotoStorage, type PhotoUploadSlot } from "@ai-ec/lambda-shared";
 import { filledFromStart, isBasePhoto, type BaseItemPhotos, type BasePhotoAccess } from "./base-photo-reorder.js";
 import { baseItemIdOf, baseListingIdOf, isEbayPublished, loadProduct, ProductEditError, productHome, sendToEbay, type ProductEditDeps } from "./product-edit.js";
+import { countedUploadSlots } from "./photo-quota.js";
 import { urlList } from "./product-photos.js";
 
 export interface PhotoAddDeps extends ProductEditDeps {
@@ -40,7 +41,8 @@ export async function productPhotoSlots(deps: Pick<PhotoAddDeps, "db" | "tenantI
   if (!productHome(product)) throw new ProductEditError("not_a_base_product", "この商品の写真は、ここでは変更できません。");
   if (!Number.isInteger(count) || count < 1 || product.images.length + count > PRODUCT_MAX_PHOTOS) throw new ProductEditError("invalid_edit", TOO_MANY);
   await deps.storage.removeFolder(photoPathPrefix(deps.tenantId, productId));
-  return deps.storage.createUploadSlots(Array.from({ length: count }, () => newPhotoPath(deps.tenantId, productId)));
+  const paths = Array.from({ length: count }, () => newPhotoPath(deps.tenantId, productId));
+  return countedUploadSlots(deps, paths, (message) => new ProductEditError("invalid_edit", message));
 }
 
 export async function addProductPhoto(deps: PhotoAddDeps, productId: string, raw: unknown): Promise<{ images: string[]; ebay: "queued" | "not_listed" }> {

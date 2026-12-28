@@ -75,6 +75,7 @@ import {
   requiredAspectSpecs,
   saveWordTranslations,
 } from "@ai-ec/lambda-shared";
+import { countedUploadSlots } from "./photo-quota.js";
 
 /** The tenant's BASE shop, already authorized. */
 export interface BaseShop {
@@ -358,7 +359,7 @@ export async function newListingPhotoSlots(deps: Pick<NewListingDeps, "db" | "te
     throw new NewListingError("invalid", `写真は${NEW_LISTING_MAX_PHOTOS}枚までです。`);
   }
   const paths = Array.from({ length: count }, () => newPhotoPath(deps.tenantId, id));
-  return deps.storage.createUploadSlots(paths);
+  return countedUploadSlots(deps, paths, (message) => new NewListingError("invalid", message));
 }
 
 /** How long the AI provider may fetch a photo through its link: the call takes seconds. */
