@@ -167,9 +167,13 @@ function usdCentsOf(amount: EbayAmount | undefined): number | null {
  */
 function feeUsdCentsByItem(order: EbayOrder): Record<string, number> | undefined {
   const fee = usdCentsOf(order.totalMarketplaceFee);
-  const items = order.lineItems ?? [];
-  if (fee === null || fee <= 0 || items.length === 0) return undefined;
-  if (items.length === 1) return { [items[0]!.lineItemId]: fee };
+  return fee === null || fee <= 0 ? undefined : shareByPrice(fee, order.lineItems ?? []);
+}
+
+/** An amount of the whole order, divided over its line items to the last cent. */
+function shareByPrice(cents: number, items: EbayOrderLineItem[]): Record<string, number> | undefined {
+  if (items.length === 0) return undefined;
+  if (items.length === 1) return { [items[0]!.lineItemId]: cents };
   const totals = items.map((l) => usdCentsOf(l.total));
   const sum = totals.reduce<number>((s, t) => s + (t ?? 0), 0);
   if (totals.some((t) => t === null) || sum <= 0) return undefined;
@@ -178,10 +182,48 @@ function feeUsdCentsByItem(order: EbayOrder): Record<string, number> | undefined
   let given = 0;
   items.forEach((l, i) => {
     before += totals[i]!;
-    const upTo = Math.round((fee * before) / sum);
+    const upTo = Math.round((cents * before) / sum);
     out[l.lineItemId] = upTo - given;
     given = upTo;
   });
+  return out;
+}
+
+interface EbayRefund {
+  refundId?: string;
+  /** "Not returned until the refund has been issued." */
+  refundDate?: string;
+  refundStatus?: string;
+  amount?: EbayAmount;
+}
+
+/**
+ * What the seller gave back, per line item (tax eBay collected is not in it). eBay lists a refund on
+ * the order (paymentSummary.refunds), on the line items, or both; the same one counts once. One given
+ * for the order as a whole is shared by price. Undefined when nothing was given back, or when it
+ * cannot be told for sure: never a guess.
+ */
+function refundUsdCentsByItem(order: EbayOrder): Record<string, number> | undefined {
+  const items = order.lineItems ?? [];
+  const whole = order.paymentSummary?.refunds ?? [];
+  const notDone = (r: EbayRefund) => !r.refundDate || r.refundStatus === "PENDING" || r.refundStatus === "FAILED";
+  const failedIds = new Set(whole.filter((r) => r.refundId && notDone(r)).map((r) => r.refundId));
+  const onItems = items.flatMap((l) => (l.refunds ?? []).filter((r) => !notDone(r) && !failedIds.has(r.refundId)).map((r) => ({ ...r, itemId: l.lineItemId })));
+  const onOrder = whole.filter((r) => !notDone(r));
+  // Without ids, one on the order and one on an item cannot be told apart from a single refund.
+  if (onItems.length > 0 && onOrder.length > 0 && [...onItems, ...onOrder].some((r) => !r.refundId)) return undefined;
+  const itemIds = new Set(onItems.map((r) => r.refundId));
+  const rest = onOrder.filter((r) => !r.refundId || !itemIds.has(r.refundId));
+  if (onItems.length + rest.length === 0) return undefined;
+  if ([...onItems, ...rest].some((r) => usdCentsOf(r.amount) === null)) return undefined;
+  const out: Record<string, number> = {};
+  for (const r of onItems) out[r.itemId] = (out[r.itemId] ?? 0) + usdCentsOf(r.amount)!;
+  const shared = rest.reduce((s, r) => s + usdCentsOf(r.amount)!, 0);
+  if (shared > 0) {
+    const parts = shareByPrice(shared, items);
+    if (!parts) return undefined;
+    for (const [id, cents] of Object.entries(parts)) out[id] = (out[id] ?? 0) + cents;
+  }
   return out;
 }
 interface EbayOrderLineItem {
@@ -193,6 +235,7 @@ interface EbayOrderLineItem {
   /** FULFILLED / IN_PROGRESS / NOT_STARTED (LineItemFulfillmentStatusEnum). */
   lineItemFulfillmentStatus?: string;
   total?: EbayAmount;
+  refunds?: EbayRefund[];
 }
 /**
  * Shape per eBay's Fulfillment API type reference (FulfillmentStartInstruction / ContactAddress)
@@ -213,6 +256,7 @@ interface EbayOrder {
    *  cancelledDate only once the order was cancelled (Fulfillment API, CancelStatus). */
   cancelStatus?: { cancelState?: string; cancelledDate?: string };
   totalMarketplaceFee?: EbayAmount;
+  paymentSummary?: { refunds?: EbayRefund[] };
 }
 
 interface RawFulfillmentPolicy {
@@ -339,6 +383,8 @@ export interface EbayOrderCancelState {
   shippedItemIds: string[];
   /** What eBay takes off for each line item; left out while it is not known. */
   feeUsdCentsByItem?: Record<string, number>;
+  /** What the seller gave back on each line item so far; left out when nothing, or not clear. */
+  refundUsdCentsByItem?: Record<string, number>;
 }
 interface EbayOrdersResponse {
   orders: EbayOrder[];
@@ -1426,7 +1472,7 @@ export class EbayAdapter implements ChannelAdapter {
   }
 
   /**
-   * Whether these orders were cancelled, sent, or a cancellation was asked for, and their fees (getOrders with
+   * Whether these orders were cancelled, sent, or a cancellation was asked for, their fees and refunds (getOrders with
    * orderIds: at most 50 per call, per eBay's reference; other query parameters are ignored
    * then). Orders eBay does not return are left out of the answer.
    */
@@ -1442,7 +1488,14 @@ export class EbayAdapter implements ChannelAdapter {
       const requested = !cancelled && Boolean(status.cancelState) && status.cancelState !== "NONE_REQUESTED";
       const shippedItemIds = cancelled ? [] : order.lineItems.filter((l) => l.quantity === 1 && l.lineItemFulfillmentStatus === "FULFILLED").map((l) => l.lineItemId);
       const fees = feeUsdCentsByItem(order);
-      out.set(order.orderId, { cancelled, requested, shippedItemIds, ...(fees ? { feeUsdCentsByItem: fees } : {}) });
+      const refunds = refundUsdCentsByItem(order);
+      out.set(order.orderId, {
+        cancelled,
+        requested,
+        shippedItemIds,
+        ...(fees ? { feeUsdCentsByItem: fees } : {}),
+        ...(refunds ? { refundUsdCentsByItem: refunds } : {}),
+      });
     }
     return out;
   }

@@ -86,6 +86,9 @@ export function OrderDetailPanel({
   );
   const revenueJpy = usdPerJpy ? Math.round(order.profit.revenueUsdCents / 100 / usdPerJpy) : null;
   const feesJpy = usdPerJpy ? Math.round(((order.ebayFeeUsdCents ?? 0) + (order.paymentFeeUsdCents ?? 0)) / 100 / usdPerJpy) : null;
+  // With no amount entered, a refunded order gave everything back (getLiveOrderProfit).
+  const refundedUsdCents = cancelled ? 0 : (order.returnAmountUsdCents ?? (order.status === "REFUNDED" ? order.profit.revenueUsdCents : 0));
+  const otherUsdCents = cancelled ? 0 : (order.adSpendUsdCents ?? 0) + (order.fxCostUsdCents ?? 0);
   const netProfitJpy = usdPerJpy ? Math.round(order.profit.netProfitUsdCents / 100 / usdPerJpy) : null;
   const ddpUnconfirmed = order.ddp.status === "required" && !order.ddpConfirmedAt;
   const trackingBlocked = nextStatus === "SHIPPED" && order.channel === "ebay" && trackingProblem(extra.trackingNumber, extra.shippingCarrierCode) !== null;
@@ -345,6 +348,18 @@ export function OrderDetailPanel({
               <dt>送料</dt>
               <dd>{order.shippingCostJpy != null ? jpy(order.shippingCostJpy) : "—"}</dd>
             </div>
+            {refundedUsdCents > 0 && (
+              <div>
+                <dt>返金</dt>
+                <dd>{usdPerJpy ? jpy(Math.round(refundedUsdCents / 100 / usdPerJpy)) : "—"}</dd>
+              </div>
+            )}
+            {otherUsdCents > 0 && (
+              <div>
+                <dt>広告費・為替の費用</dt>
+                <dd>{usdPerJpy ? jpy(Math.round(otherUsdCents / 100 / usdPerJpy)) : "—"}</dd>
+              </div>
+            )}
             <div className="order-profit-highlight">
               <dt>{order.profit.finalized ? "確定利益" : "利益(見込み)"}{order.profit.costMissing && "・仕入れを引く前"}</dt>
               <dd>{netProfitJpy !== null && !cancelled ? jpy(netProfitJpy) : "—"}</dd>
@@ -359,6 +374,9 @@ export function OrderDetailPanel({
           {cancelled && <p className="inventory-detail-hint">キャンセルされた注文なので、売上と利益には入れていません。</p>}
           {order.status === "REFUNDED" && order.returnAmountUsdCents === null && (
             <p className="inventory-detail-hint">返金額が入っていないため、全額を返したものとして計算しています。</p>
+          )}
+          {order.channel === "ebay" && (order.returnAmountUsdCents ?? 0) > 0 && !cancelled && (
+            <p className="inventory-detail-hint">eBay で返金した額は、自動でここに入ります。返金で eBay の手数料が戻っていても、その分はまだ入っていません。</p>
           )}
           {!cancelled && (
             <OrderCostBox

@@ -1,9 +1,9 @@
-import { channelListings, createDbClient, orders, productMaster, type Database } from "@ai-ec/db";
+import { channelListings, createDbClient, getLiveOrderProfit, orders, productMaster, type Database } from "@ai-ec/db";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("./observability.js", async (orig) => ({ ...(await orig<typeof import("./observability.js")>()), emitSyncErrorMetric: () => undefined }));
-const { applyOrderStates, cancelCheckDue, CANCEL_CHECK_INTERVAL_MINUTES, EBAY_CANCEL_REQUEST_CODE, openOrderIds, sentOrderIdsWithoutFee } = await import("./order-cancellations.js");
+const { applyOrderStates, cancelCheckDue, CANCEL_CHECK_INTERVAL_MINUTES, EBAY_CANCEL_REQUEST_CODE, openOrderIds, sentOrderIdsForRefund, sentOrderIdsWithoutFee } = await import("./order-cancellations.js");
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const NAME = "order-cancellations-test";
@@ -104,6 +104,68 @@ describe.skipIf(!DATABASE_URL)("orders cancelled on BASE or eBay (real Postgres)
       await order("ebay", "S-OPEN", bracelet);
       await set(await order("ebay", "S-OTHER", await product(otherTenantId, "app-5"), "SHIPPED", otherTenantId), { ebayLineItemId: "li" });
       expect(await sentOrderIdsWithoutFee(db, tenantId, 100)).toEqual(["S-ASK"]);
+    });
+  });
+
+  describe("money given back on eBay", () => {
+    const row = async (id: string) => (await db.select().from(orders).where(eq(orders.id, id)))[0]!;
+    const set = (id: string, values: Partial<typeof orders.$inferInsert>) => db.update(orders).set(values).where(eq(orders.id, id));
+    const said = (li: number, more = {}) => applyOrderStates(db, tenantId, "ebay", new Map([["E-R", { cancelled: false, refundUsdCentsByItem: { li }, ...more }]]));
+    const logged = async () => (await db.execute<{ after: { returnAmountUsdCents: number } }>(sql`SELECT after FROM audit_log WHERE tenant_id = ${tenantId} AND action = 'order_refunded_on_marketplace' ORDER BY created_at`)).map((l) => l.after.returnAmountUsdCents);
+
+    it("comes off the profit once, a second refund too, and a confirmed profit is worked out again", async () => {
+      const id = await order("ebay", "E-R", bracelet, "DELIVERED");
+      await set(id, { ebayLineItemId: "li", salePriceUsdCents: 5000, profitFinalizedAt: new Date(), finalizedNetProfitUsdCents: 5000 });
+      await said(2000);
+      expect(await row(id)).toMatchObject({ status: "DELIVERED", returnAmountUsdCents: 2000, profitFinalizedAt: null, finalizedNetProfitUsdCents: null });
+      expect(getLiveOrderProfit(await row(id), 0.0065).netProfitUsdCents).toBe(3000);
+      await set(id, { profitFinalizedAt: new Date(), finalizedNetProfitUsdCents: 3000 });
+      await said(2000);
+      expect((await row(id)).profitFinalizedAt).not.toBeNull();
+      await said(5000);
+      expect((await row(id)).returnAmountUsdCents).toBe(5000);
+      expect(await logged()).toEqual([2000, 5000]);
+    });
+
+    it("never lowers what the seller entered, nor touches a cancelled order, another item or another shop's", async () => {
+      const entered = await order("ebay", "E-R", bracelet, "RETURNED");
+      const item = await order("ebay", "E-R", ring, "SHIPPED");
+      const gone = await order("ebay", "E-R", await product(tenantId, "app-6"), "CANCELLED");
+      const old = await order("ebay", "E-R", await product(tenantId, "app-7"), "SHIPPED"); // no line id kept
+      const foreign = await order("ebay", "E-R", await product(otherTenantId, "app-8"), "SHIPPED", otherTenantId);
+      await set(entered, { ebayLineItemId: "li", returnAmountUsdCents: 3000 });
+      await set(item, { ebayLineItemId: "li-2" });
+      await set(gone, { ebayLineItemId: "li" });
+      await set(foreign, { ebayLineItemId: "li" });
+      await said(2000);
+      expect((await Promise.all([entered, item, gone, old, foreign].map(row))).map((r) => r.returnAmountUsdCents)).toEqual([3000, null, null, null, null]);
+      expect(await logged()).toEqual([]);
+    });
+
+    it("is taken when an order already sent is cancelled on eBay, not for one cancelled before", async () => {
+      const sent = await order("ebay", "E-R", bracelet, "SHIPPED");
+      const open = await order("ebay", "E-R", ring);
+      await set(sent, { ebayLineItemId: "li" });
+      await set(open, { ebayLineItemId: "li" });
+      await said(5000, { cancelled: true });
+      expect(await row(sent)).toMatchObject({ status: "SHIPPED", returnAmountUsdCents: 5000 });
+      expect(await row(open)).toMatchObject({ status: "CANCELLED", returnAmountUsdCents: null });
+    });
+
+    it("is looked for in every sent order of 90 days, 50 at a time", async () => {
+      const day = 24 * 60 * 60 * 1000;
+      const sent = async (name: string, status = "SHIPPED", days = 1, channel = "ebay") => set(await order(channel, name, bracelet, status, tenantId, new Date(Date.now() - days * day)), { ebayLineItemId: "li" });
+      for (let i = 0; i < 60; i++) await sent(`R-${i}`, "DELIVERED", 1 + i);
+      await sent("R-OLD", "DELIVERED", 91);
+      await sent("R-OPEN", "PAID");
+      await sent("R-GONE", "CANCELLED");
+      await sent("R-BASE", "SHIPPED", 1, "base");
+      await order("ebay", "R-NO-ITEM", bracelet, "SHIPPED");
+      const [first, second, third, again] = await Promise.all([0, 1, 2, 8].map((turn) => sentOrderIdsForRefund(db, tenantId, turn)));
+      expect([first!.length, second!.length, third!.length]).toEqual([50, 10, 0]);
+      expect(new Set([...first!, ...second!])).toEqual(new Set(Array.from({ length: 60 }, (_, i) => `R-${i}`)));
+      expect(again).toEqual(first);
+      expect(await sentOrderIdsForRefund(db, otherTenantId, 0)).toEqual([]);
     });
   });
 

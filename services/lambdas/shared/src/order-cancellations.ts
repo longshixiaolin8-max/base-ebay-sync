@@ -31,6 +31,7 @@ export const EBAY_ORDER_IDS_PER_CALL = 50;
 export const EBAY_CANCEL_REQUEST_CODE = "ebay_cancel_requested";
 export const ORDER_CANCELLED_ACTION = "order_cancelled_on_marketplace";
 export const ORDER_SHIPPED_ACTION = "order_shipped_on_marketplace";
+export const ORDER_REFUNDED_ACTION = "order_refunded_on_marketplace";
 
 export interface MarketplaceOrderState {
   /** The whole order is cancelled. */
@@ -46,6 +47,8 @@ export interface MarketplaceOrderState {
   shippedItemIds?: string[];
   /** eBay: what it takes off for each line item, in US cents (absent while not known). */
   feeUsdCentsByItem?: Record<string, number>;
+  /** eBay: what the seller gave back on each line item so far, in US cents (absent when nothing). */
+  refundUsdCentsByItem?: Record<string, number>;
 }
 
 export interface OrderCheckCounts {
@@ -100,6 +103,32 @@ export async function sentOrderIdsWithoutFee(db: Database, tenantId: string, lim
   return [...new Set(rows.map((r) => r.id))];
 }
 
+/** An eBay order sent this lately is looked up for money given back: returns and claims take weeks. */
+export const EBAY_REFUND_MAX_AGE_DAYS = 90;
+/** Looked at in turn, one call a check: every order at least each 2 hours up to 400 of them. */
+const REFUND_TURNS = 8;
+
+/** The sent eBay orders whose turn it is to be looked up for a refund (`turn`: counts the checks). */
+export async function sentOrderIdsForRefund(db: Database, tenantId: string, turn: number): Promise<string[]> {
+  const rows = await db
+    .select({ id: orders.externalOrderId, placedAt: sql<string>`max(${orders.placedAt})` })
+    .from(orders)
+    .where(
+      and(
+        eq(orders.tenantId, tenantId),
+        eq(orders.channel, "ebay"),
+        inArray(orders.status, ["SHIPPED", "DELIVERED", "RETURN_REQUESTED", "RETURNED", "REFUNDED"]),
+        isNotNull(orders.ebayLineItemId),
+        gte(orders.placedAt, new Date(Date.now() - EBAY_REFUND_MAX_AGE_DAYS * 24 * 60 * 60 * 1000)),
+      ),
+    )
+    .groupBy(orders.externalOrderId)
+    .orderBy(sql`max(${orders.placedAt}) DESC`, orders.externalOrderId);
+  const turns = Math.max(REFUND_TURNS, Math.ceil(rows.length / EBAY_ORDER_IDS_PER_CALL));
+  const from = (turn % turns) * EBAY_ORDER_IDS_PER_CALL;
+  return rows.slice(from, from + EBAY_ORDER_IDS_PER_CALL).map((r) => r.id);
+}
+
 /** Whether this shop's open orders are due for a look this minute (each shop at its own minute). */
 export function cancelCheckDue(tenantId: string, minuteIndex: number): boolean {
   let h = 0x811c9dc5;
@@ -121,7 +150,9 @@ function cancelRequestMessage(externalOrderId: string): string {
  * Records what BASE or eBay said about this shop's orders: cancelled orders (or BASE items)
  * become CANCELLED; an eBay cancellation request is put on やること once, and taken off when it
  * is decided. What was sent there becomes SHIPPED. Orders already shipped or closed are left alone,
- * but for the fees eBay takes, which are filled in once where nobody entered any.
+ * but for the fees eBay takes, which are filled in once where nobody entered any, and for money
+ * given back to the buyer, which comes off the profit. The state of a refunded order is not changed:
+ * whether the item comes back is not known from it.
  */
 export async function applyOrderStates(
   db: Database,
@@ -134,7 +165,7 @@ export async function applyOrderStates(
   let shipped = 0;
   for (const [externalOrderId, state] of states) {
     const rows = await db
-      .select({ id: orders.id, productId: orders.productId, status: orders.status, lineItemId: orders.ebayLineItemId, fee: orders.ebayFeeUsdCents, sku: productMaster.sku })
+      .select({ id: orders.id, productId: orders.productId, status: orders.status, lineItemId: orders.ebayLineItemId, fee: orders.ebayFeeUsdCents, returned: orders.returnAmountUsdCents, sku: productMaster.sku })
       .from(orders)
       .innerJoin(productMaster, eq(productMaster.id, orders.productId))
       .where(and(eq(orders.tenantId, tenantId), eq(orders.channel, channel), eq(orders.externalOrderId, externalOrderId)));
@@ -186,6 +217,27 @@ export async function applyOrderStates(
         .update(orders)
         .set({ ebayFeeUsdCents: fee, updatedAt: new Date() })
         .where(and(eq(orders.tenantId, tenantId), eq(orders.id, row.id), isNull(orders.ebayFeeUsdCents), isNull(orders.profitFinalizedAt)));
+    }
+    for (const row of rows) {
+      const refund = row.lineItemId ? (state.refundUsdCentsByItem?.[row.lineItemId] ?? 0) : 0;
+      // Refunds only add up: a larger amount entered here was given back some other way too.
+      if (refund <= (row.returned ?? 0) || row.status === "CANCELLED" || hit.includes(row)) continue;
+      const changed = await db
+        .update(orders)
+        // A profit confirmed before the refund is no longer right.
+        .set({ returnAmountUsdCents: refund, profitFinalizedAt: null, finalizedNetProfitUsdCents: null, updatedAt: new Date() })
+        .where(and(eq(orders.tenantId, tenantId), eq(orders.id, row.id), sql`coalesce(${orders.returnAmountUsdCents}, 0) < ${refund}`))
+        .returning({ id: orders.id });
+      if (changed.length === 0) continue;
+      await db.insert(auditLog).values({
+        tenantId,
+        actor: `system:${channel}`,
+        action: ORDER_REFUNDED_ACTION,
+        entityType: "order",
+        entityId: row.id,
+        before: { returnAmountUsdCents: row.returned },
+        after: { externalOrderId, productId: row.productId, returnAmountUsdCents: refund },
+      });
     }
     const waiting = open.filter((r) => !hit.includes(r) && !sent.includes(r));
 
@@ -251,7 +303,9 @@ export async function checkOrderCancellations(
   if (sites.ebay) {
     const most = EBAY_ORDER_IDS_PER_CALL * 2;
     const open = await openOrderIds(db, tenantId, "ebay", most);
-    const ids = open.length < most ? [...new Set([...open, ...(await sentOrderIdsWithoutFee(db, tenantId, most))])].slice(0, most) : open;
+    const turn = Math.floor(Date.now() / (CANCEL_CHECK_INTERVAL_MINUTES * 60_000));
+    const sent = open.length < most ? [...(await sentOrderIdsWithoutFee(db, tenantId, most)), ...(await sentOrderIdsForRefund(db, tenantId, turn))] : [];
+    const ids = [...new Set([...open, ...sent])].slice(0, most + EBAY_ORDER_IDS_PER_CALL);
     const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
     if (ids.length > 0 && accountId && canFetch()) {
       try {

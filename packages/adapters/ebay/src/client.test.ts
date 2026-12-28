@@ -1573,6 +1573,42 @@ describe("the fees eBay takes off an order", () => {
   });
 });
 
+describe("the money given back on an order", () => {
+  beforeEach(() => vi.unstubAllGlobals());
+  const usd = (value: string) => ({ value, currency: "USD" });
+  const back = async (order: Record<string, unknown>) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({ orders: [{ orderId: "o-1", creationDate: "x", ...order }] })));
+    return (await new EbayAdapter(config).getOrderCancelStates("tok", ["o-1"])).get("o-1")!.refundUsdCentsByItem;
+  };
+  const item = (lineItemId: string, total: string, refunds?: unknown[]) => ({ lineItemId, quantity: 1, total: usd(total), refunds });
+  const refund = (value: string, over: object = {}) => ({ amount: usd(value), refundDate: "2026-12-20T00:00:00.000Z", ...over });
+  const order = (...refunds: unknown[]) => ({ paymentSummary: { refunds } });
+
+  it("is read from the order or from its items, all refunds together", async () => {
+    expect(await back({ lineItems: [item("a", "50")], ...order(refund("20.5"), refund("5")) })).toEqual({ a: 2550 });
+    expect(await back({ lineItems: [item("a", "50", [refund("20")]), item("b", "50", [])] })).toEqual({ a: 2000 });
+  });
+
+  it("counts a refund eBay lists in both places once", async () => {
+    expect(await back({ lineItems: [item("a", "50", [refund("20", { refundId: "r1" })])], ...order(refund("20", { refundId: "r1" }), refund("5", { refundId: "r2" })) })).toEqual({ a: 2500 });
+    expect(await back({ lineItems: [item("a", "50", [refund("20")])], ...order(refund("20")) })).toBeUndefined();
+  });
+
+  it("shares one for the whole order by price, and gives up when it cannot", async () => {
+    expect(await back({ lineItems: [item("a", "90"), item("b", "10")], ...order(refund("10")) })).toEqual({ a: 900, b: 100 });
+    expect(await back({ lineItems: [item("a", "0"), item("b", "0")], ...order(refund("10")) })).toBeUndefined();
+  });
+
+  it("is nothing while a refund is only under way, failed, not in dollars, or was never made", async () => {
+    for (const r of [refund("10", { refundDate: undefined }), refund("10", { refundStatus: "PENDING" }), refund("10", { refundStatus: "FAILED" }), refund("x"), { ...refund("1"), amount: { value: "10", currency: "GBP" } }]) {
+      expect(await back({ lineItems: [item("a", "50")], ...order(r) }), JSON.stringify(r)).toBeUndefined();
+    }
+    expect(await back({ lineItems: [item("a", "50", [refund("20", { refundId: "r1" })])], ...order(refund("20", { refundId: "r1", refundStatus: "FAILED" })) })).toBeUndefined();
+    expect(await back({ lineItems: [item("a", "50", [])], ...order() })).toBeUndefined();
+    expect(await back({ lineItems: [item("a", "50")] })).toBeUndefined();
+  });
+});
+
 describe("EbayAdapter.getOrderShipTo", () => {
   beforeEach(() => vi.unstubAllGlobals());
   const read = async (order: unknown) => {
