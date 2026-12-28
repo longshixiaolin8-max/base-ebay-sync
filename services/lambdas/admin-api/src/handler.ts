@@ -3767,7 +3767,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     }
 
     if (method === "GET" && path === "/admin/audit-log") {
-      return json(200, { auditLog: await listShopAuditLog(db, tenantId) });
+      const { limit: asked, product } = event.queryStringParameters ?? {};
+      const limit = Number(asked);
+      return json(200, { auditLog: await listShopAuditLog(db, tenantId, { ...(Number.isInteger(limit) && limit > 0 ? { limit: Math.min(limit, 200) } : {}), ...(product !== undefined ? { productId: product } : {}) }) });
     }
 
     // --- Commercial-features round: Order model (item #1) ---

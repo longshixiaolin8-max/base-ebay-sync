@@ -71,8 +71,8 @@ export default function CommercePage() {
 
   function loadAudit() {
     setAuditFailed(false);
-    apiGet<{ auditLog: AuditLogEntry[] }>("/admin/audit-log")
-      .then((res) => setRecentAudit(res.auditLog.slice(0, 5)))
+    apiGet<{ auditLog: AuditLogEntry[] }>("/admin/audit-log?limit=5")
+      .then((res) => setRecentAudit(res.auditLog))
       .catch(() => setAuditFailed(true));
   }
 

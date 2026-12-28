@@ -3721,7 +3721,21 @@ describe("admin-api handler", () => {
       listShopAuditLogMock.mockResolvedValueOnce([{ id: "a1", action: "ebay_listing_published" }]);
       const res = await callHandler(makeEvent("GET", "/admin/audit-log"));
       expect(JSON.parse(res.body!)).toEqual({ auditLog: [{ id: "a1", action: "ebay_listing_published" }] });
-      expect(listShopAuditLogMock).toHaveBeenCalledWith(fakeDb, TENANT_A);
+      expect(listShopAuditLogMock).toHaveBeenCalledWith(fakeDb, TENANT_A, {});
+    });
+
+    it("GET /admin/audit-log reads only as many as asked for, never more than 200, and only one product's when named", async () => {
+      listShopAuditLogMock.mockResolvedValue([]);
+      const asked = async (query: Record<string, string>) => {
+        await callHandler({ ...makeEvent("GET", "/admin/audit-log"), queryStringParameters: query });
+        return listShopAuditLogMock.mock.lastCall![2];
+      };
+      expect(await asked({ limit: "6" })).toEqual({ limit: 6 });
+      expect(await asked({ limit: "10", product: "p1" })).toEqual({ limit: 10, productId: "p1" });
+      expect(await asked({ limit: "100000" })).toEqual({ limit: 200 });
+      for (const limit of ["", "0", "-1", "1.5", "all"]) expect(await asked({ limit }), limit).toEqual({});
+      // An empty name is no product, not the whole shop.
+      expect(await asked({ product: "" })).toEqual({ productId: "" });
     });
 
     // The figures themselves are checked in packages/db/src/shop-health.pg.test.ts.
