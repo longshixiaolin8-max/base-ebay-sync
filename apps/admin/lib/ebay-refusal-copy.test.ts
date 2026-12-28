@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ebayRefusalJa, splitEbayLinks } from "./ebay-refusal-copy";
+import { ebayReasonJa, ebayRefusalJa, splitEbayLinks } from "./ebay-refusal-copy";
 
 describe("eBay's refusals in Japanese", () => {
   it.each([
@@ -27,6 +27,24 @@ describe("eBay's refusals in Japanese", () => {
     expect(shown).toContain("届いた英語の文: ");
   });
 
+  it("names the payout account, not the wording, when that is what eBay is waiting for", () => {
+    const generic = "Cannot revise listing. The item cannot be listed or modified. The title and/or description may contain improper words, or the listing or seller may be in violation of eBay policy.";
+    const link = "https://www.payoneer.com/solutions/marketplaces-networks/ebay-payout/";
+    const sentence = "eBay has partnered with Payoneer, a leading cross-border payments platform, to deliver payouts to you. Payoneer will contact you to verify your status.";
+    // The refusal as kept before (only its link names Payoneer), as kept now, and as eBay sent it.
+    for (const kept of [`${generic}\n\n次のステップ: ${link}`, `${sentence}\n\n次のステップ: ${link}`, sentence]) {
+      const shown = ebayRefusalJa(kept);
+      expect(shown.split("\n")[0]).toContain("Payoneer");
+      expect(shown).not.toContain("使えない言葉");
+      expect(splitEbayLinks(shown).filter((p) => p.href).map((p) => p.href)).toEqual(["https://www.payoneer.com/ja/get-paid-by-ebay/"]);
+    }
+    const raw = (value: string) => `eBay API error 400: ${JSON.stringify({ errors: [{ errorId: 25019, message: generic, parameters: [{ name: "0", value }] }] })}`;
+    expect(ebayReasonJa(raw(sentence))).toContain("Payoneer");
+    // Another reason beside the same general words is named too; without one, both possibilities stay.
+    expect(ebayReasonJa(raw("Selling limit exceeded. You can list 10 more items."))).toContain("上限に達しました");
+    expect(ebayReasonJa(raw("SRM_123"))).toContain("使えない言葉");
+  });
+
   it("shows an unknown refusal as eBay wrote it, cut when very long", () => {
     expect(ebayRefusalJa("Listing blocked")).toBe("eBay に送れませんでした。\n届いた英語の文: Listing blocked");
     expect(ebayRefusalJa("x".repeat(1000)).length).toBeLessThan(400);
@@ -41,7 +59,7 @@ describe("eBay's refusals in Japanese", () => {
     const shown = ebayRefusalJa("You need the necessary selling privileges.\n\n次のステップ: https://www.ebay.com/sl/sell?x=1");
     expect(shown).toContain("販売者登録");
     expect(splitEbayLinks(shown).filter((p) => p.href)).toEqual([{ text: "https://www.ebay.com/sl/sell?x=1", href: "https://www.ebay.com/sl/sell?x=1" }]);
-    for (const other of ["https://ebay.com.evil.test/a", "https://notebay.com/", "http://www.ebay.com/"]) {
+    for (const other of ["https://ebay.com.evil.test/a", "https://notebay.com/", "https://payoneer.com.evil.test/", "http://www.ebay.com/"]) {
       expect(splitEbayLinks(`見る ${other}`).every((p) => p.href === null)).toBe(true);
     }
   });
