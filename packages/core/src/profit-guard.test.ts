@@ -211,3 +211,22 @@ describe("baseSaleProfit (V2 9章)", () => {
     expect(r).toMatchObject({ ok: true, feesJpy: 106, profitJpy: -306, marginBps: -3060 });
   });
 });
+
+describe("profit guard: the seller's own eBay shipping setting", () => {
+  const paying = (usdCents: number) => ({ ...policy, ebayBuyerShipping: { policyId: "f", usdCents } });
+
+  it("takes what the buyer pays for shipping off the price: the same total, the same profit", () => {
+    const [free, paid] = [bands(), bands(paying(1500))];
+    expect(paid.floorUsdCents).toBe(free.floorUsdCents - 1500);
+    expect(paid.targetUsdCents).toBe(free.targetUsdCents - 1500);
+    expect(profitAtPrice(paid, paid.targetUsdCents).profitJpy).toBe(profitAtPrice(free, free.targetUsdCents).profitJpy);
+    // Free shipping, read as such, is the price of before.
+    expect(bands(paying(0))).toEqual(free);
+  });
+
+  it("leaves no price of a few cents when the shipping is dearer than the item", () => {
+    const b = bands(paying(50_000));
+    expect([b.floorUsdCents, b.targetUsdCents]).toEqual([99, 99]);
+    expect(profitAtPrice(b, 99).profitJpy).toBeGreaterThan(policy.minimumProfitJpy);
+  });
+});

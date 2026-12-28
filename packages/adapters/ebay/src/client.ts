@@ -2,6 +2,7 @@ import type {
   ChannelAdapter,
   ChannelListingState,
   CreateListingInput,
+  EbayShippingService,
   ExternalProduct,
   ListProductsParams,
   ListProductsResult,
@@ -268,6 +269,16 @@ interface RawFulfillmentPolicy {
     shippingServices?: Array<{ shippingServiceCode?: string; freeShipping?: boolean; shippingCost?: { value?: string; currency?: string } }>;
   }>;
 }
+function shippingServicesOf(x: RawFulfillmentPolicy): EbayShippingService[] {
+  return (x.shippingOptions ?? []).flatMap((o) =>
+    (o.shippingServices ?? []).map((sv) => ({
+      international: o.optionType === "INTERNATIONAL",
+      service: sv.shippingServiceCode ?? "",
+      free: sv.freeShipping === true,
+      cost: sv.shippingCost?.value != null ? { value: sv.shippingCost.value, currency: sv.shippingCost.currency ?? "" } : null,
+    })),
+  );
+}
 interface RawReturnPolicy {
   returnPolicyId: string;
   name: string;
@@ -283,7 +294,7 @@ export interface EbayBusinessPolicies {
     name: string;
     /** Days to ship after payment, when eBay gives it in days. */
     handlingDays: number | null;
-    services: Array<{ international: boolean; service: string; free: boolean; cost: { value: string; currency: string } | null }>;
+    services: EbayShippingService[];
   }>;
   payment: Array<{ id: string; name: string; immediatePay: boolean }>;
   return: Array<{ id: string; name: string; accepted: boolean; periodDays: number | null; buyerPaysReturn: boolean }>;
@@ -1698,14 +1709,7 @@ export class EbayAdapter implements ChannelAdapter {
         id: x.fulfillmentPolicyId,
         name: x.name,
         handlingDays: days(x.handlingTime),
-        services: (x.shippingOptions ?? []).flatMap((o) =>
-          (o.shippingServices ?? []).map((sv) => ({
-            international: o.optionType === "INTERNATIONAL",
-            service: sv.shippingServiceCode ?? "",
-            free: sv.freeShipping === true,
-            cost: sv.shippingCost?.value != null ? { value: sv.shippingCost.value, currency: sv.shippingCost.currency ?? "" } : null,
-          })),
-        ),
+        services: shippingServicesOf(x),
       })),
       payment: (p.paymentPolicies ?? []).map((x) => ({ id: x.paymentPolicyId, name: x.name, immediatePay: x.immediatePay === true })),
       return: (r.returnPolicies ?? []).map((x) => ({
@@ -1716,6 +1720,12 @@ export class EbayAdapter implements ChannelAdapter {
         buyerPaysReturn: x.returnShippingCostPayer === "BUYER",
       })),
     };
+  }
+
+  /** One shipping setting's ways of sending (Account API getFulfillmentPolicy). Read only. */
+  async getShippingServices(accessToken: string, policyId: string): Promise<EbayShippingService[]> {
+    const res = await this.authedFetch(accessToken, `/sell/account/v1/fulfillment_policy/${encodeURIComponent(policyId)}`);
+    return shippingServicesOf((await res.json()) as RawFulfillmentPolicy);
   }
 
   /**

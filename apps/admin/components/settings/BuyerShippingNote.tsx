@@ -21,7 +21,7 @@ export function BuyerShippingNote() {
     <p className="inventory-detail-hint">{note.text}</p>
   ) : (
     <p className="auth-error" role="status">
-      {note.text} <Link href="/onboarding/?step=shipping">配送の設定を選び直す</Link>
+      {note.text} <Link href="/onboarding/?step=shipping">eBay の配送の設定を見る</Link>
     </p>
   );
 }

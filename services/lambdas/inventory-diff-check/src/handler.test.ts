@@ -14,7 +14,9 @@ vi.mock("@ai-ec/db", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@ai-ec/db")>()),
   listWorkerEligibleTenants: (...args: unknown[]) => listWorkerEligibleTenantsMock(...args),
 }));
+const refreshEbayBuyerShippingMock = vi.fn(async (..._args: unknown[]) => undefined);
 vi.mock("@ai-ec/lambda-shared", () => ({
+  refreshEbayBuyerShipping: (...args: unknown[]) => refreshEbayBuyerShippingMock(...args),
   baseQuotaScope: (shop: string) => `base:${shop}`,
   getDb: () => currentDb,
   getValidAccessToken: (...args: unknown[]) => {
@@ -143,9 +145,14 @@ describe("checkTenant (safety-stock-aware drift detection)", () => {
     const db = fakeDb([listing], master, product);
     const adapter = fakeAdapter(8);
 
+    refreshEbayBuyerShippingMock.mockClear();
     await checkTenant(db, TENANT_ID, { ebay: adapter } as Partial<Record<ChannelType, ChannelAdapter>>);
 
     expect(recordSyncErrorMock).not.toHaveBeenCalled();
+    // The shipping setting is read once a round, not again where a long shop is taken up again.
+    expect(refreshEbayBuyerShippingMock).toHaveBeenCalledTimes(1);
+    await checkTenant(db, TENANT_ID, { ebay: adapter } as Partial<Record<ChannelType, ChannelAdapter>>, { channel: "ebay", position: "later" });
+    expect(refreshEbayBuyerShippingMock).toHaveBeenCalledTimes(1);
   });
 
   it("secondary channel (eBay) live quantity does not match central minus safety buffer -> drift recorded", async () => {

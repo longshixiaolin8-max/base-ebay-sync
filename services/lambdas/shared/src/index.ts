@@ -11,6 +11,7 @@ export * from "./ebay.js";
 export * from "./shopify.js";
 export * from "./channel-adapters.js";
 export * from "./sales-sync.js";
+export * from "./buyer-shipping.js";
 export * from "./fx-rate.js";
 export * from "./metrics.js";
 export * from "./stripe.js";

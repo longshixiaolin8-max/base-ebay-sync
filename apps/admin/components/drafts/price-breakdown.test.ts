@@ -42,7 +42,7 @@ function preview(over: Partial<ProfitPolicy> = {}, intlShipping: { jpy: number }
     current: null,
     pausedReason: null,
     fxRateDate: fx.rateDate,
-    rates: { usDutyBps: p.usDutyBps ?? null, jpyPerUsd: 154, payoutJpyPerUsd: payout, shippingJpy: Math.round((r.bands.intlShippingUsdCents * payout) / 100) },
+    rates: { usDutyBps: p.usDutyBps ?? null, jpyPerUsd: 154, payoutJpyPerUsd: payout, shippingJpy: Math.round((r.bands.intlShippingUsdCents * payout) / 100), buyerShippingUsdCents: r.bands.model.ebayBuyerShippingUsdCents },
     baseSale: base.ok ? { ok: true } : { ok: false, reasons: base.reasons },
   };
 }
@@ -78,6 +78,16 @@ describe("price breakdown", () => {
     expect(priceBreakdown(plain, price(plain))!.usDutyMissing).toBe(true);
     // Stated as none is not a gap.
     expect(priceBreakdown(preview({ usDutyBps: 0 }), "500")).toMatchObject({ usDutyMissing: false });
+  });
+
+  it("shows the shipping a buyer pays on top, and still adds up", () => {
+    const [free, paid] = [preview({ usDutyBps: 1250 }), preview({ usDutyBps: 1250, ebayBuyerShipping: { policyId: "f", usdCents: 1500 } })];
+    const [a, b] = [priceBreakdown(free, price(free))!, priceBreakdown(paid, price(paid))!];
+    expect(b.rows.map((r) => r.label).slice(0, 2)).toEqual(["買い手が払う値段", "買い手が払う送料"]);
+    expect(b.rows.reduce((s, r) => s + r.jpy, 0)).toBe(b.netJpy);
+    expect(b.rows[0]!.jpy + b.rows[1]!.jpy).toBe(a.rows[0]!.jpy);
+    expect(b.rows.slice(2)).toEqual(a.rows.slice(1));
+    expect(a.rows.map((r) => r.label)).not.toContain("買い手が払う送料");
   });
 
   it("shows the shipping as it was entered, and what BASE leaves next to it", () => {

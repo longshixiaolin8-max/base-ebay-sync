@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPatch } from "@/lib/api-client";
 import {
   buyerShippingNote,
+  sentFromUsNote,
   initialChoice,
   missingKinds,
   paymentLine,
@@ -11,6 +12,9 @@ import {
   shippingLines,
   type SellerPolicies,
 } from "@/lib/ebay-policy-copy";
+
+/** Where a seller makes and edits these settings (eBay help, "Business policies"). */
+const EBAY_POLICIES = "https://www.ebay.com/bp/manage";
 
 /**
  * 送料・支払い・返品の設定を、お店が eBay ですでに作ってあるものから選ぶ (decision 98).
@@ -93,7 +97,7 @@ export function EbayPolicyPicker({ onSaved }: { onSaved: () => void }) {
     return (
       <div className="ebay-policy-picker">
         <p className="ebay-policy-note">
-          eBay に、まだ {missing.join("・")} の設定がありません。eBay のセラーハブで作ってから、「もう一度読み込む」を押してください。
+          eBay に、まだ {missing.join("・")} の設定がありません。<a href={EBAY_POLICIES} target="_blank" rel="noreferrer">eBay の設定の画面</a>で作ってから、「もう一度読み込む」を押してください。
           日本から送る場合は、海外向けの送り方と送料を入れておくと安心です。
         </p>
         <button type="button" className="secondary" onClick={() => void load()} disabled={loading}>
@@ -110,6 +114,7 @@ export function EbayPolicyPicker({ onSaved }: { onSaved: () => void }) {
   };
   const ship = data.fulfillment.find((x) => x.id === choice.fulfillment);
   const shipNote = ship && buyerShippingNote(ship);
+  const fromUs = ship && sentFromUsNote(ship);
   const pay = data.payment.find((x) => x.id === choice.payment);
   const ret = data.return.find((x) => x.id === choice.return);
 
@@ -134,7 +139,8 @@ export function EbayPolicyPicker({ onSaved }: { onSaved: () => void }) {
             ))}
           </ul>
         )}
-        {shipNote && !shipNote.ok && <p className="ebay-policy-note error" role="status">{shipNote.text}</p>}
+        {fromUs && <p className="ebay-policy-note error" role="status">{fromUs}</p>}
+        {shipNote && <p className={`ebay-policy-note${shipNote.ok ? "" : " error"}`} role="status">{shipNote.text}</p>}
       </div>
       <div className="ebay-policy-row">
         <label className="ebay-policy-label" htmlFor="ebay-policy-payment">
@@ -177,7 +183,7 @@ export function EbayPolicyPicker({ onSaved }: { onSaved: () => void }) {
           {loading ? "読み込み中..." : "eBay から読み直す"}
         </button>
       </div>
-      <p className="ebay-policy-note">中身を変えたいときは、eBay のセラーハブで設定を直してから読み直してください。このサービスは eBay の設定を書き換えません。</p>
+      <p className="ebay-policy-note">中身を変えたいときは、<a href={EBAY_POLICIES} target="_blank" rel="noreferrer">eBay の設定の画面</a>で直してから読み直してください。このサービスは eBay の設定を書き換えません。</p>
     </div>
   );
 }

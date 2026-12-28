@@ -109,6 +109,7 @@ import {
   type RuleGap,
   BASE_SALE_REASON_LABELS,
   baseSaleProfit,
+  buyerShippingOf,
   computePriceBands,
   isFxQuoteFresh,
   PRICE_HOLD_LABELS,
@@ -136,6 +137,7 @@ import {
   getTodaySummary,
   getPricingDefaults,
   getProfitPolicy,
+  saveEbayBuyerShipping,
   getRepricesToday,
   loadGuardProduct,
   setProfitPolicy,
@@ -262,6 +264,7 @@ import {
   listConnectedAccountIds,
   normalizeShopDomain,
   recordAuditLog,
+  refreshEbayBuyerShipping,
   recordSyncError,
   requireCloudFrontOrigin,
   emitSecurityDenialMetric,
@@ -351,6 +354,19 @@ async function connectBase(db: Database, tenantId: string): Promise<{ adapter: B
   const adapter = new BaseAdapter(creds);
   const accessToken = await getValidAccessToken(db, tenantId, adapter, accountId);
   return { adapter, accessToken, quotaScope: baseQuotaScope(accountId) };
+}
+
+/** The first price settings of a shop: what its eBay shipping setting charges buyers is part of the price. */
+async function readBuyerShipping(db: Database, tenantId: string): Promise<void> {
+  try {
+    const [accountId] = await listConnectedAccountIds(db, tenantId, "ebay");
+    if (!accountId) return;
+    const adapter = createEbayAdapter(await getAppCredentials<EbayAppCredentials>("ebay"));
+    await refreshEbayBuyerShipping(db, tenantId, adapter, await getValidAccessToken(db, tenantId, adapter, accountId));
+  } catch (err) {
+    // The settings are saved all the same; it is read again at the next chance, always before a listing.
+    console.warn("ebay shipping setting not read", { tenantId, message: (err as Error).message.slice(0, 200) });
+  }
 }
 
 /**
@@ -1348,11 +1364,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         return json(200, { policy: null });
       }
       // confirmedAt is the server's record of when the merchant confirmed these values.
-      const parsed = ProfitPolicy.safeParse({ ...body, confirmedAt: new Date().toISOString() });
+      const parsed = ProfitPolicy.safeParse({ ...body, ebayBuyerShipping: before?.ebayBuyerShipping, confirmedAt: new Date().toISOString() });
       if (!parsed.success) {
         return json(400, { error: "invalid_profit_policy", issues: parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`) });
       }
       await setProfitPolicy(db, tenantId, parsed.data);
+      if (!parsed.data.ebayBuyerShipping) await readBuyerShipping(db, tenantId);
       await recordAuditLog(db, {
         tenantId,
         actor: actorFromEvent(event),
@@ -1482,6 +1499,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           jpyPerUsd: 1 / fx!.usdPerJpy,
           payoutJpyPerUsd: r.bands.payoutJpyPerUsdMicros / 1_000_000,
           shippingJpy: Math.round((r.bands.intlShippingUsdCents * r.bands.payoutJpyPerUsdMicros) / 100_000_000),
+          buyerShippingUsdCents: r.bands.model.ebayBuyerShippingUsdCents,
         },
         baseSale,
         priceWaiting,
@@ -2990,7 +3008,14 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
           .from(tenants)
           .where(eq(tenants.id, tenantId))
           .limit(1);
-        return json(200, { ...policies, selected: current ?? { fulfillmentPolicyId: null, paymentPolicyId: null, returnPolicyId: null } });
+        // The seller may have changed the setting on eBay since: the prices go by what was read now.
+        const used = policies.fulfillment.find((x) => x.id === current?.fulfillmentPolicyId);
+        if (used) await saveEbayBuyerShipping(db, tenantId, used.id, buyerShippingOf(used.services).usdCents);
+        return json(200, {
+          ...policies,
+          fulfillment: policies.fulfillment.map((x) => ({ ...x, buyerPays: buyerShippingOf(x.services) })),
+          selected: current ?? { fulfillmentPolicyId: null, paymentPolicyId: null, returnPolicyId: null },
+        });
       }
 
       const body = JSON.parse(event.body ?? "{}") as { fulfillmentPolicyId?: unknown; paymentPolicyId?: unknown; returnPolicyId?: unknown };
@@ -3004,6 +3029,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .update(tenants)
         .set({ ebayFulfillmentPolicyId: fulfillment.id, ebayPaymentPolicyId: payment.id, ebayReturnPolicyId: returns.id })
         .where(eq(tenants.id, tenantId));
+      await saveEbayBuyerShipping(db, tenantId, fulfillment.id, buyerShippingOf(fulfillment.services).usdCents);
       await recordAuditLog(db, {
         tenantId,
         actor: actorFromEvent(event),

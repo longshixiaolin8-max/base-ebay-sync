@@ -1,3 +1,4 @@
+import type { EbayShippingService } from "./buyer-shipping.js";
 import type { ChannelType } from "./channel.js";
 import type { ExternalProduct, SaleEvent } from "./product.js";
 
@@ -87,6 +88,9 @@ export interface ChannelAdapter {
    * `priceUsdCents`: what a buyer pays there now; null when the answer does not give one clear price.
    */
   getListingState?(accessToken: string, externalId: string): Promise<{ state: ChannelListingState; priceUsdCents: number | null }>;
+
+  /** The ways of sending in one of the seller's own shipping settings, and what each costs the buyer. */
+  getShippingServices?(accessToken: string, policyId: string): Promise<EbayShippingService[]>;
 
   /** Sales that happened since `since`, used to detect "sold on this channel" events. */
   listRecentSales(accessToken: string, since: Date, options?: ListRecentSalesOptions): Promise<SaleEvent[]>;

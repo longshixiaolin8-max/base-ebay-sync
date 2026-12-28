@@ -1769,6 +1769,15 @@ describe("EbayAdapter.listBusinessPolicies", () => {
     });
   });
 
+  it("reads one shipping setting's ways of sending by its id", async () => {
+    const fetchMock = vi.fn(async (_url: string) =>
+      jsonResponse({ shippingOptions: [{ optionType: "DOMESTIC", shippingServices: [{ shippingServiceCode: "A", shippingCost: { value: "15.0", currency: "USD" } }] }] }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await new EbayAdapter(config).getShippingServices("tok", "f/1")).toEqual([{ international: false, service: "A", free: false, cost: { value: "15.0", currency: "USD" } }]);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(["https://api.example-ebay.test/sell/account/v1/fulfillment_policy/f%2F1"]);
+  });
+
   it("gives empty lists when the seller has none", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ total: 0 })));
     expect(await new EbayAdapter(config).listBusinessPolicies("tok")).toEqual({ fulfillment: [], payment: [], return: [] });

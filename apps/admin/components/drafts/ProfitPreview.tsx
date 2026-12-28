@@ -34,7 +34,7 @@ export type ProfitPreviewData =
       priceWaiting?: PriceWaiting | null;
       /** What the price is worked out from: the purchase cost, or what a sale on BASE leaves. */
       basisJpy?: number;
-      rates?: { usDutyBps?: number | null; jpyPerUsd: number; payoutJpyPerUsd: number; shippingJpy: number };
+      rates?: { usDutyBps?: number | null; jpyPerUsd: number; payoutJpyPerUsd: number; shippingJpy: number; buyerShippingUsdCents?: number };
       baseSale?: { ok: boolean; reasons?: string[] };
     };
 
