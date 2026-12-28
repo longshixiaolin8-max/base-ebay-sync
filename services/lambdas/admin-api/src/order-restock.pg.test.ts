@@ -1,5 +1,5 @@
 import { contentHash, type ExternalProduct } from "@ai-ec/core";
-import { channelListings, createDbClient, inventoryMaster, listProductChanges, orders, productMaster, type Database } from "@ai-ec/db";
+import { channelListings, createDbClient, getLiveOrderProfit, inventoryMaster, listProductChanges, orders, productMaster, type Database } from "@ai-ec/db";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BaseItemAccess } from "./product-edit.js";
@@ -125,6 +125,45 @@ describe.skipIf(!DATABASE_URL)("putting a cancelled or returned order's stock ba
     expect(r.base).toMatchObject({ status: "failed" });
     expect(await stock()).toBe(0);
     expect((await orderRestockState(db, tenantId, id)).eligible).toBe(true);
+  });
+
+  it("no longer takes the cost of an item that came back off that order: it comes off the next sale", async () => {
+    const row = async (id: string) => (await db.select().from(orders).where(eq(orders.id, id)))[0]!;
+    const sold = { salePriceUsdCents: 20000, costJpy: 10000, shippingCostJpy: 1000 };
+    const returned = await order("RETURNED");
+    await db.update(orders).set({ ...sold, returnAmountUsdCents: 20000, profitFinalizedAt: new Date(), finalizedNetProfitUsdCents: -11000 }).where(eq(orders.id, returned));
+    // Not back in stock yet: the cost is still spent.
+    expect(getLiveOrderProfit(await row(returned), 0.01).netProfitUsdCents).toBe(-11000);
+    await restockOrder(deps(), returned, 0);
+    const again = await order("SHIPPED");
+    await db.update(orders).set(sold).where(eq(orders.id, again));
+    // The shipping is lost; the one item's cost is counted once over both orders.
+    expect(getLiveOrderProfit(await row(returned), 0.01).netProfitUsdCents).toBe(-1000);
+    expect(getLiveOrderProfit(await row(again), 0.01).netProfitUsdCents).toBe(9000);
+    expect(await row(returned)).toMatchObject({ costJpy: 0, profitFinalizedAt: null, finalizedNetProfitUsdCents: null });
+    expect((await orderRestockState(db, tenantId, returned)).restocked).toMatchObject({ costTakenOffJpy: 10000 });
+    // The product keeps its own cost, for the next sale.
+    const [logged] = await db.execute<{ after: { costTakenOffJpy: number } }>(sql`SELECT after FROM audit_log WHERE tenant_id = ${tenantId} AND action = 'order_restocked'`);
+    expect(logged!.after.costTakenOffJpy).toBe(10000);
+  });
+
+  it("leaves the cost alone when BASE refused, for a cancelled order, and says nothing of a cost nobody entered", async () => {
+    const costOf = async (id: string) => (await db.select().from(orders).where(eq(orders.id, id)))[0]!.costJpy;
+    const id = await order("REFUNDED");
+    await db.update(orders).set({ costJpy: 500 }).where(eq(orders.id, id));
+    setStock.mockRejectedValueOnce(new Error("BASE 503"));
+    await restockOrder(deps(), id, 0);
+    expect(await costOf(id)).toBe(500);
+
+    const cancelled = await order("CANCELLED");
+    await db.update(orders).set({ costJpy: 500 }).where(eq(orders.id, cancelled));
+    await restockOrder(deps(), cancelled, 0);
+    expect(await costOf(cancelled)).toBe(500);
+
+    const unknown = await order("RETURNED");
+    await restockOrder(deps(), unknown, 1);
+    expect(await costOf(unknown)).toBe(0);
+    expect((await orderRestockState(db, tenantId, unknown)).restocked).not.toHaveProperty("costTakenOffJpy");
   });
 
   it("never reaches another shop's order", async () => {

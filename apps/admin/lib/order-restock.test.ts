@@ -12,7 +12,7 @@ describe("putting a cancelled or returned order's stock back", () => {
     expect(restockPrompt(state, "CANCELLED")).toBe(
       "この注文はキャンセルされました。売れたときに在庫を 2 個減らしたままです。商品が手元にあるなら、在庫を 0 個 → 2 個 に戻して、BASE と eBay でまた売れるようにできます。",
     );
-    expect(restockPrompt(state, "RETURNED")).toContain("返品されました");
+    expect(restockPrompt(state, "RETURNED")).toMatch(/返品されました.*仕入れ値はこの注文から引かず/);
   });
 
   it("reports the result, and that nothing changed when BASE failed", () => {
@@ -20,6 +20,7 @@ describe("putting a cancelled or returned order's stock back", () => {
       "在庫を 0 個 → 1 個 に戻しました。eBay にも続けて反映します(結果は商品ページの履歴に出ます)。",
     );
     expect(restockResultText({ before: 0, after: 1, base: { status: "failed", message: "BASE 503" } })).toContain("在庫は変えていません");
-    expect(restockDoneText({ at: "2026-12-23T08:05:00Z", before: 0, after: 1 })).toContain("(0 個 → 1 個)");
+    expect(restockDoneText({ at: "2026-12-23T08:05:00Z", before: 0, after: 1 })).toMatch(/\(0 個 → 1 個\)。$/);
+    expect(restockDoneText({ at: "2026-12-23T08:05:00Z", before: 0, after: 1, costTakenOffJpy: 12000 })).toContain("仕入れ値(1点 ¥12,000)は、この注文の利益から引くのをやめました");
   });
 });

@@ -5,8 +5,11 @@
  * from BASE or eBay. So the order offers the seller one step: put the order's units back, the
  * same way as setting the stock on the product page (BASE first, then here, then eBay; refused
  * when the stock moved since the seller looked). Done at most once per order.
+ *
+ * A returned item back in stock is not spent (decision 205): its purchase cost leaves the returned
+ * order's profit, and is counted on the order that sells it next. Otherwise it came off twice.
  */
-import { auditLog, type Database, inventoryMaster, orders } from "@ai-ec/db";
+import { auditLog, type Database, inventoryMaster, orders, setOrderCost } from "@ai-ec/db";
 import { and, desc, eq } from "drizzle-orm";
 import { type ProductEditDeps, ProductEditError } from "./product-edit.js";
 import { editStock, STOCK_MAX, type StockEditResult } from "./product-stock.js";
@@ -26,12 +29,12 @@ export interface OrderRestockState {
   /** The product's stock now (what the seller sees), or null without an inventory record. */
   stock: number | null;
   /** Already put back from this order. */
-  restocked?: { at: string; before: number; after: number };
+  restocked?: { at: string; before: number; after: number; /** The cost (per item) no longer taken off this order. */ costTakenOffJpy?: number };
 }
 
 async function loadOrder(db: Database, tenantId: string, orderId: string) {
   const [order] = await db
-    .select({ id: orders.id, productId: orders.productId, quantity: orders.quantity, status: orders.status })
+    .select({ id: orders.id, productId: orders.productId, quantity: orders.quantity, status: orders.status, costJpy: orders.costJpy })
     .from(orders)
     .where(and(eq(orders.tenantId, tenantId), eq(orders.id, orderId)))
     .limit(1);
@@ -55,8 +58,8 @@ async function previousRestock(db: Database, tenantId: string, orderId: string):
     .limit(1);
   if (!row) return undefined;
   const before = (row.before as { stock?: number } | null)?.stock ?? 0;
-  const after = (row.after as { stock?: number } | null)?.stock ?? 0;
-  return { at: row.at.toISOString(), before, after };
+  const recorded = row.after as { stock?: number; costTakenOffJpy?: number } | null;
+  return { at: row.at.toISOString(), before, after: recorded?.stock ?? 0, ...(recorded?.costTakenOffJpy ? { costTakenOffJpy: recorded.costTakenOffJpy } : {}) };
 }
 
 export async function orderRestockState(db: Database, tenantId: string, orderId: string): Promise<OrderRestockState> {
@@ -85,7 +88,7 @@ export async function restockOrder(
   deps: ProductEditDeps,
   orderId: string,
   seen: number,
-): Promise<StockEditResult & { before: number; after: number }> {
+): Promise<StockEditResult & { before: number; after: number; costTakenOffJpy?: number }> {
   const { db, tenantId } = deps;
   if (!Number.isInteger(seen) || seen < 0) throw new ProductEditError("invalid_edit", "画面を読み込み直してから押してください。");
   const order = await loadOrder(db, tenantId, orderId);
@@ -100,7 +103,11 @@ export async function restockOrder(
   const result = await editStock(deps, order.productId, { seen, stock: after });
   // Recorded once BASE (or this service, for a product without BASE) holds the new number; a
   // failure on BASE changed nothing and leaves the button for another try.
+  let takenOff = {};
   if (result.base?.status !== "failed") {
+    // A cancelled order counts no profit at all, so its cost is left as it was.
+    const returned = order.status !== "CANCELLED";
+    if (returned && order.costJpy) takenOff = { costTakenOffJpy: order.costJpy };
     await db.insert(auditLog).values({
       tenantId,
       actor: deps.actor,
@@ -108,8 +115,9 @@ export async function restockOrder(
       entityType: "order",
       entityId: orderId,
       before: { stock: seen },
-      after: { stock: after, productId: order.productId, changeId: result.changeId, ebay: result.ebay?.status ?? null },
+      after: { stock: after, productId: order.productId, changeId: result.changeId, ebay: result.ebay?.status ?? null, ...takenOff },
     });
+    if (returned) await setOrderCost(db, tenantId, orderId, 0);
   }
-  return { ...result, before: seen, after };
+  return { ...result, before: seen, after, ...takenOff };
 }
