@@ -11,6 +11,7 @@ import { dueText, type Parcel } from "@/lib/shipping-list";
 import { EbayTrackingFields, TrackingHint } from "./OrderTracking";
 import { BuyerWishes, ShipToAddress } from "./ShipToAddress";
 import { typedYen } from "@/lib/order-extra";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 
 /** One parcel: what goes in, where, by when, and "sent" with its tracking number. */
 export function ParcelCard({ parcel, now, onSent }: { parcel: Parcel; now: number; onSent: () => Promise<void> }) {
@@ -23,6 +24,8 @@ export function ParcelCard({ parcel, now, onSent }: { parcel: Parcel; now: numbe
   const [error, setError] = useState<string | null>(null);
   /** The buyer hears once about a parcel, also when the rest of it is recorded on a second try. */
   const told = useRef(false);
+
+  useUnsavedGuard(open && [tracking.trackingNumber, tracking.carrier, shippingJpy].some((v) => v.trim() !== ""));
 
   const first = parcel.lines[0]!;
   const isEbay = parcel.channel === "ebay";

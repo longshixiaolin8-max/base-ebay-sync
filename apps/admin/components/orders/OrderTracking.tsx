@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import type { TrackingFields } from "@/lib/order-typed";
 import { toEbayCarrierCode } from "@ai-ec/core/ebay-tracking";
 import { apiErrorText, apiPost } from "@/lib/api-client";
 import { EBAY_CARRIER_OPTIONS, trackingProblem, trackingResultText, trackingSentAs, type TrackingSyncStatus } from "@/lib/order-tracking";
@@ -13,7 +14,7 @@ export function EbayTrackingFields({
 }: {
   trackingNumber: string;
   carrier: string;
-  onChange: (next: { trackingNumber: string; carrier: string }) => void;
+  onChange: (next: TrackingFields) => void;
 }) {
   return (
     <>
@@ -42,9 +43,22 @@ export function TrackingHint({ trackingNumber, carrier }: { trackingNumber: stri
 }
 
 /** A shipped eBay order eBay has no tracking number for: add it, or correct it and send again. */
-export function OrderTrackingBox({ orderId, current, onSent }: { orderId: string; current: { trackingNumber: string | null; carrier: string | null }; onSent: () => void }) {
-  const [trackingNumber, setTrackingNumber] = useState(current.trackingNumber ?? "");
-  const [carrier, setCarrier] = useState(current.carrier ? toEbayCarrierCode(current.carrier) : "");
+export function OrderTrackingBox({
+  orderId,
+  current,
+  typed,
+  onTyped,
+  onSent,
+}: {
+  orderId: string;
+  current: { trackingNumber: string | null; carrier: string | null };
+  /** Null while the boxes hold what is saved. */
+  typed: TrackingFields | null;
+  onTyped: (typed: TrackingFields | null) => void;
+  onSent: () => void;
+}) {
+  const saved = { trackingNumber: current.trackingNumber ?? "", carrier: current.carrier ? toEbayCarrierCode(current.carrier) : "" };
+  const { trackingNumber, carrier } = typed ?? saved;
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; ok: boolean } | null>(null);
 
@@ -70,10 +84,7 @@ export function OrderTrackingBox({ orderId, current, onSent }: { orderId: string
         <EbayTrackingFields
           trackingNumber={trackingNumber}
           carrier={carrier}
-          onChange={(next) => {
-            setTrackingNumber(next.trackingNumber);
-            setCarrier(next.carrier);
-          }}
+          onChange={(next) => onTyped(next.trackingNumber === saved.trackingNumber && next.carrier === saved.carrier ? null : next)}
         />
       </div>
       <TrackingHint trackingNumber={trackingNumber} carrier={carrier} />
