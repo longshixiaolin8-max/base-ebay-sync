@@ -6,7 +6,7 @@ import {
   oauthCallbackResult,
   requireCloudFrontOrigin,
   requireEnv,
-  saveOAuthToken,
+  saveOnlyOAuthToken,
   verifyState,
   type BaseAppCredentials,
 } from "@ai-ec/lambda-shared";
@@ -69,7 +69,10 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
   }
 
   const db = getDb();
-  await saveOAuthToken(db, tenantId, "base", externalAccountId, tokens);
+  // The button says 再接続, and BASE uses whichever shop the browser is logged in to.
+  if (!(await saveOnlyOAuthToken(db, tenantId, "base", externalAccountId, tokens))) {
+    return oauthCallbackResult("base", "other_shop", { statusCode: 409, body: "Another BASE shop is already connected" });
+  }
   // eBay sales BASE's stock was never told about while the login was broken go now. The shop is
   // connected either way, so a failure here only gets logged.
   try {

@@ -1,5 +1,5 @@
 import { type ChannelAdapter, ebayCheckStretch, type OAuthTokenSet } from "@ai-ec/core";
-import { oauthConnections, type Database } from "@ai-ec/db";
+import { oauthConnections, tenants, type Database } from "@ai-ec/db";
 import { eq, and } from "drizzle-orm";
 import { decrypt, encrypt } from "./crypto.js";
 
@@ -37,6 +37,22 @@ export async function saveOAuthToken(
       target: [oauthConnections.tenantId, oauthConnections.channel, oauthConnections.externalAccountId],
       set: { encryptedToken, expiresAt: tokens.expiresAt, updatedAt: new Date() },
     });
+}
+
+/**
+ * Saves the login of the one account a contract has on this channel. False, and nothing saved,
+ * when another account is connected already: stock and prices go to "the connected shop", so a
+ * second one would be sent the first one's numbers. Logging in again to a connected one is fine.
+ */
+export async function saveOnlyOAuthToken(db: Database, tenantId: string, channel: string, externalAccountId: string, tokens: OAuthTokenSet): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    // Two logins finishing together wait for each other here.
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).for("update");
+    const connected = await listConnectedAccountIds(tx as unknown as Database, tenantId, channel);
+    if (connected.length > 0 && !connected.includes(externalAccountId)) return false;
+    await saveOAuthToken(tx as unknown as Database, tenantId, channel, externalAccountId, tokens);
+    return true;
+  });
 }
 
 /**

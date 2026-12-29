@@ -7,7 +7,8 @@ export type OAuthCallbackOutcome =
   | "invalid_request"
   | "invalid_state"
   | "provider_error"
-  | "account_lookup_failed";
+  | "account_lookup_failed"
+  | "other_shop";
 
 /**
  * Ends an OAuth callback by sending the merchant back to the admin UI's connection settings

@@ -17,7 +17,7 @@ vi.mock("@ai-ec/adapter-base", () => ({
 const getAppCredentialsMock = vi.fn();
 const getDbMock = vi.fn().mockReturnValue({} as never);
 const recordAuditLogMock = vi.fn().mockResolvedValue(undefined);
-const saveOAuthTokenMock = vi.fn().mockResolvedValue(undefined);
+const saveOAuthTokenMock = vi.fn().mockResolvedValue(true);
 const verifyStateMock = vi.fn().mockReturnValue("tenant-a");
 const requireEnvMock = vi.fn().mockReturnValue("https://api.example/oauth/base/callback");
 
@@ -30,7 +30,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
   requireCloudFrontOrigin: () => null,
   requireEnv: (...args: unknown[]) => requireEnvMock(...args),
-  saveOAuthToken: (...args: unknown[]) => saveOAuthTokenMock(...args),
+  saveOnlyOAuthToken: (...args: unknown[]) => saveOAuthTokenMock(...args),
   verifyState: (...args: unknown[]) => verifyStateMock(...args),
 }));
 
@@ -109,6 +109,17 @@ describe("oauth-base callback", () => {
       "my-real-shop",
       expect.anything(),
     );
+  });
+
+  it("keeps the connected shop when the browser was logged in to another one", async () => {
+    getAuthenticatedShopIdMock.mockResolvedValue("shop-2");
+    saveOAuthTokenMock.mockResolvedValueOnce(false);
+    resumeJobsMock.mockClear();
+    const res = (await callback(makeEvent({ code: "abc", state: "signed-state" }))) as { statusCode: number };
+    expect(res.statusCode).toBe(409);
+    expect(oauthCallbackResultMock).toHaveBeenLastCalledWith("base", "other_shop", expect.anything());
+    expect(resumeJobsMock).not.toHaveBeenCalled();
+    expect(recordAuditLogMock).not.toHaveBeenCalled();
   });
 
   it("does not record any oauth connection when the shop-id lookup fails", async () => {
