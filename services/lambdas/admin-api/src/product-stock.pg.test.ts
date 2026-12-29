@@ -3,6 +3,7 @@ import { applySale, channelListings, createDbClient, inventoryMaster, listProduc
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { type BaseItemAccess, editProduct, retryProductChange, restoreProductChange } from "./product-edit.js";
+import { inTurn } from "./in-turn.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 
 describe("validateStockEdit", () => {
@@ -49,7 +50,7 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
   });
 
   beforeEach(async () => {
-    for (const table of ["product_change_targets", "product_changes", "inventory_events", "channel_listings", "inventory_master", "product_master"]) {
+    for (const table of ["idempotency_keys", "product_change_targets", "product_changes", "inventory_events", "channel_listings", "inventory_master", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id = ${tenantId}`);
     }
     const images = ["https://base-ec2.akamaized.net/images/item/origin/a.jpg"];
@@ -68,7 +69,7 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
 
   afterAll(async () => {
     if (!db) return;
-    for (const table of ["product_change_targets", "product_changes", "inventory_events", "channel_listings", "inventory_master", "product_master", "listing_templates"]) {
+    for (const table of ["idempotency_keys", "product_change_targets", "product_changes", "inventory_events", "channel_listings", "inventory_master", "product_master", "listing_templates"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
     }
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
@@ -101,6 +102,19 @@ describe.skipIf(!DATABASE_URL)("editStock (real Postgres, fake BASE)", () => {
     await expect(editStock(deps(), productId, { seen: 2, stock: 5 })).rejects.toMatchObject({ code: "stock_changed", message: expect.stringContaining("1 個") });
     expect(setStock).not.toHaveBeenCalled();
     expect(await listProductChanges(db, tenantId, productId)).toEqual([]);
+  });
+
+  it.each(["base", "app"])("the same change sent twice at the same moment counts once (%s)", async (home) => {
+    if (home === "app") await db.update(productMaster).set({ sku: "app-NL0000000000000001", sourceChannel: "ebay" }).where(eq(productMaster.id, productId));
+    await db.update(inventoryMaster).set({ quantity: 5 }).where(eq(inventoryMaster.productId, productId));
+    remote = { ...remote, quantity: 5 };
+    setStock.mockImplementation(() => new Promise((r) => setTimeout(r, 40)));
+    const change = () => inTurn(db, tenantId, productId, () => editStock(deps(), productId, { seen: 5, stock: 3 }));
+    const results = await Promise.allSettled([change(), change()]);
+    expect(await inventory()).toMatchObject({ quantity: 3 });
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect((await listProductChanges(db, tenantId, productId)).length).toBe(1);
+    await expect(change()).rejects.toMatchObject({ code: "stock_changed" });
   });
 
   it("waits while an eBay sale is on its way to BASE, and refuses items with variations", async () => {

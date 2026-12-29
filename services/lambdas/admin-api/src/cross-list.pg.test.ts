@@ -3,6 +3,7 @@ import { createDbClient, saveListingTemplate, type Database } from "@ai-ec/db";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { addProductToBase, addProductToEbay } from "./cross-list.js";
+import { inTurn, ProductBusyError } from "./in-turn.js";
 import type { BaseShop } from "./new-listing.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
@@ -70,7 +71,7 @@ describe.skipIf(!DATABASE_URL)("途中から一括で連携 (real Postgres, fake
 
   const scoped = () => sql`tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`;
   async function clean() {
-    for (const table of ["listing_holds", "ai_listing_draft", "channel_listings", "inventory_master", "listing_templates", "new_listings", "product_master"]) {
+    for (const table of ["idempotency_keys", "listing_holds", "ai_listing_draft", "channel_listings", "inventory_master", "listing_templates", "new_listings", "product_master"]) {
       await db.execute(sql`DELETE FROM ${sql.identifier(table)} WHERE ${scoped()}`);
     }
   }
@@ -112,6 +113,23 @@ describe.skipIf(!DATABASE_URL)("途中から一括で連携 (real Postgres, fake
     base.calls = [];
     expect(await addProductToBase(baseDeps(), id)).toEqual({ status: "published" });
     expect(base.calls).toEqual([]);
+  });
+
+  it("pressed twice at the same moment: one item on BASE", async () => {
+    const id = await product("app-NL0123456789ABCDEF");
+    const slow = Object.assign(new FakeBase(), { items: base.items });
+    slow.findItemIdByIdentifier = async (identifier) => {
+      const found = await base.findItemIdByIdentifier(identifier);
+      await new Promise((r) => setTimeout(r, 40));
+      return found;
+    };
+    const press = () => inTurn(db, tenantId, id, () => addProductToBase({ ...baseDeps(), withBase: (fn) => fn(slow) }, id));
+    const results = await Promise.allSettled([press(), press(), press()]);
+    expect(base.items.size).toBe(1);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []))).toEqual([expect.any(ProductBusyError), expect.any(ProductBusyError)]);
+    // Not locked for good: pressing again answers that it is done.
+    expect(await press()).toEqual({ status: "published" });
   });
 
   it("carries on where it stopped: the same item, only the photos it lacks", async () => {

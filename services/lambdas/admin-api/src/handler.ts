@@ -29,6 +29,7 @@ import { linkEbayListing, unmanagedListings } from "./link-ebay-listing.js";
 import { EBAY_STOCK_STATUS, EbayStockError, type EbayStockPort, ebayStockState, matchEbayStock, matchStockAfterLink } from "./ebay-stock.js";
 import { sendWatcherOffer, WATCHER_OFFER_STATUS, WatcherOfferError, type WatcherOfferPort, watcherOfferState } from "./watcher-offer.js";
 import { RETRY_ERROR_STATUS, retryFailedSyncJob, retrySyncError } from "./retry-job.js";
+import { inTurn, ProductBusyError } from "./in-turn.js";
 import { editProduct, isEbayPublished, ProductEditError, restoreProductChange, retryProductChange, validateProductEdit, type ProductEditDeps } from "./product-edit.js";
 import {
   discardListing,
@@ -1857,7 +1858,7 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
         const body = event.body ? (JSON.parse(event.body) as { channel?: unknown; reviewFirst?: unknown }) : {};
         if (body.channel === "base") {
           const deps = newListingDeps(db, tenantId);
-          const result = await addProductToBase({ db, tenantId, withBase: deps.withBase, canCall: deps.canCall }, id);
+          const result = await inTurn(db, tenantId, id, () => addProductToBase({ db, tenantId, withBase: deps.withBase, canCall: deps.canCall }, id));
           if (result.status === "published") {
             await recordAuditLog(db, { tenantId, actor: actorFromEvent(event), action: "product_cross_listed", entityType: "product", entityId: id, after: { channel: "base" } });
           }
@@ -1928,7 +1929,7 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       const actor = actorFromEvent(event);
       try {
         const edit = validateProductEdit(event.body ? JSON.parse(event.body) : null);
-        const result = await editProduct(productEditDeps(db, tenantId, actor), id, edit);
+        const result = await inTurn(db, tenantId, id, () => editProduct(productEditDeps(db, tenantId, actor), id, edit));
         if (result.changeId) {
           await recordAuditLog(db, {
             tenantId,
@@ -2127,7 +2128,7 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       const actor = actorFromEvent(event);
       try {
         const edit = validateStockEdit(event.body ? JSON.parse(event.body) : null);
-        const result = await editStock(productEditDeps(db, tenantId, actor), productId, edit);
+        const result = await inTurn(db, tenantId, productId, () => editStock(productEditDeps(db, tenantId, actor), productId, edit));
         if (result.changeId) {
           await recordAuditLog(db, {
             tenantId,
@@ -2152,7 +2153,7 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       const [, , , productId, , changeId] = path.split("/") as string[];
       const actor = actorFromEvent(event);
       try {
-        const result = await restoreProductChange(productEditDeps(db, tenantId, actor), productId!, changeId!);
+        const result = await inTurn(db, tenantId, productId!, () => restoreProductChange(productEditDeps(db, tenantId, actor), productId!, changeId!));
         await recordAuditLog(db, {
           tenantId,
           actor,
@@ -2172,7 +2173,7 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       const changeId = path.split("/")[5]!;
       const actor = actorFromEvent(event);
       try {
-        const result = await retryProductChange(productEditDeps(db, tenantId, actor), changeId);
+        const result = await inTurn(db, tenantId, path.split("/")[3]!, () => retryProductChange(productEditDeps(db, tenantId, actor), changeId));
         await recordAuditLog(db, {
           tenantId,
           actor,
@@ -5327,6 +5328,7 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       console.error("admin-api: table not migrated yet", method, path);
       return json(503, { error: "feature_not_ready", message: "この機能は準備中です（データベースの更新待ち）。運営の対応後にお使いいただけます。" });
     }
+    if (err instanceof ProductBusyError) return json(409, { error: err.code, message: err.message });
     if (err instanceof NotFoundError) return json(404, { error: `${err.kind}_not_found` });
     if (isMalformedId(err)) return json(404, { error: "not_found" });
     // The text stays in the log: it can be the SQL of a failed query with its values.
