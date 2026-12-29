@@ -106,6 +106,7 @@ import {
   draftBasisForNewPrice,
   draftFreshness,
   draftPriceCents,
+  serviceEconomics,
   upgradeOptions,
   businessNumbers,
   ProductStatus,
@@ -148,7 +149,9 @@ import {
   aiListingDraft,
   aspectSpecsCacheKey,
   listListingHolds,
+  listCustomerUse,
   listScheduledRuns,
+  measureCapacityAdmission,
   readTaxonomyCache,
   setMerchantAspects,
   applyReconstructedInventory,
@@ -764,6 +767,8 @@ const MAX_PRICE_USD_CENTS = 100_000_000;
 const PRICE_REFUSED = "値段は、0より大きく100万ドル以下の数字で入れてください。";
 
 /** The eBay orders of one answer: four calls to eBay, 50 orders each. */
+/** Shops sent to the operator's money screen, the ones to look at first; the totals count all. */
+const OPS_CUSTOMER_ROWS = 200;
 const EBAY_TO_SHIP_PAGE = 200;
 
 export function checkoutTrialData(
@@ -5157,6 +5162,29 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       if (authError) return authError;
       const [policy, history, state] = await Promise.all([getScalingPolicy(db), getScalingHistory(db, 40), getServiceState(db)]);
       return json(200, { policy, history, latest: history.at(-1) ?? null, business: businessNumbers(history), serviceState: state, upgradeOptions: upgradeOptions() });
+    }
+
+    // 売上・費用・利益: what each contract used, cost and left this month, and how many more fit.
+    if (method === "GET" && path === "/admin/ops/money") {
+      const authError = requireOperator(event);
+      if (authError) return authError;
+      const now = new Date();
+      const [uses, policy, standard, free] = await Promise.all([
+        listCustomerUse(db, now),
+        getScalingPolicy(db),
+        measureCapacityAdmission(db, "standard").catch(() => null),
+        measureCapacityAdmission(db, "free").catch(() => null),
+      ]);
+      const servers = upgradeOptions().filter((o) => policy.activeUpgrades.includes(o.id));
+      const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+      const elapsed = (now.getTime() - monthStart) / (Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) - monthStart);
+      const money = serviceEconomics(uses, servers.reduce((s, o) => s + o.monthlyCostJpy, 0), elapsed);
+      return json(200, {
+        ...money,
+        customers: money.customers.slice(0, OPS_CUSTOMER_ROWS),
+        customersTotal: money.customers.length,
+        capacity: standard && free ? { standardSlots: standard.slots, freeSlots: free.slots } : null,
+      });
     }
 
     if (method === "PATCH" && path === "/admin/ops/scaling-policy") {

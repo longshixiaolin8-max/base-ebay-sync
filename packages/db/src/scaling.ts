@@ -1,4 +1,4 @@
-import { DEFAULT_SCALING_POLICY, type MemberCounts, type ScalingDecision, ScalingPolicy } from "@ai-ec/core";
+import { DEFAULT_SCALING_POLICY, type MemberCounts, type ScalingDecision, ScalingPolicy, type TreasuryPosition } from "@ai-ec/core";
 import { desc, eq, sql } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { platformSettings, scalingSnapshots } from "./schema.js";
@@ -95,8 +95,9 @@ export async function measureMembers(db: Pick<Database, "execute">, now: Date = 
   };
 }
 
-/** The day's decision, with the day's member counts beside it (none before 2026-12-28). */
-export type RecordedDecision = ScalingDecision & { members?: MemberCounts };
+/** The day's decision, with what it saw beside it: the member counts (none before 2026-12-28)
+ *  and the money that could be spent (none before 2026-12-30). */
+export type RecordedDecision = ScalingDecision & { members?: MemberCounts; treasury?: TreasuryPosition };
 
 export interface ScalingSnapshot {
   takenOn: string;

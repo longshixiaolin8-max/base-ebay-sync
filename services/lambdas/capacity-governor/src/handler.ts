@@ -433,7 +433,7 @@ export async function governCapacity(db: Database, deps: GovernorDeps, now: Date
     console.error("capacity-governor: member count failed", (err as Error).message);
   }
 
-  const previous = await recordScalingSnapshot(db, takenOn, readings, members ? { ...decision, members } : decision);
+  const previous = await recordScalingSnapshot(db, takenOn, readings, { ...decision, treasury, ...(members ? { members } : {}) });
   const changed = !previous || actionKey(previous.decision) !== actionKey(decision);
   if (changed) {
     await recordAuditLog(db, {

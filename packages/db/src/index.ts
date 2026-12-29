@@ -32,6 +32,7 @@ export * from "./api-rate.js";
 export * from "./ai-pool.js";
 export * from "./job-cursor.js";
 export * from "./admission.js";
+export * from "./customer-use.js";
 export * from "./rule-listing.js";
 export * from "./profit.js";
 export * from "./sync-error-list.js";
