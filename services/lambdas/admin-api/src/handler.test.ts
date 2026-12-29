@@ -3424,7 +3424,7 @@ describe("admin-api handler", () => {
       expect(res.statusCode).toBe(200);
       expect(suggestStaleProductImprovementMock.mock.lastCall?.[2]).toBe(32); // since it last sold
       expect(JSON.parse(res.body!)).toMatchObject({ productId: "p1", suggestion: "Cut the price." });
-      expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "standard", process.env);
+      expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, expect.objectContaining({ plan: "standard" }), process.env);
       expect(settleAiCallsMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION, [], process.env);
       expect(releaseAiProcessingMock).not.toHaveBeenCalled();
     });
@@ -3481,7 +3481,7 @@ describe("admin-api handler", () => {
       } finally {
         getTenantBillingStatusMock.mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
       }
-      expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, "free", "text");
+      expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, expect.objectContaining({ plan: "free" }), "text");
       expect(res.statusCode).toBe(429);
       expect(JSON.parse(res.body!)).toEqual({
         error: "ai_capacity",
@@ -3539,7 +3539,7 @@ describe("admin-api handler", () => {
         expect.anything(),
         expect.objectContaining({ action: "sns_script_generated", entityId: "p1" }),
       );
-      expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "standard", process.env);
+      expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, expect.objectContaining({ plan: "standard" }), process.env);
       expect(settleAiCallsMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION, [], process.env);
       expect(releaseAiProcessingMock).not.toHaveBeenCalled();
     });
@@ -4748,8 +4748,8 @@ describe("admin-api handler", () => {
           const res = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photo-draft`, {}, { notes: " 動作確認済み " }));
           expect(res.statusCode).toBe(200);
           expect(signedReadUrlsMock).toHaveBeenCalledWith([`${TENANT_A}/${ID}/a.jpg`], 600);
-          expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "standard", process.env);
-          expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, "standard", "photo");
+          expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, expect.objectContaining({ plan: "standard" }), process.env);
+          expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, expect.objectContaining({ plan: "standard" }), "photo");
           expect(analyzeProductPhotosMock).toHaveBeenCalledWith(expect.anything(), {
             photoUrls: [`https://storage.test/${TENANT_A}/${ID}/a.jpg`],
             photoUrlHosts: ["storage.test"],

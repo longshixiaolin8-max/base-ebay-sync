@@ -11,6 +11,7 @@ let db: Database;
 
 let baseSays: "ok" | "hidden" = "ok";
 const createListing = vi.fn(async (..._args: unknown[]) => ({ externalId: "base-100000001" }));
+const updateListing = vi.fn(async (..._args: unknown[]) => ({}));
 const claimed: { id: string; payload: unknown; attempts: number }[] = [];
 vi.mock("@ai-ec/lambda-shared", async (original) => ({
   ...(await original<typeof import("@ai-ec/lambda-shared")>()),
@@ -23,9 +24,9 @@ vi.mock("@ai-ec/lambda-shared", async (original) => ({
   checkConditionForCategory: async () => ({ status: "ok", send: "NEW" }),
   fetchFxRate: async () => ({ fxRateUsdPerJpy: 0.0065 }),
   // Only this file's own jobs: other files share the queue.
-  claimJobs: async () => claimed.splice(0),
+  claimJobs: async () => claimed.splice(0, 1),
   createEbayAdapter: () =>
-    ({ createListing, getApplicationAccessToken: async () => "app", getRequiredItemAspects: async () => [] }) as unknown as EbayAdapter,
+    ({ createListing, updateListing, getApplicationAccessToken: async () => "app", getRequiredItemAspects: async () => [] }) as unknown as EbayAdapter,
 }));
 const { handler } = await import("./handler.js");
 const { HIDDEN_ON_BASE_MESSAGE } = await import("@ai-ec/lambda-shared");
@@ -92,6 +93,27 @@ describe.skipIf(!DATABASE_URL)("a product changed on BASE between the approval a
     await db.execute(sql`UPDATE tenants SET status = 'active' WHERE id = ${tenant}`);
     await run();
     expect(createListing).toHaveBeenCalledOnce();
+    expect(await listing()).toEqual({ status: "published", error: null });
+  });
+
+  it("approved twice at the same moment: listed once, and the second one finds it there", async () => {
+    createListing.mockImplementation(() => new Promise((r) => setTimeout(() => r({ externalId: "base-100000001" }), 60)));
+    const second = { ...job, id: (await one<{ id: string }>(sql`INSERT INTO jobs (type, payload, status) VALUES ('ebay_sync', ${JSON.stringify(job.payload)}::jsonb, 'processing') RETURNING id`)).id };
+    const runs = [job, second].map((j) => {
+      claimed.push({ ...j, attempts: 0 });
+      return handler();
+    });
+    await Promise.all(runs);
+    createListing.mockImplementation(async () => ({ externalId: "base-100000001" }));
+    expect(createListing).toHaveBeenCalledOnce();
+    expect(await listing()).toEqual({ status: "published", error: null });
+    // The one that came second is tried again, and then only brings the listing up to date.
+    const waiting = await db.execute<{ id: string; status: string }>(sql`SELECT id, status FROM jobs WHERE id IN (${job.id}, ${second.id}) ORDER BY status`);
+    expect(waiting.map((j) => j.status)).toEqual(["completed", "pending"]);
+    job = { ...job, id: waiting[1]!.id };
+    expect(await run()).toBe("completed");
+    expect(createListing).toHaveBeenCalledOnce();
+    expect(updateListing).toHaveBeenCalledOnce();
     expect(await listing()).toEqual({ status: "published", error: null });
   });
 

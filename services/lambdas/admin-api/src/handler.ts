@@ -526,18 +526,17 @@ async function photoDraftResponse(
 ): Promise<APIGatewayProxyResultV2> {
   if ((await getServiceState(db)).serviceMode === "protect") return json(503, AI_PAUSED_BODY);
   const draftBilling = await getTenantBillingStatus(db, tenantId);
-  const draftPlan = draftBilling?.plan ?? "standard";
   let draftClient;
   try {
     // Makes no call: only fails when no AI key is configured (nothing is reserved then).
-    draftClient = createPlatformAiClient(db, process.env, draftPlan, "photo");
+    draftClient = createPlatformAiClient(db, process.env, draftBilling, "photo");
   } catch {
     return json(503, {
       error: "ai_not_configured",
       message: "写真から下書きを作る機能は準備中です。商品名と説明はそのまま入力して出品できます。",
     });
   }
-  const admission = await admitAiProcessing(db, tenantId, draftPlan, process.env);
+  const admission = await admitAiProcessing(db, tenantId, draftBilling, process.env);
   if (!admission.ok) {
     return json(429, { error: "ai_quota_exceeded", reason: admission.reason, message: aiRefusalMessage(admission.reason) });
   }
@@ -4761,7 +4760,7 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       // worst-case cost against the plan's AI budget), settled to the measured cost on
       // success and released on failure, so a failed attempt never consumes quota.
       const staleBilling = await getTenantBillingStatus(db, tenantId);
-      const staleAdmission = await admitAiProcessing(db, tenantId, staleBilling?.plan ?? "standard", process.env);
+      const staleAdmission = await admitAiProcessing(db, tenantId, staleBilling, process.env);
       if (!staleAdmission.ok) {
         return json(429, { error: "ai_quota_exceeded", reason: staleAdmission.reason, message: aiRefusalMessage(staleAdmission.reason) });
       }
@@ -4769,7 +4768,7 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       const daysListed = daysWithoutSale(product.createdAt, (await lastSaleDates(db, tenantId, [id])).get(id) ?? null, new Date());
       let suggestion;
       try {
-        const staleMetered = meterModelClient(createPlatformAiClient(db, process.env, staleBilling?.plan ?? "standard", "text"));
+        const staleMetered = meterModelClient(createPlatformAiClient(db, process.env, staleBilling, "text"));
         suggestion = await suggestStaleProductImprovement(
           staleMetered.client,
           {
@@ -4812,7 +4811,7 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       // Same admission as the stale-suggestion route above.
       if ((await getServiceState(db)).serviceMode === "protect") return json(503, AI_PAUSED_BODY);
       const snsBilling = await getTenantBillingStatus(db, tenantId);
-      const snsAdmission = await admitAiProcessing(db, tenantId, snsBilling?.plan ?? "standard", process.env);
+      const snsAdmission = await admitAiProcessing(db, tenantId, snsBilling, process.env);
       if (!snsAdmission.ok) {
         return json(429, { error: "ai_quota_exceeded", reason: snsAdmission.reason, message: aiRefusalMessage(snsAdmission.reason) });
       }
@@ -4820,7 +4819,7 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       let saved;
       let script;
       try {
-        const snsMetered = meterModelClient(createPlatformAiClient(db, process.env, snsBilling?.plan ?? "standard", "text"));
+        const snsMetered = meterModelClient(createPlatformAiClient(db, process.env, snsBilling, "text"));
         script = await generateSnsScript(snsMetered.client, {
           titleJa: product.title,
           descriptionJa: product.descriptionJa,
