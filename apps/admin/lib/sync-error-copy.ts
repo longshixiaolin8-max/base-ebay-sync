@@ -296,7 +296,7 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
   },
   ebay_sync_quota_exceeded: {
     title: "今月の eBay への送信回数を使い切りました",
-    summary: "新しい出品と、値段や説明の変更を eBay に送れません。",
+    summary: "新しい出品と、値段や説明の変更を eBay に送れません。在庫の数は、使い切ったあとも送っています。",
     cause: "プランで使える、1か月の送信回数を使い切りました。",
     steps: ["来月になると、また使えます。すぐに使いたいときは、プランを変えられます。", "すでに eBay に出ている商品は、そのまま売られています。"],
     actionHref: "/billing",

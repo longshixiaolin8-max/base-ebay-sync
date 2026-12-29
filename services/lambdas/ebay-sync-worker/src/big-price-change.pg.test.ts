@@ -1,5 +1,5 @@
 import type { EbayAdapter } from "@ai-ec/adapter-ebay";
-import { contentHash } from "@ai-ec/core";
+import { contentHash, getPlanLimits } from "@ai-ec/core";
 import { createDbClient, recordProductChange, type Database } from "@ai-ec/db";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,8 +42,8 @@ describe.skipIf(!DATABASE_URL)("a big change on BASE to a product on eBay (real 
   };
   const baseChanges = (yen: number) => db.execute(sql`UPDATE product_master SET price_jpy = ${yen}, content_hash = ${hashAt(yen)} WHERE id = ${product}`);
   /** Runs one eBay update; gives back how its job ended. */
-  async function run() {
-    const payload = { type: "ebay_update" as const, tenantId: tenant, productId: product };
+  async function run(changeId?: string) {
+    const payload = { type: "ebay_update" as const, tenantId: tenant, productId: product, changeId };
     const { id } = await one<{ id: string }>(sql`INSERT INTO jobs (type, payload, status) VALUES ('ebay_sync', ${JSON.stringify(payload)}::jsonb, 'processing') RETURNING id`);
     claimed.push({ id, payload, attempts: 0 });
     updateListing.mockClear();
@@ -143,6 +143,50 @@ describe.skipIf(!DATABASE_URL)("a big change on BASE to a product on eBay (real 
     expect(setInventory).toHaveBeenCalledWith("token", "base-100000001", expect.any(Number));
     expect(await notices()).toEqual([]);
     expect(await listing()).toMatchObject({ status: "published", error: null });
+  });
+
+  describe("once the month's updates are used up", () => {
+    const limit = getPlanLimits("pro").maxEbaySyncsPerMonth;
+    const count = async () => (await one<{ n: number }>(sql`SELECT count::int AS n FROM usage_counters WHERE tenant_id = ${tenant} AND metric = 'ebay_sync'`)).n;
+    const stock = (n: number) => db.execute(sql`UPDATE inventory_master SET quantity = ${n} WHERE product_id = ${product}`);
+    beforeEach(() => db.execute(sql`INSERT INTO usage_counters (tenant_id, metric, period_start, count) VALUES (${tenant}, 'ebay_sync', date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC', ${limit})`));
+
+    it("still tells eBay the stock, and neither counts it nor sends the rest", async () => {
+      await stock(0);
+      expect(await run()).toMatchObject({ status: "completed" });
+      expect(updateListing).not.toHaveBeenCalled();
+      expect(setInventory.mock.calls).toEqual([["token", "base-100000001", 0]]);
+      expect(await count()).toBe(limit);
+      expect(await listing()).toMatchObject({ status: "published", error: expect.stringContaining("在庫の数だけ") });
+    });
+
+    it("holds a listing paused for a loss at 0", async () => {
+      await db.execute(sql`UPDATE channel_listings SET paused_reason = 'profit_guard' WHERE product_id = ${product}`);
+      await run();
+      expect(setInventory.mock.calls).toEqual([["token", "base-100000001", 0]]);
+    });
+
+    it("tries again when eBay does not answer, instead of losing the stock", async () => {
+      setInventory.mockRejectedValueOnce(new Error("fetch failed"));
+      expect(await run()).toMatchObject({ status: "pending", attempts: 1 });
+      expect((await notices()).map((n) => n.c)).toEqual(["ebay_update_failed"]);
+      expect((await run()).status).toBe("completed");
+    });
+
+    it("says so once per product, however often its stock moves", async () => {
+      for (const n of [3, 2, 1]) {
+        await stock(n);
+        await run();
+      }
+      expect((await notices()).map((n) => n.c)).toEqual(["ebay_sync_quota_exceeded"]);
+    });
+
+    it("tells the seller in Japanese what became of their own edit", async () => {
+      const id = await recordProductChange(db, { tenantId: tenant, productId: product, source: "admin", actor: "u", fields: { titleEn: { before: "a", after: "b" } }, baseContentHash: null, channels: ["ebay"] });
+      await run(id);
+      const target = await one<{ m: string }>(sql`SELECT last_error AS m FROM product_change_targets WHERE change_id = ${id}`);
+      expect(target.m).toContain("今月");
+    });
   });
 
   it("is not stopped by one or two pieces selling or coming back", async () => {
