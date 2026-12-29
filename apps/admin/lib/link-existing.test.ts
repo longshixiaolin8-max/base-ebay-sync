@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { choicesFor, startingDecisions, stockAfterLinkText, stockPlan, type LinkableProduct, type UnmanagedListing } from "./link-existing";
+import { afterLinking, choicesFor, startingDecisions, stockAfterLinkText, stockPlan, type LinkableProduct, type UnmanagedListing } from "./link-existing";
 
 const product = (id: string): LinkableProduct => ({ id, sku: `base-${id}`, title: id, descriptionJa: "", priceJpy: 1, image: null, ebayStock: 1 });
 const listing = (externalId: string, suggestedProductId: string | null, sameNumber = false): UnmanagedListing => ({ externalId, title: externalId, descriptionHtml: "", images: [], quantity: 1, suggestedProductId, sameNumber });
@@ -42,5 +42,17 @@ describe("choicesFor", () => {
   it("leaves out products chosen for another listing, not this one's own", () => {
     const decisions = { x: link("a"), y: link("b"), z: { action: "skip" as const } };
     expect(choicesFor("x", [product("c"), product("b"), product("a")], decisions).map((p) => p.id)).toEqual(["a", "c"]);
+  });
+});
+
+describe("afterLinking", () => {
+  it("leaves the listings not joined, and the products no joined listing took", () => {
+    const found = { unmanagedListings: [listing("x", "a"), listing("y", "b"), listing("z", null)], products: [product("a"), product("b"), product("c")] };
+    const decisions = { x: link("c"), y: link("b"), z: { action: "skip" as const } };
+    // y was refused: its product is still free.
+    const left = afterLinking(found, decisions, new Set(["x"]));
+    expect(left.unmanagedListings.map((l) => l.externalId)).toEqual(["y", "z"]);
+    expect(left.products.map((p) => p.id)).toEqual(["a", "b"]);
+    expect(afterLinking(found, decisions, new Set())).toEqual(found);
   });
 });

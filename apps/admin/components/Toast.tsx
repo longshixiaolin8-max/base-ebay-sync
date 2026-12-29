@@ -1,6 +1,7 @@
 "use client";
 
 import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
+import { toastMs } from "@/lib/toast-ms";
 
 interface ToastItem {
   id: number;
@@ -14,7 +15,6 @@ interface ToastContextValue {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
-const AUTO_DISMISS_MS = 6000;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -28,7 +28,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     (message: string, type: ToastItem["type"] = "error") => {
       const id = nextId.current++;
       setToasts((prev) => [...prev, { id, message, type }]);
-      setTimeout(() => dismiss(id), AUTO_DISMISS_MS);
+      setTimeout(() => dismiss(id), toastMs(message));
     },
     [dismiss],
   );
