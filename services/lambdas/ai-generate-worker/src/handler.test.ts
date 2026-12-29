@@ -332,7 +332,7 @@ describe("ai-generate-worker handler", () => {
 
     it("asks once on the free pool only, then drafts again with the answer, and remembers it", async () => {
       expect((await handler()).outcomes.rules).toBe(1);
-      expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, "standard", "photo", { freeOnly: true });
+      expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, expect.objectContaining({ plan: "standard" }), "photo", { freeOnly: true });
       expect(photoModel.generateJson).toHaveBeenCalledTimes(1);
       expect(photoModel.generateJson.mock.calls[0]![0].user).toContain("ビーズのブレスレット");
       expect(settleAiCallsMock).toHaveBeenCalledTimes(1);
@@ -364,7 +364,7 @@ describe("ai-generate-worker handler", () => {
   it("reserves quota before generating, settles the measured cost and never releases it on success", async () => {
     const result = await handler();
 
-    expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, "tenant-a", "standard", process.env);
+    expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, "tenant-a", expect.objectContaining({ plan: "standard" }), process.env);
     expect(generateEbayListingMock).toHaveBeenCalledTimes(1);
     expect(settleAiCallsMock).toHaveBeenCalledWith(
       fakeDb,
@@ -421,7 +421,7 @@ describe("ai-generate-worker handler", () => {
   it("asks for the AI client of the tenant's own plan (the Free plan's never holds a paid key)", async () => {
     getTenantBillingStatusMock.mockResolvedValueOnce({ plan: "free", status: "active", stripeCustomerId: null });
     await handler();
-    expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, "free", "text");
+    expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, expect.objectContaining({ plan: "free" }), "text");
   });
 
   it.each([
@@ -678,7 +678,7 @@ describe("ai-generate-worker handler", () => {
   it("uses the tenant's own plan for the admission", async () => {
     getTenantBillingStatusMock.mockResolvedValue({ plan: "free", status: "active", stripeCustomerId: null });
     await handler();
-    expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, "tenant-a", "free", process.env);
+    expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, "tenant-a", expect.objectContaining({ plan: "free" }), process.env);
   });
 
   it("inserts one pending_approval channel_listings row per other implemented channel, not just eBay", async () => {

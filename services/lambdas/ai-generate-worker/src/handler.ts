@@ -57,6 +57,7 @@ import {
 import {
   admitAiProcessing,
   admitAiTranslation,
+  type AiCustomer,
   aiCapacityMessage,
   aiRefusalMessage,
   claimJobs,
@@ -387,7 +388,7 @@ async function translateMissingWords(
   db: Db,
   tenantId: string,
   source: RuleSourceProduct,
-  ctx: { aiAllowed: boolean; model: (plan: string) => AIModelClient | null },
+  ctx: { aiAllowed: boolean; model: (customer: AiCustomer) => AIModelClient | null },
   /** Would the rules (eBay category step included) finish with this glossary? */
   wouldComplete: (glossary: Record<string, string>) => Promise<boolean>,
 ): Promise<{ glossary: Record<string, string>; aiCalled: boolean; phrases: string[] } | null> {
@@ -411,10 +412,10 @@ async function translateMissingWords(
   if (!rulesCompleteOnceTranslated(source, missing, { ...BUILTIN_GLOSSARY, ...known }) || !(await wouldComplete(pending))) return null;
 
   const billing = await getTenantBillingStatus(db, tenantId);
-  const model = ctx.model(billing?.plan ?? "standard");
+  const model = ctx.model(billing);
   if (!model) return null;
   if (!ctx.aiAllowed) throw new AiPausedError();
-  const admission = await admitAiTranslation(db, tenantId, billing?.plan ?? "standard", process.env);
+  const admission = await admitAiTranslation(db, tenantId, billing, process.env);
   if (!admission.ok) throw new AiQuotaExceededError(admission.reason);
   const metered = meterModelClient(model);
   let raw: unknown;
@@ -457,7 +458,7 @@ async function readPhotoAspects(
   tenantId: string,
   product: ProductRow,
   open: readonly ItemAspectSpec[],
-  ctx: { aiAllowed: boolean; photoModel: (plan: string) => AIModelClient | null },
+  ctx: { aiAllowed: boolean; photoModel: (customer: AiCustomer) => AIModelClient | null },
 ): Promise<Record<string, string | null> | null> {
   const photoUrls = product.images.filter((url) => publicPhotoImage(url)).slice(0, PHOTO_ANALYSIS_MAX_IMAGES);
   if (open.length === 0 || photoUrls.length === 0 || !ctx.aiAllowed) return null;
@@ -466,10 +467,10 @@ async function readPhotoAspects(
   const known = await readTaxonomyCache<Record<string, string | null>>(db, key, new Date(), TRANSLATION_CACHE_MAX_AGE_MS);
   if (known) return known;
 
-  const plan = (await getTenantBillingStatus(db, tenantId))?.plan ?? "standard";
-  const model = plan === "free" ? null : ctx.photoModel(plan);
+  const billing = await getTenantBillingStatus(db, tenantId);
+  const model = billing?.plan === "free" ? null : ctx.photoModel(billing);
   if (!model) return null;
-  const admission = await admitAiProcessing(db, tenantId, plan, process.env);
+  const admission = await admitAiProcessing(db, tenantId, billing, process.env);
   if (!admission.ok) return null;
   const metered = meterModelClient(model);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -519,8 +520,8 @@ async function generateOne(
   product: ProductRow,
   ctx: {
     aiAllowed: boolean;
-    model: (plan: string) => AIModelClient | null;
-    photoModel: (plan: string) => AIModelClient | null;
+    model: (customer: AiCustomer) => AIModelClient | null;
+    photoModel: (customer: AiCustomer) => AIModelClient | null;
     taxonomy: () => Promise<TaxonomyClient | null>;
     learned: ReturnType<typeof memoizedLearned>;
     stats: RuleRunStats;
@@ -586,8 +587,7 @@ async function generateOne(
     return "held";
   }
   const billing = await getTenantBillingStatus(db, message.tenantId);
-  const plan = billing?.plan ?? "standard";
-  const model = ctx.model(plan);
+  const model = ctx.model(billing);
   if (!model) {
     await holdForReview(db, message.tenantId, product, rules.gaps, rules.missingAspects, "ai_unavailable", rules.categoryId);
     return "held";
@@ -597,7 +597,7 @@ async function generateOne(
   // AI path: the reservation covers the monthly count, the JST-day count and the worst-case
   // cost against the plan's AI budget, all or nothing, and is settled to the measured token
   // cost after (V12). Calls served by the Gemini free pool cost nothing.
-  const admission = await admitAiProcessing(db, message.tenantId, plan, process.env);
+  const admission = await admitAiProcessing(db, message.tenantId, billing, process.env);
   if (!admission.ok) throw new AiQuotaExceededError(admission.reason);
 
   const metered = meterModelClient(model);
@@ -637,18 +637,18 @@ export async function handler(): Promise<{ processed: number; failed: number; ou
   const aiAllowed = (await getServiceState(db)).serviceMode !== "protect";
   const batch = await claimJobs<AiGenerateMessage>("ai_generate", BATCH_SIZE);
 
-  // One client per call: the free-pool router depends on the tenant's plan (the Free plan
-  // never reaches a billed key). No key configured: rules only.
-  const model = (plan: string): AIModelClient | null => {
+  // One client per call: the free-pool router depends on the tenant's plan, and a billed key on
+  // its contract (mayUsePaidAi). No key configured: rules only.
+  const model = (customer: AiCustomer): AIModelClient | null => {
     try {
-      return createPlatformAiClient(db, process.env, plan, "text");
+      return createPlatformAiClient(db, process.env, customer, "text");
     } catch {
       return null;
     }
   };
-  const photoModel = (plan: string): AIModelClient | null => {
+  const photoModel = (customer: AiCustomer): AIModelClient | null => {
     try {
-      return createPlatformAiClient(db, process.env, plan, "photo", { freeOnly: true });
+      return createPlatformAiClient(db, process.env, customer, "photo", { freeOnly: true });
     } catch {
       return null;
     }
