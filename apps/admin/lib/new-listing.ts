@@ -13,9 +13,11 @@ import { within } from "./within";
 
 export const LISTING_PHOTO_BUCKET = "listing-photos";
 export const MAX_PHOTOS = 20;
-/** Longest side after shrinking: sharp on a phone and on BASE, far below BASE's 4 MB. */
+/** Longest side after shrinking: sharp on a phone and on BASE. */
 export const PHOTO_MAX_SIDE = 1600;
-const PHOTO_MAX_BYTES = 4 * 1024 * 1024;
+/** What storage takes (LISTING_PHOTO_MAX_BYTES in @ai-ec/core). At this side even pure noise,
+ *  which shrinks worst, is 1.46 MB at the second quality below. */
+export const PHOTO_MAX_BYTES = 1.5 * 1024 * 1024;
 
 export const CONDITIONS = [
   { key: "new_sealed", label: "新品・未開封" },

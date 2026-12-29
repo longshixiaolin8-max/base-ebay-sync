@@ -9,11 +9,10 @@
  * - Paths are `<tenantId>/<listingId>/<random>.jpg`: a listing only ever names photos under
  *   its own tenant and listing (ownsPhotoPath), so one shop can never point at another's.
  */
+import { LISTING_PHOTO_MAX_BYTES } from "@ai-ec/core";
 import { supabaseAdmin } from "./auth.js";
 
 export const LISTING_PHOTO_BUCKET = "listing-photos";
-/** BASE accepts photos up to 4 MB (items/add_image); the browser shrinks them well below. */
-export const LISTING_PHOTO_MAX_BYTES = 4 * 1024 * 1024;
 export const SIGNED_READ_SECONDS = 60 * 60;
 
 export interface PhotoUploadSlot {
@@ -62,13 +61,15 @@ export function supabasePhotoStorage(): PhotoStorage {
   async function ensureBucket(): Promise<void> {
     if (bucketReady) return;
     const storage = supabaseAdmin().storage;
-    const { error } = await storage.getBucket(LISTING_PHOTO_BUCKET);
+    const { data, error } = await storage.getBucket(LISTING_PHOTO_BUCKET);
+    const settings = { public: false, fileSizeLimit: LISTING_PHOTO_MAX_BYTES, allowedMimeTypes: ["image/jpeg"] };
+    if (data && data.file_size_limit !== LISTING_PHOTO_MAX_BYTES) {
+      // Made with another limit. Photos go on either way: the old limit held until now.
+      const updated = await storage.updateBucket(LISTING_PHOTO_BUCKET, settings);
+      if (updated.error) console.error("photo storage: size limit not updated", updated.error.message);
+    }
     if (error) {
-      const created = await storage.createBucket(LISTING_PHOTO_BUCKET, {
-        public: false,
-        fileSizeLimit: LISTING_PHOTO_MAX_BYTES,
-        allowedMimeTypes: ["image/jpeg"],
-      });
+      const created = await storage.createBucket(LISTING_PHOTO_BUCKET, settings);
       if (created.error && !/exist/i.test(created.error.message)) throw new Error(`photo storage unavailable: ${created.error.message}`);
     }
     bucketReady = true;

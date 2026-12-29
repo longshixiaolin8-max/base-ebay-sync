@@ -15,29 +15,29 @@
 
 ## 結果
 
-2026-12-29 に、AI の金額と写真の枚数の上限を下げた(決定269)。**この表は、写真の保管・通信・サーバーの使った分を含まない**ので、残る割合は実際より高く出る。
+2026-12-29 に、AI の金額と写真の枚数の上限を下げた(決定269)。2026-12-30 に、決済の手数料(カード3.6%+定期の請求0.7%)、AI と手数料にかかる消費税、写真の通信(全部が上限の1.5MBのとき)を足した(決定274)。**サーバーの代金は、契約ごとの表(E1)には入らず**、F2 の右の列だけに入る。どれも計算で、実際の請求書ではまだ確かめていない。
 
 AI cost per processing (V12 §14 mix): ¥0.555
 Paid-tier base fee (Workers Paid + Supabase Pro): ¥4,800/month at ¥160/USD
 
 ## E1. Per plan at maximum use (one subscription, per month)
 
-| plan | price (incl. tax) | consumption tax | Stripe fee | AI cost (all processings) | AI budget | budget covers? | contribution | margin (ex. tax) | break-even vs paid infra |
-|---|---|---|---|---|---|---|---|---|---|
-| free | ¥0 | ¥0 | ¥0 | ¥11 | ¥0 | NO | ¥0 | 0.0% | — |
-| standard | ¥2,980 | ¥271 | ¥107 | ¥1,109 | ¥500 | NO | ¥2,102 | 77.6% | 3契約 |
-| pro | ¥7,980 | ¥725 | ¥287 | ¥3,328 | ¥1,500 | NO | ¥5,467 | 75.4% | 1契約 |
-| business | ¥34,800 | ¥3,164 | ¥1,253 | ¥16,639 | ¥7,500 | NO | ¥22,884 | 72.3% | 1契約 |
+| plan | price (incl. tax) | consumption tax | Stripe fee | AI cost (all processings) | AI budget | budget covers? | photos (all 1.5 MB) | contribution | margin (ex. tax) | break-even vs paid infra |
+|---|---|---|---|---|---|---|---|---|---|---|
+| free | ¥0 | ¥0 | ¥0 | ¥11 | ¥0 | NO | ¥20 | ¥-20 | 0.0% | — |
+| standard | ¥2,980 | ¥271 | ¥141 | ¥1,109 | ¥500 | NO | ¥197 | ¥1,821 | 67.2% | 3契約 |
+| pro | ¥7,980 | ¥725 | ¥377 | ¥3,328 | ¥1,500 | NO | ¥691 | ¥4,536 | 62.5% | 2契約 |
+| business | ¥34,800 | ¥3,164 | ¥1,646 | ¥16,639 | ¥7,500 | NO | ¥2,960 | ¥18,781 | 59.4% | 1契約 |
 
 ## E2. Stress: the same plans when AI gets more expensive
 
 | scenario | AI ¥/processing | Standard processings in budget | Pro | Business | Standard contribution |
 |---|---|---|---|---|---|
-| baseline (¥160/USD, 35% high model) | ¥0.555 | 901 / 2,000 | 2,704 / 6,000 | 13,522 / 30,000 | ¥2,102 |
-| weak yen ¥200/USD | ¥0.693 | 721 / 2,000 | 2,163 / 6,000 | 10,817 / 30,000 | ¥2,102 |
-| high model share 70% | ¥0.644 | 776 / 2,000 | 2,330 / 6,000 | 11,651 / 30,000 | ¥2,102 |
-| all high model | ¥0.720 | 694 / 2,000 | 2,083 / 6,000 | 10,416 / 30,000 | ¥2,102 |
-| tokens ×2 | ¥1.109 | 450 / 2,000 | 1,352 / 6,000 | 6,761 / 30,000 | ¥2,102 |
+| baseline (¥160/USD, 35% high model) | ¥0.555 | 901 / 2,000 | 2,704 / 6,000 | 13,522 / 30,000 | ¥1,821 |
+| weak yen ¥200/USD | ¥0.693 | 721 / 2,000 | 2,163 / 6,000 | 10,817 / 30,000 | ¥1,771 |
+| high model share 70% | ¥0.644 | 776 / 2,000 | 2,330 / 6,000 | 11,651 / 30,000 | ¥1,821 |
+| all high model | ¥0.720 | 694 / 2,000 | 2,083 / 6,000 | 10,416 / 30,000 | ¥1,821 |
+| tokens ×2 | ¥1.109 | 450 / 2,000 | 1,352 / 6,000 | 6,761 / 30,000 | ¥1,821 |
 
 ## F1. Max contracts on the Supabase stack (70% safety, every contract at its product limit, 12 months of history)
 
@@ -53,17 +53,17 @@ Paid-tier base fee (Workers Paid + Supabase Pro): ¥4,800/month at ¥160/USD
 | contracts | managed products (peak) | DB (peak) | busiest free resource | fits free? | fits paid base? | MRR (incl. tax) | contribution at max use (free infra) | (paid infra) |
 |---|---|---|---|---|---|---|---|---|
 | 0 | 0 | 0MB | workerRequests 0.0% | yes | yes | ¥0 | ¥0 | ¥-4,800 |
-| 1 | 4,050 | 36MB | dbStorage 7.2% | yes | yes | ¥4,480 | ¥3,111 | ¥-1,689 |
-| 2 | 8,100 | 72MB | dbStorage 14.4% | yes | yes | ¥8,960 | ¥6,223 | ¥1,423 |
-| 5 | 20,250 | 180MB | dbStorage 36.1% | yes | yes | ¥22,400 | ¥15,557 | ¥10,757 |
-| 10 | 40,500 | 361MB | dbStorage 72.2% | no | yes | ¥44,800 | ¥31,114 | ¥26,314 |
-| 20 | 81,000 | 722MB | dbStorage 144.4% | no | yes | ¥89,600 | ¥62,229 | ¥57,429 |
-| 50 | 202,500 | 1804MB | dbStorage 360.9% | no | yes | ¥224,000 | ¥155,572 | ¥150,772 |
-| 100 | 405,000 | 3609MB | dbStorage 721.8% | no | no (queueOperations 72.0%) | ¥448,000 | ¥311,145 | ¥306,345 |
-| 500 | 2,025,000 | 18044MB | dbStorage 3608.8% | no | no (queueOperations 360.0%) | ¥2,240,000 | ¥1,555,724 | ¥1,550,924 |
-| 1000 | 4,050,000 | 36088MB | dbStorage 7217.7% | no | no (queueOperations 720.0%) | ¥4,480,000 | ¥3,111,447 | ¥3,106,647 |
-| 5000 | 20,250,000 | 180442MB | dbStorage 36088.4% | no | no (queueOperations 3600.0%) | ¥22,400,000 | ¥15,557,236 | ¥15,552,436 |
-| 10000 | 40,500,000 | 360884MB | dbStorage 72176.7% | no | no (queueOperations 7200.0%) | ¥44,800,000 | ¥31,114,473 | ¥31,109,673 |
+| 1 | 4,050 | 36MB | dbStorage 7.2% | yes | yes | ¥4,480 | ¥2,636 | ¥-2,164 |
+| 2 | 8,100 | 72MB | dbStorage 14.4% | yes | yes | ¥8,960 | ¥5,271 | ¥471 |
+| 5 | 20,250 | 180MB | dbStorage 36.1% | yes | yes | ¥22,400 | ¥13,178 | ¥8,378 |
+| 10 | 40,500 | 361MB | dbStorage 72.2% | no | yes | ¥44,800 | ¥26,355 | ¥21,555 |
+| 20 | 81,000 | 722MB | dbStorage 144.4% | no | yes | ¥89,600 | ¥52,710 | ¥47,910 |
+| 50 | 202,500 | 1804MB | dbStorage 360.9% | no | yes | ¥224,000 | ¥131,776 | ¥126,976 |
+| 100 | 405,000 | 3609MB | dbStorage 721.8% | no | no (queueOperations 72.0%) | ¥448,000 | ¥263,551 | ¥258,751 |
+| 500 | 2,025,000 | 18044MB | dbStorage 3608.8% | no | no (queueOperations 360.0%) | ¥2,240,000 | ¥1,317,756 | ¥1,312,956 |
+| 1000 | 4,050,000 | 36088MB | dbStorage 7217.7% | no | no (queueOperations 720.0%) | ¥4,480,000 | ¥2,635,513 | ¥2,630,713 |
+| 5000 | 20,250,000 | 180442MB | dbStorage 36088.4% | no | no (queueOperations 3600.0%) | ¥22,400,000 | ¥13,177,565 | ¥13,172,765 |
+| 10000 | 40,500,000 | 360884MB | dbStorage 72176.7% | no | no (queueOperations 7200.0%) | ¥44,800,000 | ¥26,355,129 | ¥26,350,329 |
 
 ## F3. System-wide managed products -> database size (6,300 B/product measured upper bound)
 
@@ -89,8 +89,8 @@ Paid-tier base fee (Workers Paid + Supabase Pro): ¥4,800/month at ¥160/USD
 
 ### 採算
 
-- 最大利用時でも、有料プランはどれも黒字(貢献利益率 72〜78%)。
-- 貢献利益は、税込売上から消費税・Stripe手数料・AI原価を引いたもの。インフラ費・サポート費・法人税は引いていない。
+- 最大利用時でも、有料プランはどれも黒字(貢献利益率 59〜67%)。
+- 貢献利益は、税込売上から消費税・Stripe手数料・AI原価・写真の通信費を引いたもの。インフラ費・サポート費・法人税は引いていない。
 
 ### AI 予算
 
@@ -113,7 +113,7 @@ Paid-tier base fee (Workers Paid + Supabase Pro): ¥4,800/month at ¥160/USD
   - Pro のみ: 79契約
   - Business のみ: 18契約
 - 作業を1メッセージにまとめれば、キュー操作数は数分の1になる(CAPACITY.md)。
-- 有料化の基本料金 約¥4,800/月は、Standard 3契約で賄える。
+- 有料化の基本料金 約¥4,800/月は、Standard 3契約、または Pro 2契約で賄える。
 
 ### 超大規模(F2〜F4 の 500 契約以上)
 
