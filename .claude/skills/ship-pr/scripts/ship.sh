@@ -6,6 +6,8 @@ set -u
 if [ -z "${SHIP_COPY:-}" ]; then c=$(mktemp); cat "$0" >"$c"; SHIP_COPY=1 exec bash "$c" "$@"; fi
 cd "$(git rev-parse --show-toplevel)" || exit 1
 LOG=${SHIP_LOG_DIR:-$(mktemp -d)}; mkdir -p "$LOG"; echo "logs: $LOG"
+# An earlier run in the same folder left these: its success would hide this run's failure.
+rm -f "$LOG"/ok.*
 export DATABASE_URL=${DATABASE_URL:-postgres://cutest:cutest@localhost:5432/v2test}
 R=repos/$(git remote get-url origin | sed -E 's#\.git$##; s#.*[:/]([^/]+/[^/]+)$#\1#')
 

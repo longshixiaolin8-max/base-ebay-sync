@@ -86,6 +86,8 @@ export class ProductEditError extends Error {
       | "not_retryable"
       | "nothing_to_restore"
       | "stock_changed"
+      /** A field is no longer what the screen showed when the seller typed over it. */
+      | "changed_meanwhile"
       | "stock_busy"
       | "has_variations"
       | "photos_changed"
@@ -112,11 +114,33 @@ export interface ProductEditResult {
   ebay?: { status: "queued" | "regenerating" | "not_listed" | "rechecking" | "redrafting" | "sellers_own" };
 }
 
+/** An edit, and what the screen showed in those fields when it was typed. */
+export type SeenEdit = ProductEdit & { seen?: ProductEdit };
+
+const FIELD_NAME: Record<keyof ProductEdit, string> = {
+  titleJa: "商品名(日本語)",
+  descriptionJa: "商品説明(日本語)",
+  priceJpy: "価格",
+  titleEn: "英語の商品名",
+  descriptionHtmlEn: "英語の商品説明",
+};
+
+/** Compared as it is, never sent anywhere: only its shape matters. */
+function seenFields(raw: unknown): ProductEdit {
+  const names = Object.keys(FIELD_NAME) as Array<keyof ProductEdit>;
+  const fine =
+    typeof raw === "object" && raw !== null && !Array.isArray(raw) &&
+    names.every((k) => (raw as ProductEdit)[k] === undefined || typeof (raw as ProductEdit)[k] === (k === "priceJpy" ? "number" : "string"));
+  if (!fine) throw new ProductEditError("invalid_edit", "保存できませんでした。画面を読み込み直してから、もう一度保存してください。");
+  return Object.fromEntries(names.filter((k) => (raw as ProductEdit)[k] !== undefined).map((k) => [k, (raw as ProductEdit)[k]]));
+}
+
 /** Checks and normalizes the edit. Throws ProductEditError("invalid_edit") with a Japanese reason. */
-export function validateProductEdit(raw: unknown): ProductEdit {
+export function validateProductEdit(raw: unknown): SeenEdit {
   if (typeof raw !== "object" || raw === null) throw new ProductEditError("invalid_edit", "編集内容がありません。");
   const r = raw as Record<string, unknown>;
-  const edit: ProductEdit = {};
+  const edit: SeenEdit = {};
+  if (r.seen !== undefined) edit.seen = seenFields(r.seen);
   const text = (key: "titleJa" | "descriptionJa" | "titleEn" | "descriptionHtmlEn", label: string, opts: { required: boolean; max?: number }) => {
     const v = r[key];
     if (v === undefined) return;
@@ -302,7 +326,7 @@ export async function sendToEbay(deps: ProductEditDeps, productId: string, chang
 }
 
 /** Applies one admin-screen edit. Throws ProductEditError for an edit that cannot be made at all. */
-export async function editProduct(deps: ProductEditDeps, productId: string, edit: ProductEdit): Promise<ProductEditResult> {
+export async function editProduct(deps: ProductEditDeps, productId: string, edit: SeenEdit): Promise<ProductEditResult> {
   const { db, tenantId } = deps;
   const product = await loadProduct(db, tenantId, productId);
   const [draft] = await db
@@ -323,6 +347,16 @@ export async function editProduct(deps: ProductEditDeps, productId: string, edit
     edit,
   );
   if (Object.keys(fields).length === 0) return { changeId: null, fields };
+
+  // Someone else (or another window) saved one of these fields after this screen read it: their
+  // text would be gone without either of them knowing.
+  const moved = (Object.keys(fields) as Array<keyof ProductEdit>).filter((k) => edit.seen?.[k] !== undefined && edit.seen[k] !== (fields[k]!.before ?? ""));
+  if (moved.length > 0) {
+    throw new ProductEditError(
+      "changed_meanwhile",
+      `${moved.map((k) => FIELD_NAME[k]).join("と")}は、この画面を開いたあとに変わっていたため、保存しませんでした。打った内容は残っています。今の内容を見比べてから、もう一度保存してください。`,
+    );
+  }
 
   const japaneseChanged = JAPANESE_FIELDS.some((f) => fields[f]);
   const englishChanged = ENGLISH_FIELDS.some((f) => fields[f]);

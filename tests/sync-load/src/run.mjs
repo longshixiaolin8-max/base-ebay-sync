@@ -292,10 +292,12 @@ async function measure() {
 
   // Freshness: of the products changed on BASE, how many does the platform hold as current?
   let fresh = 0;
+  const notImported = [];
   for (const [key, item] of generated.changedItems) {
     const [tenantId, sku] = key.split("|");
     const [row] = await rows(sql`SELECT price_jpy FROM product_master WHERE tenant_id = ${tenantId} AND sku = ${sku}`);
     if (row && Number(row.price_jpy) === item.price) fresh += 1;
+    else notImported.push({ sku, minute: (item.modified * 1000 - SIM_START) / 60_000, base: item.price, platform: row ? Number(row.price_jpy) : null });
   }
   // Stock: of the products sold on BASE, is the platform's and eBay's stock right?
   let stockOk = 0;
@@ -360,6 +362,8 @@ async function measure() {
     wall: { totalMs: Math.round(wallTotal), retrySleepMs: Math.round(sleptMs), invocationP50Ms: pct(0.5), invocationP95Ms: pct(0.95), invocationMaxMs: Math.round(sorted.at(-1) ?? 0) },
     correctness: {
       baseChanges: generated.changes,
+      // Items, not changes: one changed twice in the hour counts once here.
+      changedItems: generated.changedItems.size,
       changesImported: fresh,
       baseOrders: generated.baseOrders,
       ebayOrders: generated.ebayOrders,
@@ -371,6 +375,7 @@ async function measure() {
       ebaySoldStockRight: ebaySoldOk,
     },
     stockMismatches,
+    notImported,
   };
   const out = JSON.stringify(result, null, 2);
   if (args.out) (await import("node:fs")).writeFileSync(args.out, out);
