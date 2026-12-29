@@ -54,19 +54,22 @@ describe("unit economics at maximum use", () => {
     }
   });
 
-  it("fits the full allowance in the budget at the token use measured for a photo draft", () => {
+  it("fits the full allowance at the token use measured for a photo draft, but not with 20% retries on top", () => {
     // gemini-3.1-flash-lite, 2026-12-19: 2,766 input / 373-473 output tokens per photo draft
     // (one run on synthetic photos; to be re-measured on real product photos).
     const measured = { ...DEFAULT_AI_WORKLOAD, highModelShare: 0, tokensPerProcessing: { inputTokens: 2766, outputTokens: 473 } };
     for (const plan of ["standard", "pro", "business"] as const) {
-      expect(planEconomicsAtMaxUse(plan, measured).budgetCoversAllowance).toBe(true);
+      expect(planEconomicsAtMaxUse(plan, { ...measured, extraProcessingShare: 0 }).budgetCoversAllowance).toBe(true);
+      // The screens say the month can end sooner than the count (decision 269).
+      const retried = planEconomicsAtMaxUse(plan, measured);
+      expect(retried.processingsWithinBudget / PLAN_CATALOG[plan].maxAiGenerationsPerMonth).toBeCloseTo(0.927, 2);
     }
   });
 
   it("caps AI spend at the budget when prices rise (e.g. a weak yen)", () => {
     const e = planEconomicsAtMaxUse("standard", { ...DEFAULT_AI_WORKLOAD, usdJpy: 400 });
     expect(e.budgetCoversAllowance).toBe(false);
-    expect(e.aiCostJpy).toBe(700);
+    expect(e.aiCostJpy).toBe(500);
     expect(e.processingsWithinBudget).toBeLessThan(2000);
   });
 
@@ -85,7 +88,7 @@ describe("unit economics at maximum use", () => {
   it("puts the paid-tier base fee and break-even in yen", () => {
     expect(paidInfraBaseJpyPerMonth(160)).toBe(4800);
     expect(breakEvenSubscriptions("standard")).toBe(3);
-    expect(breakEvenSubscriptions("pro")).toBe(2); // 1 before the 3.x model prices
+    expect(breakEvenSubscriptions("pro")).toBe(1);
   });
 
   it("aggregates a portfolio and subtracts infrastructure only once paid tiers are in use", () => {

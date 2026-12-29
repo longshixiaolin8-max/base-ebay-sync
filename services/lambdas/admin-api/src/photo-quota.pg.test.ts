@@ -6,12 +6,12 @@ import { photoQuotaMessage } from "./photo-quota.js";
 
 describe("photoQuotaMessage", () => {
   it("says how many are left, or that the month is used up", () => {
-    expect(photoQuotaMessage(3000, 2995, 8)).toBe(
-      "ご利用のプランでは、このサービスから送れる写真は月3,000枚までです。今月はあと5枚です(8枚選ばれています)。来月1日になると、また送れます。",
+    expect(photoQuotaMessage(2000, 1995, 8)).toBe(
+      "ご利用のプランでは、このサービスから送れる写真は月2,000枚までです。今月はあと5枚です(8枚選ばれています)。来月1日になると、また送れます。",
     );
-    expect(photoQuotaMessage(3000, 3000, 1)).toContain("今月の分は使い切りました。");
-    // Moved to a smaller plan in the middle of the month: never "あと-600枚".
-    expect(photoQuotaMessage(400, 1000, 1)).toContain("今月の分は使い切りました。");
+    expect(photoQuotaMessage(2000, 2000, 1)).toContain("今月の分は使い切りました。");
+    // Moved to a smaller plan in the middle of the month: never "あと-800枚".
+    expect(photoQuotaMessage(200, 1000, 1)).toContain("今月の分は使い切りました。");
   });
 });
 
@@ -47,13 +47,13 @@ describe.skipIf(!DATABASE_URL)("monthly photo allowance (real Postgres)", () => 
 
   it("stops at the plan's number, with nothing made and nothing counted for the refused request", async () => {
     const listing = await startNewListing({ db, tenantId });
-    await tryReservePhotoUploads(db, tenantId, 2990, 3000);
+    await tryReservePhotoUploads(db, tenantId, 1990, 2000);
     await expect(newListingPhotoSlots({ db, tenantId, storage }, listing.id, 11)).rejects.toMatchObject({ code: "invalid", message: expect.stringContaining("あと10枚") });
     expect(made).toHaveLength(0);
     await newListingPhotoSlots({ db, tenantId, storage }, listing.id, 10);
     expect(made).toHaveLength(10);
     await expect(newListingPhotoSlots({ db, tenantId, storage }, listing.id, 1)).rejects.toMatchObject({ code: "invalid" });
-    expect(await getMonthlyPhotoUploadCount(db, tenantId)).toBe(3000);
+    expect(await getMonthlyPhotoUploadCount(db, tenantId)).toBe(2000);
   });
 
   it("gives the photos back when the storage could not prepare them", async () => {
@@ -65,7 +65,7 @@ describe.skipIf(!DATABASE_URL)("monthly photo allowance (real Postgres)", () => 
 
   it("follows the plan the shop is on now", async () => {
     const listing = await startNewListing({ db, tenantId });
-    await tryReservePhotoUploads(db, tenantId, 3000, 3000);
+    await tryReservePhotoUploads(db, tenantId, 2000, 2000);
     await db.update(tenants).set({ plan: "pro" }).where(eq(tenants.id, tenantId));
     await expect(newListingPhotoSlots({ db, tenantId, storage }, listing.id, 1)).resolves.toHaveLength(1);
   });
