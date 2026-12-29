@@ -11,6 +11,7 @@ const baseItemsToLeaveAloneMock = vi.fn(async (..._args: unknown[]) => new Set<s
 vi.mock("@ai-ec/db", async (importOriginal) => ({
   // The shared import itself is covered by @ai-ec/db's new-listings.pg.test.ts.
   baseItemContentHash: (await importOriginal<typeof import("@ai-ec/db")>()).baseItemContentHash,
+  isRefusedRow: () => false,
   lockProductQuota: async () => undefined,
   baseItemsToLeaveAlone: (...args: unknown[]) => baseItemsToLeaveAloneMock(...args),
   insertImportedBaseProduct: (...args: unknown[]) => insertImportedBaseProductMock(...args),

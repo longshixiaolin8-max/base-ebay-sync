@@ -32,6 +32,8 @@ describe.skipIf(!DATABASE_URL)("a product BASE cannot show (real Postgres)", () 
   let shop: Array<{ id: number; stock: number; title: string; modified: number; photos: number }>;
   let broken: Map<number, number>;
   let asked: number[];
+  /** What BASE says of a product in place of the usual. */
+  let odd: Record<number, object>;
 
   const clear = async () => {
     for (const t of ["audit_log", "sync_jobs", "sync_errors", "product_change_targets", "product_changes", "listing_holds", "ai_listing_draft", "channel_listings", "inventory_events", "inventory_master", "product_candidates", "product_master"]) {
@@ -48,7 +50,7 @@ describe.skipIf(!DATABASE_URL)("a product BASE cannot show (real Postgres)", () 
   const notices = async () =>
     (await db.execute<{ code: string; o: string | null; resolved: boolean; channel: string | null; mine: boolean }>(sql`SELECT error_code AS code, payload->>'externalProductId' AS o, resolved, channel, product_id IS NOT NULL AS mine FROM sync_errors WHERE tenant_id = ${tenantId} ORDER BY 2, created_at`)).map((r) => [r.code, r.o, r.resolved, r.channel, r.mine]);
   const add = (...ids: number[]) => shop.push(...ids.map((id) => ({ id, stock: 1, title: `見本${id}`, modified: 1_790_000_000, photos: 5 })));
-  const item = (p: (typeof shop)[number], detail: boolean) => ({ item_id: p.id, title: p.title, detail: "見本です。", price: 5000, stock: p.stock, modified: p.modified, visible: 1, variations: [], ...photos(detail ? p.photos : Math.min(p.photos, 5)) });
+  const item = (p: (typeof shop)[number], detail: boolean) => ({ item_id: p.id, title: p.title, detail: "見本です。", price: 5000, stock: p.stock, modified: p.modified, visible: 1, variations: [], ...photos(detail ? p.photos : Math.min(p.photos, 5)), ...odd[p.id] });
 
   beforeAll(async () => {
     db = createDbClient({ connectionString: DATABASE_URL! });
@@ -61,6 +63,7 @@ describe.skipIf(!DATABASE_URL)("a product BASE cannot show (real Postgres)", () 
     vi.useFakeTimers({ toFake: ["Date"] });
     shop = [];
     broken = new Map();
+    odd = {};
     vi.stubGlobal("fetch", async (url: string) => {
       const id = Number(/items\/detail\/(\d+)/.exec(url)?.[1]);
       if (!id) return Response.json({ items: shop.map((p) => item(p, false)) });
@@ -160,5 +163,61 @@ describe.skipIf(!DATABASE_URL)("a product BASE cannot show (real Postgres)", () 
     shop.shift();
     await poll(15);
     expect(await notices()).toEqual([["base_product_unread", "1", true, null, false]]);
+  });
+
+  // Of each, BASE says something this service's tables cannot hold (decision 264).
+  for (const [what, bad] of [["no price", { price: null }], ["a price past any limit", { price: 99_999_999_999 }], ["no name", { title: null }]] as const) {
+    it.each([2, 5])(`brings in the others next to a product with ${what} (%i photos)`, async (n) => {
+      add(1, 2, 3);
+      shop.forEach((p) => (p.photos = n));
+      odd = { 1: bad };
+      await poll();
+      expect(await stock()).toEqual({ "base-2": 1, "base-3": 1 });
+      expect(await notices()).toEqual([["base_product_unread", "1", false, null, false]]);
+      await poll(15);
+      expect(await notices()).toEqual([["base_product_unread", "1", false, null, false]]);
+      odd = {};
+      await poll(30);
+      expect(Object.keys(await stock())).toEqual(["base-1", "base-2", "base-3"]);
+      expect((await notices())[0]![2]).toBe(true);
+    });
+
+    it(`takes everyone's stock, and tells eBay, when a known product is changed to ${what}`, async () => {
+      add(1, 2, 3);
+      shop.forEach((p) => (p.photos = 2));
+      await poll();
+      await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, external_id, status) SELECT tenant_id, id, 'ebay', 'v1|1|0', 'published' FROM product_master WHERE tenant_id = ${tenantId} AND sku = 'base-1'`);
+      shop.forEach((p) => Object.assign(p, { stock: 0, title: `${p.title}改`, modified: p.modified + 100 }));
+      odd = { 1: bad };
+      await poll(15);
+      expect(await stock()).toEqual({ "base-1": 0, "base-2": 0, "base-3": 0 });
+      expect(await notices()).toEqual([["base_product_unread", "1", false, null, true]]);
+      expect(await db.execute(sql`SELECT 1 FROM sync_jobs WHERE tenant_id = ${tenantId} AND type = 'ebay_update'`)).toHaveLength(1);
+      await poll(30);
+      expect(await notices()).toHaveLength(1);
+      expect(await db.execute(sql`SELECT 1 FROM sync_jobs WHERE tenant_id = ${tenantId} AND type = 'ebay_update'`)).toHaveLength(1);
+    });
+  }
+
+  it("keeps a name with a character no text can hold, without that character", async () => {
+    add(1, 2);
+    odd = { 1: { title: "見\u0000本", detail: "\u0000説明" } };
+    await poll();
+    expect((await db.execute<{ title: string; d: string }>(sql`SELECT title, description_ja AS d FROM product_master WHERE tenant_id = ${tenantId} AND sku = 'base-1'`))[0]).toEqual({ title: "見本", d: "説明" });
+    expect(await notices()).toEqual([]);
+  });
+
+  it("does not blame a product when the database itself fails", async () => {
+    add(1, 2);
+    await poll();
+    shop.forEach((p) => Object.assign(p, { stock: 5, title: "改", modified: p.modified + 100 }));
+    const real = db;
+    db = new Proxy(real, { get: (t, k) => (k === "transaction" ? async () => Promise.reject(Object.assign(new Error("terminating connection"), { code: "57P01" })) : Reflect.get(t, k)) });
+    try {
+      await poll(15);
+    } finally {
+      db = real;
+    }
+    expect((await notices()).map(([code]) => code)).toEqual(["product_fetch_failed"]);
   });
 });
