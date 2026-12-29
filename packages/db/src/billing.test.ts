@@ -17,7 +17,7 @@ function dbWithLastBillingEventAt(lastBillingEventAt: Date | null, patchSink: { 
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: async () => [{ lastBillingEventAt }],
+          limit: () => ({ for: async () => [{ lastBillingEventAt }] }),
         }),
       }),
     }),
@@ -247,7 +247,7 @@ describe("markTenantCanceledWithGrace", () => {
 describe("findTenantByStripeCustomerId", () => {
   it("returns the matching tenant id", async () => {
     const db = {
-      select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ id: "tenant-a" }] }) }) }),
+      select: () => ({ from: () => ({ where: () => ({ limit: () => ({ for: async () => [{ id: "tenant-a" }] }) }) }) }),
     } as unknown as Database;
 
     expect(await findTenantByStripeCustomerId(db, "cus_123")).toEqual({ id: "tenant-a" });
@@ -255,7 +255,7 @@ describe("findTenantByStripeCustomerId", () => {
 
   it("returns undefined when no tenant has this Stripe customer id", async () => {
     const db = {
-      select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+      select: () => ({ from: () => ({ where: () => ({ limit: () => ({ for: async () => [] }) }) }) }),
     } as unknown as Database;
 
     expect(await findTenantByStripeCustomerId(db, "cus_unknown")).toBeUndefined();

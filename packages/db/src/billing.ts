@@ -129,8 +129,21 @@ export async function getTenantBillingStatus(db: Database, tenantId: string): Pr
   return row as BillingStatusRow | undefined;
 }
 
+/**
+ * Runs `work` while no other request changes this shop's contract. Two at once (a payment page
+ * opened in two tabs, two Stripe notices) would each act on what was true before the other.
+ * Rows that only point at the shop can still be added meanwhile.
+ */
+export async function withTenantLock<T>(db: Database, tenantId: string, work: (tx: Database) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.select({ id: tenants.id }).from(tenants).where(eq(tenants.id, tenantId)).limit(1).for("no key update");
+    return work(tx as unknown as Database);
+  });
+}
+
+/** Holds the shop's row until the caller's transaction ends, so that a notice handled at the same moment waits and compares with this one. */
 async function isStale(db: BillingWriteDb, tenantId: string, eventCreatedAt: Date): Promise<boolean> {
-  const [row] = await db.select({ lastBillingEventAt: tenants.lastBillingEventAt }).from(tenants).where(eq(tenants.id, tenantId)).limit(1);
+  const [row] = await db.select({ lastBillingEventAt: tenants.lastBillingEventAt }).from(tenants).where(eq(tenants.id, tenantId)).limit(1).for("no key update");
   return !!row?.lastBillingEventAt && row.lastBillingEventAt.getTime() > eventCreatedAt.getTime();
 }
 
@@ -190,6 +203,7 @@ export async function markTenantMarketplaceOffboarded(db: Database, tenantId: st
   await db.update(tenants).set({ marketplaceOffboardedAt: offboardedAt }).where(eq(tenants.id, tenantId));
 }
 
+/** The shop of a Stripe customer, held until the caller's transaction ends (see isStale). */
 export async function findTenantByStripeCustomerId(
   db: BillingWriteDb,
   stripeCustomerId: string,
@@ -198,6 +212,7 @@ export async function findTenantByStripeCustomerId(
     .select({ id: tenants.id, status: tenants.status, stripeSubscriptionId: tenants.stripeSubscriptionId })
     .from(tenants)
     .where(eq(tenants.stripeCustomerId, stripeCustomerId))
-    .limit(1);
+    .limit(1)
+    .for("no key update");
   return row as { id: string; status: TenantStatus; stripeSubscriptionId: string | null } | undefined;
 }

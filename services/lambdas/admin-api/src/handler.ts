@@ -226,6 +226,7 @@ import {
   reconstructInventory,
   resolveNotificationPreferences,
   setPendingTenantStripeCustomerId,
+  withTenantLock,
   syncErrors,
   syncJobs,
   listSyncJobs,
@@ -902,45 +903,50 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       const priceId = resolvePlanPriceIds(creds)[requestedPlan];
       if (!priceId) return json(409, { error: "plan_not_available", plan: requestedPlan });
 
-      let customerId = billing.stripeCustomerId;
-      // Two payment pages open at once (two tabs, a phone and a PC) would each start a
-      // subscription and charge the shop twice. Older pages are closed first, so none of them
-      // can still be paid after the check for a subscription.
-      if (customerId) {
-        const open = await stripe.checkout.sessions.list({ customer: customerId, status: "open", limit: 100 });
-        for (const s of open.data) {
-          // Refused when it was paid or ran out this very moment; the check below sees a paid one.
-          await stripe.checkout.sessions.expire(s.id).catch((err: unknown) => console.warn("checkout session not closed", (err as Error).message));
+      // One at a time for each shop: two of these at the same moment (two tabs, a phone and a PC)
+      // would both find no page open and leave two that can be paid.
+      return await withTenantLock(db, tenantId, async (tx) => {
+        // Read again: the one before may have just made the customer.
+        let customerId = (await getTenantBillingStatus(tx, tenantId))?.stripeCustomerId ?? null;
+        // Two payment pages open would each start a subscription and charge the shop twice.
+        // Older pages are closed first, so none of them can still be paid after the check for a
+        // subscription.
+        if (customerId) {
+          const open = await stripe.checkout.sessions.list({ customer: customerId, status: "open", limit: 100 });
+          for (const s of open.data) {
+            // Refused when it was paid or ran out this very moment; the check below sees a paid one.
+            await stripe.checkout.sessions.expire(s.id).catch((err: unknown) => console.warn("checkout session not closed", (err as Error).message));
+          }
+          const subscriptions = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 100 });
+          if (subscriptions.data.some((s) => LIVE_SUBSCRIPTION.has(s.status))) return json(409, { error: "already_subscribed" });
         }
-        const subscriptions = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 100 });
-        if (subscriptions.data.some((s) => LIVE_SUBSCRIPTION.has(s.status))) return json(409, { error: "already_subscribed" });
-      }
-      if (!customerId) {
-        const [tenant] = await db
-          .select({ contactEmail: tenants.contactEmail })
-          .from(tenants)
-          .where(eq(tenants.id, tenantId))
-          .limit(1);
-        if (!tenant?.contactEmail) return json(409, { error: "billing_email_missing" });
-        // The key makes two requests at once get one and the same customer.
-        const customer = await stripe.customers.create(
-          { email: tenant.contactEmail, metadata: { tenantId } },
-          { idempotencyKey: `customer-${createHash("sha256").update(`${tenantId}:${tenant.contactEmail}`).digest("hex")}` },
-        );
-        customerId = customer.id;
-        await setPendingTenantStripeCustomerId(db, tenantId, customerId);
-      }
+        if (!customerId) {
+          const [tenant] = await tx
+            .select({ contactEmail: tenants.contactEmail })
+            .from(tenants)
+            .where(eq(tenants.id, tenantId))
+            .limit(1);
+          if (!tenant?.contactEmail) return json(409, { error: "billing_email_missing" });
+          // The key makes two requests at once get one and the same customer.
+          const customer = await stripe.customers.create(
+            { email: tenant.contactEmail, metadata: { tenantId } },
+            { idempotencyKey: `customer-${createHash("sha256").update(`${tenantId}:${tenant.contactEmail}`).digest("hex")}` },
+          );
+          customerId = customer.id;
+          await setPendingTenantStripeCustomerId(tx, tenantId, customerId);
+        }
 
-      const session = await stripe.checkout.sessions.create({
-        mode: "subscription",
-        customer: customerId,
-        line_items: [{ price: priceId, quantity: 1 }],
-        success_url: `${requireEnv("ADMIN_APP_URL")}/login?checkout=success`,
-        cancel_url: `${requireEnv("ADMIN_APP_URL")}/billing`,
-        metadata: { tenantId },
-        subscription_data: checkoutTrialData(billing),
+        const session = await stripe.checkout.sessions.create({
+          mode: "subscription",
+          customer: customerId,
+          line_items: [{ price: priceId, quantity: 1 }],
+          success_url: `${requireEnv("ADMIN_APP_URL")}/login?checkout=success`,
+          cancel_url: `${requireEnv("ADMIN_APP_URL")}/billing`,
+          metadata: { tenantId },
+          subscription_data: checkoutTrialData(billing),
+        });
+        return json(200, { url: session.url });
       });
-      return json(200, { url: session.url });
     }
 
     // Multi-tier commercial launch: lets an already-active tenant actually move between

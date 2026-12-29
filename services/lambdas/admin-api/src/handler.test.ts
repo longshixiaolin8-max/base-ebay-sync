@@ -185,6 +185,7 @@ const schedulePublishMock = vi.fn().mockResolvedValue(undefined);
 const hasListingTemplateMock = vi.fn().mockResolvedValue(false);
 let openShortagesFake = new Map<string, unknown>();
 vi.mock("@ai-ec/db", () => ({
+  withTenantLock: (db: unknown, _tenantId: string, work: (tx: unknown) => unknown) => work(db),
   openShortages: async () => openShortagesFake,
   isEbaySandboxImage: (url: string) => url.startsWith("https://i.sandbox.ebayimg.com/"),
   replaceAppProductImages: async () => true,
