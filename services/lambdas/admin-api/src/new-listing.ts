@@ -78,6 +78,7 @@ import {
 } from "@ai-ec/lambda-shared";
 import { baseRefusal } from "./base-refusal.js";
 import { countedUploadSlots } from "./photo-quota.js";
+import { MAX_PRICE_JPY } from "./product-edit.js";
 
 /** The tenant's BASE shop, already authorized. */
 export interface BaseShop {
@@ -244,7 +245,7 @@ export function validateNewListingPatch(raw: unknown, tenantId: string, listingI
       (patch as Record<string, unknown>)[key] = null;
       return;
     }
-    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > 99_999_999) bad(message);
+    if (typeof v !== "number" || !Number.isInteger(v) || v < min || v > MAX_PRICE_JPY) bad(message);
     (patch as Record<string, unknown>)[key] = v;
   };
   int("priceJpy", 1, true, "価格(円)は1以上の整数で入力してください。");
