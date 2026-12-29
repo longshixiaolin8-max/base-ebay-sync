@@ -51,7 +51,7 @@ describe("isChannelIsolated", () => {
     const failure = [{ errorMessage: "Access token for ebay/default expired and no refresh token is stored" }];
     const after = await isChannelIsolated(fakeDb(failure, [new Date(FAILED_AT.getTime() + 1000)]), "tenant-a", "ebay");
     expect(after.isolated).toBe(false);
-    const before = await isChannelIsolated(fakeDb(failure, [new Date(FAILED_AT.getTime() - 1000)]), "tenant-a", "ebay");
+    const before = await isChannelIsolated(fakeDb(failure, [new Date(FAILED_AT.getTime() - 10 * 60_000)]), "tenant-a", "ebay");
     expect(before.isolated).toBe(true);
   });
 

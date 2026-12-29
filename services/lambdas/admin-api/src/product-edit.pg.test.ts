@@ -239,7 +239,7 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
     editItem.mockRejectedValueOnce(new Error("BASE API error 503: busy"));
     const r = await editProduct(deps(), productId, { priceJpy: 3500 });
     expect(r.base!.status).toBe("failed");
-    expect(r.base!.message).toMatch(/BASE API error 503/);
+    expect(r.base!.message).toMatch(/BASE が一時的に応答しませんでした/);
     expect((await product()).priceJpy).toBe(3000);
     expect(enqueueEbayUpdate).not.toHaveBeenCalled();
 

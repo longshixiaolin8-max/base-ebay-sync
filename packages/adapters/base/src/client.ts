@@ -9,7 +9,7 @@ import type {
   SaleEvent,
   UpdateListingInput,
 } from "@ai-ec/core";
-import { failsForAll, fetchWithRetry } from "@ai-ec/core";
+import { failsForAll, fetchWithRetry, readableJson } from "@ai-ec/core";
 import { BASE_API_DEFAULT_HOST, BASE_OAUTH_SCOPES, type BaseAdapterConfig } from "./config.js";
 
 interface BaseTokenResponse {
@@ -200,11 +200,14 @@ interface BaseOrderDetailResponse {
 }
 
 class BaseApiError extends Error {
+  readonly body: string;
   constructor(
     readonly status: number,
-    readonly body: string,
+    sent: string,
   ) {
+    const body = readableJson(sent);
     super(`BASE API error ${status}: ${body}`);
+    this.body = body;
     this.name = "BaseApiError";
   }
 }

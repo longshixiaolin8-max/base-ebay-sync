@@ -24,6 +24,7 @@ import {
   type ExternalProduct,
   getPlanLimits,
   jstDayWindowStart,
+  loginRefused,
   NEW_LISTING_MAX_PHOTOS,
   NEW_LISTING_TARGETS,
   newListingAppSku,
@@ -75,6 +76,7 @@ import {
   requiredAspectSpecs,
   saveWordTranslations,
 } from "@ai-ec/lambda-shared";
+import { baseRefusal } from "./base-refusal.js";
 import { countedUploadSlots } from "./photo-quota.js";
 
 /** The tenant's BASE shop, already authorized. */
@@ -437,23 +439,8 @@ export async function discardListing(deps: Pick<NewListingDeps, "db" | "tenantId
  */
 export function baseFailureMessage(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
-  const m = /^BASE API error (\d{3}): ([\s\S]*)$/.exec(msg);
-  const status = m?.[1];
-  if (status && status.startsWith("5")) return "BASE が一時的に応答しませんでした。少し待ってからもう一度出品してください。";
-  if (status === "401" || status === "403") return "BASE との接続が切れています。設定から BASE を接続し直してください。";
-  if (status === "429") return "BASE への送信が多すぎるため止まりました。少し待ってから続きから出品してください。";
-  if (status) {
-    let reason = "";
-    try {
-      const body = JSON.parse(m![2]!) as { error_description?: unknown };
-      if (typeof body.error_description === "string") reason = body.error_description.slice(0, 200);
-    } catch {
-      // not JSON
-    }
-    const said = reason ? `: ${reason.replace(/。$/, "")}` : `(${status})`;
-    return `BASE が登録を受け付けませんでした${said}。内容を直してもう一度出品してください。`;
-  }
-  return "BASE への登録が途中で止まりました。もう一度出品すると続きから再開します。";
+  if (!msg.startsWith("BASE API error")) return "BASE への登録が途中で止まりました。もう一度出品すると続きから再開します。";
+  return baseRefusal(err, (said, status) => `BASE が登録を受け付けませんでした${said ? `: ${said}` : `(${status})`}。内容を直してもう一度出品してください。`);
 }
 
 /**
@@ -545,7 +532,7 @@ function ebayOutcome(target: string): "drafting" | "not_requested" {
 export function ebayFailureMessage(err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
   const status = /eBay API error (\d{3})/.exec(msg)?.[1] ?? null;
-  if (status === "401" || status === "403") return "eBay との接続が切れています。設定から eBay を接続し直してください。";
+  if (loginRefused(msg) || status === "401" || status === "403") return "eBay との接続が切れています。「同期の状況」で eBay の「再接続」を押してください。";
   if (status === "429") return "eBay への送信が多すぎるため止まりました。少し待ってから続きから出品してください。";
   if (status && status.startsWith("5")) return "eBay が一時的に応答しませんでした。少し待ってからもう一度出品してください。";
   if (status === "400") return "eBay が写真を受け付けませんでした。写真を撮り直すか、別の写真にしてください。";

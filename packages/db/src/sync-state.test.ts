@@ -3,6 +3,7 @@ import type { Database } from "./client.js";
 
 const isChannelIsolatedMock = vi.fn();
 vi.mock("./channel-isolation.js", () => ({
+  AUTH_FAILURE_REASON: "an authentication failure was recorded",
   isChannelIsolated: (...args: unknown[]) => isChannelIsolatedMock(...args),
 }));
 

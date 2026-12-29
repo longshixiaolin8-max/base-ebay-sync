@@ -44,7 +44,7 @@ describe("ERROR_CODE_LABEL", () => {
   });
 
   it("uses no engineer's words", () => {
-    const text = Object.entries(ERROR_CODE_LABEL).map(([code, c]) => [code, [c.title, c.summary, c.cause, ...c.steps].join(" ").replaceAll("「同期エラー」", "")] as const); // the menu's name
+    const text = Object.entries(ERROR_CODE_LABEL).map(([code, c]) => [code, [c.title, c.summary, c.cause, ...c.steps].join(" ").replace(/「同期(エラー|の状況)」/g, "")] as const); // the menu's names
     expect(text.filter(([, t]) => /チャネル|ジョブ|キュー|API|認証|ドラフト|同期|基盤|再試行|リクエスト|ステータス/.test(t)).map(([code]) => code)).toEqual([]);
   });
 
@@ -102,6 +102,11 @@ describe("errorReason", () => {
     expect(of("base", "connection reset")).toBeNull();
     expect(of(null, "Tenant has reached its plan's product limit (20)")).toBeNull();
   });
+  it("says that the login is lost, which BASE and eBay both answer with 400", () => {
+    expect(of("base", 'BASE API error 400: {"error":"invalid_request","error_description":"リフレッシュトークンの有効期限が切れています。"}')).toContain("つなぎ直して");
+    expect(of("ebay", 'eBay API error 400: {"error":"invalid_grant","error_description":"the provided authorization refresh token is invalid"}')).toContain("つなぎ直して");
+    expect(of("base", 'BASE API error 400: {"error":"hour_api_limit","error_description":"1時間のAPIの利用上限を超えました。"}')).toBeNull();
+  });
   it("keeps this service's own words", () => {
     expect(of("ebay", "BASE に商品が見つかりません。")).toBe("BASE に商品が見つかりません。");
   });
@@ -122,7 +127,7 @@ describe("the names the explanations use", () => {
   it("are the menu's", () => {
     const labels = new Set([...NAV_MAIN, ...NAV_SETTINGS, ...NAV_DETAILS].map((l) => l.label));
     const text = Object.values(ERROR_CODE_LABEL).flatMap((c) => c.steps).join("");
-    for (const name of ["BASE・eBayの接続", "注文", "商品", "同期エラー"]) {
+    for (const name of ["BASE・eBayの接続", "注文", "商品", "同期エラー", "同期の状況"]) {
       expect(labels.has(name), name).toBe(true);
       expect(text).toContain(`「${name}」`);
     }

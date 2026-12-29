@@ -59,7 +59,7 @@ describe("baseFailureMessage", () => {
     expect(baseFailureMessage(refused)).toBe("BASE が登録を受け付けませんでした: 商品名は200文字以内で入力してください。内容を直してもう一度出品してください。");
     expect(baseFailureMessage(new Error("BASE API error 400: <html>"))).toContain("(400)");
     expect(baseFailureMessage(new Error("BASE API error 503: x"))).toContain("一時的");
-    expect(baseFailureMessage(new Error("BASE API error 401: x"))).toContain("接続し直して");
+    expect(baseFailureMessage(new Error("BASE API error 401: x"))).toContain("「再接続」");
     expect(baseFailureMessage(new Error("network connection lost"))).toContain("続きから");
   });
 });

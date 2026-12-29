@@ -11,9 +11,10 @@
  * Nothing is added unless BASE and this service agree on the photos there are, so a photo is
  * never added twice: when BASE's answer is lost, BASE is read again before anything is said.
  */
-import { EBAY_MIN_IMAGE_LONG_SIDE_PX, readImageSize } from "@ai-ec/core";
+import { EBAY_MIN_IMAGE_LONG_SIDE_PX, loginRefused, readImageSize } from "@ai-ec/core";
 import { baseItemContentHash, hasPendingChange, listingStillSending, PRODUCT_MAX_PHOTOS, recordPhotoAdded } from "@ai-ec/db";
 import { newPhotoPath, ownsPhotoPath, photoPathPrefix, photoType, type PhotoStorage, type PhotoUploadSlot } from "@ai-ec/lambda-shared";
+import { baseRefusal } from "./base-refusal.js";
 import { filledFromStart, isBasePhoto, type BaseItemPhotos, type BasePhotoAccess } from "./base-photo-reorder.js";
 import { baseItemIdOf, baseListingIdOf, isEbayPublished, loadProduct, ProductEditError, productHome, sendToEbay, type ProductEditDeps } from "./product-edit.js";
 import { countedUploadSlots } from "./photo-quota.js";
@@ -152,7 +153,7 @@ async function addToBase(deps: PhotoAddDeps, access: BasePhotoAccess, itemId: st
     const now = await access.read(itemId).catch(() => null);
     if (has(now)) return now;
     if ((err as Error).name === "BaseQuotaSpentError") throw err;
-    throw new ProductEditError("photo_not_added", `BASE に写真を足せませんでした: ${(err as Error).message.slice(0, 200)}`);
+    throw new ProductEditError("photo_not_added", `BASE に写真を足せませんでした: ${baseRefusal(err)}`);
   }
   const now = await access.read(itemId).catch(() => null);
   if (has(now)) return now;
@@ -161,8 +162,9 @@ async function addToBase(deps: PhotoAddDeps, access: BasePhotoAccess, itemId: st
 
 /** Why eBay's picture servers did not take the photo, for the seller (no tokens or internals). */
 export function ebayPhotoFailure(err: unknown): string {
-  const status = /eBay API error (\d{3})/.exec((err as Error)?.message ?? "")?.[1] ?? "";
-  if (status === "401" || status === "403") return "eBay との接続が切れています。「BASE・eBayの接続」から eBay を接続し直してください。";
+  const msg = (err as Error)?.message ?? "";
+  const status = /eBay API error (\d{3})/.exec(msg)?.[1] ?? "";
+  if (loginRefused(msg) || status === "401" || status === "403") return "eBay との接続が切れています。「同期の状況」で eBay の「再接続」を押してください。";
   if (status === "400") return "eBay が写真を受け付けませんでした。別の写真にしてください。";
   return "eBay に写真を送れませんでした。少し待ってから、もう一度お試しください。";
 }

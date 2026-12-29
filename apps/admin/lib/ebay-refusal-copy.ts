@@ -36,7 +36,7 @@ const RULES: readonly (readonly [RegExp, string | ((m: RegExpExecArray) => strin
   [/cannot be revised if the item has a bid|Cannot revise the listing/i, "値下げの相談(オファー)が来ているなどの理由で、eBay が今は変更を受け付けません。eBay でオファーに返事をすると変えられます。"],
   // eBay says this whatever is wrong, so anything it names besides comes first.
   [/may contain improper words/i, "商品名か説明文に eBay で使えない言葉があるか、アカウントに制限がかかっています。eBay からのメールと、eBay の「Seller Hub」を確かめてください。"],
-  [/access token.*expired|no refresh token is stored|no oauth connection stored|API error 401/i, "eBay とのつながりが切れています。eBay をつなぎ直してください。"],
+  [/access token.*expired|no refresh token is stored|no oauth connection stored|API error 401|"invalid_grant"/i, "eBay とのつながりが切れています。eBay をつなぎ直してください。"],
   [/A system error has occurred|Concurrent access|API error (?:5\d\d|429)|fetch failed|timed? ?out/i, "eBay が一時的に受け付けられませんでした。商品に問題はありません。少し時間をおいてください。"],
 ];
 

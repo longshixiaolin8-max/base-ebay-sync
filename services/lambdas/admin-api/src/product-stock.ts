@@ -23,6 +23,7 @@ import {
   settleChangeTarget,
 } from "@ai-ec/db";
 import { and, eq } from "drizzle-orm";
+import { baseRefusal } from "./base-refusal.js";
 import {
   type BaseItemAccess,
   baseItemIdOf,
@@ -106,7 +107,7 @@ export async function editStock(deps: ProductEditDeps, productId: string, edit: 
   try {
     await access.setStock(edit.stock);
   } catch (err) {
-    const message = `BASE への反映に失敗しました: ${(err as Error).message.slice(0, 300)}`;
+    const message = `BASE への反映に失敗しました: ${baseRefusal(err)}`;
     await settleChangeTarget(db, tenantId, changeId, "base", "failed", message);
     return { changeId, fields, base: { status: "failed", message } };
   }
@@ -170,7 +171,7 @@ async function writeStock(deps: ProductEditDeps, productId: string, product: { c
     try {
       await access.setStock(edit.stock);
     } catch (err) {
-      const message = `BASE への反映に失敗しました: ${(err as Error).message.slice(0, 300)}`;
+      const message = `BASE への反映に失敗しました: ${baseRefusal(err)}`;
       await settleChangeTarget(db, tenantId, changeId, "base", "failed", message);
       return { changeId, fields, base: { status: "failed", message } };
     }

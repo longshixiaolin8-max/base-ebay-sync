@@ -58,7 +58,7 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     title: "BASE の商品を読み込めませんでした",
     summary: "BASE に足した商品や直した内容が、まだこのサービスに入っていません。",
     cause: "BASE とのつながりが切れているか、BASE が一時的に答えなかった可能性があります。",
-    steps: ["「BASE・eBayの接続」で、つながっているか確かめてください。", "「切れています」と出ているときは、つなぎ直してください。", "つながっているときは、待っていれば自動でもう一度読み込みます。読み込めると、このお知らせは消えます。"],
+    steps: ["「同期の状況」で、つながっているか確かめてください。", "「つなぎ直しが必要」と出ているときは、「再接続」を押してください。", "つながっているときは、待っていれば自動でもう一度読み込みます。読み込めると、このお知らせは消えます。"],
     reconnectChannel: "base",
     effectFirst: true,
   },
@@ -66,7 +66,7 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     title: "注文を読み込めませんでした",
     summary: "新しい注文が入っていても、まだこのサービスに出ていないかもしれません。",
     cause: "BASE か eBay とのつながりが切れているか、一時的に答えなかった可能性があります。",
-    steps: ["「BASE・eBayの接続」で、つながっているか確かめてください。", "「切れています」と出ているときは、つなぎ直してください。", "急ぐときは、BASE か eBay の画面で注文を見てください。", "つながっているときは、待っていれば自動でもう一度読み込みます。読み込めると、このお知らせは消えます。"],
+    steps: ["「同期の状況」で、つながっているか確かめてください。", "「つなぎ直しが必要」と出ているときは、「再接続」を押してください。", "急ぐときは、BASE か eBay の画面で注文を見てください。", "つながっているときは、待っていれば自動でもう一度読み込みます。読み込めると、このお知らせは消えます。"],
     effectFirst: true,
   },
   ai_generate_failed: {
@@ -360,6 +360,9 @@ export function siteName(channel: string): string {
 /** What the API adds to an error: its product, and how often the same thing happened while open. */
 export type ListedSyncError = SyncError & { productTitle: string | null; times: number; firstAt: string | Date; canRetry: boolean };
 
+/** BASE answers a lost login with 400 and these words (loginRefused in @ai-ec/core). */
+const BASE_LOGIN_LOST = /^BASE API error (?:401|400: .*"error_description"\s*:\s*"[^"]*(?:アクセストークン|リフレッシュトークン|ユーザーが存在しません))/;
+
 const JAPANESE = /[ぁ-んァ-ヴ一-龠]/;
 
 /**
@@ -368,7 +371,7 @@ const JAPANESE = /[ぁ-んァ-ヴ一-龠]/;
  */
 export function errorReason(e: Pick<SyncError, "channel" | "errorMessage">): string | null {
   // A site's raw answer can carry the listing's own Japanese text, so it is told apart first.
-  if (/API error \d{3}/.test(e.errorMessage)) return e.channel === "ebay" ? ebayReasonJa(e.errorMessage) : null;
+  if (/API error \d{3}/.test(e.errorMessage)) return e.channel === "ebay" ? ebayReasonJa(e.errorMessage) : BASE_LOGIN_LOST.test(e.errorMessage) ? "BASE とのつながりが切れています。BASE をつなぎ直してください。" : null;
   if (JAPANESE.test(e.errorMessage)) return e.errorMessage;
   return e.channel === "ebay" ? ebayReasonJa(e.errorMessage) : null;
 }
