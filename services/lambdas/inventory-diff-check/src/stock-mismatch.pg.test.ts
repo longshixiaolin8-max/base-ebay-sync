@@ -1,4 +1,5 @@
 /** A site showing the wrong stock, reported once and closed when it agrees again (real Postgres, fake eBay). */
+import { BaseAdapter } from "@ai-ec/adapter-base";
 import type { ChannelAdapter } from "@ai-ec/core";
 import { channelListings, createDbClient, type Database, inventoryMaster, productMaster, syncErrors } from "@ai-ec/db";
 import { eq, sql } from "drizzle-orm";
@@ -90,6 +91,24 @@ describe.skipIf(!DATABASE_URL)("a site showing the wrong stock (real Postgres)",
     live = 4;
     await checkTenant(db, tenantId, { base, ebay });
     expect(await reports()).toEqual([]);
+  });
+
+  it("compares BASE's stock too: BASE answers the item number as a number, and we keep text", async () => {
+    await db.insert(channelListings).values({ tenantId, productId, channel: "base", status: "published", externalId: "100000001" });
+    const read = new Date("2026-12-28T00:00:00Z");
+    await db.update(inventoryMaster).set({ lastBaseSeq: read }).where(eq(inventoryMaster.productId, productId));
+    const shows = async (stock: number, modified: Date) => {
+      vi.stubGlobal("fetch", async () => Response.json({ items: [{ item_id: 100000001, title: "リング", detail: "", price: 5000, stock, modified: modified.getTime() / 1000 }] }));
+      await checkTenant(db, tenantId, { base: new BaseAdapter({ clientId: "c", clientSecret: "s" }) });
+      vi.unstubAllGlobals();
+      return (await reports()).map((r) => [r.channel, r.resolved, (r.payload as { liveQuantity: number }).liveQuantity]);
+    };
+    // Changed on BASE a moment ago: the import brings it in, nothing is wrong.
+    expect(await shows(3, new Date(read.getTime() + 60_000))).toEqual([]);
+    expect(await shows(3, read)).toEqual([["base", false, 3]]);
+    // Still wrong for all we know: a later change on BASE does not close it by itself.
+    expect(await shows(4, new Date(read.getTime() + 60_000))).toEqual([["base", false, 3]]);
+    expect(await shows(1, read)).toEqual([["base", true, 3]]);
   });
 
   it("forgets that a site could not be read once it can be", async () => {

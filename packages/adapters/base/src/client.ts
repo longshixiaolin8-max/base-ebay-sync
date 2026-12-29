@@ -43,7 +43,8 @@ interface BaseUserResponse {
 const BASE_IMAGE_SLOT_COUNT = 20;
 
 interface BaseItem {
-  item_id: string;
+  /** A JSON number (docs.thebase.in/api/items). Kept as text everywhere here: see mapBaseItem. */
+  item_id: number | string;
   title: string;
   detail: string;
   price: number;
@@ -677,7 +678,8 @@ function extractImages(item: BaseItem): string[] {
 
 function mapBaseItem(item: BaseItem): ExternalProduct {
   return {
-    externalId: item.item_id,
+    // Compared with the text in our records: as a number it never matched any of them.
+    externalId: String(item.item_id),
     title: item.title,
     descriptionHtml: item.detail,
     priceJpy: item.price,

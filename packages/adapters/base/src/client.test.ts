@@ -122,6 +122,15 @@ describe("BaseAdapter", () => {
     expect(result.items[0]?.images).toEqual([]);
   });
 
+  it("gives the item number as text, the way it is kept: BASE answers a number", async () => {
+    const item = { item_id: 1234, title: "T", detail: "", price: 1, stock: 1, modified: 1 };
+    const adapter = new BaseAdapter(config);
+    vi.stubGlobal("fetch", mockFetchOnce({ items: [item] }));
+    expect((await adapter.listProducts("token", {})).items[0]!.externalId).toBe("1234");
+    vi.stubGlobal("fetch", mockFetchOnce({ item }));
+    expect((await adapter.getProduct("token", "1234"))!.externalId).toBe("1234");
+  });
+
   it("marks an item with variations (its stock is set per variation)", async () => {
     vi.stubGlobal(
       "fetch",
