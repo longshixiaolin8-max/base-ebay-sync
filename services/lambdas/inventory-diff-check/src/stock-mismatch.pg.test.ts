@@ -148,4 +148,45 @@ describe.skipIf(!DATABASE_URL)("a site showing the wrong stock (real Postgres)",
     await check();
     expect((await reports()).map((r) => r.resolved)).toEqual([false]);
   });
+
+  describe("when eBay does not answer about a listing", () => {
+    /** Two more listings, so that three are asked about. */
+    async function threeListings() {
+      const ids = [productId];
+      for (const sku of ["base-2", "base-3"]) {
+        const [p] = await db.insert(productMaster).values({ tenantId, sku, sourceChannel: "base", title: sku, descriptionJa: "", priceJpy: 5000, images: [], contentHash: "h", status: "active" }).returning({ id: productMaster.id });
+        await db.insert(inventoryMaster).values({ tenantId, productId: p!.id, quantity: 1 });
+        await db.insert(channelListings).values({ tenantId, productId: p!.id, channel: "ebay", status: "published", externalId: sku });
+        ids.push(p!.id);
+      }
+      return ids;
+    }
+    const asked: string[] = [];
+    const answer = (say: (sku: string) => number) =>
+      ({ getInventory: async (_t: string, sku: string) => (asked.push(sku), say(sku)) }) as unknown as ChannelAdapter;
+    const refuse = (message: string) => () => {
+      throw Object.assign(new Error(message), { status: Number(/error (\d+)/.exec(message)![1]) });
+    };
+    beforeEach(() => void (asked.length = 0));
+
+    it.each([
+      ["the login is no longer taken", 'eBay API error 401: {"errors":[{"errorId":1001,"message":"Invalid access token"}]}'],
+      ["the day's calls are used up", 'eBay API error 429: {"errors":[{"errorId":2001,"message":"Too many requests"}]}'],
+    ])("says it once for the shop, and asks no more, when %s", async (_what, message) => {
+      await threeListings();
+      await checkTenant(db, tenantId, { ebay: answer(refuse(message)) });
+      expect((await reports()).map((r) => [r.productId, r.resolved])).toEqual([[null, false]]);
+      expect(asked).toHaveLength(1);
+      await checkTenant(db, tenantId, { ebay: answer(() => 1) });
+      expect((await reports()).map((r) => r.resolved)).toEqual([true]);
+    });
+
+    it("goes on with the others when only one listing fails", async () => {
+      const ids = await threeListings();
+      const broken = (sku: string) => (sku === "base-1" ? refuse('eBay API error 500: {"errors":[{"errorId":25001,"message":"A system error has occurred"}]}')() : 1);
+      await checkTenant(db, tenantId, { ebay: answer(broken) });
+      expect([...asked].sort()).toEqual(["base-1", "base-2", "base-3"]);
+      expect((await reports()).map((r) => [r.productId, r.resolved])).toEqual([[ids[0], false]]);
+    });
+  });
 });

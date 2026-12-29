@@ -8,11 +8,18 @@ import { handler } from "./handler.js";
 // The job goes through every shop, and other packages' tests keep theirs in this database at the
 // same time: without this, their stopped listings are changed and counted here. The stored
 // exchange rate is one row for everyone too, and they write theirs into it.
-const own = vi.hoisted(() => ({ tenantId: "", fx: null as FxQuote | null }));
+const own = vi.hoisted(() => ({ tenantId: "", brokenId: "", fx: null as FxQuote | null }));
 vi.mock("@ai-ec/lambda-shared", async (original) => ({ ...(await original<typeof import("@ai-ec/lambda-shared")>()), getFxQuote: async () => own.fx }));
 vi.mock("@ai-ec/db", async (original) => {
   const actual = await original<typeof import("@ai-ec/db")>();
-  return { ...actual, listWorkerEligibleTenants: async (db: Parameters<typeof actual.listWorkerEligibleTenants>[0]) => (await actual.listWorkerEligibleTenants(db)).filter((t) => t.id === own.tenantId) };
+  return {
+    ...actual,
+    listWorkerEligibleTenants: async (db: Parameters<typeof actual.listWorkerEligibleTenants>[0]) => (await actual.listWorkerEligibleTenants(db)).filter((t) => t.id === own.tenantId || t.id === own.brokenId),
+    getRepricesToday: async (...args: Parameters<typeof actual.getRepricesToday>) => {
+      if (args[1] === own.brokenId) throw new Error("connection terminated");
+      return actual.getRepricesToday(...args);
+    },
+  };
 });
 
 /**
@@ -98,6 +105,7 @@ describe.skipIf(!DATABASE_URL)("price-guard (real Postgres)", () => {
     );
     tenantId = t!.id;
     own.tenantId = tenantId;
+    own.brokenId = "";
     await setProfitPolicy(db, tenantId, policyWith());
     own.fx = fx;
     const r = computePriceBands(policyWith(), toGuardProduct({ priceJpy: 9800, costJpy: 5000, shippingCostUsdCents: null }, { intl: 2000, domestic: 600 }), fx, NOW);
@@ -263,5 +271,19 @@ describe.skipIf(!DATABASE_URL)("price-guard (real Postgres)", () => {
     const { stats } = await handler({ now: NOW });
     expect(stats).toMatchObject({ checked: 1, held: 1 });
     expect(await updateJobs()).toBe(0);
+  });
+
+  it("watches the prices of the shops after one whose own fails", async () => {
+    // Before this shop in the order the shops are gone through.
+    own.brokenId = "00000000-0000-4000-8000-000000000000";
+    await db.execute(sql`INSERT INTO tenants (id, name) VALUES (${own.brokenId}, ${TENANT_NAME})`);
+    await setProfitPolicy(db, own.brokenId, policyWith());
+    const below = await listing("pg-below", { lastUsdCents: bands.floorUsdCents - 100, publishedDaysAgo: 3 });
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { stats } = await handler({ now: NOW });
+    expect(stats).toMatchObject({ failed: 1, checked: 1 });
+    expect((await row(below)).repriced_usd_cents).toBe(bands.floorUsdCents);
+    expect(said).toHaveBeenCalledWith(expect.stringContaining(own.brokenId));
+    said.mockRestore();
   });
 });

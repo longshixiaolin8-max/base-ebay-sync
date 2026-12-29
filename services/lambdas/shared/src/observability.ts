@@ -68,20 +68,20 @@ export async function recordSyncError(
 }
 
 /**
- * recordSyncError for work on one product that is tried again and again by itself: the notice the
+ * recordSyncError for work on one product, or on a whole site (no product), that is tried again and again by itself: the notice the
  * seller has not dealt with yet gets the latest reason, instead of one more like it each time.
  */
 export async function recordRepeatedSyncError(
   db: Database,
-  entry: { tenantId: string; channel: string; productId: string; errorCode: string; errorMessage: string; payload: Record<string, unknown> },
+  entry: { tenantId: string; channel: string; productId: string | null; errorCode: string; errorMessage: string; payload?: Record<string, unknown> },
 ): Promise<void> {
   const open = await db
     .update(syncErrors)
-    .set({ errorMessage: entry.errorMessage, payload: entry.payload })
+    .set({ errorMessage: entry.errorMessage, payload: entry.payload ?? null })
     .where(
       and(
         eq(syncErrors.tenantId, entry.tenantId),
-        eq(syncErrors.productId, entry.productId),
+        entry.productId === null ? isNull(syncErrors.productId) : eq(syncErrors.productId, entry.productId),
         eq(syncErrors.channel, entry.channel),
         eq(syncErrors.errorCode, entry.errorCode),
         eq(syncErrors.resolved, false),

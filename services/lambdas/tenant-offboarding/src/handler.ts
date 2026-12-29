@@ -1,4 +1,4 @@
-import { IMPLEMENTED_CHANNELS, type ChannelAdapter, type ChannelType } from "@ai-ec/core";
+import { failsForAll, IMPLEMENTED_CHANNELS, type ChannelAdapter, type ChannelType } from "@ai-ec/core";
 import { channelListings, listOffboardingCandidates, markTenantMarketplaceOffboarded, type Database } from "@ai-ec/db";
 import {
   deleteOAuthConnectionsForTenant,
@@ -8,7 +8,9 @@ import {
   listConnectedAccountIds,
   loadImplementedChannelAdapters,
   recordAuditLog,
-  recordSyncError,
+  recordRepeatedSyncError,
+  resolveProductSyncErrors,
+  resolveRecoveredSyncErrors,
 } from "@ai-ec/lambda-shared";
 import { and, eq } from "drizzle-orm";
 
@@ -20,6 +22,8 @@ const OWN_SHOP: ChannelType = "base";
 
 /** Fetches one delisting can take: a token refresh, finding the offer, withdrawing it. */
 const FETCHES_PER_DELIST = 3;
+
+const DELIST_FAILED = "offboarding_delist_failed";
 
 /**
  * Scheduled (EventBridge) worker: the "offboarding" half of a canceled/canceling tenant's
@@ -37,7 +41,12 @@ export async function handler(): Promise<void> {
 
   const candidates = await listOffboardingCandidates(db);
   for (const tenant of candidates) {
-    await offboardTenant(db, adapters, tenant.id);
+    try {
+      await offboardTenant(db, adapters, tenant.id);
+    } catch (err) {
+      // One shop's failure is not the others': it is a candidate again at the next run.
+      console.error(JSON.stringify({ event: "tenant_offboarding_failed", tenantId: tenant.id, error: (err as Error).message }));
+    }
   }
 }
 
@@ -61,9 +70,11 @@ export async function offboardTenant(
     .where(and(eq(channelListings.tenantId, tenantId), eq(channelListings.status, "published")));
 
   let allDelisted = true;
+  /** Sites that answer nothing for this shop now (signed out, no calls left): not asked once per listing. */
+  const silent = new Set<string>();
 
   for (const listing of stillPublished) {
-    if (listing.channel === OWN_SHOP) continue;
+    if (listing.channel === OWN_SHOP || silent.has(listing.channel)) continue;
     if (!hasSubrequestBudget(FETCHES_PER_DELIST)) {
       allDelisted = false;
       break; // the rest goes in the next scheduled run
@@ -90,6 +101,7 @@ export async function offboardTenant(
         .set({ status: "delisted", lastError: null, updatedAt: new Date() })
         .where(eq(channelListings.id, listing.id));
 
+      await resolveProductSyncErrors(db, { tenantId, productId: listing.productId, channel: listing.channel, errorCodes: [DELIST_FAILED] });
       await recordAuditLog(db, {
         tenantId,
         actor: "system:tenant-offboarding",
@@ -100,11 +112,14 @@ export async function offboardTenant(
       });
     } catch (err) {
       allDelisted = false;
-      await recordSyncError(db, {
+      const forAll = failsForAll(err);
+      if (forAll) silent.add(listing.channel);
+      // Tried every hour: the same notice is kept up to date.
+      await recordRepeatedSyncError(db, {
         tenantId,
         channel: listing.channel,
-        productId: listing.productId,
-        errorCode: "offboarding_delist_failed",
+        productId: forAll ? null : listing.productId,
+        errorCode: DELIST_FAILED,
         errorMessage: (err as Error).message,
       });
     }
@@ -113,6 +128,7 @@ export async function offboardTenant(
   if (!allDelisted) return; // retried on the next scheduled run
 
   for (const channel of IMPLEMENTED_CHANNELS) {
+    await resolveRecoveredSyncErrors(db, { tenantId, channel, errorCode: DELIST_FAILED });
     await deleteOAuthConnectionsForTenant(db, tenantId, channel);
   }
 
