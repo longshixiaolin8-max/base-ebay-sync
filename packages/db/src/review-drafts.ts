@@ -26,7 +26,10 @@ export interface ReviewDraftFilter {
  * changed in BASE, so they come only for a text written from other content; else one photo.
  */
 export async function listReviewDrafts(db: Database, tenantId: string, filter: ReviewDraftFilter = {}) {
-  const waiting = and(eq(productMaster.tenantId, tenantId), eq(productMaster.status, "ai_generated"));
+  // For a shop just imported Postgres expects one row, and `tenant_id = ` here made it read all of
+  // the shop's products again for every text: 10,000 products took 18 seconds. Written this way it
+  // can only look each product up by its id.
+  const sameShop = sql`${productMaster.tenantId} IS NOT DISTINCT FROM ${aiListingDraft.tenantId}`;
   const d = db
     .selectDistinctOn([aiListingDraft.productId], {
       id: aiListingDraft.id,
@@ -39,13 +42,19 @@ export async function listReviewDrafts(db: Database, tenantId: string, filter: R
       sourcePriceJpy: aiListingDraft.sourcePriceJpy,
       generationSource: aiListingDraft.generationSource,
       createdAt: aiListingDraft.createdAt,
+      title: productMaster.title,
+      sku: productMaster.sku,
+      priceJpy: productMaster.priceJpy,
+      contentHash: productMaster.contentHash,
+      descriptionJa: productMaster.descriptionJa,
+      images: productMaster.images,
     })
     .from(aiListingDraft)
-    .innerJoin(productMaster, eq(productMaster.id, aiListingDraft.productId))
-    .where(and(waiting, eq(aiListingDraft.tenantId, tenantId)))
+    .innerJoin(productMaster, and(eq(productMaster.id, aiListingDraft.productId), sameShop))
+    .where(and(eq(aiListingDraft.tenantId, tenantId), eq(productMaster.status, "ai_generated")))
     .orderBy(aiListingDraft.productId, desc(aiListingDraft.createdAt))
     .as("d");
-  const same = sql`${d.sourceContentHash} = ${productMaster.contentHash}`;
+  const same = sql`${d.sourceContentHash} = ${d.contentHash}`;
   const rows = await db
     .select({
       draft: {
@@ -59,28 +68,27 @@ export async function listReviewDrafts(db: Database, tenantId: string, filter: R
         createdAt: d.createdAt,
       },
       product: {
-        id: productMaster.id,
-        title: productMaster.title,
-        sku: productMaster.sku,
-        priceJpy: productMaster.priceJpy,
-        contentHash: productMaster.contentHash,
-        descriptionJa: sql<string>`CASE WHEN ${same} THEN '' ELSE ${productMaster.descriptionJa} END`,
-        images: sql<string[]>`CASE WHEN ${same} THEN jsonb_path_query_array(${productMaster.images}, '$[0]') ELSE ${productMaster.images} END`.mapWith(productMaster.images),
+        id: d.productId,
+        title: d.title,
+        sku: d.sku,
+        priceJpy: d.priceJpy,
+        contentHash: d.contentHash,
+        descriptionJa: sql<string>`CASE WHEN ${same} THEN '' ELSE ${d.descriptionJa} END`,
+        images: sql<string[]>`CASE WHEN ${same} THEN jsonb_path_query_array(${d.images}, '$[0]') ELSE ${d.images} END`.mapWith(productMaster.images),
       },
       total: sql<number>`(count(*) over ())::int`,
     })
-    .from(productMaster)
-    .innerJoin(d, eq(d.productId, productMaster.id))
+    // Not joined to the products again, for the same reason.
+    .from(d)
     .where(
       and(
-        waiting,
         filter.needsReviewOnly ? eq(d.needsHumanReview, true) : undefined,
         filter.from ? gte(d.createdAt, filter.from) : undefined,
         filter.before ? lt(d.createdAt, filter.before) : undefined,
-        searchCondition([productMaster.title, productMaster.sku, d.titleEn], filter.q),
+        searchCondition([d.title, d.sku, d.titleEn], filter.q),
       ),
     )
-    .orderBy(filter.oldestFirst ? asc(d.createdAt) : desc(d.createdAt), productMaster.id)
+    .orderBy(filter.oldestFirst ? asc(d.createdAt) : desc(d.createdAt), d.productId)
     .limit(REVIEW_DRAFTS_MAX);
   return { total: rows[0]?.total ?? 0, rows: rows.map(({ draft, product }) => ({ draft, product })) };
 }
