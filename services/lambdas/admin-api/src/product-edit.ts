@@ -39,6 +39,7 @@ import {
   type ProductEdit,
 } from "@ai-ec/db";
 import { and, desc, eq } from "drizzle-orm";
+import { baseRefusal } from "./base-refusal.js";
 
 /** BASE item access for one product, already authorized. */
 export interface BaseItemAccess {
@@ -214,7 +215,7 @@ async function applyToBase(
   try {
     access = await deps.baseItem(itemId);
   } catch (err) {
-    return settle("failed", `BASE に接続できませんでした: ${(err as Error).message}`);
+    return settle("failed", `BASE に接続できませんでした: ${baseRefusal(err)}`);
   }
   if (!access) return settle("failed", "BASE が接続されていません。");
   try {
@@ -232,7 +233,7 @@ async function applyToBase(
     const settled = await settle("applied");
     return { ...settled, newHash };
   } catch (err) {
-    return settle("failed", `BASE への反映に失敗しました: ${(err as Error).message.slice(0, 300)}`);
+    return settle("failed", `BASE への反映に失敗しました: ${baseRefusal(err)}`);
   }
 }
 
@@ -283,7 +284,7 @@ async function applyToAppBase(
     });
     return settle("applied");
   } catch (err) {
-    return settle("failed", `BASE への反映に失敗しました: ${(err as Error).message.slice(0, 300)}`);
+    return settle("failed", `BASE への反映に失敗しました: ${baseRefusal(err)}`);
   }
 }
 

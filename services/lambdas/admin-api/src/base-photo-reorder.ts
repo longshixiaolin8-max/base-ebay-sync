@@ -28,6 +28,7 @@ import {
 } from "@ai-ec/db";
 import type { ExternalProduct } from "@ai-ec/core";
 import { photoCopyPath, photoType, type PhotoCopies } from "@ai-ec/lambda-shared";
+import { baseRefusal } from "./base-refusal.js";
 import { isEbayPublished, loadProduct, ProductEditError, productHome, sendToEbay, type ProductEditDeps } from "./product-edit.js";
 
 export interface BaseItemPhotos {
@@ -228,7 +229,7 @@ export async function advanceBaseReorder(deps: PhotoReorderDeps, productId: stri
     }
   } catch (err) {
     // Not a conflict: BASE or the storage did not answer. Nothing is lost; the next call resumes.
-    const message = `BASE の写真の入れ替えが途中で止まりました: ${(err as Error).message.slice(0, 200)}`;
+    const message = `BASE の写真の入れ替えが途中で止まりました: ${baseRefusal(err)}`;
     await updatePhotoReorder(db, tenantId, job.changeId, { lastError: message });
     return { status: "error", message, progress: reorderProgress(state, slots) };
   }

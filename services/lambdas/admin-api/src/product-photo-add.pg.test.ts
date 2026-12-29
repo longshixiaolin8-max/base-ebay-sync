@@ -41,7 +41,7 @@ class FakeBase {
 }
 
 it("tells the seller why eBay did not take a photo, without internals", () => {
-  expect(ebayPhotoFailure(new Error("eBay API error 401: token"))).toContain("接続し直して");
+  expect(ebayPhotoFailure(new Error("eBay API error 401: token"))).toContain("「再接続」");
   expect(ebayPhotoFailure(new Error("eBay API error 400: x"))).toContain("別の写真");
   expect(ebayPhotoFailure(new Error("socket hang up"))).not.toContain("socket");
 });

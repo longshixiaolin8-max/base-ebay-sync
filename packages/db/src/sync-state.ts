@@ -1,7 +1,7 @@
 import type { ChannelSyncState } from "@ai-ec/core";
 import { and, eq, gte } from "drizzle-orm";
 import type { Database } from "./client.js";
-import { isChannelIsolated } from "./channel-isolation.js";
+import { AUTH_FAILURE_REASON, isChannelIsolated } from "./channel-isolation.js";
 import { syncErrors } from "./schema.js";
 import { computeSyncConfidence } from "./sync-confidence.js";
 
@@ -57,6 +57,10 @@ export async function computeChannelSyncState(db: Database, tenantId: string, ch
   // Isolation is stateless (see isChannelIsolated) -- re-checking with a wider window is how
   // "was isolated a moment ago, isn't now" gets detected without a separate persisted flag.
   const recentlyIsolated = await isChannelIsolated(db, tenantId, channel, isolation.windowMinutes * 2);
+  // A login that ran out does not come back by itself: it is still the reason between two looks.
+  if (recentlyIsolated.reasons.some((r) => r.includes(AUTH_FAILURE_REASON))) {
+    return { channel, state: "ISOLATED", reasons: recentlyIsolated.reasons };
+  }
   if (recentlyIsolated.isolated) {
     return {
       channel,
