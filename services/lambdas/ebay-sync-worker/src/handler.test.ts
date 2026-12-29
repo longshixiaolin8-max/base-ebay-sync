@@ -137,6 +137,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  recordRepeatedSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
   resolveProductSyncErrors: (...args: unknown[]) => resolveProductSyncErrorsMock(...args),
   getDb: () => getDbMock(),
   getAppCredentials: (...args: unknown[]) => getAppCredentialsMock(...args),
@@ -840,12 +841,14 @@ describe("update", () => {
     expect(updateListing).toHaveBeenCalledWith("token", "base-1", expect.objectContaining({ quantity: 5, condition: undefined }));
   });
 
-  it("refuses to update once the tenant's plan eBay-sync quota is exhausted, without ever calling updateListing", async () => {
+  it("refuses to update once the tenant's plan eBay-sync quota is exhausted, sending only the stock", async () => {
     tryReserveMonthlyEbaySyncMock.mockResolvedValue(false);
     const inventory = { quantity: 5, safetyStockBuffer: 0 };
     const updateListing = vi.fn().mockResolvedValue(undefined);
+    const setInventory = vi.fn().mockResolvedValue(undefined);
     const adapter = {
       updateListing,
+      setInventory,
       getApplicationAccessToken: vi.fn().mockResolvedValue("app-token"),
       getRequiredItemAspects: vi.fn().mockResolvedValue([]),
     } as unknown as EbayAdapter;
@@ -854,6 +857,7 @@ describe("update", () => {
       update(createFakeDb([[product], [draft], [listing], [inventory]]), TENANT_ID, adapter, "token", "p1", "base-1"),
     ).rejects.toThrow(/monthly eBay sync limit/);
     expect(updateListing).not.toHaveBeenCalled();
+    expect(setInventory).toHaveBeenCalledWith("token", "base-1", 5);
   });
 
   it("refunds the reserved eBay-sync quota when the update call to eBay itself fails", async () => {

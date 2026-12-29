@@ -91,6 +91,7 @@ import {
   measureImageSize,
   recordAuditLog,
   refreshEbayBuyerShipping,
+  recordRepeatedSyncError,
   recordSyncError,
   resolveProductSyncErrors,
   type EbayAppCredentials,
@@ -448,6 +449,8 @@ const MIN_FAILURES_TO_PAUSE_PUBLISHING = 3;
  * batchItemFailures, matching ai-generate-worker's own AiQuotaExceededError handling.
  */
 class EbaySyncQuotaExceededError extends Error {
+  /** A live listing's stock still went out: only the other changes were left. */
+  stockSent = false;
   constructor(readonly limit: number) {
     super(`Tenant has reached its plan's monthly eBay sync limit (${limit})`);
     this.name = "EbaySyncQuotaExceededError";
@@ -1075,7 +1078,8 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
       if (error instanceof EbaySyncQuotaExceededError) {
         // Not retryable until next month -- acknowledged (completeJob), not retried, matching
         // how ai-generate-worker's own AiQuotaExceededError is handled.
-        await recordSyncError(db, {
+        // Once per product: its stock may move many times before the month is over.
+        await recordRepeatedSyncError(db, {
           tenantId: message.tenantId,
           channel: "ebay",
           productId: message.productId,
@@ -1094,7 +1098,7 @@ export async function handler(): Promise<{ processed: number; failed: number }> 
             // resyncing (an eBay-side oversell risk). Only an ebay_publish hitting
             // quota is accurately "error" -- nothing is live on eBay for it yet.
             ...(message.type === "ebay_publish" ? { status: statusAfterFailedSend() } : {}),
-            lastError: `今月のeBay同期回数の上限(${error.limit}件)に達しました。来月になると自動的にリセットされます。`,
+            lastError: quotaMessage(error),
             updatedAt: new Date(),
           })
           .where(and(eq(channelListings.productId, message.productId), eq(channelListings.channel, "ebay")));
@@ -1189,11 +1193,18 @@ async function sendStockAlone(adapter: EbayAdapter, accessToken: string, externa
   }
 }
 
+/** What the seller reads when the month's updates are used up. */
+function quotaMessage({ limit, stockSent }: EbaySyncQuotaExceededError): string {
+  const spent = `今月の eBay への送信回数(${limit.toLocaleString("ja-JP")}回)を使い切ったため、`;
+  return stockSent ? `${spent}値段や説明の変更は送っていません。在庫の数だけ送りました。` : `${spent}eBay に送っていません。来月になると、また使えます。`;
+}
+
 /** What the admin screen shows for an edit eBay did not take: eBay's own message when it has one. */
 function changeFailureMessage(error: Error): string {
   const refusal = ebayAnswer(error);
   if (refusal?.userMessage) return refusal.userMessage;
   if (error instanceof PriceGuardHoldError) return priceHoldMessage(error.reasons);
+  if (error instanceof EbaySyncQuotaExceededError) return quotaMessage(error);
   return error.message;
 }
 
@@ -1458,7 +1469,18 @@ export async function update(
     throw new Error(`Refusing to update product ${productId} on eBay: ${safetyCheck.violations.join("; ")}`);
   }
 
-  await reserveEbaySyncQuota(db, tenantId);
+  try {
+    await reserveEbaySyncQuota(db, tenantId);
+  } catch (err) {
+    // A plan's limit never stops the stock (decision 5): an item sold elsewhere would stay for
+    // sale here for the rest of the month. It is not counted, and nothing else goes with it.
+    // Unlike sendStockAlone, a failure is thrown: nothing else would send this stock again.
+    if (err instanceof EbaySyncQuotaExceededError && availableQuantity !== undefined) {
+      await adapter.setInventory(accessToken, externalId, availableQuantity);
+      err.stockSent = true;
+    }
+    throw err;
+  }
   try {
     await adapter.updateListing(accessToken, externalId, {
       ...updatePayload,
