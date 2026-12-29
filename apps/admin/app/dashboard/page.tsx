@@ -83,17 +83,17 @@ export default function HomePage() {
     }
   }
 
-  const status = readiness ? homeStatus(readiness) : null;
-  const todo: HomeTodo[] = useMemo(
-    () =>
-      homeTodo(counts.today, {
-        base: channels.base?.state ?? null,
-        ebay: channels.ebay?.state ?? null,
-        baseReasons: channels.base?.reasons ?? [],
-        ebayReasons: channels.ebay?.reasons ?? [],
-      }),
-    [counts.today, channels],
+  const health = useMemo(
+    () => ({
+      base: channels.base?.state ?? null,
+      ebay: channels.ebay?.state ?? null,
+      baseReasons: channels.base?.reasons ?? [],
+      ebayReasons: channels.ebay?.reasons ?? [],
+    }),
+    [channels],
   );
+  const status = readiness ? homeStatus(readiness, health) : null;
+  const todo: HomeTodo[] = useMemo(() => homeTodo(counts.today, health), [counts.today, health]);
 
   const usdPerJpy = readiness?.fx?.usdPerJpy ?? null;
   const revenue = summary ? yenFromUsdCents(summary.currentMonth.revenueUsdCents, usdPerJpy) : null;
@@ -140,12 +140,11 @@ export default function HomePage() {
             )}
 
             <section className="home-card" id="todo" aria-label="やること">
-              <h2>やること{todo.length > 0 ? `（${todo.length}件）` : ""}</h2>
-              {!counts.today ? (
-                <p className="home-empty">確認しています...</p>
-              ) : todo.length === 0 ? (
-                <p className="home-empty">いまやることはありません。新しい注文や確認が必要な商品があれば、ここに出ます。</p>
-              ) : (
+              <h2>やること{counts.today && todo.length > 0 ? `（${todo.length}件）` : ""}</h2>
+              {/* A broken connection is known without today's numbers, and is told without them. */}
+              {!counts.today && (counts.failed ? <LoadFailed onRetry={counts.retry} /> : <p className="home-empty">確認しています...</p>)}
+              {counts.today && todo.length === 0 && <p className="home-empty">いまやることはありません。新しい注文や確認が必要な商品があれば、ここに出ます。</p>}
+              {todo.length > 0 && (
                 <ul className="home-todo">
                   {todo.map((t) => (
                     <li key={t.key}>

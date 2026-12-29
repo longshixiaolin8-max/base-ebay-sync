@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { describeConnectError, goConnect } from "@/lib/channel-connect";
+import { LOGIN_LOST_LABEL, loginLost } from "@/lib/connection-copy";
 import { getCurrentUser } from "@/lib/supabase-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EbaySandboxNotice } from "@/components/EbaySandboxNotice";
@@ -22,6 +23,17 @@ interface OAuthStatus {
   ebaySandbox?: boolean;
 }
 
+function ConnectedBadge({ lost }: { lost: boolean }) {
+  return lost ? (
+    <>
+      <span className="badge error">{LOGIN_LOST_LABEL}</span>
+      <span style={{ display: "block", marginTop: "0.3rem", fontSize: "0.85rem" }}>許可が切れて、やりとりが止まっています。「つなぎ直す」を押してください。</span>
+    </>
+  ) : (
+    <span className="badge ok">接続済み</span>
+  );
+}
+
 /**
  * The one screen that ties together three already-implemented, but previously
  * unreachable-from-the-UI, backend capabilities: the authenticated per-tenant OAuth
@@ -36,6 +48,8 @@ export default function OnboardingPage() {
   const { ready } = useRequireAuth();
   const { notify } = useToast();
   const [status, setStatus] = useState<OAuthStatus | null>(null);
+  // Connected once, but the site no longer takes the login.
+  const [lost, setLost] = useState({ base: false, ebay: false });
   const [tenantName, setTenantName] = useState<string | null>(null);
   const [policiesDone, setPoliciesDone] = useState(false);
   const [locationDone, setLocationDone] = useState(false);
@@ -48,7 +62,9 @@ export default function OnboardingPage() {
 
   const loadStatus = useCallback(async () => {
     try {
-      const res = await apiGet<OAuthStatus>("/admin/oauth/status");
+      const how = (channel: "base" | "ebay") => apiGet<{ state: string; reasons: string[] }>(`/admin/sync/state?channel=${channel}`).catch(() => null);
+      const [res, base, ebay] = await Promise.all([apiGet<OAuthStatus>("/admin/oauth/status"), how("base"), how("ebay")]);
+      setLost({ base: res.base && loginLost(base), ebay: res.ebay && loginLost(ebay) });
       setStatus(res);
     } catch (err) {
       notify(`接続状況の確認に失敗しました: ${apiErrorText(err)}`);
@@ -95,14 +111,14 @@ export default function OnboardingPage() {
     // BASE and eBay are independent: one connected channel is a working setup. The eBay
     // steps (policies, location, linking) only apply once eBay is connected.
     // ?step=connect: back from BASE or eBay, where the other one may still be to connect.
-    if ((!baseDone && !ebayDone) || new URLSearchParams(window.location.search).get("step") === "connect") setStep(0);
+    if ((!baseDone && !ebayDone) || lost.base || lost.ebay || new URLSearchParams(window.location.search).get("step") === "connect") setStep(0);
     else if (!ebayDone) setStep(4);
     // ?step=shipping: straight to the shipping setting, to choose another one.
     else if (!policiesConfigured || new URLSearchParams(window.location.search).get("step") === "shipping") setStep(1);
     else if (!locationConfigured) setStep(2);
     else setStep(3);
     setStepInitialized(true);
-  }, [status, baseDone, ebayDone, policiesConfigured, locationConfigured, stepInitialized]);
+  }, [status, lost, baseDone, ebayDone, policiesConfigured, locationConfigured, stepInitialized]);
 
   useEffect(() => {
     if (step !== 3 || !ready) return;
@@ -172,23 +188,23 @@ export default function OnboardingPage() {
             <div style={{ display: "flex", flexDirection: "column", gap: "1rem" }}>
               <div className="card card-pad" style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
                 <span
-                  className={`status-dot ${baseDone ? "ok" : "warn"}`}
-                  style={{ width: "2.2rem", height: "2.2rem", borderRadius: "var(--radius-sm)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontWeight: 700 }}
+                  className={`status-dot ${lost.base ? "error" : baseDone ? "ok" : "warn"}`}
+                  style={{ width: "2.2rem", height: "2.2rem", borderRadius: "var(--radius-sm)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontWeight: 700, color: "#fff" }}
                 >
-                  {baseDone ? <CheckIcon /> : "B"}
+                  {baseDone && !lost.base ? <CheckIcon /> : "B"}
                 </span>
                 <div style={{ flex: 1 }}>
                   <h3 style={{ margin: 0 }}>BASE</h3>
                   {baseDone ? (
                     <>
-                      <span className="badge ok">接続済み</span>
+                      <ConnectedBadge lost={lost.base} />
                       {tenantName && <div style={{ fontSize: "0.82rem", color: "var(--fg-subtle)", marginTop: "0.3rem" }}>ショップ名 {tenantName}</div>}
                     </>
                   ) : (
                     <p style={{ margin: "0.3rem 0 0", fontSize: "0.85rem", color: "var(--fg-muted)" }}>BASE の画面に移ります。許可すると、ここに戻ります。</p>
                   )}
                 </div>
-                <button type="button" className={baseDone ? "secondary" : undefined} onClick={() => connect("base")} disabled={busy === "base"}>
+                <button type="button" className={baseDone && !lost.base ? "secondary" : undefined} onClick={() => connect("base")} disabled={busy === "base"}>
                   {busy === "base" ? "移動中..." : baseDone ? "つなぎ直す" : "BASEに接続"}
                 </button>
               </div>
@@ -196,18 +212,18 @@ export default function OnboardingPage() {
               <div className="card card-pad">
                 <div style={{ display: "flex", alignItems: "center", gap: "1rem" }}>
                   <span
-                    className={`status-dot ${ebayDone ? "ok" : "warn"}`}
-                    style={{ width: "2.2rem", height: "2.2rem", borderRadius: "var(--radius-sm)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontWeight: 700 }}
+                    className={`status-dot ${lost.ebay ? "error" : ebayDone ? "ok" : "warn"}`}
+                    style={{ width: "2.2rem", height: "2.2rem", borderRadius: "var(--radius-sm)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, fontWeight: 700, color: "#fff" }}
                   >
-                    {ebayDone ? <CheckIcon /> : "e"}
+                    {ebayDone && !lost.ebay ? <CheckIcon /> : "e"}
                   </span>
                   <div style={{ flex: 1 }}>
                     <h3 style={{ margin: 0 }}>eBay</h3>
                     <p style={{ margin: "0.3rem 0 0", fontSize: "0.85rem", color: "var(--fg-muted)" }}>
-                      {ebayDone ? <span className="badge ok">接続済み</span> : "eBay の画面に移ります。許可すると、ここに戻ります。"}
+                      {ebayDone ? <ConnectedBadge lost={lost.ebay} /> : "eBay の画面に移ります。許可すると、ここに戻ります。"}
                     </p>
                   </div>
-                  <button type="button" className={ebayDone ? "secondary" : undefined} onClick={() => connect("ebay")} disabled={busy === "ebay"}>
+                  <button type="button" className={ebayDone && !lost.ebay ? "secondary" : undefined} onClick={() => connect("ebay")} disabled={busy === "ebay"}>
                     {busy === "ebay" ? "移動中..." : ebayDone ? "つなぎ直す" : "eBayに接続"}
                   </button>
                 </div>

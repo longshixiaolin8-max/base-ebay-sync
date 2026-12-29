@@ -1,5 +1,6 @@
 import type { Readiness } from "@ai-ec/core";
 import { todayTasks, type TodaySummary } from "../components/dashboard/today-tasks";
+import { loginLost } from "./connection-copy";
 
 const AUTO_PUBLISH_SETUP_HREF = "/auto-publish-setup/";
 
@@ -14,7 +15,18 @@ export interface HomeStatus {
   action: { label: string; href: string } | null;
 }
 
-export function homeStatus(r: Readiness & { autoPublish: { maxPerDay: number; publishedToday: number } }): HomeStatus {
+export function homeStatus(r: Readiness & { autoPublish: { maxPerDay: number; publishedToday: number } }, ch?: ChannelHealth): HomeStatus {
+  // Whatever is set up, nothing is listed or kept in step while a site refuses the login.
+  const cut = ch ? lostSites(ch).map((s) => s.name) : [];
+  if (cut.length > 0) {
+    return {
+      tone: "todo",
+      remaining: cut.length,
+      title: "自動出品は止まっています",
+      sub: `${cut.join("と")}との接続が切れています。つなぎ直すまで、出品も在庫の更新も止まります。下の「再接続する」を押してください。`,
+      action: null,
+    };
+  }
   if (r.ready) {
     return {
       tone: "ok",
@@ -59,8 +71,6 @@ const ACTION_LABEL: Record<string, string> = {
   doubleSale: "対応する",
 };
 
-const AUTH_FAILURE_HINT = "an authentication failure was recorded";
-
 export interface ChannelHealth {
   base: string | null;
   ebay: string | null;
@@ -68,25 +78,26 @@ export interface ChannelHealth {
   ebayReasons: string[];
 }
 
+function lostSites(ch: ChannelHealth): Array<{ channel: "base" | "ebay"; name: string }> {
+  return [
+    ...(loginLost({ state: ch.base, reasons: ch.baseReasons }) ? [{ channel: "base" as const, name: "BASE" }] : []),
+    ...(loginLost({ state: ch.ebay, reasons: ch.ebayReasons }) ? [{ channel: "ebay" as const, name: "eBay" }] : []),
+  ];
+}
+
 /** A broken BASE/eBay connection first (nothing else works without it), then today's tasks. */
 export function homeTodo(today: TodaySummary | null, ch: ChannelHealth): HomeTodo[] {
   const out: HomeTodo[] = [];
-  for (const [channel, name, state, reasons] of [
-    ["base", "BASE", ch.base, ch.baseReasons],
-    ["ebay", "eBay", ch.ebay, ch.ebayReasons],
-  ] as const) {
-    if (!state || state === "HEALTHY") continue;
-    if (reasons.some((r) => r.includes(AUTH_FAILURE_HINT))) {
-      out.push({
-        key: `reconnect-${channel}`,
-        label: `${name}との接続が切れています`,
-        hint: "もう一度接続すると、同期が再開します。",
-        urgent: true,
-        href: "/onboarding/",
-        action: "再接続する",
-        reconnect: channel,
-      });
-    }
+  for (const { channel, name } of lostSites(ch)) {
+    out.push({
+      key: `reconnect-${channel}`,
+      label: `${name}との接続が切れています`,
+      hint: "もう一度接続すると、同期が再開します。",
+      urgent: true,
+      href: "/onboarding/",
+      action: "再接続する",
+      reconnect: channel,
+    });
   }
   if (today) {
     for (const t of todayTasks(today)) {
