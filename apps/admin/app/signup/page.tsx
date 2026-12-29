@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { type FormEvent, useEffect, useState } from "react";
 import { ApiError, publicApiGet, publicApiPost } from "@/lib/api-client";
+import { codeWaitText } from "@/lib/api-error-text";
 import { formatStripeAmount } from "@/lib/format";
 import { EyeIcon, EyeOffIcon } from "@/components/icons";
 import { OtpInput } from "@/components/OtpInput";
@@ -93,6 +94,8 @@ export default function SignupPage() {
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setError("このメールアドレスはすでに登録されています。ログインまたはパスワード再設定をお試しください。");
+      } else if (err instanceof ApiError && err.status === 429) {
+        setError(codeWaitText(err.message));
       } else if (err instanceof ApiError && err.status === 503) {
         // SES (verification_email_unavailable) or another external dependency is down --
         // "確認してもう一度お試しください" below would wrongly tell the user their own input
@@ -148,7 +151,7 @@ export default function SignupPage() {
       await publicApiPost("/api/signup", { action: "resend", email });
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {
-        setError("確認コードは1分後に再送できます。");
+        setError(codeWaitText(err.message));
       } else {
         setError("確認コードを再送できませんでした。しばらくしてからお試しください。");
       }

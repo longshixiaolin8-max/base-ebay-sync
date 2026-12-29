@@ -54,6 +54,20 @@ export async function markApiQuotaSpent(db: Database, scope: string, kind: "hour
     });
 }
 
+/** Takes one of `limit` a day (Japanese day) for this scope. False when they are gone. */
+export async function takeDailySlot(db: Database, scope: string, limit: number, now: Date = new Date()): Promise<boolean> {
+  const [row] = await db
+    .insert(apiRateCounters)
+    .values({ ...windows(scope, now)[1]!, calls: 1 })
+    .onConflictDoUpdate({
+      target: [apiRateCounters.scope, apiRateCounters.windowStart],
+      set: { calls: sql`${apiRateCounters.calls} + 1`, updatedAt: sql`now()` },
+      setWhere: lt(apiRateCounters.calls, limit),
+    })
+    .returning({ calls: apiRateCounters.calls });
+  return row !== undefined;
+}
+
 /** Drops windows that ended more than two days ago. Returns how many rows went. */
 export async function pruneApiRateCounters(db: Database, now: Date = new Date()): Promise<number> {
   const rows = await db

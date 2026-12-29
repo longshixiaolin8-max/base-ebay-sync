@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import { ApiError, publicApiPost } from "@/lib/api-client";
+import { codeWaitText } from "@/lib/api-error-text";
 import { OtpInput } from "@/components/OtpInput";
 import { BrandMark } from "@/components/BrandMark";
 
@@ -49,7 +50,7 @@ export default function ForgotPasswordPage() {
       setStage({ step: "confirm" });
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {
-        setError("確認コードは1分後に再送できます。少し待ってからもう一度お試しください。");
+        setError(codeWaitText(err.message));
       } else {
         setError("確認コードを送信できませんでした。しばらくしてからもう一度お試しください。");
       }

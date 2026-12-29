@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { ApiError, toApiError } from "./api-client";
-import { apiErrorText, INTERNAL_ERROR_MESSAGE, OFFLINE_MESSAGE } from "./api-error-text";
+import { apiErrorText, INTERNAL_ERROR_MESSAGE, OFFLINE_MESSAGE, codeWaitText } from "./api-error-text";
 
 const api = (status: number, body: unknown) => apiErrorText(toApiError(status, typeof body === "string" ? body : JSON.stringify(body), "Status Line"));
 
@@ -63,5 +63,13 @@ describe("screens", () => {
         .map((line) => `${f}: ${line.trim()}`),
     );
     expect(raw).toEqual([]);
+  });
+});
+
+describe("codeWaitText", () => {
+  it("says a minute, or tomorrow when the day's codes are gone", () => {
+    for (const n of [1, 60]) expect(codeWaitText(`API error 429: {"error":"verification_rate_limited","retryAfterSeconds":${n}}`)).toContain("1分後");
+    expect(codeWaitText(`{"error":"verification_rate_limited","retryAfterSeconds":3600}`)).toContain("日付が変わってから");
+    expect(codeWaitText("")).toContain("1分後");
   });
 });

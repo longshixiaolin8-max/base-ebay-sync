@@ -104,3 +104,11 @@ export function apiErrorText(err: unknown): string {
   const detail = reason ?? code;
   return detail ? `${statusText(http)}(くわしい内容: ${detail.length > DETAIL_MAX ? `${detail.slice(0, DETAIL_MAX)}…` : detail})` : statusText(http);
 }
+
+/** A code asked for again too soon (one a minute), or after the day's codes for this address are gone. */
+export function codeWaitText(message: string): string {
+  const seconds = Number(/"retryAfterSeconds":(\d+)/.exec(message)?.[1] ?? 0);
+  return seconds > 60
+    ? "このメールアドレスへの確認コードは、きょう送れる回数を使い切りました。日付が変わってから、もう一度お試しください。"
+    : "確認コードは1分後に再送できます。少し待ってからもう一度お試しください。";
+}
