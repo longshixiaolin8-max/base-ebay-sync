@@ -65,38 +65,39 @@ export async function getValidAccessToken(
   adapter: ChannelAdapter,
   externalAccountId: string,
 ): Promise<string> {
-  const [connection] = await db
-    .select()
-    .from(oauthConnections)
-    .where(
-      and(
-        eq(oauthConnections.tenantId, tenantId),
-        eq(oauthConnections.channel, adapter.channel),
-        eq(oauthConnections.externalAccountId, externalAccountId),
-      ),
-    )
-    .limit(1);
+  const connection = (from: Pick<Database, "select">) =>
+    from
+      .select()
+      .from(oauthConnections)
+      .where(
+        and(
+          eq(oauthConnections.tenantId, tenantId),
+          eq(oauthConnections.channel, adapter.channel),
+          eq(oauthConnections.externalAccountId, externalAccountId),
+        ),
+      )
+      .limit(1);
+  const read = (row: typeof oauthConnections.$inferSelect | undefined) => {
+    if (!row) throw new Error(`No OAuth connection stored for ${adapter.channel}/${externalAccountId}`);
+    const stored = JSON.parse(decrypt(row.encryptedToken)) as StoredToken;
+    return { ...stored, live: new Date(stored.expiresAt).getTime() - Date.now() >= 5 * 60 * 1000 };
+  };
 
-  if (!connection) {
-    throw new Error(`No OAuth connection stored for ${adapter.channel}/${externalAccountId}`);
-  }
+  const stored = read((await connection(db))[0]);
+  if (stored.live) return stored.accessToken;
 
-  const stored = JSON.parse(decrypt(connection.encryptedToken)) as StoredToken;
-
-  const expiresAt = new Date(stored.expiresAt);
-  const isExpiringSoon = expiresAt.getTime() - Date.now() < 5 * 60 * 1000;
-
-  if (!isExpiringSoon) {
-    return stored.accessToken;
-  }
-
-  if (!stored.refreshToken) {
-    throw new Error(`Access token for ${adapter.channel}/${externalAccountId} expired and no refresh token is stored`);
-  }
-
-  const refreshed = await adapter.refreshToken(stored.refreshToken);
-  await saveOAuthToken(db, tenantId, adapter.channel, externalAccountId, refreshed);
-  return refreshed.accessToken;
+  // A renewal key can be good for one use. Two runs renewing at once wait for each other here,
+  // and the second takes what the first got instead of being told the login is gone.
+  return db.transaction(async (tx) => {
+    const now = read((await connection(tx).for("update"))[0]);
+    if (now.live) return now.accessToken;
+    if (!now.refreshToken) {
+      throw new Error(`Access token for ${adapter.channel}/${externalAccountId} expired and no refresh token is stored`);
+    }
+    const refreshed = await adapter.refreshToken(now.refreshToken);
+    await saveOAuthToken(tx as unknown as Database, tenantId, adapter.channel, externalAccountId, refreshed);
+    return refreshed.accessToken;
+  });
 }
 
 let appCredentialsCache: Record<string, unknown> = {};

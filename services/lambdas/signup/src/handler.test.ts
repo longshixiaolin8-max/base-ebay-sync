@@ -13,7 +13,8 @@ const deletePendingTenantMock = vi.fn();
 const deleteSignupVerificationMock = vi.fn();
 const getSignupVerificationMock = vi.fn();
 const getServiceStateMock = vi.fn();
-const incrementSignupVerificationAttemptMock = vi.fn();
+const takeCodeGuessMock = vi.fn();
+const takeDailySlotMock = vi.fn(async (..._args: unknown[]) => true);
 const setPendingTenantStripeCustomerIdMock = vi.fn();
 const upsertSignupVerificationMock = vi.fn();
 const findAuthUserIdByEmailMock = vi.fn();
@@ -29,7 +30,8 @@ vi.mock("@ai-ec/db", () => ({
   deleteSignupVerification: (...args: unknown[]) => deleteSignupVerificationMock(...args),
   getSignupVerification: (...args: unknown[]) => getSignupVerificationMock(...args),
   getServiceState: (...args: unknown[]) => getServiceStateMock(...args),
-  incrementSignupVerificationAttempt: (...args: unknown[]) => incrementSignupVerificationAttemptMock(...args),
+  takeDailySlot: (...args: unknown[]) => takeDailySlotMock(...args),
+  takeCodeGuess: (...args: unknown[]) => takeCodeGuessMock(...args),
   setPendingTenantStripeCustomerId: (...args: unknown[]) => setPendingTenantStripeCustomerIdMock(...args),
   upsertSignupVerification: (...args: unknown[]) => upsertSignupVerificationMock(...args),
 }));
@@ -122,8 +124,8 @@ describe("public signup", () => {
     deleteSignupVerificationMock.mockResolvedValue(undefined);
     getSignupVerificationMock.mockReset();
     getSignupVerificationMock.mockResolvedValue(undefined);
-    incrementSignupVerificationAttemptMock.mockReset();
-    incrementSignupVerificationAttemptMock.mockResolvedValue(undefined);
+    takeCodeGuessMock.mockReset();
+    takeCodeGuessMock.mockResolvedValue(0);
     setPendingTenantStripeCustomerIdMock.mockReset();
     setPendingTenantStripeCustomerIdMock.mockResolvedValue(undefined);
     upsertSignupVerificationMock.mockReset();
@@ -270,7 +272,7 @@ describe("public signup", () => {
     });
 
     expect(res.statusCode).toBe(400);
-    expect(incrementSignupVerificationAttemptMock).toHaveBeenCalledWith(expect.anything(), "a@example.com");
+    expect(takeCodeGuessMock).toHaveBeenCalledWith(expect.anything(), "a@example.com", 5);
     expect(createTenantUserMock).not.toHaveBeenCalled();
     expect(createTrialTenantMock).not.toHaveBeenCalled();
   });
@@ -328,7 +330,6 @@ describe("public signup", () => {
       expect.objectContaining({
         email: "a@example.com",
         codeHash: otpHash("a@example.com", "123456"),
-        maxAttempts: 5,
       }),
     );
 
@@ -558,7 +559,7 @@ describe("public signup", () => {
         password: "NewPassword!234",
       });
       expect(res.statusCode).toBe(400);
-      expect(incrementSignupVerificationAttemptMock).toHaveBeenCalledWith(expect.anything(), "password-reset a@example.com");
+      expect(takeCodeGuessMock).toHaveBeenCalledWith(expect.anything(), "password-reset a@example.com", 5);
       expect(claimSignupVerificationMock).not.toHaveBeenCalled();
       expect(setUserPasswordMock).not.toHaveBeenCalled();
     });
@@ -589,7 +590,9 @@ describe("public signup", () => {
     });
 
     it("locks after too many attempts and refuses an expired code", async () => {
-      getSignupVerificationMock.mockResolvedValue({ ...resetChallenge(), attempts: 5 });
+      // The right code, but no guess left: it is not even compared.
+      takeCodeGuessMock.mockResolvedValueOnce(null);
+      getSignupVerificationMock.mockResolvedValue(resetChallenge());
       const locked = await callHandler({
         action: "reset_confirm", email: "a@example.com", confirmationCode: "123456", password: "NewPassword!234",
       });
@@ -600,6 +603,22 @@ describe("public signup", () => {
       });
       expect(expired.statusCode).toBe(400);
       expect(setUserPasswordMock).not.toHaveBeenCalled();
+    });
+
+    it("mails no more codes to an address once the day's are gone, known or not, and says how long", async () => {
+      takeDailySlotMock.mockResolvedValue(false);
+      for (const userId of ["user-1", undefined]) {
+        findAuthUserIdByEmailMock.mockResolvedValue(userId);
+        const res = await callHandler({ action: "reset_start", email: "a@example.com" });
+        expect(res.statusCode).toBe(429);
+        const { retryAfterSeconds } = JSON.parse(res.body!);
+        expect(retryAfterSeconds).toBeGreaterThan(0);
+        expect(retryAfterSeconds).toBeLessThanOrEqual(86_400);
+      }
+      expect(sendEmailMock).not.toHaveBeenCalled();
+      // What is counted by is not the address itself.
+      expect(JSON.stringify(takeDailySlotMock.mock.calls.at(-1)!.slice(1))).not.toContain("example.com");
+      takeDailySlotMock.mockResolvedValue(true);
     });
 
     it("is not closed by the signup pause", async () => {
