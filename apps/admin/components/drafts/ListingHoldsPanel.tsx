@@ -4,7 +4,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { apiErrorText, apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { Card } from "@/components/ui/Card";
+import { answerShown, answersToSave, askedOptions, hasUnsavedAnswers, withoutSent, type TypedAnswers } from "./hold-answers";
 
 /** One product the V14.4 rule engine could not list and AI did not complete. */
 export interface ListingHold {
@@ -52,6 +54,8 @@ export function useListingHolds(enabled: boolean, onNotify: (message: string) =>
   const [retrying, setRetrying] = useState<string | null>(null);
   const [estimateOn, setEstimateOn] = useState<boolean | null>(null);
   const [enabling, setEnabling] = useState(false);
+  const [typed, setTyped] = useState<TypedAnswers>({});
+  useUnsavedGuard(holds.some((h) => hasUnsavedAnswers(h, typed)));
 
   const load = useCallback(async () => {
     try {
@@ -73,14 +77,32 @@ export function useListingHolds(enabled: boolean, onNotify: (message: string) =>
       .catch(() => setEstimateOn(null));
   }, [enabled, load]);
 
+  const typeAnswer = (productId: string, name: string, value: string) => setTyped((now) => ({ ...now, [productId]: { ...now[productId], [name]: value } }));
+
+  /** Saves the answers on the screen; the server then evaluates the product again. */
+  async function sendAnswers(hold: ListingHold) {
+    const aspects = answersToSave(hold, typed);
+    const saved = await apiPost<{ aspects?: Record<string, string> }>(`/admin/products/${hold.productId}/aspects`, { aspects });
+    setHolds((now) => now.map((h) => (h.productId === hold.productId ? { ...h, merchantAspects: saved.aspects ?? { ...h.merchantAspects, ...aspects } } : h)));
+    setTyped((now) => withoutSent(now, hold.productId, aspects));
+  }
+
+  /** What was typed goes first: evaluated without it, the product would wait again, or be filled with a guess. */
+  const evaluate = (hold: ListingHold) => (hasUnsavedAnswers(hold, typed) ? sendAnswers(hold) : apiPost(`/admin/listing-holds/${hold.productId}/retry`, {}));
+
   /** One click: allow estimates, then re-evaluate every product waiting only on item specifics. */
   async function enableEstimates(targets: ListingHold[]) {
     setEnabling(true);
     try {
       await apiPatch("/admin/tenant/auto-publish", { estimateRequiredAspects: true });
       setEstimateOn(true);
-      await Promise.all(targets.map((h) => apiPost(`/admin/listing-holds/${h.productId}/retry`, {})));
-      onNotify(`BASEの情報から埋める設定にして、${targets.length}件を再判定しました。数分で結果が反映されます。`);
+      const failed = (await Promise.allSettled(targets.map(evaluate))).filter((r) => r.status === "rejected");
+      const done = targets.length - failed.length;
+      onNotify(
+        failed.length === 0
+          ? `BASEの情報から埋める設定にして、${done}件の再判定を受け付けました。数分で結果が反映されます。`
+          : `BASEの情報から埋める設定にしました。再判定を受け付けたのは${done}件で、${failed.length}件は受け付けられませんでした: ${apiErrorText(failed[0]!.reason)}`,
+      );
     } catch (err) {
       onNotify(`設定に失敗しました: ${apiErrorText(err)}`);
     } finally {
@@ -88,22 +110,23 @@ export function useListingHolds(enabled: boolean, onNotify: (message: string) =>
     }
   }
 
-  async function retry(productId: string) {
-    setRetrying(productId);
+  async function retry(hold: ListingHold) {
+    const typedToo = hasUnsavedAnswers(hold, typed);
+    setRetrying(hold.productId);
     try {
-      await apiPost(`/admin/listing-holds/${productId}/retry`, {});
-      onNotify("再判定を受け付けました。数分で結果が反映されます。");
+      await evaluate(hold);
+      onNotify(typedToo ? "項目を保存して再判定を受け付けました。数分で結果が反映されます。" : "再判定を受け付けました。数分で結果が反映されます。");
     } catch (err) {
-      onNotify(`再判定に失敗しました: ${apiErrorText(err)}`);
+      onNotify(`${typedToo ? "入力した項目を保存できませんでした" : "再判定に失敗しました"}: ${apiErrorText(err)}`);
     } finally {
       setRetrying(null);
     }
   }
 
-  async function saveAspects(productId: string, aspects: Record<string, string>) {
-    setRetrying(productId);
+  async function saveAspects(hold: ListingHold) {
+    setRetrying(hold.productId);
     try {
-      await apiPost(`/admin/products/${productId}/aspects`, { aspects });
+      await sendAnswers(hold);
       onNotify("項目を保存して再判定を受け付けました。数分で結果が反映されます。");
       await load();
     } catch (err) {
@@ -112,7 +135,7 @@ export function useListingHolds(enabled: boolean, onNotify: (message: string) =>
       setRetrying(null);
     }
   }
-  return { holds, loaded, failed, load, retrying, estimateOn, enabling, enableEstimates, retry, saveAspects };
+  return { holds, loaded, failed, load, retrying, estimateOn, enabling, enableEstimates, retry, saveAspects, typed, typeAnswer };
 }
 
 export type ListingHolds = ReturnType<typeof useListingHolds>;
@@ -138,7 +161,7 @@ export function ListingHoldsPanel({ state }: { state: ListingHolds }) {
           <li key={h.productId} style={{ borderTop: "1px solid var(--border, #e5e7eb)", paddingTop: "0.75rem" }}>
             <div style={{ display: "flex", justifyContent: "space-between", gap: "1rem", alignItems: "baseline" }}>
               <strong>{h.title}</strong>
-              <button type="button" className="secondary" disabled={retrying === h.productId} onClick={() => void retry(h.productId)}>
+              <button type="button" className="secondary" disabled={retrying === h.productId} onClick={() => void retry(h)}>
                 {retrying === h.productId ? "受付中..." : "再判定"}
               </button>
             </div>
@@ -190,7 +213,7 @@ function HoldBody({ hold: h, state }: { hold: ListingHold; state: ListingHolds }
         ))}
       </ul>
       {h.missingAspects.length > 0 ? (
-        <AspectForm key={h.productId} hold={h} busy={state.retrying === h.productId} onSave={(aspects) => void state.saveAspects(h.productId, aspects)} />
+        <AspectForm hold={h} state={state} />
       ) : null}
     </>
   );
@@ -215,7 +238,7 @@ export function HoldDetail({ hold, state }: { hold: ListingHold; state: ListingH
         <Link href={`/products/detail/?id=${hold.productId}`} className="button secondary">
           商品情報を直す
         </Link>
-        <button type="button" className={hold.missingAspects.length > 0 ? "secondary" : undefined} disabled={busy} onClick={() => void state.retry(hold.productId)}>
+        <button type="button" className={hold.missingAspects.length > 0 ? "secondary" : undefined} disabled={busy} onClick={() => void state.retry(hold)}>
           {busy ? "受付中..." : "もう一度判定する"}
         </button>
       </div>
@@ -227,18 +250,16 @@ export function HoldDetail({ hold, state }: { hold: ListingHold; state: ListingH
  * eBay requires these item specifics for the category and the BASE text does not name them.
  * The merchant answers once per product; a selection-only aspect only offers eBay's own list.
  */
-function AspectForm({ hold, busy, onSave }: { hold: ListingHold; busy: boolean; onSave: (aspects: Record<string, string>) => void }) {
-  const options: AspectOption[] = hold.aspectOptions ?? hold.missingAspects.map((name) => ({ name, selectionOnly: false, values: [] }));
-  const [values, setValues] = useState<Record<string, string>>(() =>
-    Object.fromEntries(options.map((o) => [o.name, hold.merchantAspects?.[o.name] ?? ""])),
-  );
-  const filled = options.some((o) => (values[o.name] ?? "").trim() !== "");
+function AspectForm({ hold, state }: { hold: ListingHold; state: ListingHolds }) {
+  const options = askedOptions(hold);
+  const busy = state.retrying === hold.productId;
+  const filled = Object.keys(answersToSave(hold, state.typed)).length > 0;
   return (
     <form
       style={{ marginTop: "0.5rem", display: "grid", gap: "0.4rem", fontSize: "0.85rem" }}
       onSubmit={(e) => {
         e.preventDefault();
-        onSave(Object.fromEntries(options.map((o) => [o.name, (values[o.name] ?? "").trim()]).filter(([, v]) => v !== "")));
+        void state.saveAspects(hold);
       }}
     >
       <div style={{ opacity: 0.75 }}>eBayの必須項目です。自分で選ぶ場合はこちらから(英語・eBayの選択肢から)。</div>
@@ -249,7 +270,7 @@ function AspectForm({ hold, busy, onSave }: { hold: ListingHold; busy: boolean; 
           <label key={o.name} htmlFor={id} style={{ display: "grid", gridTemplateColumns: "9rem 1fr", gap: "0.5rem", alignItems: "center" }}>
             <span>{aspectLabel(o.name)}</span>
             {o.selectionOnly && o.values.length > 0 ? (
-              <select id={id} value={values[o.name] ?? ""} onChange={(e) => setValues({ ...values, [o.name]: e.target.value })}>
+              <select id={id} value={answerShown(hold, state.typed, o.name)} onChange={(e) => state.typeAnswer(hold.productId, o.name, e.target.value)}>
                 <option value="">選択してください</option>
                 {o.values.map((v) => (
                   <option key={v} value={v}>
@@ -263,8 +284,8 @@ function AspectForm({ hold, busy, onSave }: { hold: ListingHold; busy: boolean; 
                   id={id}
                   maxLength={65}
                   list={o.values.length > 0 ? listId : undefined}
-                  value={values[o.name] ?? ""}
-                  onChange={(e) => setValues({ ...values, [o.name]: e.target.value })}
+                  value={answerShown(hold, state.typed, o.name)}
+                  onChange={(e) => state.typeAnswer(hold.productId, o.name, e.target.value)}
                 />
                 {o.values.length > 0 ? (
                   <datalist id={listId}>

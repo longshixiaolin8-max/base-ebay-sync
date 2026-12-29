@@ -20,6 +20,7 @@ import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { orderRange } from "./order-range.js";
 import { declineRestock, orderRestockState, restockOrder } from "./order-restock.js";
+import { refusedAspectsJa } from "./aspect-refusal.js";
 import { changeLiveDetails, DetailsRefused, planAspects, saveAspects, saveCondition } from "./live-details.js";
 import { pushTrackingToEbay } from "./order-tracking.js";
 import { MarketPriceError, marketPrices, type MarketSearchPort } from "./market-prices.js";
@@ -2655,7 +2656,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       const specs = hold?.ebayCategoryId ? ((await readTaxonomyCache<ItemAspectSpec[]>(db, aspectSpecsCacheKey(hold.ebayCategoryId))) ?? null) : null;
       const check = validateMerchantAspects(body?.aspects, specs);
-      if (!check.ok) return json(400, { error: "invalid_aspects", details: check.errors });
+      if (!check.ok) {
+        const typed = Object.entries((body?.aspects ?? {}) as Record<string, unknown>).map(([name, v]) => ({ name, before: null, after: typeof v === "string" ? v.trim() : null }));
+        return json(400, { error: "invalid_aspects", details: check.errors, ...(typed.length > 0 ? { message: refusedAspectsJa(typed, specs) } : {}) });
+      }
       const saved = await setMerchantAspects(db, tenantId, id, check.aspects);
       if (!saved) return json(404, { error: "product_not_found" });
       await recordAuditLog(db, {
