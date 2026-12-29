@@ -30,7 +30,7 @@ describe("AI admission", () => {
     const [, tenant, limits, at] = tryReserveAiProcessing.mock.calls[0]!;
     expect(tenant).toBe("t1");
     expect(at).toBe(now);
-    expect(limits).toMatchObject({ monthlyLimit: 2000, dailyLimit: 100, budgetMilliJpy: 700_000 });
+    expect(limits).toMatchObject({ monthlyLimit: 2000, dailyLimit: 100, budgetMilliJpy: 500_000 });
     expect(limits.reserveMilliJpy).toBeGreaterThan(0);
   });
 
