@@ -11,6 +11,8 @@ import { ProductOrders } from "@/components/products/ProductOrders";
 import { WatcherOffer } from "@/components/products/WatcherOffer";
 import { ProductPhotos } from "@/components/products/ProductPhotos";
 import { BaseSaleProfit } from "@/components/products/BaseSaleProfit";
+import { stillInTextJa } from "@/components/drafts/still-in-text";
+import { unsavedBeforeSend } from "@/components/products/unsaved-before-send";
 import { NOTHING_KEPT, type KeptEdit } from "@/components/products/kept-edit";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { ProductEditPanel } from "@/components/products/ProductEditPanel";
@@ -260,20 +262,25 @@ function ProductDetailInner() {
   const hasPendingEdits = editedKeys.length > 0;
   useUnsavedGuard(hasPendingEdits || unsavedCosts);
 
-  async function saveDraft() {
-    if (!id || !hasPendingEdits) return;
+  /** False when it could not be saved, or when the English still names what was corrected. `next`: what to do now. */
+  async function saveDraft(next = ""): Promise<boolean> {
+    if (!id || !hasPendingEdits) return true;
     setSavingDraft(true);
     try {
       const payload: Record<string, string> = {};
       for (const k of editedKeys) payload[k] = edits[k];
-      const res = await apiPost<{ itemSpecifics: Record<string, string | null> }>(`/admin/products/${id}/draft-item-specifics`, {
+      const res = await apiPost<{ itemSpecifics: Record<string, string | null>; descriptionHtmlEn?: string | null; stillInText?: string[] }>(`/admin/products/${id}/draft-item-specifics`, {
         itemSpecifics: payload,
       });
-      setDraft((d) => (d ? { ...d, itemSpecifics: res.itemSpecifics } : d));
-      setEdits({});
-      notify("下書きを保存しました。", "success");
+      setDraft((d) => (d ? { ...d, itemSpecifics: res.itemSpecifics, descriptionHtmlEn: res.descriptionHtmlEn ?? d.descriptionHtmlEn } : d));
+      // What was typed on while saving stays.
+      setEdits((now) => Object.fromEntries(Object.entries(now).filter(([k, v]) => payload[k] !== v)));
+      const left = res.stillInText ?? [];
+      notify(left.length > 0 ? `保存しました。${stillInTextJa(left)}` : `直した内容を保存しました。${next}`, left.length > 0 ? undefined : "success");
+      return left.length === 0;
     } catch (err) {
-      notify(`下書きの保存に失敗しました: ${apiErrorText(err)}`);
+      notify(`直した内容を保存できませんでした: ${apiErrorText(err)}`);
+      return false;
     } finally {
       setSavingDraft(false);
     }
@@ -334,11 +341,19 @@ function ProductDetailInner() {
     setSyncTrace(trace?.entries ?? null);
   }
 
-  async function reviewBeforeApproval() {
+  /** eBay gets what is saved: nothing goes on while something else stands on the screen. */
+  async function allSaved(next = ""): Promise<boolean> {
+    const stop = unsavedBeforeSend(keptEdit.current, unsavedCosts);
+    if (stop) notify(stop);
+    return !stop && (await saveDraft(next));
+  }
+
+  async function reviewBeforeApproval(next = "") {
     if (!id) return;
-    // Save any pending item-specifics edits first so the preflight check (and the eventual
-    // approval) is evaluated against exactly what's about to be submitted, not a stale draft.
-    if (hasPendingEdits) await saveDraft();
+    if (!(await allSaved(next))) {
+      setConfirming(false);
+      return;
+    }
     setCheckingPreflight(true);
     try {
       const res = await apiGet<{ missingAspects: string[]; condition?: ConditionCheck | null }>(`/admin/products/${id}/preflight-check`);
@@ -354,6 +369,8 @@ function ProductDetailInner() {
 
   async function approve() {
     if (!id || approving) return; // guards against a double click firing two approvals
+    // Typed on after the confirmation opened: saved, checked and confirmed anew.
+    if (hasPendingEdits || unsavedBeforeSend(keptEdit.current, unsavedCosts)) return reviewBeforeApproval("もう一度確かめて、「承認する」を押してください。");
     setApproving(true);
     try {
       await apiPost(`/admin/products/${id}/approve-ebay-listing`, draft ? { draftId: draft.id } : {});
@@ -627,7 +644,7 @@ function ProductDetailInner() {
                     />
                   ) : (
                     hasPendingEdits && (
-                      <button type="button" className="secondary" style={{ width: "100%" }} onClick={saveDraft} disabled={savingDraft}>
+                      <button type="button" className="secondary" style={{ width: "100%" }} onClick={() => void saveDraft()} disabled={savingDraft}>
                         {savingDraft ? "保存中..." : "直した内容を保存"}
                       </button>
                     )
@@ -772,6 +789,8 @@ function ProductDetailInner() {
                     available={inventory?.available ?? null}
                     condition={draft?.condition ?? null}
                     draftId={draft?.id ?? null}
+                    unsaved={() => hasPendingEdits || unsavedBeforeSend(keptEdit.current, unsavedCosts) !== null}
+                    saveFirst={allSaved}
                     onDraftChanged={(why) => {
                       notify(why);
                       void load();
@@ -810,10 +829,6 @@ function ProductDetailInner() {
                           <dd>{ebayConditionLabel(conditionCheck?.status === "ok" ? conditionCheck.send : draft.condition)}</dd>
                         </div>
                       )}
-                      <div>
-                        <dt>変更点</dt>
-                        <dd>{editedKeys.length > 0 ? `詳細項目を${editedKeys.length}件変更` : "変更なし"}</dd>
-                      </div>
                     </dl>
                     {draft && guessedAspects(draft.reviewNotes, mergedSpecifics).length > 0 && (
                       <p className="auth-error" role="alert">
@@ -850,10 +865,10 @@ function ProductDetailInner() {
                   </section>
                 ) : (
                   <div className="page-actions">
-                    <button type="button" className="secondary" onClick={saveDraft} disabled={!hasPendingEdits || savingDraft}>
+                    <button type="button" className="secondary" onClick={() => void saveDraft()} disabled={!hasPendingEdits || savingDraft}>
                       {savingDraft ? "保存中..." : "下書き保存"}
                     </button>
-                    <button type="button" onClick={reviewBeforeApproval} disabled={checkingPreflight}>
+                    <button type="button" onClick={() => void reviewBeforeApproval()} disabled={checkingPreflight}>
                       {checkingPreflight ? "確認中..." : "内容を確認"}
                     </button>
                   </div>

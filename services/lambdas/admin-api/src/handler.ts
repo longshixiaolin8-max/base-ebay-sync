@@ -759,6 +759,7 @@ const LIVE_SUBSCRIPTION = new Set(["active", "trialing", "past_due", "unpaid", "
 
 /** Far above any listing here, and within what the column holds. */
 const MAX_PRICE_USD_CENTS = 100_000_000;
+const PRICE_REFUSED = "値段は、0より大きく100万ドル以下の数字で入れてください。";
 
 /** The eBay orders of one answer: four calls to eBay, 50 orders each. */
 const EBAY_TO_SHIP_PAGE = 200;
@@ -2548,7 +2549,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       try {
         const plan = await planAspects(db, tenantId, id, draft, body.itemSpecifics);
         await saveAspects(db, tenantId, actorFromEvent(event), id, draft, plan);
-        return json(200, { productId: id, itemSpecifics: plan.itemSpecifics, stillInText: oldValuesInText(draft.titleEn ?? "", plan.descriptionHtmlEn, plan.corrections) });
+        return json(200, { productId: id, itemSpecifics: plan.itemSpecifics, descriptionHtmlEn: plan.descriptionHtmlEn, stillInText: oldValuesInText(draft.titleEn ?? "", plan.descriptionHtmlEn, plan.corrections) });
       } catch (err) {
         if (err instanceof DetailsRefused) return json(err.status, err.body);
         throw err;
@@ -2742,11 +2743,12 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // every other USD-cents field in this API already accepts from the frontend.
     if (method === "POST" && /^\/admin\/products\/[^/]+\/draft-price$/.test(path)) {
       const id = path.split("/")[3]!;
-      const body = JSON.parse(event.body ?? "{}") as { suggestedPriceUsd?: number };
-      if (typeof body.suggestedPriceUsd !== "number" || !Number.isFinite(body.suggestedPriceUsd) || body.suggestedPriceUsd <= 0) {
-        return json(400, { error: "invalid_price" });
+      const { suggestedPriceUsd } = (JSON.parse(event.body || "{}") ?? {}) as { suggestedPriceUsd?: unknown };
+      // As stored: 0.004 dollars are 0 cents, and no price at all.
+      const priceUsdCents = typeof suggestedPriceUsd === "number" ? Math.round(suggestedPriceUsd * 100) : 0;
+      if (!(priceUsdCents > 0 && priceUsdCents <= MAX_PRICE_USD_CENTS)) {
+        return json(400, { error: "invalid_price", message: PRICE_REFUSED });
       }
-      const priceUsdCents = Math.round(body.suggestedPriceUsd * 100);
 
       const [draft] = await db
         .select()
@@ -3565,7 +3567,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       // Either the calculated price the seller was shown, or one of their own (decision 177).
       const { shownUsdCents: shown, ownUsdCents: own } = (JSON.parse(event.body || "{}") ?? {}) as { shownUsdCents?: unknown; ownUsdCents?: unknown };
       if (own !== undefined && !(typeof own === "number" && Number.isInteger(own) && own > 0 && own <= MAX_PRICE_USD_CENTS)) {
-        return json(400, { error: "invalid_price", message: "値段は、0より大きいドルの数字で入れてください。" });
+        return json(400, { error: "invalid_price", message: PRICE_REFUSED });
       }
 
       let suggestedPriceUsdCents: number;

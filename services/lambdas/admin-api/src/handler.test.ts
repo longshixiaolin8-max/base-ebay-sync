@@ -1413,7 +1413,7 @@ describe("admin-api handler", () => {
       makeEvent("POST", "/admin/products/p1/draft-item-specifics", {}, { itemSpecifics: { Brand: "Tiffany" } }),
     );
     expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!)).toEqual({ productId: "p1", itemSpecifics: { Brand: "Tiffany", Type: "Bracelet" }, stillInText: [] });
+    expect(JSON.parse(res.body!)).toEqual({ productId: "p1", itemSpecifics: { Brand: "Tiffany", Type: "Bracelet" }, descriptionHtmlEn: "", stillInText: [] });
     expect(recordAuditLogMock).toHaveBeenCalledWith(
       fakeDb,
       expect.objectContaining({ action: "ai_draft_item_specifics_corrected", entityId: "draft-1" }),
@@ -1433,6 +1433,8 @@ describe("admin-api handler", () => {
       expect(JSON.parse(res.body!)).toEqual({
         productId: "p1",
         itemSpecifics: { Brand: "Unbranded", "Main Stone": "No Stone", Type: "Bracelet" },
+        // The page shows the English that will be sent.
+        descriptionHtmlEn: html.replace("Adorable Charms", "Unbranded"),
         stillInText: ["Black Opal"],
       });
       expect(setMerchantAspectsMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "p1", { Brand: "Unbranded", "Main Stone": "No Stone" });
@@ -1464,6 +1466,11 @@ describe("admin-api handler", () => {
     expect(res1.statusCode).toBe(400);
     const res2 = await callHandler(makeEvent("POST", "/admin/products/p1/draft-price", {}, {}));
     expect(res2.statusCode).toBe(400);
+    // 0 cents once stored, more than the column holds, and what only looks like a number.
+    for (const suggestedPriceUsd of [0, 0.004, 1_000_000.01, 30_000_000, "24.99", null, [24.99]]) {
+      const res = await callHandler(makeEvent("POST", "/admin/products/p1/draft-price", {}, { suggestedPriceUsd }));
+      expect([suggestedPriceUsd, res.statusCode, JSON.parse(res.body!).error]).toEqual([suggestedPriceUsd, 400, "invalid_price"]);
+    }
   });
 
   it("POST /admin/products/{id}/draft-price returns 404 when no draft exists", async () => {
