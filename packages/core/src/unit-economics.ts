@@ -18,10 +18,32 @@ import {
  *
  * Tax is kept apart on purpose: plan prices are tax-inclusive, so 10/110 of every charge is
  * consumption tax owed to the state, not revenue. "Contribution" below is after tax, the
- * Stripe fee and AI cost -- not profit, and never shown as such.
+ * Stripe fees, AI and photo traffic -- not profit, and never shown as such: servers are not in it.
  */
 
 export const CONSUMPTION_TAX_RATE = 0.1;
+
+/** What providers bill comes with the tax on top. */
+const withTax = (jpy: number) => jpy * (1 + CONSUMPTION_TAX_RATE);
+
+/** Stripe's card fee and its Billing fee on one charge, with tax. */
+export function stripeFeeOnJpy(grossJpy: number): number {
+  return withTax((grossJpy * (STRIPE_FEE.domesticCardPercent.value + STRIPE_FEE.billingPercent.value)) / 100);
+}
+
+/** The largest photo this service stores; storage refuses more, so its cost has a ceiling. */
+export const LISTING_PHOTO_MAX_BYTES = 1.5 * 1024 * 1024;
+
+/** A photo is read about 3.3 times until it is on both sites, a fifth of them once more. */
+const PHOTO_READS = 3.3 * 1.2;
+
+/**
+ * Traffic of one photo of this size at Supabase's price beyond what a plan includes. Counted even
+ * while it is still inside the free part, so no figure is better than the bill can be.
+ */
+export function photoCostJpy(bytes: number, usdJpy: number = DEFAULT_USD_JPY.value): number {
+  return withTax((bytes / 1e9) * PHOTO_READS * PLATFORM_PAID_TIER.supabaseEgressUsdPerGb.value * usdJpy);
+}
 
 export interface AiWorkloadAssumptions {
   /** Tokens of one AI product processing (V12 §14: 2,500 in / 1,200 out). */
@@ -67,7 +89,9 @@ export interface PlanEconomics {
   budgetCoversAllowance: boolean;
   /** Processings the budget pays for (Infinity on a 0-cost assumption). */
   processingsWithinBudget: number;
-  /** After tax, Stripe fee and AI cost; before infrastructure, support, and income tax. */
+  /** Traffic when every allowed photo is as large as storage takes. */
+  photoCostJpy: number;
+  /** After tax, Stripe fees, AI (with its tax) and photos; before infrastructure, support, and income tax. */
   contributionJpy: number;
   /** contribution / revenue excluding tax. */
   contributionMargin: number;
@@ -78,12 +102,13 @@ export function planEconomicsAtMaxUse(plan: PlanId, a: AiWorkloadAssumptions = D
   const p = PLAN_CATALOG[plan];
   const gross = p.monthlyPriceJpy;
   const tax = (gross * CONSUMPTION_TAX_RATE) / (1 + CONSUMPTION_TAX_RATE);
-  const stripeFee = (gross * STRIPE_FEE.domesticCardPercent.value) / 100;
+  const stripeFee = stripeFeeOnJpy(gross);
+  const photos = p.maxPhotoUploadsPerMonth * photoCostJpy(LISTING_PHOTO_MAX_BYTES, a.usdJpy);
   const perProcessing = aiCostPerProcessingJpy(a);
   const uncapped = p.maxAiGenerationsPerMonth * perProcessing;
   const aiCost = Math.min(uncapped, p.aiCostBudgetJpyPerMonth);
   const net = gross - tax;
-  const contribution = net - stripeFee - aiCost;
+  const contribution = net - stripeFee - withTax(aiCost) - photos;
   return {
     plan,
     grossJpy: gross,
@@ -93,6 +118,7 @@ export function planEconomicsAtMaxUse(plan: PlanId, a: AiWorkloadAssumptions = D
     aiCostJpy: aiCost,
     budgetCoversAllowance: uncapped <= p.aiCostBudgetJpyPerMonth,
     processingsWithinBudget: perProcessing > 0 ? Math.floor(p.aiCostBudgetJpyPerMonth / perProcessing) : Number.POSITIVE_INFINITY,
+    photoCostJpy: photos,
     contributionJpy: contribution,
     contributionMargin: net > 0 ? contribution / net : 0,
   };
@@ -108,8 +134,9 @@ export interface PortfolioEconomics {
   consumptionTaxJpy: number;
   stripeFeeJpy: number;
   aiCostJpy: number;
+  photoCostJpy: number;
   infraJpy: number;
-  /** After tax, Stripe, AI and infrastructure; before support, income tax and reserves. */
+  /** After tax, Stripe, AI, photos and infrastructure; before support, income tax and reserves. */
   operatingContributionJpy: number;
 }
 
@@ -122,7 +149,7 @@ export function portfolioAtMaxUse(
   paidInfra: boolean,
   a: AiWorkloadAssumptions = DEFAULT_AI_WORKLOAD,
 ): PortfolioEconomics {
-  const out = { grossJpy: 0, consumptionTaxJpy: 0, stripeFeeJpy: 0, aiCostJpy: 0 };
+  const out = { grossJpy: 0, consumptionTaxJpy: 0, stripeFeeJpy: 0, aiCostJpy: 0, photoCostJpy: 0 };
   for (const plan of PLAN_IDS) {
     const n = subscriptions[plan] ?? 0;
     if (n === 0) continue;
@@ -131,12 +158,13 @@ export function portfolioAtMaxUse(
     out.consumptionTaxJpy += n * e.consumptionTaxJpy;
     out.stripeFeeJpy += n * e.stripeFeeJpy;
     out.aiCostJpy += n * e.aiCostJpy;
+    out.photoCostJpy += n * e.photoCostJpy;
   }
   const infra = paidInfra ? paidInfraBaseJpyPerMonth(a.usdJpy) : 0;
   return {
     ...out,
     infraJpy: infra,
-    operatingContributionJpy: out.grossJpy - out.consumptionTaxJpy - out.stripeFeeJpy - out.aiCostJpy - infra,
+    operatingContributionJpy: out.grossJpy - out.consumptionTaxJpy - out.stripeFeeJpy - withTax(out.aiCostJpy) - out.photoCostJpy - infra,
   };
 }
 

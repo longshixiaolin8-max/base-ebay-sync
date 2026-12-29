@@ -81,14 +81,24 @@ describe("unit economics at maximum use", () => {
     }
   });
 
-  it("costs nothing for Free (free AI only, budget 0)", () => {
-    expect(planEconomicsAtMaxUse("free")).toMatchObject({ grossJpy: 0, aiCostJpy: 0, contributionJpy: 0 });
+  it("keeps the target of 56% on every plan with every photo as large as storage takes", () => {
+    // Before servers, and with the whole AI budget spent. Business is the closest.
+    const margins = (["standard", "pro", "business"] as const).map((p) => Math.round(planEconomicsAtMaxUse(p).contributionMargin * 1000) / 10);
+    expect(margins).toEqual([67.2, 62.5, 59.4]);
+  });
+
+  it("costs only the photos for Free (free AI only, budget 0)", () => {
+    const free = planEconomicsAtMaxUse("free");
+    expect(free).toMatchObject({ grossJpy: 0, stripeFeeJpy: 0, aiCostJpy: 0 });
+    expect(free.contributionJpy).toBeCloseTo(-free.photoCostJpy, 9);
+    expect(free.photoCostJpy).toBeLessThan(20);
   });
 
   it("puts the paid-tier base fee and break-even in yen", () => {
     expect(paidInfraBaseJpyPerMonth(160)).toBe(4800);
     expect(breakEvenSubscriptions("standard")).toBe(3);
-    expect(breakEvenSubscriptions("pro")).toBe(1);
+    // Not 1 any more: with photos, the Billing fee and the tax on them, one Pro leaves less than the servers cost.
+    expect(breakEvenSubscriptions("pro")).toBe(2);
   });
 
   it("aggregates a portfolio and subtracts infrastructure only once paid tiers are in use", () => {

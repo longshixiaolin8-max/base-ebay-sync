@@ -12,13 +12,13 @@ console.log(`AI cost per processing (V12 §14 mix): ¥${c.aiCostPerProcessingJpy
 console.log(`Paid-tier base fee (Workers Paid + Supabase Pro): ${yen(c.paidInfraBaseJpyPerMonth())}/month at ¥${c.DEFAULT_USD_JPY.value}/USD\n`);
 
 console.log("## E1. Per plan at maximum use (one subscription, per month)\n");
-console.log("| plan | price (incl. tax) | consumption tax | Stripe fee | AI cost (all processings) | AI budget | budget covers? | contribution | margin (ex. tax) | break-even vs paid infra |");
-console.log("|---|---|---|---|---|---|---|---|---|---|");
+console.log("| plan | price (incl. tax) | consumption tax | Stripe fee | AI cost (all processings) | AI budget | budget covers? | photos (all 1.5 MB) | contribution | margin (ex. tax) | break-even vs paid infra |");
+console.log("|---|---|---|---|---|---|---|---|---|---|---|");
 for (const plan of c.PLAN_IDS) {
   const e = c.planEconomicsAtMaxUse(plan);
   const p = c.PLAN_CATALOG[plan];
   const be = plan === "free" ? "—" : `${c.breakEvenSubscriptions(plan)}契約`;
-  console.log(`| ${plan} | ${yen(e.grossJpy)} | ${yen(e.consumptionTaxJpy)} | ${yen(e.stripeFeeJpy)} | ${yen(e.aiCostUncappedJpy)} | ${yen(p.aiCostBudgetJpyPerMonth)} | ${e.budgetCoversAllowance ? "yes" : "NO"} | ${yen(e.contributionJpy)} | ${pct(e.contributionMargin)} | ${be} |`);
+  console.log(`| ${plan} | ${yen(e.grossJpy)} | ${yen(e.consumptionTaxJpy)} | ${yen(e.stripeFeeJpy)} | ${yen(e.aiCostUncappedJpy)} | ${yen(p.aiCostBudgetJpyPerMonth)} | ${e.budgetCoversAllowance ? "yes" : "NO"} | ${yen(e.photoCostJpy)} | ${yen(e.contributionJpy)} | ${pct(e.contributionMargin)} | ${be} |`);
 }
 
 console.log("\n## E2. Stress: the same plans when AI gets more expensive\n");

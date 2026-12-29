@@ -1,6 +1,5 @@
 import { PLAN_CATALOG, PLAN_IDS, type PlanId, isPlanId } from "./pricing-registry.js";
-import { DEFAULT_USD_JPY, STRIPE_FEE } from "./provider-pricing.js";
-import { CONSUMPTION_TAX_RATE } from "./unit-economics.js";
+import { CONSUMPTION_TAX_RATE, photoCostJpy, stripeFeeOnJpy } from "./unit-economics.js";
 
 /**
  * What each customer uses, costs and leaves this month, for the operator's screen.
@@ -10,15 +9,8 @@ import { CONSUMPTION_TAX_RATE } from "./unit-economics.js";
  * for the whole service, because they are not billed per customer.
  */
 
-/** Stripe Billing's own fee on top of the card fee, and the tax both carry. */
-const STRIPE_BILLING_PERCENT = 0.7;
-
-/**
- * One photo sent out until it is on both sites: about 0.7 MB, 3.3 times, a fifth of them again,
- * at Supabase's price for traffic past what a plan includes ($0.09/GB, with tax). Counted even
- * while the traffic is still inside the free part, so the screen never shows too good a figure.
- */
-export const PHOTO_COST_JPY = 0.0007 * 3.3 * 1.2 * 0.09 * DEFAULT_USD_JPY.value * (1 + CONSUMPTION_TAX_RATE);
+/** A photo as the browser shrinks it (measured on sample photos): their sizes are not recorded. */
+const USUAL_PHOTO_BYTES = 700_000;
 
 /** The whole service should keep at least this part of its sales without tax. */
 export const TARGET_MARGIN = 0.56;
@@ -95,9 +87,8 @@ export function customerEconomics(use: CustomerUse, monthElapsed: number): Custo
   const paying = use.contracted && use.status === "active";
   const price = paying ? plan.monthlyPriceJpy : 0;
   const incomeJpy = price / (1 + CONSUMPTION_TAX_RATE);
-  const feeJpy = price * ((STRIPE_FEE.domesticCardPercent.value + STRIPE_BILLING_PERCENT) / 100) * (1 + CONSUMPTION_TAX_RATE);
   const aiCostJpy = (use.aiCostMilliJpy / 1000) * (1 + CONSUMPTION_TAX_RATE);
-  const costJpy = feeJpy + aiCostJpy + use.photos * PHOTO_COST_JPY;
+  const costJpy = stripeFeeOnJpy(price) + aiCostJpy + use.photos * photoCostJpy(USUAL_PHOTO_BYTES);
   const profitJpy = incomeJpy - costJpy;
   const allowances = {
     products: allowance(use.products, plan.maxManagedProducts),

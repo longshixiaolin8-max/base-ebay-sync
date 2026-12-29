@@ -56,6 +56,7 @@ export const PLATFORM_PAID_TIER = {
   cloudflareWorkersPaidUsdPerMonth: brief(5, "USD/month", CF_WORKERS, "base fee; usage beyond the included amounts is billed on top"),
   supabaseProUsdPerMonth: brief(25, "USD/month", SUPABASE, "base fee; compute, disk and egress beyond included amounts are billed on top"),
   cloudflareWorkersAiUsdPer1kNeurons: brief(0.011, "USD/1,000 neurons", CF_WORKERS_AI),
+  supabaseEgressUsdPerGb: estimate(0.09, "USD/GB", SUPABASE, "traffic past what the plan includes"),
   // What the base fees include -- maintainer estimates, needed to know when Stage 3 itself
   // runs out. Usage beyond them is billed and is NOT modelled yet.
   cloudflareWorkersPaidIncludedRequestsPerMonth: estimate(10_000_000, "requests/month", CF_WORKERS, "included in Workers Paid"),
@@ -85,6 +86,7 @@ export const COMMERCIAL_USE_CONDITIONS = {
 /** Stripe's domestic card fee. Unverified; the account's real fee is on its own invoices. */
 export const STRIPE_FEE = {
   domesticCardPercent: estimate(3.6, "% of charge", STRIPE_JP, "standard JP card rate as the maintainer understands it; check the account's actual rate"),
+  billingPercent: estimate(0.7, "% of charge", STRIPE_JP, "Stripe Billing, on top of the card fee; both are billed with tax"),
 } as const;
 
 /** Yen per US dollar used for every USD-priced cost. Deliberately pessimistic (a weak yen
