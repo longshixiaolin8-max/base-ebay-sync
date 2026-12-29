@@ -13,9 +13,10 @@ import { LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { CameraIcon } from "@/components/icons";
-import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
+import { PhotoDraftPanel, type PendingAnswers } from "@/components/products/PhotoDraftPanel";
 import { EbayQuestions } from "@/components/products/EbayQuestions";
 import {
+  answersHeldText,
   CONDITIONS,
   defaultTarget,
   type EbayReadiness,
@@ -143,6 +144,8 @@ function NewListingPage() {
   const shownId = useRef<string | null>(null);
   /** The draft being made (or made) for this form: typing and choosing photos at once make only one. */
   const creating = useRef<Promise<NewListing> | null>(null);
+  /** Answers to the photo questions that are not in the description yet. */
+  const pendingAnswers: PendingAnswers = useRef(null);
   /** What is on screen now: a save that was under way meanwhile did not cover it. */
   const onScreen = useRef({ fields, photos });
   onScreen.current = { fields, photos };
@@ -435,6 +438,12 @@ function NewListingPage() {
   async function publish() {
     setError(null);
     if (!listing && !dirty.current) return showProblems([{ field: "photos", message: "写真を選んでください。商品名から書き始めてもかまいません。" }]);
+    if (editable && pendingAnswers.current) {
+      const result = pendingAnswers.current();
+      setProblems([{ field: "descriptionJa", message: answersHeldText(result, "出品する") }]);
+      return bringUp(result === "added" ? "[data-problem]" : ".photo-draft-questions [role=alert]");
+    }
+    setProblems([]);
     setPublishing(true);
     setProgress(null);
     let opened: NewListing | null = listing;
@@ -670,6 +679,7 @@ function NewListingPage() {
               setFields((f) => fillEmptyFromDraft(f, draft));
             }}
             onReplace={(field, value) => change(field, value)}
+            pending={pendingAnswers}
           />
         )}
 
