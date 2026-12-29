@@ -30,6 +30,7 @@ import {
   listConnectedAccountIds,
   loadImplementedChannelAdapters,
   recordAuditLog,
+  recordSitePause,
   recordSyncError,
 } from "@ai-ec/lambda-shared";
 import { and, eq } from "drizzle-orm";
@@ -498,7 +499,7 @@ async function dispatchToChannel(
     // failure to throw and retry-spam on.
     const isolation = await isChannelIsolated(db, tenantId, otherChannel);
     if (isolation.isolated) {
-      await recordAuditLog(db, {
+      await recordSitePause(db, {
         tenantId,
         actor: "system:inventory-sync-worker",
         action: "other_channel_isolated_skip",

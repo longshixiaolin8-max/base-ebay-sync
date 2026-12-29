@@ -1,7 +1,7 @@
 import { BaseAdapter } from "@ai-ec/adapter-base";
 import { EbayAdapter } from "@ai-ec/adapter-ebay";
 import type { ChannelAdapter } from "@ai-ec/core";
-import { computeChannelSyncState, createDbClient, type Database } from "@ai-ec/db";
+import { computeChannelSyncState, createDbClient, type Database, listShopAuditLog } from "@ai-ec/db";
 import { getValidAccessToken, saveOAuthToken } from "@ai-ec/lambda-shared";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { pollChannelIfHealthy } from "./handler.js";
@@ -110,4 +110,24 @@ describe.skipIf(!DATABASE_URL)("a login the site no longer takes (real Postgres)
     await look("base");
     expect(await state("base")).not.toBe("connect again");
   });
+
+  it("does not bury what the shop did under the minutes it left the site alone", async () => {
+    await connect("ebay", -1);
+    answer = { status: 400, body: EBAY_REFUSES_RENEWAL };
+    await db.$client`INSERT INTO audit_log (tenant_id, actor, action, entity_type, entity_id) VALUES (${tenantId}, 'shop', 'product_edited', 'product', 'p')`;
+    // A look a minute for four hours: the clock is moved by making everything a minute older.
+    for (let minute = 0; minute < 240; minute++) {
+      await look("ebay");
+      await db.$client`UPDATE sync_errors SET created_at = created_at - interval '1 minute' WHERE tenant_id = ${tenantId}`;
+      await db.$client`UPDATE audit_log SET created_at = created_at - interval '1 minute' WHERE tenant_id = ${tenantId}`;
+    }
+    expect((await listShopAuditLog(db, tenantId)).map((e) => e.action)).toEqual(["channel_isolated_skip", "product_edited"]);
+    expect(await state("ebay")).toBe("connect again");
+    // Said again the next day.
+    await db.$client`UPDATE audit_log SET created_at = created_at - interval '21 hours' WHERE tenant_id = ${tenantId}`;
+    await look("ebay");
+    await look("ebay");
+    const said = await db.$client`SELECT id FROM audit_log WHERE tenant_id = ${tenantId} AND action = 'channel_isolated_skip'`;
+    expect(said).toHaveLength(2);
+  }, 60_000);
 });

@@ -81,6 +81,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   hasSubrequestBudget: (needed: number) => budget >= needed,
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   recordAuditLog: vi.fn(),
+  recordSitePause: vi.fn(),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
 }));
 const listProductsMock = vi.fn();

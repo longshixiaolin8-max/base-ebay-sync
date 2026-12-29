@@ -53,6 +53,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   loadImplementedChannelAdapters: (...args: unknown[]) => loadImplementedChannelAdaptersMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
+  recordSitePause: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
   claimJobs: (...args: unknown[]) => claimJobsMock(...args),
   hasSubrequestBudget: (needed: number) => budget >= needed,
