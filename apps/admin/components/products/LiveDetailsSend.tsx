@@ -8,6 +8,7 @@ import { detailChanges, refusalParts } from "./live-details";
 interface Saved {
   itemSpecifics: Record<string, string | null>;
   condition: string;
+  descriptionHtmlEn?: string;
   stillInText: string[];
 }
 

@@ -73,8 +73,18 @@ describe.skipIf(!DATABASE_URL)("details of a listing on eBay (real Postgres)", (
     const now = await saved();
     expect([now.specs.Material, now.condition, now.own.Material]).toEqual(["Gold", "NEW", "Gold"]);
     expect(now.html).toContain("Material: Gold");
+    // The screen goes on from this text: the old one, edited, would send "Silver" back.
+    expect(res.body.descriptionHtmlEn).toBe(now.html);
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(enqueue).toHaveBeenCalledWith("ebay-sync", { type: "ebay_update", tenantId: tenant, productId: product }, expect.any(String));
+  });
+
+  it("answers the description as it was saved, whichever of the two changed", async () => {
+    await db.execute(sql`UPDATE ai_listing_draft SET description_html_en = '<ul><li>Material: Silver</li><li>Condition: Used - Excellent</li></ul>' WHERE product_id = ${product}`);
+    for (const body of [{ condition: "NEW" }, { itemSpecifics: { Material: "Gold" } }]) {
+      const res = await change(body);
+      expect([res.status, res.body.descriptionHtmlEn]).toEqual([202, (await saved()).html]);
+    }
   });
 
   it("are neither saved nor sent when eBay would refuse any of them", async () => {

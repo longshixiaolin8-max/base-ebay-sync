@@ -2517,9 +2517,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         .limit(1);
       if (!draft) return json(404, { error: "no_draft_for_product" });
 
-      await saveCondition(db, tenantId, actorFromEvent(event), draft, parsed.data);
+      const descriptionHtmlEn = await saveCondition(db, tenantId, actorFromEvent(event), draft, parsed.data);
 
-      return json(200, { productId: id, condition: parsed.data });
+      return json(200, { productId: id, condition: parsed.data, descriptionHtmlEn });
     }
 
     // Lets a human fill in a required eBay item specific the AI draft left blank (the

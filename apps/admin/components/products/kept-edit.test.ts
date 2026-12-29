@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { changedMeanwhile, JAPANESE_KEYS, NOTHING_KEPT, stockShown, typedOver, typedText, withKept, withoutSaved, type EditText } from "./kept-edit";
+import { changedMeanwhile, JAPANESE_KEYS, NOTHING_KEPT, stockShown, stockTyped, typedOver, typedText, withKept, withoutSaved, type EditText } from "./kept-edit";
+import { typedNumber } from "../../lib/typed-number";
 
 const saved: EditText = { titleJa: "見本の腕輪", descriptionJa: "見本です。", price: "20000", titleEn: "Sample Bracelet", descriptionEn: "<p>A sample.</p>" };
 
@@ -22,6 +23,12 @@ describe("what is typed on the product page and not saved", () => {
     expect(stockShown(3, kept)).toBe("5");
     expect(stockShown(2, kept)).toBe("2");
     expect(stockShown(null, kept)).toBe("");
+  });
+
+  it("counts a stock figure that cannot be read as typed, and neither the same number nor an emptied field", () => {
+    expect(["1個x", "２", "10000", "0"].map((t) => stockTyped(1, typedNumber(t)))).toEqual([true, true, true, true]);
+    expect(["1", " １ ", ""].map((t) => stockTyped(1, typedNumber(t)))).toEqual([false, false, false]);
+    expect(stockTyped(null, 3)).toBe(false);
   });
 
   it("says which typed fields changed elsewhere meanwhile, and no others", () => {

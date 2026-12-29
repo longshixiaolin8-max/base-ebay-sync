@@ -252,6 +252,19 @@ function ProductDetailInner() {
       .catch(() => setCustomsRisk(null));
   }, [id]);
 
+  /** Shows what was saved. The server corrects the description along with it: kept as it was, the next edit of it sent the old words back to eBay. */
+  const showSaved = (saved: { itemSpecifics?: Record<string, string | null>; condition?: string; descriptionHtmlEn?: string | null }) =>
+    setDraft((d) =>
+      d
+        ? {
+            ...d,
+            itemSpecifics: saved.itemSpecifics ?? d.itemSpecifics,
+            condition: saved.condition ?? d.condition,
+            descriptionHtmlEn: saved.descriptionHtmlEn ?? d.descriptionHtmlEn,
+          }
+        : d,
+    );
+
   const mergedSpecifics = useMemo(() => ({ ...(draft?.itemSpecifics ?? {}), ...edits }), [draft, edits]);
   const editedKeys = useMemo(() => Object.keys(edits).filter((k) => edits[k] !== (draft?.itemSpecifics[k] ?? "")), [edits, draft]);
   /** The shop has not saved its price settings: only then is the rate on this page used. */
@@ -272,7 +285,7 @@ function ProductDetailInner() {
       const res = await apiPost<{ itemSpecifics: Record<string, string | null>; descriptionHtmlEn?: string | null; stillInText?: string[] }>(`/admin/products/${id}/draft-item-specifics`, {
         itemSpecifics: payload,
       });
-      setDraft((d) => (d ? { ...d, itemSpecifics: res.itemSpecifics, descriptionHtmlEn: res.descriptionHtmlEn ?? d.descriptionHtmlEn } : d));
+      showSaved(res);
       // What was typed on while saving stays.
       setEdits((now) => Object.fromEntries(Object.entries(now).filter(([k, v]) => payload[k] !== v)));
       const left = res.stillInText ?? [];
@@ -637,7 +650,7 @@ function ProductDetailInner() {
                       edits={Object.fromEntries(editedKeys.map((k) => [k, edits[k]!]))}
                       condition={draft.condition}
                       onSaved={(saved) => {
-                        setDraft((d) => (d ? { ...d, itemSpecifics: saved.itemSpecifics, condition: saved.condition } : d));
+                        showSaved(saved);
                         setEdits({});
                       }}
                       onMissing={setMissingAspects}
@@ -795,7 +808,7 @@ function ProductDetailInner() {
                       notify(why);
                       void load();
                     }}
-                    onConditionChange={(condition) => setDraft((d) => (d ? { ...d, condition } : d))}
+                    onConditionChange={showSaved}
                   />
                 ) : product.status !== "ai_generated" ? (
                   <section className="card card-pad">
@@ -843,8 +856,8 @@ function ProductDetailInner() {
                         productId={product.id}
                         current={draft.condition}
                         check={conditionCheck}
-                        onSaved={(condition) => {
-                          setDraft((d) => (d ? { ...d, condition } : d));
+                        onSaved={(saved) => {
+                          showSaved(saved);
                           void reviewBeforeApproval();
                         }}
                       />

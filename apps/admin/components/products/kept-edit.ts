@@ -56,6 +56,11 @@ export function withKept(saved: EditText, kept: Pick<KeptEdit, "text">): EditTex
   return { ...saved, ...kept.text };
 }
 
+/** A figure typed over the stock and not saved, readable or not. An emptied field asks for nothing. */
+export function stockTyped(stock: number | null, typed: number | null | "invalid"): boolean {
+  return stock !== null && typed !== null && typed !== stock;
+}
+
 /** A typed stock figure stays only while the stock is still the one it was typed over: a sale since then makes it wrong. */
 export function stockShown(stock: number | null, kept: Pick<KeptEdit, "stock">): string {
   if (stock === null) return "";

@@ -4,6 +4,12 @@ import { useState } from "react";
 import { ebayConditionLabel, type ConditionCheck } from "@/lib/ai-draft-copy";
 import { apiErrorText, apiPost } from "@/lib/api-client";
 
+/** The choice as it was saved, and the English description with its condition line corrected. */
+export interface SavedCondition {
+  condition: string;
+  descriptionHtmlEn?: string;
+}
+
 /**
  * Shown before approval when eBay does not take the item's condition in the listing's category:
  * the seller picks one of the conditions it does take. Nothing is picked for them.
@@ -17,7 +23,7 @@ export function EbayConditionChoice({
   productId: string;
   current: string;
   check: Exclude<ConditionCheck, { status: "ok" }>;
-  onSaved: (condition: string) => void;
+  onSaved: (saved: SavedCondition) => void;
 }) {
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -27,8 +33,8 @@ export function EbayConditionChoice({
     setSaving(condition);
     setError(null);
     try {
-      await apiPost(`/admin/products/${productId}/draft-condition`, { condition });
-      onSaved(condition);
+      const saved = await apiPost<SavedCondition>(`/admin/products/${productId}/draft-condition`, { condition });
+      onSaved({ condition, descriptionHtmlEn: saved.descriptionHtmlEn });
     } catch (err) {
       setError(`商品の状態を保存できませんでした: ${apiErrorText(err)}`);
     } finally {

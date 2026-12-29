@@ -6,7 +6,7 @@ import Link from "next/link";
 import { CONDITIONS, conditionInDescription, withCondition, withoutCondition } from "@/lib/new-listing";
 import { EnglishDescriptionField } from "./EnglishDescriptionField";
 import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
-import { changedMeanwhile, JAPANESE_KEYS, stockShown, typedOver, typedText, withKept, withoutSaved, type EditText, type KeptEdit } from "./kept-edit";
+import { changedMeanwhile, JAPANESE_KEYS, stockShown, stockTyped, typedOver, typedText, withKept, withoutSaved, type EditText, type KeptEdit } from "./kept-edit";
 import { ChangedMeanwhile, RefusedByBase } from "./EditNotes";
 import { farApart } from "./own-price";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
@@ -271,8 +271,9 @@ export function ProductEditPanel({
   const changedKeys = Object.keys(edit);
   const typedStock = typedNumber(stockInput);
   const stockValid = typeof typedStock === "number" && Number.isInteger(typedStock) && typedStock <= 9999;
-  const stockChanged = stock !== null && stockValid && typedStock !== stock;
-  useUnsavedGuard(changedKeys.length > 0 || stockChanged);
+  const stockUnsaved = stockTyped(stock, typedStock);
+  const stockChanged = stockUnsaved && stockValid;
+  useUnsavedGuard(changedKeys.length > 0 || stockUnsaved);
   const typedNow = typedText({ titleJa, descriptionJa, price, titleEn, descriptionEn }, savedText);
   const movedKeys = changedMeanwhile({ text: typedNow, over: kept.current.over }, savedText);
   const refused = JAPANESE_KEYS.some((k) => k in typedNow) ? kept.current.refused : null;
@@ -283,7 +284,7 @@ export function ProductEditPanel({
       text,
       over: typedOver(text, kept.current.over, savedText),
       refused: JAPANESE_KEYS.some((k) => k in text) ? kept.current.refused : null,
-      stock: stockChanged && !justSaved.current.stock ? { seen: stock, typed: stockInput } : null,
+      stock: stock !== null && stockUnsaved && !justSaved.current.stock ? { seen: stock, typed: stockInput } : null,
     };
   });
   const writesBase = isBase && changedKeys.some((k) => k === "titleJa" || k === "descriptionJa" || k === "priceJpy");

@@ -192,7 +192,11 @@ describe.skipIf(!DATABASE_URL)("the eBay price after a BASE price change (real P
 
   it("goes with a condition the seller chose, remembered together with what the text said", async () => {
     const human = async () => (await one<{ h: unknown }>(sql`SELECT human_corrected_fields AS h FROM ai_listing_draft WHERE product_id = ${product}`)).h;
-    const choose = async (condition: string) => expect((await call("POST", `/admin/products/${product}/draft-condition`, { condition })).status).toBe(200);
+    const choose = async (condition: string) => {
+      const res = await call("POST", `/admin/products/${product}/draft-condition`, { condition });
+      const { html } = await one<{ html: string }>(sql`SELECT description_html_en AS html FROM ai_listing_draft WHERE product_id = ${product}`);
+      expect([res.status, res.body.descriptionHtmlEn]).toEqual([200, html]);
+    };
     await choose("USED_GOOD");
     await choose("USED_ACCEPTABLE");
     expect(await human()).toEqual({ condition: { chosen: "USED_ACCEPTABLE", instead: "NEW" } });
