@@ -5,7 +5,7 @@ import type { ConditionCheck } from "@/lib/ai-draft-copy";
 import { apiErrorText, apiGet, apiPost, isDraftChanged } from "@/lib/api-client";
 import { ebayRefusalJa } from "@/lib/ebay-refusal-copy";
 import { RefusalText } from "./DraftChecks";
-import { EbayConditionChoice } from "./EbayConditionChoice";
+import { EbayConditionChoice, type SavedCondition } from "./EbayConditionChoice";
 
 /**
  * It was on eBay once and is not now. Not only "delisted": listing it again can be held (its
@@ -46,7 +46,7 @@ export function EbayEnded({
   saveFirst: (next?: string) => Promise<boolean>;
   /** The page says why and shows the new English; this part may be drawn again. */
   onDraftChanged: (why: string) => void;
-  onConditionChange: (condition: string) => void;
+  onConditionChange: (saved: SavedCondition) => void;
 }) {
   const [check, setCheck] = useState<ConditionCheck | null>(null);
   const [state, setState] = useState<"idle" | "checking" | "confirming" | "sending" | "sent">("idle");

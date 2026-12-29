@@ -78,12 +78,14 @@ export async function saveAspects(db: Db, tenantId: string, actor: string, produ
   });
 }
 
-export async function saveCondition(db: Db, tenantId: string, actor: string, draft: Draft, condition: ItemCondition): Promise<void> {
+/** Answers the description with its condition line corrected, for the screen to show. */
+export async function saveCondition(db: Db, tenantId: string, actor: string, draft: Draft, condition: ItemCondition): Promise<string> {
+  const descriptionHtmlEn = withConditionLine(draft.descriptionHtmlEn, condition);
   await db
     .update(aiListingDraft)
     .set({
       condition,
-      descriptionHtmlEn: withConditionLine(draft.descriptionHtmlEn, condition),
+      descriptionHtmlEn,
       // Kept when the English is written again (keptSellerChoices).
       humanCorrectedFields: withConditionChoice(draft.humanCorrectedFields, draft.condition, condition),
     })
@@ -97,6 +99,7 @@ export async function saveCondition(db: Db, tenantId: string, actor: string, dra
     before: { condition: draft.condition },
     after: { condition },
   });
+  return descriptionHtmlEn;
 }
 
 /** What eBay asks of the listing's category. */
@@ -115,7 +118,7 @@ export async function changeLiveDetails(
   productId: string,
   draft: Draft,
   body: { itemSpecifics?: unknown; condition?: unknown },
-): Promise<{ itemSpecifics: Record<string, string | null>; condition: string; stillInText: string[] }> {
+): Promise<{ itemSpecifics: Record<string, string | null>; condition: string; descriptionHtmlEn: string; stillInText: string[] }> {
   const typed = body.itemSpecifics ?? {};
   if (typeof typed !== "object" || Array.isArray(typed)) throw new DetailsRefused(400, { error: "itemSpecifics_required" });
   const parsed = ItemCondition.safeParse(body.condition ?? draft.condition);
@@ -145,6 +148,6 @@ export async function changeLiveDetails(
   }
 
   if (plan.corrections.length > 0) await saveAspects(db, ctx.tenantId, ctx.actor, productId, draft, plan);
-  if (newCondition) await saveCondition(db, ctx.tenantId, ctx.actor, { ...draft, descriptionHtmlEn: plan.descriptionHtmlEn }, condition);
-  return { itemSpecifics: plan.itemSpecifics, condition, stillInText: oldValuesInText(draft.titleEn ?? "", plan.descriptionHtmlEn, plan.corrections) };
+  const descriptionHtmlEn = newCondition ? await saveCondition(db, ctx.tenantId, ctx.actor, { ...draft, descriptionHtmlEn: plan.descriptionHtmlEn }, condition) : plan.descriptionHtmlEn;
+  return { itemSpecifics: plan.itemSpecifics, condition, descriptionHtmlEn, stillInText: oldValuesInText(draft.titleEn ?? "", plan.descriptionHtmlEn, plan.corrections) };
 }
