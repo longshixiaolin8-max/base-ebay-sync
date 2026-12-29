@@ -2,9 +2,9 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
-import { choicesFor, startingDecisions, stockAfterLinkText, stockPlan, type Decision, type Decisions, type LinkableProduct, type UnmanagedListing } from "@/lib/link-existing";
+import { afterLinking, choicesFor, startingDecisions, stockAfterLinkText, stockPlan, type Decision, type Decisions, type Linkable, type LinkableProduct, type UnmanagedListing } from "@/lib/link-existing";
 import { getCurrentUser } from "@/lib/supabase-client";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
@@ -13,11 +13,6 @@ import { useToast } from "@/components/Toast";
 import { LinkIcon } from "@/components/icons";
 import { EbaySiteListings } from "@/components/products/EbaySiteListings";
 import { OnboardingStepper } from "@/components/OnboardingStepper";
-
-interface Found {
-  unmanagedListings: UnmanagedListing[];
-  products: LinkableProduct[];
-}
 
 // "2": what was saved before also held guesses nobody had chosen.
 function storageKey(tenantId: string): string {
@@ -57,6 +52,9 @@ function LinkExistingListingsInner() {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [applying, setApplying] = useState(false);
+  /** Of the last 「確定する」: how many were joined, and what the seller still has to see to. Kept on the page: a notice is gone in seconds. */
+  const [outcome, setOutcome] = useState<{ joined: number; todo: string[] } | null>(null);
+  const outcomeBox = useRef<HTMLDivElement>(null);
   const [tenantId, setTenantId] = useState<string | null>(null);
 
   async function load() {
@@ -67,7 +65,7 @@ function LinkExistingListingsInner() {
       const tid = user?.tenantId ?? null;
       setTenantId(tid);
 
-      const found = await apiGet<Found>("/admin/ebay/unmanaged-listings");
+      const found = await apiGet<Linkable>("/admin/ebay/unmanaged-listings");
       setListings(found.unmanagedListings);
       setProducts(found.products);
 
@@ -95,6 +93,11 @@ function LinkExistingListingsInner() {
   useEffect(() => {
     if (ready) void load();
   }, [ready]);
+
+  // 「確定する」 is at the foot of the list, and what came of it at the head of the page.
+  useEffect(() => {
+    if (outcome && !applying) outcomeBox.current?.scrollIntoView();
+  }, [outcome, applying]);
 
   function persist(next: Decisions) {
     setDecisions(next);
@@ -155,25 +158,29 @@ function LinkExistingListingsInner() {
   async function confirmAll() {
     if (!listings) return;
     setApplying(true);
-    let succeeded = 0;
-    let failed = 0;
+    setOutcome(null);
+    const joined = new Set<string>();
+    const todo: string[] = [];
+    let firstRefused: string | null = null;
     try {
       for (const listing of listings) {
         const decision = decisions[listing.externalId];
         if (!decision || decision.action !== "link") continue;
         try {
           const done = await apiPost<{ stock?: { status: string; live?: number; expected?: number } }>(`/admin/products/${decision.productId}/link-ebay-listing`, { externalId: listing.externalId });
-          succeeded++;
-          const todo = stockAfterLinkText(listing.title, done?.stock);
-          if (todo) notify(todo);
+          joined.add(listing.externalId);
+          const text = stockAfterLinkText(listing.title, done?.stock);
+          if (text) todo.push(text);
         } catch (err) {
-          failed++;
-          notify(`「${listing.title}」をつなげませんでした: ${apiErrorText(err)}`);
+          firstRefused ??= listing.externalId;
+          todo.push(`「${listing.title}」をつなげませんでした。${apiErrorText(err)}`);
         }
       }
-      if (succeeded > 0) notify(`${succeeded}件をつなぎました。`, "success");
+      setOutcome({ joined: joined.size, todo });
 
-      const refreshed = await apiGet<Found>("/admin/ebay/unmanaged-listings");
+      // What is left is known from the answers above; eBay's list says the same, and may not be readable now.
+      const left = afterLinking({ unmanagedListings: listings, products }, decisions, joined);
+      const refreshed = await apiGet<Linkable>("/admin/ebay/unmanaged-listings").catch(() => left);
       setListings(refreshed.unmanagedListings);
       setProducts(refreshed.products);
       const stillUnmanaged = new Set(refreshed.unmanagedListings.map((l) => l.externalId));
@@ -194,14 +201,9 @@ function LinkExistingListingsInner() {
         }
       }
 
-      if (refreshed.unmanagedListings.length === 0) {
-        setPhase("done");
-      } else if (failed > 0) {
-        setIndex(0);
-        setPhase("review");
-      } else {
-        setPhase("done");
-      }
+      const again = refreshed.unmanagedListings.findIndex((l) => l.externalId === firstRefused);
+      setIndex(Math.max(0, again));
+      setPhase(again >= 0 ? "review" : "done");
     } finally {
       setApplying(false);
     }
@@ -230,11 +232,36 @@ function LinkExistingListingsInner() {
           </Link>
         </div>
 
+        {outcome && (
+          <div ref={outcomeBox} className="card card-pad link-outcome" role="status">
+            {outcome.joined > 0 && <p className="link-outcome-done">✓ {outcome.joined}件をつなぎました。</p>}
+            {outcome.todo.length > 0 && (
+              <>
+                <p className="link-outcome-head">確かめてください</p>
+                <ul>
+                  {outcome.todo.map((text) => (
+                    <li key={text}>{text}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
         {!ready || loading ? (
           <SkeletonRows />
         ) : loadFailed ? (
           <div className="table-wrapper">
             <LoadFailed onRetry={() => void load()} />
+          </div>
+        ) : phase === "done" ? (
+          <div className="card card-pad" style={{ textAlign: "center", padding: "2.5rem 1.5rem" }}>
+            <p style={{ fontSize: "1.05rem", fontWeight: 700, margin: 0 }}>つなぎ終わりました</p>
+            <p style={{ color: "var(--fg-subtle)", marginTop: "0.5rem" }}>
+              見つかった商品は、すべて確認しました。{fromOnboarding ? "続けてBASE・eBayの接続を進めてください。" : "「商品」から確認できます。"}
+            </p>
+            <Link href={exitHref} className="button" style={{ marginTop: "1.25rem", display: "inline-block" }}>
+              {exitLabel}
+            </Link>
           </div>
         ) : !listings || listings.length === 0 ? (
           <div className="table-wrapper">
@@ -249,16 +276,6 @@ function LinkExistingListingsInner() {
                 </>
               )}
             </EmptyState>
-          </div>
-        ) : phase === "done" ? (
-          <div className="card card-pad" style={{ textAlign: "center", padding: "2.5rem 1.5rem" }}>
-            <p style={{ fontSize: "1.05rem", fontWeight: 700, margin: 0 }}>つなぎ終わりました</p>
-            <p style={{ color: "var(--fg-subtle)", marginTop: "0.5rem" }}>
-              見つかった商品は、すべて確認しました。{fromOnboarding ? "続けてBASE・eBayの接続を進めてください。" : "「商品」から確認できます。"}
-            </p>
-            <Link href={exitHref} className="button" style={{ marginTop: "1.25rem", display: "inline-block" }}>
-              {exitLabel}
-            </Link>
           </div>
         ) : phase === "summary" ? (
           <div className="detail-doc">

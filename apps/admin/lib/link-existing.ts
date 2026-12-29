@@ -22,6 +22,12 @@ export interface UnmanagedListing {
   sameNumber: boolean;
 }
 
+/** The answer of GET /admin/ebay/unmanaged-listings. */
+export interface Linkable {
+  unmanagedListings: UnmanagedListing[];
+  products: LinkableProduct[];
+}
+
 export type Decision = { action: "link"; productId: string } | { action: "skip" };
 export type Decisions = Record<string, Decision>;
 
@@ -56,6 +62,12 @@ export function stockAfterLinkText(title: string, stock: { status: string; live?
   }
   if (stock?.status === "failed") return `「${title}」はつなぎましたが、eBay の在庫を確かめられませんでした。eBay の在庫の数を見てください。`;
   return null;
+}
+
+/** What is still to be joined once these listings were: the listings left, and the products not yet taken. */
+export function afterLinking(found: Linkable, decisions: Decisions, joined: ReadonlySet<string>): Linkable {
+  const taken = new Set([...joined].map((id) => decisions[id]).flatMap((d) => (d?.action === "link" ? [d.productId] : [])));
+  return { unmanagedListings: found.unmanagedListings.filter((l) => !joined.has(l.externalId)), products: found.products.filter((p) => !taken.has(p.id)) };
 }
 
 /** The products this listing can still be joined to: those not chosen for another listing. */
