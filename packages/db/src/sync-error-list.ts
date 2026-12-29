@@ -10,13 +10,14 @@ import { productMaster, syncErrors, syncJobs } from "./schema.js";
  * thing to deal with: rows of the same kind, site and product are one entry with a count.
  */
 
-/** Errors about one order: two orders of the same product are two things to deal with. */
+/** Errors about one order (or one product not here yet): two orders of the same product are two things to deal with. */
 const PER_ORDER_CODES = [
   "possible_double_sale",
   "ebay_cancel_requested",
   "ebay_sale_not_linked",
   "order_record_failed",
   "base_order_unread",
+  "base_product_unread",
   "inventory_sync_failed",
   "channel_inventory_push_failed",
   "ebay_tracking_sync_failed",
@@ -31,7 +32,7 @@ type ErrorColumns = Record<"id" | "errorCode" | "channel" | "productId" | "jobId
 
 /** What makes two rows the same thing. An order row that names neither its order nor its job stands alone. */
 function matterKey(t: ErrorColumns): SQL<string> {
-  const order = sql`coalesce(${t.payload}->>'externalOrderId', ${t.payload}->'sale'->>'externalOrderId', ${t.jobId}::text, ${t.id}::text)`;
+  const order = sql`coalesce(${t.payload}->>'externalOrderId', ${t.payload}->'sale'->>'externalOrderId', ${t.jobId}::text, ${t.payload}->>'externalProductId', ${t.id}::text)`;
   return sql<string>`concat_ws('|', ${t.errorCode}, coalesce(${t.channel}, ''), coalesce(${t.productId}::text, ''), case when ${inArray(t.errorCode, [...PER_ORDER_CODES])} then ${order} else '' end)`;
 }
 

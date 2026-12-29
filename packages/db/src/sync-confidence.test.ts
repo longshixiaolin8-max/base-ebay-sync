@@ -160,19 +160,30 @@ describe.skipIf(!DATABASE_URL)("computeSyncConfidence (real Postgres)", () => {
   });
 
   it("uses the indexes added for it (no sequential scan of the whole table)", async () => {
-    const plans = await db.transaction(async (tx) => {
+    const plans: unknown[] = [];
+    // With hardly a row in the tables every index costs the same, and which one is used is chance.
+    // So: a shop with many rows beside this one, undone at the end.
+    const undone = new Error("undone");
+    const measured = db.transaction(async (tx) => {
       // Pin to one connection: a pooled SET would land on whichever connection ran it.
       await tx.execute(sql`SET LOCAL enable_seqscan = off`);
-      const out: unknown[] = [];
+      await tx.execute(sql`INSERT INTO product_master (tenant_id, sku, source_channel, title, description_ja, price_jpy, images, status, content_hash)
+        SELECT ${otherTenantId}, 'many-' || n, 'base', 'x', '', 1, '[]', 'draft', 'h' FROM generate_series(1, 2000) n`);
+      await tx.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, status, last_synced_at) SELECT tenant_id, id, 'ebay', 'published', now() FROM product_master WHERE tenant_id = ${otherTenantId}`);
+      await tx.execute(sql`INSERT INTO sync_errors (tenant_id, product_id, channel, error_code, error_message) SELECT tenant_id, id, 'ebay', 'x', 'x' FROM product_master WHERE tenant_id = ${otherTenantId}`);
+      await tx.execute(sql`INSERT INTO inventory_events (tenant_id, product_id, channel, event_type, sequence_at, quantity_delta, applied) SELECT tenant_id, id, 'base', 'sale', now(), 1, true FROM product_master WHERE tenant_id = ${otherTenantId}`);
+      await tx.execute(sql`ANALYZE channel_listings, sync_errors, inventory_events`);
       for (const q of [
         sql`EXPLAIN SELECT count(*) FROM sync_errors WHERE tenant_id = ${tenantId} AND channel = 'ebay' AND created_at >= now() - interval '1 day'`,
         sql`EXPLAIN SELECT count(*) FROM channel_listings WHERE tenant_id = ${tenantId} AND channel = 'ebay' AND last_synced_at >= now() - interval '1 day'`,
         sql`EXPLAIN SELECT count(*) FROM inventory_events WHERE tenant_id = ${tenantId} AND channel = 'base' AND created_at >= now() - interval '1 day'`,
       ]) {
-        out.push(await tx.execute(q));
+        plans.push(await tx.execute(q));
       }
-      return out;
+      throw undone;
     });
+    await expect(measured).rejects.toBe(undone);
+    expect(plans).toHaveLength(3);
     for (const plan of plans) {
       expect(JSON.stringify(plan)).toMatch(/_tenant_channel_\w+_idx/);
     }

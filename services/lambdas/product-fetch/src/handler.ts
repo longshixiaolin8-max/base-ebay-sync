@@ -55,6 +55,7 @@ import { closeLeftOut, reportLeftOut } from "./limit-notice.js";
 import { LIST_IMAGE_SLOTS, listKey, storedListKey } from "./list-key.js";
 import { reportLiveVariations } from "./live-variations.js";
 import { reportDeletedOnBase, reportHiddenOnBase } from "./off-base.js";
+import { openUnreadProducts, UnreadProducts } from "./unread-products.js";
 
 /** Structural subset of Database a Drizzle transaction's `tx` handle also satisfies --
  *  mirrors InventoryWriteDb in packages/db/src/inventory.ts's own Phase-4 outbox helper. */
@@ -490,6 +491,8 @@ async function pollShop(
   let cursor: string | undefined = offset > 0 ? String(offset) : undefined;
   // Every item of the shop, when its whole list is read in this one go; a list cut in two says nothing of what is missing.
   const listed = offset === 0 && onlyShop ? new Set<string>() : null;
+  const unread = new UnreadProducts(await pollDeps.openUnreadProducts(db, tenantId), new Date());
+  const saveUnread = () => unread.save(db, tenantId, stockFromList);
   do {
     if (grant.remaining() < MIN_FETCHES_TO_START_PAGE) return undefined;
     if (!hasSubrequestBudget(MIN_FETCHES_TO_START_PAGE)) return offset;
@@ -512,21 +515,27 @@ async function pollShop(
     }
     await pollDeps.reportHiddenOnBase(db, tenantId, items).catch((err: unknown) => console.error("hidden on BASE notice", (err as Error).message));
     const page: ExternalProduct[] = [];
-    let stop: "budget" | "quota" | undefined;
+    let stop: "budget" | "quota" | { error: unknown } | undefined;
     for (const item of items) {
-      if (notOurs.has(item.externalId)) continue;
+      if (notOurs.has(item.externalId)) {
+        unread.done(item.externalId);
+        continue;
+      }
       const sku = skuOf(item.externalId);
-      const decision = resolveListedItem(item, known.get(sku), verifySlotOf(sku) === verifySlot);
-      if (decision.kind === "unchanged") continue;
-      if (decision.kind === "use") {
-        page.push(decision.item);
+      // One that failed before is read whatever the list says: its stock alone may be what is current here.
+      const decision = resolveListedItem(item, known.get(sku), verifySlotOf(sku) === verifySlot || unread.has(item.externalId));
+      if (decision.kind !== "fetch_detail") {
+        if (unread.has(item.externalId)) unread.done(item.externalId);
+        if (decision.kind === "use") page.push(decision.item);
         continue;
       }
       const isNew = !known.has(skuOf(item.externalId));
       if (isNew && (room.newProducts <= 0 || (selection.selective && !selection.pinned.has(sku)))) {
+        if (unread.has(item.externalId)) unread.done(item.externalId);
         page.push(item);
         continue;
       }
+      if (unread.passOver(item)) continue;
       if (grant.remaining() < 1) {
         stop = "quota";
         break;
@@ -537,10 +546,21 @@ async function pollShop(
       }
       // BASE's list response may hold only the first 5 image slots while the detail
       // has all 20, so a changed or new product with 5+ listed images needs its detail.
-      page.push((await adapter.getProduct(accessToken, item.externalId)) ?? item);
+      try {
+        page.push((await adapter.getProduct(accessToken, item.externalId)) ?? item);
+      } catch (error) {
+        // The daily look at an unchanged product: nothing of it is missing here.
+        const tell = resolveListedItem(item, known.get(sku)).kind !== "unchanged";
+        if (!unread.fail(item, error, tell)) continue;
+        stop = { error };
+        break;
+      }
+      unread.done(item.externalId);
       if (isNew) room.newProducts -= 1;
     }
     await pollDeps.upsertProducts(db, tenantId, page, canOnboardNewProducts);
+    await saveUnread();
+    if (typeof stop === "object") throw stop.error;
     // Same page again next call: the items just upserted now read as unchanged.
     if (stop === "budget") return offset;
     if (stop === "quota") return undefined;
@@ -548,6 +568,8 @@ async function pollShop(
     offset = nextCursor ? Number(nextCursor) : offset;
   } while (cursor);
   if (listed) {
+    unread.gone(listed);
+    await saveUnread();
     const ask = async (id: string) => (grant.remaining() < 1 || !hasSubrequestBudget(1) ? undefined : adapter.getProduct(accessToken, id));
     await pollDeps.reportDeletedOnBase(db, tenantId, listed, ask).catch((err: unknown) => console.error("deleted on BASE notice", (err as Error).message));
     await pollDeps.forgetGoneCandidates(db, tenantId, listed).catch((err: unknown) => console.error("gone candidates", (err as Error).message));
@@ -555,8 +577,14 @@ async function pollShop(
   return undefined;
 }
 
+/** A product whose details cannot be read: its stock is in the list, and the other sites must hear of it. */
+async function stockFromList(db: Database, tenantId: string, productId: string, item: ExternalProduct): Promise<void> {
+  if ((await applyBaseStockReport(db, tenantId, productId, item.quantity, item.updatedAt)).applied) await propagateStockOnlyChangeToOtherChannels(db, tenantId, productId, item.updatedAt);
+}
+
 /** Seam for the poll-level tests, which check fetch planning without a database. */
 export const pollDeps = {
+  openUnreadProducts: (...args: Parameters<typeof openUnreadProducts>) => openUnreadProducts(...args),
   upsertProducts: (...args: Parameters<typeof upsertProducts>) => upsertProducts(...args),
   reconcileAppBaseItems: (...args: Parameters<typeof reconcileAppBaseItems>) => reconcileAppBaseItems(...args),
   reportLiveVariations: (...args: Parameters<typeof reportLiveVariations>) => reportLiveVariations(...args),

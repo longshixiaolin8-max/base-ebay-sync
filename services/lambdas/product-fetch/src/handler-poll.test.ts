@@ -113,6 +113,9 @@ const deletedSpy = vi.spyOn(pollDeps, "reportDeletedOnBase").mockResolvedValue({
 // Candidates no longer on BASE are let go (product-selection.pg.test.ts).
 const goneSpy = vi.spyOn(pollDeps, "forgetGoneCandidates").mockResolvedValue(0);
 
+// And those about products BASE cannot show (unread-products.pg.test.ts).
+vi.spyOn(pollDeps, "openUnreadProducts").mockResolvedValue([]);
+
 // And the notice about products left out (limit-notice.pg.test.ts).
 const closeLeftOutSpy = vi.spyOn(pollDeps, "closeLeftOut").mockResolvedValue(undefined);
 

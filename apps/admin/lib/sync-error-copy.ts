@@ -83,6 +83,12 @@ export const ERROR_CODE_LABEL: Record<string, ErrorCodeCopy> = {
     steps: ["自動で何度かやり直します。記録できると、このお知らせは消えます。", "急ぐときは、BASE か eBay の画面で注文を確かめて発送してください。", "何度も続くときは、サポートにご連絡ください。"],
     effectFirst: true,
   },
+  base_product_unread: {
+    title: "BASE の商品が1件、読み込めません",
+    summary: "BASE に足した、または直した内容が、まだこのサービスに入っていません。ほかの商品は、いつもどおり入っています。",
+    cause: "BASE の商品の一覧にはありますが、その商品の中身を BASE が返しませんでした。",
+    steps: ["待っていれば、自動で読み直します。読み込めると、このお知らせは消えます。", "何日も続くときは、BASE の画面でその商品を開き、もう一度保存してみてください。"],
+  },
   base_order_unread: {
     title: "BASE の注文が1件、読み込めません",
     summary: "この注文は「注文」の一覧に出ていません。同じ商品を eBay にも出しているときは、eBay の在庫がまだ減っていないことがあります。",
