@@ -432,12 +432,17 @@ export default function PlanTab() {
           {usage.aiCost && usage.aiCost.budgetJpy > 0 && (
             // Shown as a share of the plan's AI allowance, not as yen: the budget is the
             // platform's cost ceiling, not a price the customer pays.
-            <UsageRow
-              label="AI利用枠(今月)"
-              used={Math.min(100, Math.round((usage.aiCost.usedJpy / usage.aiCost.budgetJpy) * 100))}
-              limit={100}
-              unit="%"
-            />
+            <>
+              <UsageRow
+                label="AI利用枠(今月)"
+                used={Math.min(100, Math.round((usage.aiCost.usedJpy / usage.aiCost.budgetJpy) * 100))}
+                limit={100}
+                unit="%"
+              />
+              <p style={{ margin: "0.25rem 0 0", fontSize: "0.78rem", color: "var(--fg-muted)" }}>
+                写真からの下書きなど、AI を多く使う処理ほど早く増えます。100%になると、回数が残っていても来月1日まで AI は止まります。在庫と注文の同期は止まりません。
+              </p>
+            </>
           )}
           <UsageRow label="eBay同期(今月)" used={usage.ebaySyncs.used} limit={usage.ebaySyncs.limit} />
           {usage.photoUploads && <UsageRow label="送った写真(今月)" used={usage.photoUploads.used} limit={usage.photoUploads.limit} />}

@@ -30,10 +30,10 @@ describe("pricing registry", () => {
       return [p.monthlyPriceJpy, p.maxManagedProducts, p.maxAiGenerationsPerMonth, p.maxAiGenerationsPerDay, p.aiCostBudgetJpyPerMonth, p.maxStores, p.maxEbayAccounts, p.maxUsers];
     };
     expect(pick("free")).toEqual([0, 20, 20, 5, 0, 1, 1, 1]);
-    expect(pick("standard")).toEqual([2980, 1500, 2000, 100, 700, 1, 1, 1]);
-    expect(pick("pro")).toEqual([7980, 10000, 6000, 300, 2200, 2, 2, 3]);
-    expect(pick("business")).toEqual([34800, 50000, 30000, 1500, 11000, 5, 5, 10]);
-    expect(PLAN_IDS.map((id) => [id, PLAN_CATALOG[id].maxPhotoUploadsPerMonth])).toEqual([["free", 400], ["standard", 3000], ["pro", 10000], ["business", 40000]]);
+    expect(pick("standard")).toEqual([2980, 1500, 2000, 100, 500, 1, 1, 1]);
+    expect(pick("pro")).toEqual([7980, 10000, 6000, 300, 1500, 2, 2, 3]);
+    expect(pick("business")).toEqual([34800, 50000, 30000, 1500, 7500, 5, 5, 10]);
+    expect(PLAN_IDS.map((id) => [id, PLAN_CATALOG[id].maxPhotoUploadsPerMonth])).toEqual([["free", 200], ["standard", 2000], ["pro", 7000], ["business", 30000]]);
   });
 
   it("never lets a daily AI limit exceed the monthly one, or a month of days fall short of it", () => {

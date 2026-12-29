@@ -15,27 +15,29 @@
 
 ## 結果
 
-AI cost per processing (V12 §14 mix): ¥0.343
+2026-12-29 に、AI の金額と写真の枚数の上限を下げた(決定269)。**この表は、写真の保管・通信・サーバーの使った分を含まない**ので、残る割合は実際より高く出る。
+
+AI cost per processing (V12 §14 mix): ¥0.555
 Paid-tier base fee (Workers Paid + Supabase Pro): ¥4,800/month at ¥160/USD
 
 ## E1. Per plan at maximum use (one subscription, per month)
 
 | plan | price (incl. tax) | consumption tax | Stripe fee | AI cost (all processings) | AI budget | budget covers? | contribution | margin (ex. tax) | break-even vs paid infra |
 |---|---|---|---|---|---|---|---|---|---|
-| free | ¥0 | ¥0 | ¥0 | ¥7 | ¥0 | NO | ¥0 | 0.0% | — |
-| standard | ¥2,980 | ¥271 | ¥107 | ¥687 | ¥700 | yes | ¥1,915 | 70.7% | 3契約 |
-| pro | ¥7,980 | ¥725 | ¥287 | ¥2,060 | ¥2,200 | yes | ¥4,908 | 67.7% | 1契約 |
-| business | ¥34,800 | ¥3,164 | ¥1,253 | ¥10,298 | ¥11,000 | yes | ¥20,086 | 63.5% | 1契約 |
+| free | ¥0 | ¥0 | ¥0 | ¥11 | ¥0 | NO | ¥0 | 0.0% | — |
+| standard | ¥2,980 | ¥271 | ¥107 | ¥1,109 | ¥500 | NO | ¥2,102 | 77.6% | 3契約 |
+| pro | ¥7,980 | ¥725 | ¥287 | ¥3,328 | ¥1,500 | NO | ¥5,467 | 75.4% | 1契約 |
+| business | ¥34,800 | ¥3,164 | ¥1,253 | ¥16,639 | ¥7,500 | NO | ¥22,884 | 72.3% | 1契約 |
 
 ## E2. Stress: the same plans when AI gets more expensive
 
 | scenario | AI ¥/processing | Standard processings in budget | Pro | Business | Standard contribution |
 |---|---|---|---|---|---|
-| baseline (¥160/USD, 35% high model) | ¥0.343 | 2,000 / 2,000 | 6,000 / 6,000 | 30,000 / 30,000 | ¥1,915 |
-| weak yen ¥200/USD | ¥0.429 | 1,632 / 2,000 | 5,129 / 6,000 | 25,648 / 30,000 | ¥1,902 |
-| high model share 70% | ¥0.546 | 1,281 / 2,000 | 4,028 / 6,000 | 20,142 / 30,000 | ¥1,902 |
-| all high model | ¥0.720 | 972 / 2,000 | 3,055 / 6,000 | 15,277 / 30,000 | ¥1,902 |
-| tokens ×2 | ¥0.687 | 1,019 / 2,000 | 3,204 / 6,000 | 16,022 / 30,000 | ¥1,902 |
+| baseline (¥160/USD, 35% high model) | ¥0.555 | 901 / 2,000 | 2,704 / 6,000 | 13,522 / 30,000 | ¥2,102 |
+| weak yen ¥200/USD | ¥0.693 | 721 / 2,000 | 2,163 / 6,000 | 10,817 / 30,000 | ¥2,102 |
+| high model share 70% | ¥0.644 | 776 / 2,000 | 2,330 / 6,000 | 11,651 / 30,000 | ¥2,102 |
+| all high model | ¥0.720 | 694 / 2,000 | 2,083 / 6,000 | 10,416 / 30,000 | ¥2,102 |
+| tokens ×2 | ¥1.109 | 450 / 2,000 | 1,352 / 6,000 | 6,761 / 30,000 | ¥2,102 |
 
 ## F1. Max contracts on the Supabase stack (70% safety, every contract at its product limit, 12 months of history)
 
@@ -51,17 +53,17 @@ Paid-tier base fee (Workers Paid + Supabase Pro): ¥4,800/month at ¥160/USD
 | contracts | managed products (peak) | DB (peak) | busiest free resource | fits free? | fits paid base? | MRR (incl. tax) | contribution at max use (free infra) | (paid infra) |
 |---|---|---|---|---|---|---|---|---|
 | 0 | 0 | 0MB | workerRequests 0.0% | yes | yes | ¥0 | ¥0 | ¥-4,800 |
-| 1 | 4,050 | 36MB | dbStorage 7.2% | yes | yes | ¥4,480 | ¥2,813 | ¥-1,987 |
-| 2 | 8,100 | 72MB | dbStorage 14.4% | yes | yes | ¥8,960 | ¥5,626 | ¥826 |
-| 5 | 20,250 | 180MB | dbStorage 36.1% | yes | yes | ¥22,400 | ¥14,065 | ¥9,265 |
-| 10 | 40,500 | 361MB | dbStorage 72.2% | no | yes | ¥44,800 | ¥28,130 | ¥23,330 |
-| 20 | 81,000 | 722MB | dbStorage 144.4% | no | yes | ¥89,600 | ¥56,260 | ¥51,460 |
-| 50 | 202,500 | 1804MB | dbStorage 360.9% | no | yes | ¥224,000 | ¥140,651 | ¥135,851 |
-| 100 | 405,000 | 3609MB | dbStorage 721.8% | no | no (queueOperations 72.0%) | ¥448,000 | ¥281,302 | ¥276,502 |
-| 500 | 2,025,000 | 18044MB | dbStorage 3608.8% | no | no (queueOperations 360.0%) | ¥2,240,000 | ¥1,406,508 | ¥1,401,708 |
-| 1000 | 4,050,000 | 36088MB | dbStorage 7217.7% | no | no (queueOperations 720.0%) | ¥4,480,000 | ¥2,813,015 | ¥2,808,215 |
-| 5000 | 20,250,000 | 180442MB | dbStorage 36088.4% | no | no (queueOperations 3600.0%) | ¥22,400,000 | ¥14,065,076 | ¥14,060,276 |
-| 10000 | 40,500,000 | 360884MB | dbStorage 72176.7% | no | no (queueOperations 7200.0%) | ¥44,800,000 | ¥28,130,153 | ¥28,125,353 |
+| 1 | 4,050 | 36MB | dbStorage 7.2% | yes | yes | ¥4,480 | ¥3,111 | ¥-1,689 |
+| 2 | 8,100 | 72MB | dbStorage 14.4% | yes | yes | ¥8,960 | ¥6,223 | ¥1,423 |
+| 5 | 20,250 | 180MB | dbStorage 36.1% | yes | yes | ¥22,400 | ¥15,557 | ¥10,757 |
+| 10 | 40,500 | 361MB | dbStorage 72.2% | no | yes | ¥44,800 | ¥31,114 | ¥26,314 |
+| 20 | 81,000 | 722MB | dbStorage 144.4% | no | yes | ¥89,600 | ¥62,229 | ¥57,429 |
+| 50 | 202,500 | 1804MB | dbStorage 360.9% | no | yes | ¥224,000 | ¥155,572 | ¥150,772 |
+| 100 | 405,000 | 3609MB | dbStorage 721.8% | no | no (queueOperations 72.0%) | ¥448,000 | ¥311,145 | ¥306,345 |
+| 500 | 2,025,000 | 18044MB | dbStorage 3608.8% | no | no (queueOperations 360.0%) | ¥2,240,000 | ¥1,555,724 | ¥1,550,924 |
+| 1000 | 4,050,000 | 36088MB | dbStorage 7217.7% | no | no (queueOperations 720.0%) | ¥4,480,000 | ¥3,111,447 | ¥3,106,647 |
+| 5000 | 20,250,000 | 180442MB | dbStorage 36088.4% | no | no (queueOperations 3600.0%) | ¥22,400,000 | ¥15,557,236 | ¥15,552,436 |
+| 10000 | 40,500,000 | 360884MB | dbStorage 72176.7% | no | no (queueOperations 7200.0%) | ¥44,800,000 | ¥31,114,473 | ¥31,109,673 |
 
 ## F3. System-wide managed products -> database size (6,300 B/product measured upper bound)
 
@@ -77,23 +79,23 @@ Paid-tier base fee (Workers Paid + Supabase Pro): ¥4,800/month at ¥160/USD
 
 | listings/day | AI cost/month | queue ops/day (×3 per message) | vs free 10k/day | vs paid ~33k/day |
 |---|---|---|---|---|
-| 100 | ¥1,030 | 300 | 3.0% | 0.9% |
-| 1,000 | ¥10,298 | 3,000 | 30.0% | 9.0% |
-| 10,000 | ¥102,978 | 30,000 | 300.0% | 90.0% |
-| 100,000 | ¥1,029,780 | 300,000 | 3000.0% | 900.0% |
-| 1,000,000 | ¥10,297,800 | 3,000,000 | 30000.0% | 9000.0% |
+| 100 | ¥1,664 | 300 | 3.0% | 0.9% |
+| 1,000 | ¥16,639 | 3,000 | 30.0% | 9.0% |
+| 10,000 | ¥166,392 | 30,000 | 300.0% | 90.0% |
+| 100,000 | ¥1,663,920 | 300,000 | 3000.0% | 900.0% |
+| 1,000,000 | ¥16,639,200 | 3,000,000 | 30000.0% | 9000.0% |
 
 ## 読み方
 
 ### 採算
 
-- 最大利用時でも、有料プランはどれも黒字(貢献利益率 63〜72%)。
+- 最大利用時でも、有料プランはどれも黒字(貢献利益率 72〜78%)。
 - 貢献利益は、税込売上から消費税・Stripe手数料・AI原価を引いたもの。インフラ費・サポート費・法人税は引いていない。
 
 ### AI 予算
 
-- 想定どおりの原価(¥0.343/処理)なら、件数上限を使い切っても予算内に収まる。
-- 円安や高性能モデルの多用では、予算が先に尽きる。そのとき予算の範囲で処理できる件数は E2 のとおり。
+- V12 の想定(¥0.555/処理)では、件数上限より先に予算が尽きる(Standard で 901 / 2,000 回)。写真からの下書きの実測トークン数で、やり直しが無ければ予算内に収まる。
+- 円安や高性能モデルの多用では、予算がさらに早く尽きる。そのとき予算の範囲で処理できる件数は E2 のとおり。
 - その場合の扱いは Open Question 3。
 
 ### 最初の制約は DB 容量

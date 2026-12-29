@@ -4501,10 +4501,10 @@ describe("admin-api handler", () => {
       expect(body.aiGenerations).toMatchObject({ used: 3, limit: 2000 });
       expect(typeof body.aiGenerations.periodStart).toBe("string");
       expect(body.aiGenerationsToday).toMatchObject({ used: 2, limit: 100 });
-      expect(body.aiCost).toMatchObject({ usedJpy: 2, budgetJpy: 700 });
+      expect(body.aiCost).toMatchObject({ usedJpy: 2, budgetJpy: 500 });
       expect(body.ebaySyncs).toMatchObject({ used: 7, limit: 6000 });
       expect(typeof body.ebaySyncs.periodStart).toBe("string");
-      expect(body.photoUploads).toMatchObject({ used: 41, limit: 3000 });
+      expect(body.photoUploads).toMatchObject({ used: 41, limit: 2000 });
       // Auto-publish: counted today, stopped at the plan's limit.
       expect(body.autoPublishToday).toMatchObject({ used: 0, limit: 1500 });
       // eBay's free listings (250 a month), shown because the standard plan can go past them.

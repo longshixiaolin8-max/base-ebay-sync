@@ -203,7 +203,7 @@ export default function LandingPage() {
           </div>
           <ul className="landing-plan-limits">
             <li>商品登録数 {STANDARD.maxManagedProducts.toLocaleString()}点まで</li>
-            <li>AI出品ドラフト生成 月{STANDARD.maxAiGenerationsPerMonth.toLocaleString()}回(1日{STANDARD.maxAiGenerationsPerDay}回)まで</li>
+            <li>AI出品ドラフト生成 月{STANDARD.maxAiGenerationsPerMonth.toLocaleString()}回(1日{STANDARD.maxAiGenerationsPerDay}回)まで(写真からの下書きなど AI を多く使う月は、これより少ない回数で上限になることがあります)</li>
             <li>このサービスから送る写真 月{STANDARD.maxPhotoUploadsPerMonth.toLocaleString()}枚まで(BASE に載せてある写真は数えません)</li>
             <li>BASE / eBay連携、在庫・注文同期、分析、監査ログ、同期エラー管理</li>
           </ul>
