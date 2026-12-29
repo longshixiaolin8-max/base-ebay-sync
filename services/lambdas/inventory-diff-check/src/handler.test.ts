@@ -29,6 +29,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   resolveProductSyncErrors: async () => 0,
   resolveRecoveredSyncErrors: async () => 0,
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  recordRepeatedSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
   runResumableJob: (_db: unknown, _job: string, after: string | undefined, run: (a?: string) => unknown) => run(after),
   runWithApiQuota: async (_db: unknown, scope: string, fn: (g: unknown) => Promise<unknown>, opts: { minCalls?: number } = {}) => {
     quotaScopes.push(scope);

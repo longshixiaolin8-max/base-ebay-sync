@@ -2,9 +2,10 @@ import type { ChannelAdapter, ChannelType } from "@ai-ec/core";
 import { describe, expect, it, vi } from "vitest";
 
 const markTenantMarketplaceOffboardedMock = vi.fn().mockResolvedValue(undefined);
+const listOffboardingCandidatesMock = vi.fn();
 vi.mock("@ai-ec/db", () => ({
   channelListings: { __table: "channelListings", tenantId: "tenantId", status: "status", id: "id" },
-  listOffboardingCandidates: vi.fn(),
+  listOffboardingCandidates: (...args: unknown[]) => listOffboardingCandidatesMock(...args),
   markTenantMarketplaceOffboarded: (...args: unknown[]) => markTenantMarketplaceOffboardedMock(...args),
 }));
 
@@ -17,15 +18,18 @@ const hasSubrequestBudgetMock = vi.fn().mockReturnValue(true);
 vi.mock("@ai-ec/lambda-shared", () => ({
   hasSubrequestBudget: (...args: unknown[]) => hasSubrequestBudgetMock(...args),
   deleteOAuthConnectionsForTenant: (...args: unknown[]) => deleteOAuthConnectionsForTenantMock(...args),
-  getDb: vi.fn(),
+  getDb: () => currentDb,
   getValidAccessToken: (...args: unknown[]) => getValidAccessTokenMock(...args),
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   loadImplementedChannelAdapters: vi.fn().mockResolvedValue({ base: {}, ebay: {} }),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
-  recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  recordRepeatedSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
+  resolveProductSyncErrors: async () => 0,
+  resolveRecoveredSyncErrors: async () => 0,
 }));
 
-const { offboardTenant } = await import("./handler.js");
+let currentDb: unknown;
+const { handler, offboardTenant } = await import("./handler.js");
 
 const TENANT_ID = "tenant-a";
 
@@ -211,5 +215,16 @@ describe("offboardTenant", () => {
     await offboardTenant(db, { ebay: adapter } as Partial<Record<ChannelType, ChannelAdapter>>, TENANT_ID);
 
     expect(markTenantMarketplaceOffboardedMock).toHaveBeenCalledWith(db, TENANT_ID);
+  });
+
+  it("one shop's failure does not keep the shops after it from being finished", async () => {
+    currentDb = createFakeDb([]).db;
+    listOffboardingCandidatesMock.mockResolvedValue([{ id: "broken" }, { id: "fine" }]);
+    markTenantMarketplaceOffboardedMock.mockReset().mockRejectedValueOnce(new Error("connection terminated")).mockResolvedValue(undefined);
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await handler();
+    expect(markTenantMarketplaceOffboardedMock.mock.calls.map((c) => c[1])).toEqual(["broken", "fine"]);
+    expect(said).toHaveBeenCalledWith(expect.stringContaining("tenant_offboarding_failed"));
+    said.mockRestore();
   });
 });

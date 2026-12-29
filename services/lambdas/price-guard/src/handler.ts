@@ -61,10 +61,12 @@ export interface RepriceStats {
   /** Inputs missing (policy, FX, cost, shipping): price left as it is. */
   held: number;
   capReached: number;
+  /** Shops left out because reading or writing theirs failed; looked at again at the next run. */
+  failed: number;
 }
 
 function newStats(): RepriceStats {
-  return { checked: 0, changed: { below_floor: 0, fx_drift: 0, markdown: 0, baseline: 0 }, lossRisk: 0, paused: 0, unpaused: 0, held: 0, capReached: 0 };
+  return { checked: 0, changed: { below_floor: 0, fx_drift: 0, markdown: 0, baseline: 0 }, lossRisk: 0, paused: 0, unpaused: 0, held: 0, capReached: 0, failed: 0 };
 }
 
 /** Each listing is evaluated about once a day. */
@@ -81,14 +83,24 @@ async function runAll(db: Db, after: string | undefined, now: Date, stats: Repri
   await resumeUnwantedStops(db, new Set(all.map((t) => t.id)), stats);
   for (const tenant of all) {
     if (after && tenant.id < after) continue;
-    const policy = await getProfitPolicy(db, tenant.id);
-    if (!policy?.repricing.enabled) continue;
-    fx ??= await getFxQuote(db, now);
-    const used = await repriceTenant(db, tenant.id, policy, fx, now, budget, stats);
-    budget -= used.checked;
-    if (used.more) return { next: tenant.id };
+    try {
+      const policy = await getProfitPolicy(db, tenant.id);
+      if (!policy?.repricing.enabled) continue;
+      fx ??= await getFxQuote(db, now);
+      const used = await repriceTenant(db, tenant.id, policy, fx, now, budget, stats);
+      budget -= used.checked;
+      if (used.more) return { next: tenant.id };
+    } catch (err) {
+      // One shop's failure must not leave the others' prices unwatched.
+      shopFailed(tenant.id, err, stats);
+    }
   }
   return {};
+}
+
+function shopFailed(tenantId: string, err: unknown, stats: RepriceStats): void {
+  stats.failed++;
+  console.error(JSON.stringify({ event: "price_guard_shop_failed", tenantId, error: (err as Error).message }));
 }
 
 /**
@@ -103,25 +115,29 @@ async function resumeUnwantedStops(db: Db, eligible: Set<string>, stats: Reprice
   for (const { tenantId } of shops) {
     if (budget <= 0) return; // the rest at the next run: these are no longer stopped by then
     if (!eligible.has(tenantId)) continue;
-    const policy = await getProfitPolicy(db, tenantId);
-    if (policy?.repricing.enabled && policy.repricing.onLoss === "pause") continue;
-    const listings = await db
-      .select({ id: channelListings.id, productId: channelListings.productId })
-      .from(channelListings)
-      .where(and(stopped, eq(channelListings.tenantId, tenantId)))
-      .limit(budget);
-    budget -= listings.length;
-    for (const l of listings) {
-      await db.update(channelListings).set({ pausedReason: null, updatedAt: new Date() }).where(eq(channelListings.id, l.id));
-      await enqueueUpdate(tenantId, l.productId, new Date());
-      stats.unpaused++;
-      await recordAuditLog(db, {
-        tenantId,
-        actor: "system:price-guard",
-        action: "listing_unpaused_setting_off",
-        entityType: "product",
-        entityId: l.productId,
-      });
+    try {
+      const policy = await getProfitPolicy(db, tenantId);
+      if (policy?.repricing.enabled && policy.repricing.onLoss === "pause") continue;
+      const listings = await db
+        .select({ id: channelListings.id, productId: channelListings.productId })
+        .from(channelListings)
+        .where(and(stopped, eq(channelListings.tenantId, tenantId)))
+        .limit(budget);
+      budget -= listings.length;
+      for (const l of listings) {
+        await db.update(channelListings).set({ pausedReason: null, updatedAt: new Date() }).where(eq(channelListings.id, l.id));
+        await enqueueUpdate(tenantId, l.productId, new Date());
+        stats.unpaused++;
+        await recordAuditLog(db, {
+          tenantId,
+          actor: "system:price-guard",
+          action: "listing_unpaused_setting_off",
+          entityType: "product",
+          entityId: l.productId,
+        });
+      }
+    } catch (err) {
+      shopFailed(tenantId, err, stats);
     }
   }
 }

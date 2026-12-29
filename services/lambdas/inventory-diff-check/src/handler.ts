@@ -1,4 +1,4 @@
-import { otherChannels, stableSlot, type ChannelAdapter, type ChannelType } from "@ai-ec/core";
+import { failsForAll, otherChannels, stableSlot, type ChannelAdapter, type ChannelType } from "@ai-ec/core";
 import { calculateChannelAvailableQuantity, channelListings, inventoryMaster, listWorkerEligibleTenants, productMaster } from "@ai-ec/db";
 import {
   baseQuotaScope,
@@ -7,7 +7,7 @@ import {
   hasSubrequestBudget,
   listConnectedAccountIds,
   loadImplementedChannelAdapters,
-  recordSyncError,
+  recordRepeatedSyncError,
   refreshEbayBuyerShipping,
   resolveProductSyncErrors,
   resolveRecoveredSyncErrors,
@@ -133,7 +133,7 @@ export async function checkTenant(
       if (stoppedAt !== undefined) return { channel, position: stoppedAt };
       await resolveRecoveredSyncErrors(db, { tenantId, channel, errorCode: CHECK_FAILED });
     } catch (err) {
-      await recordSyncError(db, {
+      await recordRepeatedSyncError(db, {
         tenantId,
         channel,
         productId: null,
@@ -227,7 +227,9 @@ async function checkByListing(
         await compare(db, tenantId, row, await adapter.getInventory(accessToken, row.externalId!), open);
         await answered(row.productId);
       } catch (err) {
-        await recordSyncError(db, {
+        // Signed out, or no calls left: said once for the shop, not once per listing.
+        if (failsForAll(err)) throw err;
+        await recordRepeatedSyncError(db, {
           tenantId,
           channel,
           productId: row.productId,
