@@ -1,13 +1,15 @@
 import { computePriceBands, DEFAULT_REPRICING_POLICY, type FxQuote, type PriceBands, ProfitPolicy } from "@ai-ec/core";
-import { getRepricesToday, setProfitPolicy, toGuardProduct, writeFxQuote } from "@ai-ec/db";
+import { getRepricesToday, setProfitPolicy, toGuardProduct } from "@ai-ec/db";
 import { getDb } from "@ai-ec/lambda-shared";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { handler } from "./handler.js";
 
 // The job goes through every shop, and other packages' tests keep theirs in this database at the
-// same time: without this, their stopped listings are changed and counted here.
-const own = vi.hoisted(() => ({ tenantId: "" }));
+// same time: without this, their stopped listings are changed and counted here. The stored
+// exchange rate is one row for everyone too, and they write theirs into it.
+const own = vi.hoisted(() => ({ tenantId: "", fx: null as FxQuote | null }));
+vi.mock("@ai-ec/lambda-shared", async (original) => ({ ...(await original<typeof import("@ai-ec/lambda-shared")>()), getFxQuote: async () => own.fx }));
 vi.mock("@ai-ec/db", async (original) => {
   const actual = await original<typeof import("@ai-ec/db")>();
   return { ...actual, listWorkerEligibleTenants: async (db: Parameters<typeof actual.listWorkerEligibleTenants>[0]) => (await actual.listWorkerEligibleTenants(db)).filter((t) => t.id === own.tenantId) };
@@ -48,7 +50,6 @@ describe.skipIf(!DATABASE_URL)("price-guard (real Postgres)", () => {
   let tenantId: string;
   let bands: PriceBands;
 
-  // The live FX source is never reached in tests: getFxQuote falls back to the cached quote.
   beforeAll(() => {
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline in tests")));
   });
@@ -98,7 +99,7 @@ describe.skipIf(!DATABASE_URL)("price-guard (real Postgres)", () => {
     tenantId = t!.id;
     own.tenantId = tenantId;
     await setProfitPolicy(db, tenantId, policyWith());
-    await writeFxQuote(db, fx, "test");
+    own.fx = fx;
     const r = computePriceBands(policyWith(), toGuardProduct({ priceJpy: 9800, costJpy: 5000, shippingCostUsdCents: null }, { intl: 2000, domestic: 600 }), fx, NOW);
     if (!r.ok) throw new Error(r.reasons.join(","));
     bands = r.bands;
@@ -258,7 +259,7 @@ describe.skipIf(!DATABASE_URL)("price-guard (real Postgres)", () => {
 
     await setProfitPolicy(db, tenantId, policyWith());
     // FX cache 5 days old and the live refresh unreachable in tests -> hold, never guess.
-    await writeFxQuote(db, { ...fx, rateDate: "2026-12-01", fetchedAt: new Date(NOW.getTime() - 5 * DAY) }, "test");
+    own.fx = { ...fx, rateDate: "2026-12-01", fetchedAt: new Date(NOW.getTime() - 5 * DAY) };
     const { stats } = await handler({ now: NOW });
     expect(stats).toMatchObject({ checked: 1, held: 1 });
     expect(await updateJobs()).toBe(0);
