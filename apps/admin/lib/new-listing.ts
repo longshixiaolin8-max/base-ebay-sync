@@ -398,6 +398,13 @@ export function appendAnswers(description: string, answers: Array<{ field: strin
   return base === "" ? lines.join("\n") : `${base}\n\n${lines.join("\n")}`;
 }
 
+/** Why "list" or "save" stopped: answers were typed and not yet in the description (they are now, or cannot be). */
+export function answersHeldText(result: "added" | "unclear", button: string): string {
+  return result === "added"
+    ? `写真の質問への答えを、説明に入れました。説明を確かめてから、もう一度「${button}」を押してください。`
+    : "写真の質問への答えに、説明に書けないものがあります。「写真だけではわからないこと」で書き直すか、消してください。";
+}
+
 /** Same photos, same draft: kept in the tab so a reload does not ask the AI again. */
 export function photoDraftCacheKey(listingId: string, photoPaths: string[]): string {
   return `photo-draft:${listingId}:${photoPaths.join(",")}`;

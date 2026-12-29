@@ -1,8 +1,9 @@
+import { readFileSync } from "node:fs";
 import { NEW_LISTING_CONDITIONS, NEW_LISTING_MAX_PHOTOS, NEW_LISTING_TARGETS } from "@ai-ec/core";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("./supabase-client", () => ({ getSupabaseClient: () => ({}) }));
-const { partialLines, answerLines, appendAnswers, CONDITIONS, CONDITION_PHRASES, conditionInDescription, withCondition, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, problemsText, publishProgressText, TARGETS } = await import(
+const { answersHeldText, partialLines, answerLines, appendAnswers, CONDITIONS, CONDITION_PHRASES, conditionInDescription, withCondition, defaultTarget, fillEmptyFromDraft, missingChannels, fitSize, inBatches, MAX_PHOTOS, photoDraftCacheKey, problemsText, publishProgressText, TARGETS } = await import(
   "./new-listing"
 );
 
@@ -142,5 +143,21 @@ describe("what stops a listing, said next to the button", () => {
     const p = (field: "photos" | "titleJa" | "conditionKey" | "priceJpy") => ({ field, message: "x" });
     expect(problemsText([p("priceJpy"), p("conditionKey"), p("conditionKey"), p("photos")])).toBe("まだ出品していません。ここを確かめてください: 写真・商品の状態・価格");
     expect(problemsText([])).toBeNull();
+  });
+});
+
+describe("answers typed for the photo questions and not put in the description", () => {
+  it("stop the button with what to do next, by the name on that button", () => {
+    expect(answersHeldText("added", "出品する")).toContain("もう一度「出品する」");
+    expect(answersHeldText("unclear", "出品する")).toMatch(/書き直すか、消して/);
+  });
+
+  // Every screen with these questions has a button that lists or saves: it has to ask for them first.
+  it("are asked for by every page that shows the questions", () => {
+    for (const page of ["../app/products/new/page.tsx", "../components/products/ProductEditPanel.tsx"]) {
+      const text = readFileSync(new URL(page, import.meta.url), "utf8");
+      expect(text, page).toMatch(/pendingAnswers\.current\(\)/);
+      expect(text, page).toContain("pending={pendingAnswers}");
+    }
   });
 });
