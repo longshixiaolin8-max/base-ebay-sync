@@ -116,7 +116,7 @@ describe.skipIf(!DATABASE_URL)("another shop's numbers (real Postgres)", () => {
   }
 
   async function call(tenant: string, method: string, path: string, text?: string): Promise<{ status: number; body: string }> {
-    const event = { version: "2.0", rawPath: path, rawQueryString: "", queryStringParameters: {}, body: method === "GET" ? undefined : (text ?? JSON.stringify({ ...EVERY_FIELD, ...(path.endsWith("/photos") ? { seen: [], images: [] } : {}) })), headers: { authorization: `Bearer ${tenant}` }, requestContext: { http: { method, path, sourceIp: "0.0.0.0" } } };
+    const event = { version: "2.0", rawPath: path, rawQueryString: "", queryStringParameters: {}, body: method === "GET" ? undefined : (text ?? JSON.stringify({ ...EVERY_FIELD, ...(path.endsWith("/photos") ? { seen: [], images: [] } : path.endsWith("/edit") ? { seen: {} } : {}) })), headers: { authorization: `Bearer ${tenant}` }, requestContext: { http: { method, path, sourceIp: "0.0.0.0" } } };
     const res = (await handler(event as unknown as APIGatewayProxyEventV2)) as APIGatewayProxyStructuredResultV2;
     return { status: res.statusCode!, body: res.body ?? "" };
   }
