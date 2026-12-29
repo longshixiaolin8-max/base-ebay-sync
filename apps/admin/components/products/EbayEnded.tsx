@@ -27,6 +27,8 @@ export function EbayEnded({
   available,
   condition,
   draftId,
+  unsaved,
+  saveFirst,
   onDraftChanged,
   onConditionChange,
 }: {
@@ -38,6 +40,10 @@ export function EbayEnded({
   condition: string | null;
   /** The English this page shows; the approval covers that one only. */
   draftId: string | null;
+  /** Something typed on the page is not saved. */
+  unsaved: () => boolean;
+  /** Saves it; false (after saying why) when it is not all saved. */
+  saveFirst: (next?: string) => Promise<boolean>;
   /** The page says why and shows the new English; this part may be drawn again. */
   onDraftChanged: (why: string) => void;
   onConditionChange: (condition: string) => void;
@@ -48,14 +54,19 @@ export function EbayEnded({
   const soldOut = available !== null && available <= 0;
 
   /** The category may not take the condition the item was listed with; publishing checks again. */
-  async function start() {
+  async function start(next = "") {
     setState("checking");
+    if (!(await saveFirst(next))) {
+      setState("idle");
+      return;
+    }
     const answer = await apiGet<{ condition?: ConditionCheck | null }>(`/admin/products/${productId}/preflight-check`).catch(() => null);
     setCheck(answer?.condition ?? null);
     setState("confirming");
   }
 
   async function relist() {
+    if (unsaved()) return start("もう一度確かめて、「出し直す」を押してください。"); // typed on after the question was asked: saved and asked anew
     setState("sending");
     setError(null);
     try {
@@ -85,7 +96,7 @@ export function EbayEnded({
           <p className="inventory-detail-hint" style={{ marginTop: 0 }}>
             自動では出し直しません。もう一度売るときだけ、ボタンを押してください。
           </p>
-          <button type="button" onClick={start} disabled={state === "checking"}>
+          <button type="button" onClick={() => void start()} disabled={state === "checking"}>
             {state === "checking" ? "確認しています..." : "eBay にもう一度出す"}
           </button>
         </>

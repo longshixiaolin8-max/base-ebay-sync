@@ -11,11 +11,12 @@ describe("the eBay price typed for a draft", () => {
   it("is read the way sellers type it", () => {
     for (const text of ["200", "２００", "$200", "200ドル", "２００ ドル", " 200.00 "]) expect(draftPrice(text, "150.00", settings), text).toEqual({ kind: "ok", usdCents: 20_000, plain: "200.00", caution: null });
     expect(draftPrice("1,200", "", null)).toMatchObject({ usdCents: 120_000 });
+    expect(draftPrice("1000000", "", null)).toMatchObject({ usdCents: 100_000_000 });
     expect(draftPrice("19.99", "", null)).toMatchObject({ usdCents: 1_999 });
   });
 
   it("is refused, not guessed, when it is no clear dollar price", () => {
-    for (const text of ["1,5", "abc", "-5", "0", "0.001", "15%", "１５％", "2万", "ドル", "200〜300", "1.2.3", "30,000円", "¥30000", "￥30000"]) {
+    for (const text of ["1,5", "abc", "-5", "0", "0.001", "15%", "１５％", "2万", "ドル", "200〜300", "1.2.3", "1000000.01", "30000000", "30,000円", "¥30000", "￥30000"]) {
       expect(draftPrice(text, "150.00", settings).kind, text).toBe("problem");
       expect(draftPriceStop(text, "150.00"), text).toBeTruthy();
       expect(draftPriceStop(text, ""), text).toBeTruthy();
