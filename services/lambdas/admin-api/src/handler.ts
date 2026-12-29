@@ -777,7 +777,19 @@ export function checkoutTrialData(
   return undefined;
 }
 
-export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+/** The request without U+0000 in its texts (pasted from some PDFs): it means nothing, and no text in Postgres can hold it. */
+function withoutNul(event: APIGatewayProxyEventV2): APIGatewayProxyEventV2 {
+  if (!event.body?.includes("\\u0000")) return event;
+  try {
+    const body: unknown = JSON.parse(event.body, (_key, value: unknown) => (typeof value === "string" ? value.replaceAll("\0", "") : value));
+    return { ...event, body: JSON.stringify(body) };
+  } catch {
+    return event; // not JSON: refused where it is read
+  }
+}
+
+export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  const event = withoutNul(request);
   const cloudFrontRejection = requireCloudFrontOrigin(event);
   if (cloudFrontRejection) return cloudFrontRejection;
 
@@ -4544,7 +4556,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const id = path.split("/")[3]!;
       const body = JSON.parse(event.body ?? "{}") as {
         status?: string;
-        extra?: Record<string, number>;
+        extra?: Record<string, unknown>;
         trackingNumber?: string;
         shippingCarrierCode?: string;
         ddpConfirmed?: boolean;
@@ -4563,7 +4575,11 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       const extraNumeric: Record<string, number> = {};
       for (const key of PROFIT_AFFECTING_EXTRA_KEYS) {
         const value = body.extra?.[key];
-        if (typeof value === "number") extraNumeric[key] = value;
+        if (value === undefined) continue;
+        // The screen stops a minus; called directly it went in, and a cost below 0 counted as profit.
+        const amount = amountOrNull(value);
+        if (typeof amount !== "number") return json(400, { ...INVALID_AMOUNT, message: `${INVALID_AMOUNT.message}まだ何も変えていません。` });
+        extraNumeric[key] = amount;
       }
 
       try {
