@@ -1181,7 +1181,7 @@ describe("admin-api handler", () => {
     ]);
     const res = await callHandler(makeEvent("POST", "/admin/products/p1/aspects", {}, { aspects: { Style: "Cute" } }));
     expect(res.statusCode).toBe(400);
-    expect(JSON.parse(res.body!).error).toBe("invalid_aspects");
+    expect(JSON.parse(res.body!)).toMatchObject({ error: "invalid_aspects", message: "「Style」は eBay の選択肢から選ぶ決まりです。使える言葉: Beaded、Chain" });
     expect(setMerchantAspectsMock).not.toHaveBeenCalled();
     expect(enqueueMock).not.toHaveBeenCalled();
   });
