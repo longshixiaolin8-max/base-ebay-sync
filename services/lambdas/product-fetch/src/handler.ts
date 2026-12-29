@@ -11,6 +11,7 @@ import {
   getTenantBillingStatus,
   inventoryMaster,
   isChannelIsolated,
+  isRefusedRow,
   listWorkerEligibleTenants,
   productMaster,
   syncJobs,
@@ -57,6 +58,9 @@ import { LIST_IMAGE_SLOTS, listKey, storedListKey } from "./list-key.js";
 import { reportLiveVariations } from "./live-variations.js";
 import { reportDeletedOnBase, reportHiddenOnBase } from "./off-base.js";
 import { openUnreadProducts, UnreadProducts } from "./unread-products.js";
+
+/** What `db.transaction` hands to its callback. */
+type PageTx = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 /** Structural subset of Database a Drizzle transaction's `tx` handle also satisfies --
  *  mirrors InventoryWriteDb in packages/db/src/inventory.ts's own Phase-4 outbox helper. */
@@ -559,7 +563,7 @@ async function pollShop(
       unread.done(item.externalId);
       if (isNew) room.newProducts -= 1;
     }
-    await pollDeps.upsertProducts(db, tenantId, page, canOnboardNewProducts);
+    for (const item of await pollDeps.upsertProducts(db, tenantId, page, canOnboardNewProducts)) unread.unsaved(item);
     await saveUnread();
     if (typeof stop === "object") throw stop.error;
     // Same page again next call: the items just upserted now read as unchanged.
@@ -754,17 +758,28 @@ interface NewProduct {
  * count per page instead of one per product. Counting the tenant's managed products per new
  * product made a large first import slow down as the catalog grew (232 -> 136 products/s
  * from 1,000 to 10,000 products in the pipeline E2E).
+ *
+ * Returns the ones the database would not hold (decision 264): one of them used to stop every
+ * other product of the shop, stock included, at every run.
  */
 export async function upsertProducts(
   db: Database,
   tenantId: string,
   items: ExternalProduct[],
   canOnboardNewProducts: boolean,
-): Promise<void> {
+): Promise<ExternalProduct[]> {
+  const refused: ExternalProduct[] = [];
   const newProducts: NewProduct[] = [];
   const seen = new Set<string>();
   for (const item of items) {
-    const pending = await upsertKnownProduct(db, tenantId, item);
+    let pending: NewProduct | null;
+    try {
+      pending = await upsertKnownProduct(db, tenantId, item);
+    } catch (err) {
+      if (!isRefusedRow(err)) throw err;
+      refused.push(item);
+      continue;
+    }
     // The same BASE item twice in one page would otherwise be inserted twice.
     if (pending && !seen.has(pending.sku)) {
       seen.add(pending.sku);
@@ -777,8 +792,15 @@ export async function upsertProducts(
   // oversell. A brand-new BASE product simply isn't onboarded while this is false -- it's
   // re-evaluated fresh on every poll, so it picks up automatically the moment the tenant is
   // active again, with no separate backfill/reconciliation step needed.
-  if (!canOnboardNewProducts || newProducts.length === 0) return;
-  await insertNewProducts(db, tenantId, newProducts);
+  if (!canOnboardNewProducts || newProducts.length === 0) return refused;
+  try {
+    await insertNewProducts(db, tenantId, newProducts, null);
+  } catch (err) {
+    if (!isRefusedRow(err)) throw err;
+    // The page went back as a whole. Once more, each product kept apart from the others.
+    await insertNewProducts(db, tenantId, newProducts, refused);
+  }
+  return refused;
 }
 
 /** One product: the same path as a one-item page. */
@@ -838,7 +860,7 @@ async function upsertKnownProduct(db: Database, tenantId: string, item: External
     // silently fails used to mean this edit never reached that channel, with no trace that
     // anything was missed.
     const before = { title: existing.title, descriptionJa: existing.descriptionJa, priceJpy: existing.priceJpy };
-    await db.transaction(async (tx) => {
+    const write = db.transaction(async (tx) => {
       await tx
         .update(productMaster)
         .set({
@@ -873,6 +895,13 @@ async function upsertKnownProduct(db: Database, tenantId: string, item: External
       const after = { title: item.title, descriptionJa: item.descriptionHtml, priceJpy: item.priceJpy, images: item.images, contentHash: hash };
       await rewriteEnglishAfterBaseEdit(tx as unknown as Database, tenantId, existing, after, item.updatedAt);
     });
+    try {
+      await write;
+    } catch (err) {
+      // The text could not be kept, the stock was: the other sites must hear of it.
+      if (isRefusedRow(err) && stockReport?.applied) await propagateStockOnlyChangeToOtherChannels(db, tenantId, existing.id, item.updatedAt);
+      throw err;
+    }
     return null;
   }
 
@@ -880,10 +909,11 @@ async function upsertKnownProduct(db: Database, tenantId: string, item: External
 }
 
 /**
- * Creates a page of new products, up to the plan's product limit.
+ * Creates a page of new products, up to the plan's product limit. With `refused`, each one is
+ * written apart from the others (two more round trips each) and those the database will not
+ * hold are put there; without it, one such product takes the whole page back and throws.
  */
-async function insertNewProducts(db: Database, tenantId: string, page: NewProduct[]): Promise<void> {
-
+async function insertNewProducts(db: Database, tenantId: string, page: NewProduct[], refused: ExternalProduct[] | null): Promise<void> {
   // Phase 3 of the SaaS conversion ("plan quota enforcement"). Only gates *new*
   // product creation -- a tenant already over quota keeps full visibility into (and
   // sync of) every product it already has via the `existing` branch above.
@@ -905,6 +935,15 @@ async function insertNewProducts(db: Database, tenantId: string, page: NewProduc
   // page's committed inserts) at one count per page. If any insert fails, the whole page
   // rolls back and is retried on the next poll -- nothing half-created is left behind.
   const result = await db.transaction(async (tx) => {
+    const apart = async <T>(item: ExternalProduct, write: (tx: PageTx) => Promise<T>): Promise<T | null> => {
+      try {
+        return await tx.transaction(write);
+      } catch (err) {
+        if (!isRefusedRow(err)) throw err;
+        refused!.push(item);
+        return null;
+      }
+    };
     await lockProductQuota(tx, tenantId);
 
     // An item listed on BASE from this app is the listing's to finish (it knows whether the
@@ -927,26 +966,26 @@ async function insertNewProducts(db: Database, tenantId: string, page: NewProduc
     for (const { item, sku, hash } of admitted) {
       // Same as a product the seller lists on BASE from the app (@ai-ec/db base-import);
       // the eBay draft job waits in the outbox for dispatchPendingOutboxJobs.
-      const newProductId = await insertImportedBaseProduct(tx, tenantId, item, { ebayDraft: true, hash });
+      const create = (t: PageTx) => insertImportedBaseProduct(t, tenantId, item, { ebayDraft: true, hash });
+      const newProductId = refused ? await apart(item, create) : await create(tx);
+      if (newProductId === null) continue;
       created.push({ productId: newProductId, sku, title: item.title });
     }
 
     await removeProductCandidates(tx, tenantId, [...admittedSkus]);
-    await recordProductCandidates(
-      tx,
-      tenantId,
-      notAdmitted.map(({ item, sku }) => ({
-        sku,
-        externalId: item.externalId,
-        title: item.title,
-        priceJpy: item.priceJpy,
-        imageUrl: item.images[0] ?? null,
-        quantity: item.quantity,
-      })),
-    );
+    const candidateOf = ({ item, sku }: NewProduct) => ({
+      sku,
+      externalId: item.externalId,
+      title: item.title,
+      priceJpy: item.priceJpy,
+      imageUrl: item.images[0] ?? null,
+      quantity: item.quantity,
+    });
+    if (refused) for (const p of notAdmitted) await apart(p.item, (t) => recordProductCandidates(t, tenantId, [candidateOf(p)]));
+    else await recordProductCandidates(tx, tenantId, notAdmitted.map(candidateOf));
     // Not picked in selection mode is the merchant's choice, not a limit problem.
-    const refused = notAdmitted.filter((p) => !selection.selective || selection.pinned.has(p.sku));
-    return { created, currentCount, skipped: refused.map((p) => p.sku) };
+    const leftOut = notAdmitted.filter((p) => !selection.selective || selection.pinned.has(p.sku));
+    return { created, currentCount, skipped: leftOut.map((p) => p.sku) };
   });
 
   // Only a notice to the seller: what was imported stays, and is recorded below.

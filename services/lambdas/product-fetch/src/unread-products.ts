@@ -66,6 +66,12 @@ export class UnreadProducts {
     return !known && ++this.inARow >= FAILED_IN_A_ROW;
   }
 
+  /** Read, and not kept: the database would not hold what BASE says of it. Told once, like the others. */
+  unsaved(item: ExternalProduct): void {
+    this.settled.delete(item.externalId);
+    this.failed.push({ item, tell: !this.before.has(item.externalId) });
+  }
+
   /** The shop's whole list was read: one not in it is gone from BASE. */
   gone(listed: ReadonlySet<string>): void {
     for (const id of this.before) if (!listed.has(id)) this.settled.add(id);
@@ -83,6 +89,7 @@ export class UnreadProducts {
         const productId = productIds.get(`base-${item.externalId}`) ?? null;
         if (productId) await stockOnly(db, tenantId, productId, item);
         if (!tell) continue;
+        const title = (item.title ?? "") || "名前のない商品";
         await recordSyncError(db, {
           tenantId,
           // No channel: one product says nothing about BASE as a whole, which isChannelIsolated reads from these rows.
@@ -90,8 +97,8 @@ export class UnreadProducts {
           productId,
           errorCode: BASE_PRODUCT_UNREAD_CODE,
           errorMessage: productId
-            ? `「${item.title}」の、BASE で直した内容を読み込めません。在庫の数は取り込んでいます。`
-            : `BASE の商品「${item.title}」が、まだこのサービスに入っていません。`,
+            ? `「${title}」の、BASE で直した内容を読み込めません。在庫の数は取り込んでいます。`
+            : `BASE の商品「${title}」が、まだこのサービスに入っていません。`,
           payload: { externalProductId: item.externalId },
         });
       }
