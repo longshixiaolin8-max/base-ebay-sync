@@ -31,6 +31,7 @@ export * from "./scaling.js";
 export * from "./member-numbers.js";
 export * from "./scaling-simulation.js";
 export * from "./api-quota.js";
+export * from "./fails-for-all.js";
 export * from "./admission.js";
 export * from "./order-check-pace.js";
 export * from "./stable-slot.js";

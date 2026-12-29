@@ -113,6 +113,7 @@ describe("errorLine", () => {
     expect(errorLine({ errorCode: "ebay_publish_failed", channel: "ebay", errorMessage: raw })).toContain("eBay が一時的に");
     expect(errorLine({ errorCode: "channel_inventory_push_failed", channel: "ebay", errorMessage: raw })).toContain("二重に売れるおそれ");
     expect(errorLine({ errorCode: "ebay_publish_failed", channel: "ebay", errorMessage: "x" })).toBe(ERROR_CODE_LABEL.ebay_publish_failed!.summary);
+    expect(errorLine({ errorCode: "base_order_unread", channel: null, errorMessage: "BASE の注文 KEY1 が出ていません。" })).toContain("KEY1");
     expect(errorLine({ errorCode: "something_new", channel: null, errorMessage: "TypeError" })).not.toContain("TypeError");
   });
 });

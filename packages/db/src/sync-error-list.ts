@@ -16,6 +16,7 @@ const PER_ORDER_CODES = [
   "ebay_cancel_requested",
   "ebay_sale_not_linked",
   "order_record_failed",
+  "base_order_unread",
   "inventory_sync_failed",
   "channel_inventory_push_failed",
   "ebay_tracking_sync_failed",

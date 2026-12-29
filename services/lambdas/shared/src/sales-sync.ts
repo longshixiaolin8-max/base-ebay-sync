@@ -4,6 +4,7 @@ import { findHandledSaleOrderIds, readJobCursor, saveJobCursor, type Database } 
 import { runWithApiQuota } from "./api-quota.js";
 import { enqueueTogether } from "./queue.js";
 import { getValidAccessToken, listConnectedAccountIds } from "./secrets.js";
+import { openUnreadOrders, saveUnreadOrders } from "./unread-orders.js";
 
 /**
  * Polls a single channel for orders placed since `since` and forwards every product
@@ -31,10 +32,9 @@ export interface PollChannelSalesOptions {
   catchUp?: { marginMs: number; maxMs: number; now?: Date };
 }
 
-/** The account id is hashed: this row outlives the connection, and must not identify anyone. */
-function seenCursor(tenantId: string, channel: string, accountId: string): string {
-  return `sales-seen:${tenantId}:${channel}:${createHash("sha256").update(accountId).digest("hex").slice(0, 16)}`;
-}
+/** The account id is hashed: these rows outlive the connection, and must not identify anyone. */
+const accountHash = (accountId: string): string => createHash("sha256").update(accountId).digest("hex").slice(0, 16);
+const seenCursor = (tenantId: string, channel: string, accountId: string): string => `sales-seen:${tenantId}:${channel}:${accountHash(accountId)}`;
 
 /**
  * Sales already handled -- recorded as an order or waiting as an inventory_sync job -- are
@@ -85,10 +85,24 @@ export async function pollChannelSales(
             return canFetchMore ? canFetchMore() : true;
           }
         : canFetchMore;
-      const sales = await adapter.listRecentSales(accessToken, from, { knownOrderIds, canFetchMore: canFetch });
+      // Only BASE is asked for each order by itself, and so can fail on one.
+      const before = adapter.channel === "base" ? await openUnreadOrders(db, tenantId, accountHash(accountId), pollStartedAt) : null;
+      const failed: string[] = [];
+      const read: string[] = [];
+      let stoppedBy: Error | null = null;
+      const sales = await adapter.listRecentSales(accessToken, from, {
+        knownOrderIds,
+        canFetchMore: canFetch,
+        ...(before && {
+          unread: { known: before.all, again: before.now, onFailed: (id) => void failed.push(id), onRead: (id) => void read.push(id), onStopped: (err) => void (stoppedBy = err) },
+        }),
+      });
       // Channels whose list call already carries line items ignore knownOrderIds: filter here.
       const handled = await knownOrderIds([...new Set(sales.map((s) => s.externalOrderId))]);
       await enqueueSales(queueUrl, tenantId, sales.filter((s) => !handled.has(s.externalOrderId)));
+      // After the sales are safe, and before the poll counts as a full look.
+      if (before) await saveUnreadOrders(db, tenantId, accountHash(accountId), before, failed, read);
+      if (stoppedBy) throw stoppedBy;
     };
     const scope = options.quotaScope?.(accountId) ?? null;
     if (scope) {
