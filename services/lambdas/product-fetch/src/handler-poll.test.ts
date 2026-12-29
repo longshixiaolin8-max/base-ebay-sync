@@ -102,7 +102,7 @@ vi.mock("@ai-ec/adapter-base", () => ({
 const handlerModule = await import("./handler.js");
 const { listKey } = await import("./list-key.js");
 const { handler, resolveListedItem, parseProductFetchCursor, formatProductFetchCursor, pollDeps } = handlerModule;
-const upsertSpy = vi.spyOn(pollDeps, "upsertProducts").mockResolvedValue(undefined);
+const upsertSpy = vi.spyOn(pollDeps, "upsertProducts").mockResolvedValue([]);
 // Reading the BASE listings of this service's own products is tested on Postgres (app-base-edits.pg.test.ts).
 const reconcileSpy = vi.spyOn(pollDeps, "reconcileAppBaseItems").mockResolvedValue(0);
 // Likewise the notice about variations added to an item on eBay (live-variations.pg.test.ts).

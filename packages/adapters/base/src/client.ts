@@ -679,12 +679,17 @@ function extractImages(item: BaseItem): string[] {
   return images;
 }
 
+/** Without U+0000, which means nothing in a text and no Postgres text can hold. A missing one stays missing (null), to be refused as such. */
+function keepable(text: string): string {
+  return typeof text === "string" ? text.replaceAll("\0", "") : text;
+}
+
 function mapBaseItem(item: BaseItem): ExternalProduct {
   return {
     // Compared with the text in our records: as a number it never matched any of them.
     externalId: String(item.item_id),
-    title: item.title,
-    descriptionHtml: item.detail,
+    title: keepable(item.title),
+    descriptionHtml: keepable(item.detail),
     priceJpy: item.price,
     quantity: item.stock,
     images: extractImages(item),
