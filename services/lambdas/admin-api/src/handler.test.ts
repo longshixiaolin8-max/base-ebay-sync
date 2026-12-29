@@ -94,6 +94,17 @@ const archiveProductMock = vi.fn();
 const listProductChangesMock = vi.fn().mockResolvedValue([]);
 const editProductMock = vi.fn();
 const retryProductChangeMock = vi.fn();
+let productBusy = false;
+vi.mock("./in-turn.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./in-turn.js")>();
+  return {
+    ...actual,
+    inTurn: async (_db: unknown, _tenantId: string, _productId: string, work: () => Promise<unknown>) => {
+      if (productBusy) throw new actual.ProductBusyError();
+      return work();
+    },
+  };
+});
 vi.mock("./product-edit.js", async (importOriginal) => {
   // The real validation and error type; the edit itself (BASE, eBay, Postgres) is covered by
   // product-edit.pg.test.ts.
@@ -4512,6 +4523,15 @@ describe("admin-api handler", () => {
     });
 
     describe("product edit (V2 一元管理)", () => {
+      it.each([
+        ["edit", { titleEn: "x" }], ["stock", { seen: 2, stock: 1 }], ["cross-list", { channel: "base" }], ["changes/c-1/restore", {}], ["changes/c-1/retry", {}],
+      ])("refuses %s while the same product is being changed by another request", async (action, body) => {
+        productBusy = true;
+        const res = await callHandler(makeEvent("POST", `/admin/products/p-1/${action}`, {}, body)).finally(() => (productBusy = false));
+        expect(res.statusCode).toBe(409);
+        expect(JSON.parse(res.body!)).toMatchObject({ error: "product_busy", message: expect.stringContaining("少し待って") });
+      });
+
       it("validates the edit, applies it, records it in the audit log and returns where it reached", async () => {
         editProductMock.mockResolvedValueOnce({
           changeId: "c-1",
