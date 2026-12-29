@@ -271,6 +271,10 @@ export function ProductEditPanel({
   if (draft && titleEn.trim() !== draft.titleEn) edit.titleEn = titleEn;
   if (draft && descriptionEn !== draft.descriptionHtmlEn) edit.descriptionHtmlEn = descriptionEn;
   const changedKeys = Object.keys(edit);
+  // What each of them showed: the server refuses a field someone else has saved since.
+  const seen = Object.fromEntries(
+    Object.entries({ titleJa: product.title, descriptionJa: product.descriptionJa, priceJpy: product.priceJpy, titleEn: draft?.titleEn, descriptionHtmlEn: draft?.descriptionHtmlEn }).filter(([k]) => k in edit),
+  );
   const typedStock = typedNumber(stockInput);
   const stockValid = typeof typedStock === "number" && Number.isInteger(typedStock) && typedStock <= 9999;
   const stockUnsaved = stockTyped(stock, typedStock);
@@ -306,7 +310,7 @@ export function ProductEditPanel({
     setError(null);
     setResult(null);
     try {
-      const r = await apiPost<EditResult>(`/admin/products/${product.id}/edit`, edit);
+      const r = await apiPost<EditResult>(`/admin/products/${product.id}/edit`, { ...edit, seen });
       const lines = describeEditResult(r);
       setResult(lines);
       // BASE did not take the Japanese: only here is it still whole (the history shows its start).
@@ -324,6 +328,8 @@ export function ProductEditPanel({
       await loadChanges();
     } catch (err) {
       setError(apiErrorText(err));
+      // Read again: what was typed stays, with the other text shown beside it.
+      if (serverCode(err) === "changed_meanwhile") onSaved(apiErrorText(err), false);
     } finally {
       setSaving(false);
     }
