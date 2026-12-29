@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { connectionText } from "./connection-copy";
 import { failedJobText, jobChannel, jobStatusText, jobTypeText } from "./sync-job-copy";
@@ -42,6 +43,8 @@ describe("connectionText", () => {
     const busy = connectionText("eBay", { connected: true, state: "ISOLATED", reasons: ["3 rate-limit errors"] });
     expect(busy.text).toContain("自動で再開");
     expect(busy.text).not.toContain("再接続");
+    // The words are the server's own.
+    expect(readFileSync(new URL("../../../packages/db/src/channel-isolation.ts", import.meta.url), "utf8")).toContain('AUTH_FAILURE_REASON = "an authentication failure was recorded"');
     // Never connected: neither healthy nor broken, whatever the state says.
     for (const state of states) expect(connectionText("eBay", { connected: false, state }).label).toBe("未接続");
   });

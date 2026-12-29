@@ -32,6 +32,18 @@ describe("homeStatus", () => {
     expect(s.sub).toBe("次: b。bのヒント");
   });
 
+  it("does not say that it runs while a site refuses the login", () => {
+    const ready = { ready: true, steps: [step("a", true)], next: null, autoPublish: { maxPerDay: 1500, publishedToday: 1 } } as never;
+    const reasons = ["an authentication failure was recorded for base"];
+    const s = homeStatus(ready, { ...healthy, base: "ISOLATED", baseReasons: reasons });
+    expect(s).toMatchObject({ tone: "todo", remaining: 1, title: "自動出品は止まっています", action: null });
+    expect(s.sub).toMatch(/^BASEとの接続/);
+    expect(homeStatus(ready, { base: "ISOLATED", ebay: "ISOLATED", baseReasons: reasons, ebayReasons: reasons }).sub).toMatch(/^BASEとeBayとの接続/);
+    // A site that is only busy comes back by itself.
+    expect(homeStatus(ready, { ...healthy, ebay: "ISOLATED", ebayReasons: ["a 429 (rate limited)"] }).tone).toBe("ok");
+    expect(homeStatus(ready, healthy).tone).toBe("ok");
+  });
+
   it("shows no button for a step the app does itself (the exchange rate)", () => {
     const steps = [step("fx_rate", false, null)];
     const s = homeStatus({ ready: false, steps, next: steps[0], autoPublish: { maxPerDay: 2, publishedToday: 0 } } as never);
@@ -51,6 +63,8 @@ describe("homeTodo", () => {
   it("puts a broken connection first, as a reconnect button", () => {
     const t = homeTodo(today, { ...healthy, ebay: "ISOLATED", ebayReasons: ["an authentication failure was recorded at ..."] });
     expect(t[0]).toMatchObject({ key: "reconnect-ebay", urgent: true, reconnect: "ebay", action: "再接続する" });
+    // Left alone because the site is busy: connecting again would not help.
+    expect(homeTodo(null, { ...healthy, ebay: "ISOLATED", ebayReasons: ["a 429 (rate limited) response was recorded for ebay's own API"] })).toEqual([]);
   });
 
   it("lists nothing while today's summary is loading, unless a connection is broken", () => {

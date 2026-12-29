@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { apiGet } from "./api-client";
 import { todayTasks, type TodaySummary } from "@/components/dashboard/today-tasks";
 import type { NavBadgeKey } from "./nav";
@@ -11,9 +11,11 @@ export interface NavCounts {
   /** How many things on the home's 「やること」 list (the top bar's bell). */
   todo: number;
   today: TodaySummary | null;
+  /** The numbers could not be read: not the same as still reading them. */
+  failed: boolean;
 }
 
-const EMPTY: NavCounts = { badges: { review: 0, orders: 0, errors: 0 }, todo: 0, today: null };
+const EMPTY: NavCounts = { badges: { review: 0, orders: 0, errors: 0 }, todo: 0, today: null, failed: false };
 
 // The sidebar, the top bar and the bottom bar all want the same numbers: one request
 // per page view, shared, instead of one each.
@@ -24,7 +26,7 @@ const SHARE_MS = 30_000;
 // to /admin/drafts, which loads the whole review list for one number).
 async function fetchCounts(): Promise<NavCounts> {
   const today = await apiGet<TodaySummary>("/admin/today").catch(() => null);
-  if (!today) return EMPTY;
+  if (!today) return { ...EMPTY, failed: true };
   return {
     badges: {
       review: today.listingHolds + today.priceHolds + (today.reviewPending ?? 0),
@@ -33,11 +35,13 @@ async function fetchCounts(): Promise<NavCounts> {
     },
     todo: todayTasks(today).length,
     today,
+    failed: false,
   };
 }
 
-export function useNavCounts(enabled: boolean): NavCounts {
+export function useNavCounts(enabled: boolean): NavCounts & { retry: () => void } {
   const [counts, setCounts] = useState<NavCounts>(EMPTY);
+  const [asked, setAsked] = useState(0);
   useEffect(() => {
     if (!enabled) return;
     if (!inflight || Date.now() - inflight.at > SHARE_MS) inflight = { at: Date.now(), promise: fetchCounts() };
@@ -46,6 +50,11 @@ export function useNavCounts(enabled: boolean): NavCounts {
     return () => {
       alive = false;
     };
-  }, [enabled]);
-  return counts;
+  }, [enabled, asked]);
+  const retry = useCallback(() => {
+    inflight = null;
+    setCounts(EMPTY);
+    setAsked((n) => n + 1);
+  }, []);
+  return { ...counts, retry };
 }

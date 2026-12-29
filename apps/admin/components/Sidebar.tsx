@@ -17,9 +17,11 @@ import { NavIcon } from "@/components/NavIcon";
 import { PlanUsageWidget } from "@/components/dashboard/PlanUsageWidget";
 import { BrandMark } from "@/components/BrandMark";
 import { channelStateText } from "@/lib/channel-state-copy";
+import { LOGIN_LOST_LABEL, loginLost } from "@/lib/connection-copy";
 
 interface ChannelState {
   state: "HEALTHY" | "DEGRADED" | "ISOLATED" | "RECOVERING" | "RECONCILING";
+  reasons?: string[];
 }
 
 function statusDotClass(state?: ChannelState["state"]): string {
@@ -104,11 +106,11 @@ export function Sidebar() {
   // authenticated admin session, via GET /admin/oauth/ebay/authorize-url, which mints the
   // signed state for *this caller's own* tenantId server-side rather than trusting a
   // client-supplied one.
-  async function reconnectEbay() {
+  async function reconnect(channel: "base" | "ebay") {
     try {
-      await goConnect("ebay");
+      await goConnect(channel);
     } catch (err) {
-      notify(describeConnectError("ebay", err));
+      notify(describeConnectError(channel, err));
     }
   }
 
@@ -137,19 +139,23 @@ export function Sidebar() {
       <div className="sidebar-spacer" />
 
       <div className="sidebar-status">
-        <div className="sidebar-status-row">
-          <span className={`status-dot ${statusDotClass(baseState?.state)}`} />
-          BASE {channelStateText(baseState?.state)}
-        </div>
-        <div className="sidebar-status-row">
-          <span className={`status-dot ${statusDotClass(ebayState?.state)}`} />
-          eBay {channelStateText(ebayState?.state)}
-          {ebayState && ebayState.state !== "HEALTHY" && (
-            <button type="button" onClick={reconnectEbay} className="reconnect-link">
-              再接続
-            </button>
-          )}
-        </div>
+        {(
+          [
+            ["base", "BASE", baseState],
+            ["ebay", "eBay", ebayState],
+          ] as const
+        ).map(([channel, name, now]) => (
+          <div key={channel} className="sidebar-status-row">
+            <span className={`status-dot ${statusDotClass(now?.state)}`} />
+            {name} {loginLost(now) ? LOGIN_LOST_LABEL : channelStateText(now?.state)}
+            {/* Only a lost login is mended by connecting again; a site that is busy is not. */}
+            {loginLost(now) && (
+              <button type="button" onClick={() => reconnect(channel)} className="reconnect-link">
+                再接続
+              </button>
+            )}
+          </div>
+        ))}
       </div>
 
       {usage && plan && <PlanUsageWidget planLabel={planLabel(plan)} productsUsed={usage.products.used} productsLimit={usage.products.limit} />}

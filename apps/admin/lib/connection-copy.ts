@@ -1,6 +1,13 @@
 import type { ChannelSyncState } from "@ai-ec/core";
 import type { BadgeTone } from "@/components/ui/Badge";
 
+/** Whether the site no longer takes the shop's login: only connecting again helps (AUTH_FAILURE_REASON in @ai-ec/db). */
+export function loginLost(c: { state?: string | null; reasons?: string[] } | null | undefined): boolean {
+  return c?.state === "ISOLATED" && Boolean(c.reasons?.some((r) => r.includes("an authentication failure was recorded")));
+}
+
+export const LOGIN_LOST_LABEL = "つなぎ直しが必要";
+
 /**
  * How a site is doing, for the seller (decision 157). The server's `reasons` are English notes
  * for whoever reads the logs, and `expiresAt` is the hourly pass this service renews by itself:
@@ -15,8 +22,8 @@ export function connectionText(
     case "HEALTHY":
       return { label: "正常", tone: "ok", text: "問題ありません。" };
     case "ISOLATED":
-      return c.reasons?.some((r) => /authentication failure/i.test(r))
-        ? { label: "つなぎ直しが必要", tone: "error", text: `${site} の許可が切れています。「再接続」を押してください。` }
+      return loginLost(c)
+        ? { label: LOGIN_LOST_LABEL, tone: "error", text: `${site} の許可が切れています。「再接続」を押してください。` }
         : { label: "休止中", tone: "warn", text: `${site} が混み合っているか止まっているため、やりとりを少し休んでいます。自動で再開します。` };
     case "RECOVERING":
       return { label: "再開したところ", tone: "warn", text: "さきほどまで休んでいましたが、再開しました。このままお待ちください。" };
