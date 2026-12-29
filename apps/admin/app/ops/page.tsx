@@ -7,6 +7,7 @@ import { planLabel, relativeTime } from "@/lib/format";
 import { ERROR_CODE_LABEL } from "@/lib/sync-error-copy";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { ScalingPanel } from "@/components/ScalingPanel";
+import { ServiceMoneyPanel } from "@/components/ServiceMoneyPanel";
 import { ScheduledRunsPanel } from "@/components/ScheduledRunsPanel";
 import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -128,6 +129,7 @@ export default function OpsPage() {
           </div>
         </div>
 
+        {ready && !forbidden && <ServiceMoneyPanel />}
         {ready && !forbidden && <ScheduledRunsPanel />}
         {ready && !forbidden && <ScalingPanel />}
 

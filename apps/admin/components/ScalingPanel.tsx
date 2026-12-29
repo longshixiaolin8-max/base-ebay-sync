@@ -1,6 +1,6 @@
 "use client";
 
-import type { BusinessNumbers, ScalingDecision, ScalingPolicy, UpgradeOption } from "@ai-ec/core";
+import type { BusinessNumbers, ScalingDecision, ScalingPolicy, TreasuryPosition, UpgradeOption } from "@ai-ec/core";
 import { useEffect, useState } from "react";
 import { apiErrorText, ApiError, apiGet, apiPatch } from "@/lib/api-client";
 import { useToast } from "@/components/Toast";
@@ -9,7 +9,8 @@ import { BusinessNumbersPanel } from "@/components/BusinessNumbersPanel";
 interface Snapshot {
   takenOn: string;
   readings: unknown;
-  decision: ScalingDecision;
+  /** The money as it was that day; not in records from before it was kept. */
+  decision: ScalingDecision & { treasury?: TreasuryPosition };
 }
 
 interface ScalingView {
@@ -30,7 +31,7 @@ const ACTION_LABEL: Record<string, string> = {
   insufficient_funds: "資金不足(有料化できません)",
 };
 
-const yen = (n: number) => `¥${Math.round(n).toLocaleString("ja-JP")}`;
+const yen = (n: number) => `${n < 0 ? "−" : ""}¥${Math.abs(Math.round(n)).toLocaleString("ja-JP")}`;
 
 /** V14.1 収益連動型自動スケーリング (operator only). Shows the governor's latest decision and
  *  lets the operator record what the APIs can't see: the approved budget, the bank balance
@@ -125,6 +126,19 @@ export function ScalingPanel() {
             <p className="page-lead">
               月額インフラ費 {yen(decision.monthlyInfraCostJpy)} / 月間粗利見込み {yen(decision.monthlyMarginJpy)}
             </p>
+            {decision.treasury && (
+              <p>
+                使ってよいお金 <strong>{yen(decision.treasury.availableFundsJpy)}</strong>
+                {decision.treasury.stale && <span className="badge warn">残高の確認が古い</span>}
+                <br />
+                <span className="page-lead">
+                  銀行に届いたお金から、消費税 {yen(decision.treasury.consumptionTaxReserveJpy)}・返金と異議申し立ての備え{" "}
+                  {yen(decision.treasury.refundReserveJpy + decision.treasury.chargebackReserveJpy)}・これからの支払い{" "}
+                  {yen(decision.treasury.fixedCostReserveJpy + decision.treasury.unpaidBillsJpy)}を引いた額です。Stripe にあってまだ銀行に届いていない{" "}
+                  {yen(decision.treasury.inTransitJpy)}は入れていません。
+                </span>
+              </p>
+            )}
             {decision.alerts.length > 0 && (
               <ul>
                 {decision.alerts.map((a, i) => (
