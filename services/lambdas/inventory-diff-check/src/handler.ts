@@ -160,10 +160,15 @@ async function checkBaseByList(db: Db, tenantId: string, adapter: ChannelAdapter
         if (grant.remaining() < 1) return undefined;
         if (!hasSubrequestBudget(1)) return String(offset);
         const { items, nextCursor } = await adapter.listProducts(accessToken, { cursor });
-        const live = new Map(items.map((item) => [item.externalId, item.quantity]));
+        const live = new Map(items.map((item) => [item.externalId, item]));
         if (live.size > 0) {
           const rows = await loadListings(db, tenantId, "base", inArray(channelListings.externalId, [...live.keys()]), live.size * 2);
-          for (const row of rows) await compare(db, tenantId, row, live.get(row.externalId!) ?? null, open);
+          for (const row of rows) {
+            const item = live.get(row.externalId!);
+            // Changed on BASE since the import last read it: the import brings it in, nothing is wrong.
+            if (!item || (row.sourceChannel === "base" && row.lastBaseSeq && item.updatedAt > row.lastBaseSeq)) continue;
+            await compare(db, tenantId, row, item.quantity, open);
+          }
         }
         cursor = nextCursor;
         offset = nextCursor ? Number(nextCursor) : offset;
@@ -245,6 +250,7 @@ interface ListingRow {
   safetyStockBuffer: number;
   sourceChannel: string;
   pausedReason: string | null;
+  lastBaseSeq: Date | null;
 }
 
 async function loadListings(db: Db, tenantId: string, channel: ChannelType, filter: SQL | undefined, limit: number): Promise<ListingRow[]> {
@@ -258,6 +264,7 @@ async function loadListings(db: Db, tenantId: string, channel: ChannelType, filt
       safetyStockBuffer: inventoryMaster.safetyStockBuffer,
       sourceChannel: productMaster.sourceChannel,
       pausedReason: channelListings.pausedReason,
+      lastBaseSeq: inventoryMaster.lastBaseSeq,
     })
     .from(channelListings)
     .innerJoin(inventoryMaster, eq(inventoryMaster.productId, channelListings.productId))
