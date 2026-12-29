@@ -50,23 +50,28 @@ export async function upsertSignupVerification(
     });
 }
 
-export async function incrementSignupVerificationAttempt(db: Database, email: string): Promise<void> {
-  await db
+/**
+ * Counts one guess before it is compared, so guesses sent all at once cannot all be looked at
+ * before the first is counted. How many came before it, or null when none is left.
+ */
+export async function takeCodeGuess(db: Database, email: string, maxAttempts: number): Promise<number | null> {
+  const [row] = await db
     .update(signupVerifications)
     .set({ attempts: sql`${signupVerifications.attempts} + 1`, updatedAt: new Date() })
-    .where(eq(signupVerifications.email, email));
+    .where(and(eq(signupVerifications.email, email), lt(signupVerifications.attempts, maxAttempts)))
+    .returning({ attempts: signupVerifications.attempts });
+  return row ? row.attempts - 1 : null;
 }
 
 /**
  * Atomic claim: only one concurrent confirmation can consume a valid challenge. A failed
- * code never deletes anything; callers increment attempts separately.
+ * code never deletes anything. The guess itself was let through by takeCodeGuess.
  */
 export async function claimSignupVerification(
   db: Database,
-  input: { email: string; codeHash: string; now?: Date; maxAttempts?: number },
+  input: { email: string; codeHash: string; now?: Date },
 ): Promise<boolean> {
   const now = input.now ?? new Date();
-  const maxAttempts = input.maxAttempts ?? 5;
   const rows = await db
     .delete(signupVerifications)
     .where(
@@ -74,7 +79,6 @@ export async function claimSignupVerification(
         eq(signupVerifications.email, input.email),
         eq(signupVerifications.codeHash, input.codeHash),
         gt(signupVerifications.expiresAt, now),
-        lt(signupVerifications.attempts, maxAttempts),
       ),
     )
     .returning({ email: signupVerifications.email });

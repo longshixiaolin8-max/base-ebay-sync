@@ -177,6 +177,8 @@ const getAutoPublishedTodayMock = vi.fn().mockResolvedValue(0);
 const SERVICE_NORMAL = { serviceMode: "normal", signupsOpen: true, reason: null };
 const getServiceStateMock = vi.fn().mockResolvedValue(SERVICE_NORMAL);
 const getScalingPolicyMock = vi.fn();
+const listCustomerUseMock = vi.fn();
+const measureCapacityAdmissionMock = vi.fn();
 const setScalingPolicyMock = vi.fn();
 const getScalingHistoryMock = vi.fn().mockResolvedValue([]);
 const cancelScheduledPublishMock = vi.fn().mockResolvedValue(false);
@@ -228,6 +230,8 @@ vi.mock("@ai-ec/db", () => ({
   }),
   getServiceState: (...args: unknown[]) => getServiceStateMock(...args),
   getScalingPolicy: (...args: unknown[]) => getScalingPolicyMock(...args),
+  listCustomerUse: (...args: unknown[]) => listCustomerUseMock(...args),
+  measureCapacityAdmission: (...args: unknown[]) => measureCapacityAdmissionMock(...args),
   setScalingPolicy: (...args: unknown[]) => setScalingPolicyMock(...args),
   getScalingHistory: (...args: unknown[]) => getScalingHistoryMock(...args),
   getAutoPublishPolicy: (...args: unknown[]) => getAutoPublishPolicyMock(...args),
@@ -3421,7 +3425,7 @@ describe("admin-api handler", () => {
       expect(res.statusCode).toBe(200);
       expect(suggestStaleProductImprovementMock.mock.lastCall?.[2]).toBe(32); // since it last sold
       expect(JSON.parse(res.body!)).toMatchObject({ productId: "p1", suggestion: "Cut the price." });
-      expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "standard", process.env);
+      expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, expect.objectContaining({ plan: "standard" }), process.env);
       expect(settleAiCallsMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION, [], process.env);
       expect(releaseAiProcessingMock).not.toHaveBeenCalled();
     });
@@ -3478,7 +3482,7 @@ describe("admin-api handler", () => {
       } finally {
         getTenantBillingStatusMock.mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
       }
-      expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, "free", "text");
+      expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, expect.objectContaining({ plan: "free" }), "text");
       expect(res.statusCode).toBe(429);
       expect(JSON.parse(res.body!)).toEqual({
         error: "ai_capacity",
@@ -3536,7 +3540,7 @@ describe("admin-api handler", () => {
         expect.anything(),
         expect.objectContaining({ action: "sns_script_generated", entityId: "p1" }),
       );
-      expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "standard", process.env);
+      expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, expect.objectContaining({ plan: "standard" }), process.env);
       expect(settleAiCallsMock).toHaveBeenCalledWith(fakeDb, AI_RESERVATION, [], process.env);
       expect(releaseAiProcessingMock).not.toHaveBeenCalled();
     });
@@ -4745,8 +4749,8 @@ describe("admin-api handler", () => {
           const res = await callHandler(makeEvent("POST", `/admin/new-listings/${ID}/photo-draft`, {}, { notes: " 動作確認済み " }));
           expect(res.statusCode).toBe(200);
           expect(signedReadUrlsMock).toHaveBeenCalledWith([`${TENANT_A}/${ID}/a.jpg`], 600);
-          expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, "standard", process.env);
-          expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, "standard", "photo");
+          expect(admitAiProcessingMock).toHaveBeenCalledWith(fakeDb, TENANT_A, expect.objectContaining({ plan: "standard" }), process.env);
+          expect(createPlatformAiClientMock).toHaveBeenCalledWith(fakeDb, process.env, expect.objectContaining({ plan: "standard" }), "photo");
           expect(analyzeProductPhotosMock).toHaveBeenCalledWith(expect.anything(), {
             photoUrls: [`https://storage.test/${TENANT_A}/${ID}/a.jpg`],
             photoUrlHosts: ["storage.test"],
@@ -5072,6 +5076,35 @@ describe("admin-api handler", () => {
       ]);
       const denied = await callHandler(opsEvent("GET", "/admin/ops/scheduled-runs", undefined, "someone-else@example.com"));
       expect(denied.statusCode).toBe(403);
+    });
+
+    it("GET /admin/ops/money: what each plan and shop leaves, for the operator only", async () => {
+      process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
+      fakeDb = createFakeDb([]);
+      const denied = await callHandler(opsEvent("GET", "/admin/ops/money", undefined, "someone-else@example.com"));
+      expect(denied.statusCode).toBe(403);
+      expect(listCustomerUseMock).not.toHaveBeenCalled();
+
+      const shop = { plan: "standard", status: "active", contracted: true, trialEndsAt: null, products: 1, aiGenerations: 0, aiCostMilliJpy: 0, ebaySyncs: 0, photos: 0, sameShopAs: [] };
+      listCustomerUseMock.mockResolvedValue([
+        ...Array.from({ length: 250 }, (_, i) => ({ ...shop, id: `t${i}`, name: `店${i}` })),
+        { ...shop, id: "same", name: "同じ店", status: "trialing", contracted: false, sameShopAs: ["店1"] },
+      ]);
+      getScalingPolicyMock.mockResolvedValue({ ...DEFAULT_SCALING_POLICY, activeUpgrades: ["supabase_pro"] });
+      measureCapacityAdmissionMock.mockImplementation(async (_db: unknown, plan: string) => ({ slots: plan === "free" ? 40 : 6 }));
+      const res = await callHandler(opsEvent("GET", "/admin/ops/money"));
+      expect(res.statusCode).toBe(200);
+      const body = JSON.parse(res.body!);
+      // The totals count every shop; the list starts with the one to look at.
+      expect(body).toMatchObject({ customersTotal: 251, serversJpy: 4000, capacity: { standardSlots: 6, freeSlots: 40 }, unpaid: { customers: 1 } });
+      expect(body.total.customers).toBe(250);
+      expect(body.customers).toHaveLength(200);
+      expect(body.customers[0]).toMatchObject({ id: "same", signs: ["same_shop"], sameShopAs: ["店1"] });
+
+      // The capacity could not be measured: the rest is still shown, and it is not called 0.
+      measureCapacityAdmissionMock.mockRejectedValue(new Error("no"));
+      expect(JSON.parse((await callHandler(opsEvent("GET", "/admin/ops/money"))).body!).capacity).toBeNull();
+      getScalingPolicyMock.mockReset();
     });
 
     it("GET /admin/ops/scaling returns the policy, recent decisions and the upgrade guide (operator only)", async () => {

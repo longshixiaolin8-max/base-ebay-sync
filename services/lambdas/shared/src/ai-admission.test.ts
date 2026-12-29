@@ -8,7 +8,16 @@ vi.mock("@ai-ec/db", () => ({
   releaseAiProcessing: vi.fn(),
 }));
 
+const createPoolClient = vi.fn();
+vi.mock("@ai-ec/ai", async (original) => {
+  const actual = await original<typeof import("@ai-ec/ai")>();
+  createPoolClient.mockImplementation(actual.createPoolClient as never);
+  return { ...actual, createPoolClient: (...a: unknown[]) => createPoolClient(...a) };
+});
+
 const { admitAiProcessing, admitAiTranslation, aiBillingMode, configuredAiModel, createPlatformAiClient, settleAiCalls } = await import("./ai-admission.js");
+
+const on = (plan: string, over: object = {}) => ({ plan, status: "active", stripeSubscriptionId: "sub_1", ...over });
 
 describe("AI admission", () => {
   it("treats the provider as billed unless explicitly marked free", () => {
@@ -26,7 +35,7 @@ describe("AI admission", () => {
   it("reserves with the plan's registry limits and the model's worst-case cost", async () => {
     tryReserveAiProcessing.mockResolvedValueOnce({ ok: false, reason: "cost_budget" });
     const now = new Date("2026-12-08T00:00:00Z");
-    await admitAiProcessing({} as never, "t1", "standard", {}, now);
+    await admitAiProcessing({} as never, "t1", on("standard"), {}, now);
     const [, tenant, limits, at] = tryReserveAiProcessing.mock.calls[0]!;
     expect(tenant).toBe("t1");
     expect(at).toBe(now);
@@ -36,7 +45,7 @@ describe("AI admission", () => {
 
   it("reserves nothing for cost on a free provider, so the Free plan (budget 0) can still run", async () => {
     tryReserveAiProcessing.mockClear().mockResolvedValueOnce({ ok: true, reservation: {} });
-    await admitAiProcessing({} as never, "t1", "free", { AI_PROVIDER_BILLING: "free" });
+    await admitAiProcessing({} as never, "t1", on("free"), { AI_PROVIDER_BILLING: "free" });
     expect(tryReserveAiProcessing.mock.calls[0]![2]).toEqual({ monthlyLimit: 20, dailyLimit: 5, budgetMilliJpy: 0, reserveMilliJpy: 0 });
   });
 
@@ -50,21 +59,39 @@ describe("AI admission", () => {
 
   it("reserves nothing for a paying plan while the pool is free and no paid key is set", async () => {
     tryReserveAiProcessing.mockClear().mockResolvedValue({ ok: true, reservation: {} });
-    await admitAiProcessing({} as never, "t1", "pro", { AI_PROVIDER_BILLING: "free", GEMINI_API_KEY: "k" });
+    await admitAiProcessing({} as never, "t1", on("pro"), { AI_PROVIDER_BILLING: "free", GEMINI_API_KEY: "k" });
     expect(tryReserveAiProcessing.mock.calls[0]![2].reserveMilliJpy).toBe(0);
   });
 
   it("reserves the paid fallback's worst case for a paying plan once a paid key exists, never for Free", async () => {
     tryReserveAiProcessing.mockClear().mockResolvedValue({ ok: true, reservation: {} });
     const env = { AI_PROVIDER_BILLING: "free", GEMINI_API_KEY: "k", GEMINI_PAID_API_KEY: "p" };
-    await admitAiProcessing({} as never, "t1", "standard", env);
-    await admitAiProcessing({} as never, "t2", "free", env);
-    await admitAiTranslation({} as never, "t3", "standard", env);
+    await admitAiProcessing({} as never, "t1", on("standard"), env);
+    await admitAiProcessing({} as never, "t2", on("free"), env);
+    await admitAiTranslation({} as never, "t3", on("standard"), env);
     // 3.1 Flash-Lite at 8,000 in / 8,192 out: (8000*0.25 + 8192*1.5)/1e6 * 160 = 2.286 JPY
     expect(tryReserveAiProcessing.mock.calls[0]![2].reserveMilliJpy).toBe(2287);
     expect(tryReserveAiProcessing.mock.calls[1]![2].reserveMilliJpy).toBe(0);
     expect(tryReserveAiProcessing.mock.calls[2]![2].reserveMilliJpy).toBeGreaterThan(0);
     expect(tryReserveAiProcessing.mock.calls[2]![2].reserveMilliJpy).toBeLessThan(2287);
+  });
+
+  it.each([
+    ["a free trial", { status: "trialing", stripeSubscriptionId: null }],
+    ["a payment that failed", { status: "past_due" }],
+    ["a cancelled contract", { status: "canceled_grace" }],
+    ["a hand-made shop without a contract", { stripeSubscriptionId: null }],
+  ])("never spends money on AI for %s, whatever its plan", async (_name, over) => {
+    const env = { AI_PROVIDER_BILLING: "free", GEMINI_API_KEY: "k", GEMINI_PAID_API_KEY: "p" };
+    tryReserveAiProcessing.mockClear().mockResolvedValue({ ok: true, reservation: {} });
+    await admitAiProcessing({} as never, "t1", on("pro", over), env);
+    // Same counts as the plan says; nothing held for a bill, because none can come.
+    expect(tryReserveAiProcessing.mock.calls[0]![2]).toMatchObject({ monthlyLimit: 6000, reserveMilliJpy: 0 });
+    createPoolClient.mockClear();
+    createPlatformAiClient({} as never, env, on("pro", over), "text");
+    expect(createPoolClient).toHaveBeenCalledWith(expect.objectContaining({ plan: "pro", paidKey: undefined }));
+    createPlatformAiClient({} as never, env, on("pro"), "text");
+    expect(createPoolClient).toHaveBeenLastCalledWith(expect.objectContaining({ paidKey: "p" }));
   });
 
   it("charges each call by the account that served it: free-pool calls cost nothing", async () => {
@@ -77,14 +104,14 @@ describe("AI admission", () => {
   });
 
   it("needs a Gemini key, and gives the Free plan's client no paid key", async () => {
-    expect(() => createPlatformAiClient({} as never, {}, "free", "photo")).toThrow(/GEMINI_API_KEY/);
+    expect(() => createPlatformAiClient({} as never, {}, on("free"), "photo")).toThrow(/GEMINI_API_KEY/);
     const fetchImpl = vi.fn();
     vi.stubGlobal("fetch", fetchImpl);
-    const client = createPlatformAiClient({} as never, { GEMINI_API_KEY: "k", GEMINI_PAID_API_KEY: "p" }, "free", "photo");
+    const client = createPlatformAiClient({} as never, { GEMINI_API_KEY: "k", GEMINI_PAID_API_KEY: "p" }, on("free"), "photo");
     expect(client.generateJson).toBeTypeOf("function");
     // Help that must cost nothing refuses a provider that bills.
-    expect(() => createPlatformAiClient({} as never, { GEMINI_API_KEY: "k" }, "standard", "photo", { freeOnly: true })).toThrow(/no free AI/);
-    expect(() => createPlatformAiClient({} as never, { GEMINI_API_KEY: "k", AI_PROVIDER_BILLING: "free" }, "standard", "photo", { freeOnly: true })).not.toThrow();
+    expect(() => createPlatformAiClient({} as never, { GEMINI_API_KEY: "k" }, on("standard"), "photo", { freeOnly: true })).toThrow(/no free AI/);
+    expect(() => createPlatformAiClient({} as never, { GEMINI_API_KEY: "k", AI_PROVIDER_BILLING: "free" }, on("standard"), "photo", { freeOnly: true })).not.toThrow();
     vi.unstubAllGlobals();
   });
 });

@@ -39,9 +39,23 @@ export interface AiEnv {
   AI_PROVIDER_BILLING?: string;
   /** Key of the free-tier Gemini project the model pool runs on. */
   GEMINI_API_KEY?: string;
-  /** Optional key of a separate prepaid Gemini project: paying plans only, and only once the
+  /** Optional key of a separate prepaid Gemini project: contracts in good standing only (mayUsePaidAi), and only once the
    *  free pool is spent for the day. Unset = AI waits for the daily reset instead. */
   GEMINI_PAID_API_KEY?: string;
+}
+
+/** Whose AI work it is, as getTenantBillingStatus reads it (undefined: treated as Standard). */
+export type AiCustomer = { plan: string; status: string; stripeSubscriptionId: string | null } | undefined;
+
+const planOf = (customer: AiCustomer): string => customer?.plan ?? "standard";
+
+/**
+ * Paid AI is bought with what customers pay, so only a contract in good standing reaches it: not
+ * the Free plan, not a free trial (it can be started again and again without a card), not a
+ * payment that failed. Everyone else keeps the free pool and waits for its reset.
+ */
+export function mayUsePaidAi(customer: AiCustomer): boolean {
+  return customer !== undefined && customer.plan !== "free" && customer.status === "active" && Boolean(customer.stripeSubscriptionId);
 }
 
 const usesPool = (env: AiEnv) => env.AI_PROVIDER !== "openai";
@@ -51,11 +65,11 @@ const usesPool = (env: AiEnv) => env.AI_PROVIDER !== "openai";
  * on the free tier; otherwise the worst case of the billed models it may reach. A Gemma
  * model has no registered price and counts at the highest known rate.
  */
-function worstCaseMilliJpy(plan: string, env: AiEnv, ceiling: TokenUsage): number {
+function worstCaseMilliJpy(customer: AiCustomer, env: AiEnv, ceiling: TokenUsage): number {
   if (!usesPool(env)) return aiBillingMode(env) === "free" ? 0 : aiCallCostMilliJpy(configuredAiModel(env), ceiling);
   const costs = [0];
   if (aiBillingMode(env) !== "free") costs.push(...GEMINI_FREE_POOL.map((q) => aiCallCostMilliJpy(q.model, ceiling)));
-  if (plan !== "free" && env.GEMINI_PAID_API_KEY) costs.push(aiCallCostMilliJpy(GEMINI_PAID_FALLBACK_MODEL, ceiling));
+  if (mayUsePaidAi(customer) && env.GEMINI_PAID_API_KEY) costs.push(aiCallCostMilliJpy(GEMINI_PAID_FALLBACK_MODEL, ceiling));
   return Math.max(...costs);
 }
 
@@ -73,17 +87,17 @@ export function aiPoolStore(db: Database): ModelQuotaStore {
  * OpenAI when AI_PROVIDER=openai. Throws when no key is configured. `freeOnly`: for help that
  * is not worth a billed call -- never holds the paid key, and refuses a billed provider.
  */
-export function createPlatformAiClient(db: Database, env: AiEnv & { OPENAI_API_KEY?: string }, plan: string, kind: AiTaskKind, opts: { freeOnly?: boolean } = {}): AIModelClient {
+export function createPlatformAiClient(db: Database, env: AiEnv & { OPENAI_API_KEY?: string }, customer: AiCustomer, kind: AiTaskKind, opts: { freeOnly?: boolean } = {}): AIModelClient {
   if (opts.freeOnly && aiBillingMode(env) !== "free") throw new Error("no free AI is configured");
   if (!usesPool(env)) return createAIModelClient(env);
   if (!env.GEMINI_API_KEY) throw new Error("GEMINI_API_KEY is required for AI");
   return createPoolClient({
     kind,
-    plan,
+    plan: planOf(customer),
     freeKey: env.GEMINI_API_KEY,
     freeKeyBilling: aiBillingMode(env),
-    // The Free plan's client never even holds the paid key.
-    paidKey: plan === "free" || opts.freeOnly ? undefined : env.GEMINI_PAID_API_KEY,
+    // Who may not spend money on AI never even holds the paid key.
+    paidKey: opts.freeOnly || !mayUsePaidAi(customer) ? undefined : env.GEMINI_PAID_API_KEY,
     store: aiPoolStore(db),
   });
 }
@@ -100,11 +114,11 @@ export function configuredAiModel(env: AiEnv): string {
 export async function admitAiProcessing(
   db: Database,
   tenantId: string,
-  plan: string,
+  customer: AiCustomer,
   env: AiEnv,
   now: Date = new Date(),
 ): Promise<AiAdmissionResult> {
-  const limits = getPlanLimits(plan);
+  const limits = getPlanLimits(planOf(customer));
   return tryReserveAiProcessing(
     db,
     tenantId,
@@ -112,7 +126,7 @@ export async function admitAiProcessing(
       monthlyLimit: limits.maxAiGenerationsPerMonth,
       dailyLimit: limits.maxAiGenerationsPerDay,
       budgetMilliJpy: limits.aiCostBudgetMilliJpyPerMonth,
-      reserveMilliJpy: worstCaseMilliJpy(plan, env, AI_PROCESSING_CEILING),
+      reserveMilliJpy: worstCaseMilliJpy(customer, env, AI_PROCESSING_CEILING),
     },
     now,
   );
@@ -157,8 +171,8 @@ export function aiCapacityMessage(retryAt: Date): string {
  * reservation is sized to the translation's own small ceiling (AI_TRANSLATION_CEILING), not
  * a full listing's -- so a tenant near its budget can still have a few words translated.
  */
-export async function admitAiTranslation(db: Database, tenantId: string, plan: string, env: AiEnv, now: Date = new Date()): Promise<AiAdmissionResult> {
-  const limits = getPlanLimits(plan);
+export async function admitAiTranslation(db: Database, tenantId: string, customer: AiCustomer, env: AiEnv, now: Date = new Date()): Promise<AiAdmissionResult> {
+  const limits = getPlanLimits(planOf(customer));
   return tryReserveAiProcessing(
     db,
     tenantId,
@@ -166,7 +180,7 @@ export async function admitAiTranslation(db: Database, tenantId: string, plan: s
       monthlyLimit: limits.maxAiGenerationsPerMonth,
       dailyLimit: limits.maxAiGenerationsPerDay,
       budgetMilliJpy: limits.aiCostBudgetMilliJpyPerMonth,
-      reserveMilliJpy: worstCaseMilliJpy(plan, env, AI_TRANSLATION_CEILING),
+      reserveMilliJpy: worstCaseMilliJpy(customer, env, AI_TRANSLATION_CEILING),
     },
     now,
   );

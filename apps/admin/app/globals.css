@@ -6990,6 +6990,63 @@ p.ebay-policy-detail {
   gap: 0.6rem;
 }
 
+.ops-money {
+  margin-bottom: 1.5rem;
+  padding: 1rem;
+}
+.ops-money h2 {
+  margin-top: 0;
+}
+.ops-money-total td {
+  font-weight: 700;
+}
+.ops-money-plans td {
+  white-space: nowrap;
+}
+@media (max-width: 640px) {
+  .ops-money-plans thead {
+    display: none;
+  }
+  .ops-money-plans,
+  .ops-money-plans tbody {
+    display: block;
+  }
+  .ops-money-plans tr {
+    display: block;
+    padding: 0.6rem 0;
+    border-top: 1px solid var(--border);
+  }
+  .ops-money-plans th,
+  .ops-money-plans td {
+    display: flex;
+    justify-content: space-between;
+    padding: 0.15rem 0;
+    border: 0;
+  }
+  .ops-money-plans td::before {
+    content: attr(data-label);
+    font-weight: 400;
+  }
+}
+.ops-money-shops {
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ops-money-shops li {
+  padding-top: 0.75rem;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.ops-money-shop-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.7rem;
+}
+
 @media print {
   .sidebar,
   .app-topbar,

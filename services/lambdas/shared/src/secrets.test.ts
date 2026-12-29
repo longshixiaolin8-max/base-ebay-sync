@@ -34,8 +34,10 @@ interface Row {
  */
 function fakeDb(initialRows: Row[] = []) {
   const rows = [...initialRows];
-  return {
+  const db = {
     rows,
+    // The lock itself is tried against a real Postgres (renew-at-once.pg.test.ts).
+    transaction: (work: (tx: unknown) => unknown) => work(db),
     insert: () => ({
       values: (value: Row) => ({
         onConflictDoUpdate: async ({ set }: { set: Partial<Row> }) => {
@@ -50,7 +52,7 @@ function fakeDb(initialRows: Row[] = []) {
     select: () => ({
       from: () => ({
         where: () => ({
-          limit: async () => [...rows],
+          limit: () => Object.assign(Promise.resolve([...rows]), { for: async () => [...rows] }),
         }),
       }),
     }),
@@ -62,7 +64,8 @@ function fakeDb(initialRows: Row[] = []) {
         },
       }),
     }),
-  } as never;
+  };
+  return db as never;
 }
 
 // Hyphens can never occur in the base64 ciphertext, so the "ciphertext doesn't contain

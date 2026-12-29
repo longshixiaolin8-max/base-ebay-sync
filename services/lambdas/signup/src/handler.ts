@@ -1,5 +1,5 @@
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
-import { isPlanId, sellablePlanIds } from "@ai-ec/core";
+import { isPlanId, jstDayWindowStart, sellablePlanIds } from "@ai-ec/core";
 import {
   claimSignupVerification,
   createTrialTenant,
@@ -10,7 +10,9 @@ import {
   getServiceState,
   measureCapacityAdmission,
   getSignupVerification,
-  incrementSignupVerificationAttempt,
+  takeCodeGuess,
+  takeDailySlot,
+  type Database,
   upsertSignupVerification,
 } from "@ai-ec/db";
 import {
@@ -75,6 +77,8 @@ const PRIVACY_VERSION = "2026-10-11";
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
+/** Codes mailed to one address a day. Each brings new guesses, and a mail to someone who may not have asked. */
+const OTP_MAILS_PER_DAY = 20;
 const PUBLIC_PRICING_CACHE_MS = 5 * 60 * 1000;
 const MAX_SIGNUP_BODY_BYTES = 16 * 1024;
 
@@ -155,6 +159,16 @@ function hashesEqual(left: string, right: string): boolean {
   }
 }
 
+/** The address is kept only as a hash. */
+function takeMail(db: Database, key: string, pepper: string, now: Date): Promise<boolean> {
+  return takeDailySlot(db, `code-mail:${createHmac("sha256", pepper).update(key).digest("hex")}`, OTP_MAILS_PER_DAY, now);
+}
+
+function mailsSpent(now: Date): JsonResult {
+  const retryAfterSeconds = Math.ceil((jstDayWindowStart(now).getTime() + 86_400_000 - now.getTime()) / 1000);
+  return json(429, { error: "verification_rate_limited", retryAfterSeconds }, { "Retry-After": String(retryAfterSeconds) });
+}
+
 async function issueVerificationCode(email: string): Promise<JsonResult> {
   const db = getDb();
   const now = new Date();
@@ -172,8 +186,9 @@ async function issueVerificationCode(email: string): Promise<JsonResult> {
     );
   }
 
-  const code = String(randomInt(100000, 1_000_000));
   const pepper = await otpPepper();
+  if (!(await takeMail(db, email, pepper, now))) return mailsSpent(now);
+  const code = String(randomInt(100000, 1_000_000));
   await upsertSignupVerification(db, {
     email,
     codeHash: hashOtp(email, code, pepper),
@@ -306,14 +321,12 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
     await deleteSignupVerification(db, email);
     return json(400, { error: "confirmation_invalid_or_expired" });
   }
-  if (verification.attempts >= OTP_MAX_ATTEMPTS) {
-    return json(429, { error: "confirmation_locked" });
-  }
+  const guessesBefore = await takeCodeGuess(db, email, OTP_MAX_ATTEMPTS);
+  if (guessesBefore === null) return json(429, { error: "confirmation_locked" });
 
   const expectedHash = hashOtp(email, code, await otpPepper());
   if (!hashesEqual(expectedHash, verification.codeHash)) {
-    await incrementSignupVerificationAttempt(db, email);
-    const remainingAttempts = Math.max(0, OTP_MAX_ATTEMPTS - verification.attempts - 1);
+    const remainingAttempts = Math.max(0, OTP_MAX_ATTEMPTS - guessesBefore - 1);
     return json(400, { error: "confirmation_invalid_or_expired", remainingAttempts });
   }
 
@@ -334,7 +347,6 @@ async function confirmSignup(body: SignupRequestBody): Promise<JsonResult> {
     email,
     codeHash: expectedHash,
     now,
-    maxAttempts: OTP_MAX_ATTEMPTS,
   });
   if (!claimed) return json(409, { error: "confirmation_already_used" });
 
@@ -417,9 +429,10 @@ async function startPasswordReset(body: SignupRequestBody): Promise<JsonResult> 
   // The same answer, and the same rate-limit row, whether or not an account exists:
   // otherwise this endpoint would tell anyone which addresses are registered. Only an
   // existing account is actually sent a code.
+  const pepper = await otpPepper();
+  if (!(await takeMail(db, key, pepper, now))) return mailsSpent(now);
   const userId = await findAuthUserIdByEmail(db, email);
   const code = String(randomInt(100000, 1_000_000));
-  const pepper = await otpPepper();
   await upsertSignupVerification(db, {
     email: key,
     codeHash: userId ? hashResetCode(email, code, pepper) : hashResetCode(email, randomUUID(), pepper),
@@ -468,20 +481,17 @@ async function confirmPasswordReset(body: SignupRequestBody): Promise<JsonResult
     await deleteSignupVerification(db, key);
     return json(400, { error: "confirmation_invalid_or_expired" });
   }
-  if (verification.attempts >= OTP_MAX_ATTEMPTS) {
-    return json(429, { error: "confirmation_locked" });
-  }
+  const guessesBefore = await takeCodeGuess(db, key, OTP_MAX_ATTEMPTS);
+  if (guessesBefore === null) return json(429, { error: "confirmation_locked" });
   const expectedHash = hashResetCode(email, code, await otpPepper());
   if (!hashesEqual(expectedHash, verification.codeHash)) {
-    await incrementSignupVerificationAttempt(db, key);
-    const remainingAttempts = Math.max(0, OTP_MAX_ATTEMPTS - verification.attempts - 1);
+    const remainingAttempts = Math.max(0, OTP_MAX_ATTEMPTS - guessesBefore - 1);
     return json(400, { error: "confirmation_invalid_or_expired", remainingAttempts });
   }
   const claimed = await claimSignupVerification(db, {
     email: key,
     codeHash: expectedHash,
     now,
-    maxAttempts: OTP_MAX_ATTEMPTS,
   });
   if (!claimed) return json(409, { error: "confirmation_already_used" });
 

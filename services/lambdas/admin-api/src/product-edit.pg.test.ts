@@ -120,6 +120,40 @@ describe.skipIf(!DATABASE_URL)("editProduct (real Postgres, fake BASE and eBay)"
     await db.$client.end();
   });
 
+  describe("two people with the same product open", () => {
+    const edit = async (body: unknown) => editProduct(deps(), productId, validateProductEdit(body));
+
+    it("does not put an old screen's text over what the other one just saved", async () => {
+      await edit({ titleEn: "Sekiro Shadows Die Twice PS4", seen: { titleEn: "Sekiro PS4" } });
+      await expect(edit({ titleEn: "Sekiro PS4 Game", seen: { titleEn: "Sekiro PS4" } })).rejects.toMatchObject({ code: "changed_meanwhile", message: expect.stringContaining("英語の商品名") });
+      const [draft] = await db.select().from(aiListingDraft).where(eq(aiListingDraft.productId, productId));
+      expect(draft!.titleEn).toBe("Sekiro Shadows Die Twice PS4");
+    });
+
+    it("sends BASE nothing at all when one of the fields moved, and names it", async () => {
+      await edit({ priceJpy: 3500, seen: { priceJpy: 3000 } });
+      editItem.mockClear();
+      await expect(edit({ titleJa: "隻狼", priceJpy: 2800, seen: { titleJa: "SEKIRO", priceJpy: 3000 } })).rejects.toMatchObject({ message: expect.stringMatching(/^価格は/) });
+      expect(editItem).not.toHaveBeenCalled();
+      expect(await product()).toMatchObject({ title: "SEKIRO", priceJpy: 3500 });
+    });
+
+    it("lets each save a different field, the same value twice, and a save made over the newest text", async () => {
+      await edit({ titleJa: "隻狼", seen: { titleJa: "SEKIRO" } });
+      expect(await edit({ priceJpy: 3500, seen: { priceJpy: 3000 } })).toMatchObject({ base: { status: "applied" } });
+      // The answer to the first press never came: pressed again, there is nothing left to do.
+      expect(await edit({ titleJa: "隻狼", seen: { titleJa: "SEKIRO" } })).toMatchObject({ changeId: null });
+      expect(await edit({ titleJa: "SEKIRO 隻狼", seen: { titleJa: "隻狼" } })).toMatchObject({ base: { status: "applied" } });
+      expect(await product()).toMatchObject({ title: "SEKIRO 隻狼", priceJpy: 3500 });
+    });
+
+    it("refuses a seen value that is not one, rather than saving without the check", () => {
+      for (const seen of [null, "x", [], { titleEn: 3 }, { priceJpy: "3000" }]) {
+        expect(() => validateProductEdit({ titleEn: "a", seen })).toThrow(/画面を読み込み直して/);
+      }
+    });
+  });
+
   it("leaves the English of a listing the seller made on eBay alone when the Japanese is edited, and says so", async () => {
     await db.update(channelListings).set({ publishedAt: null }).where(eq(channelListings.productId, productId));
     const redraft = vi.fn<(productId: string) => Promise<void>>().mockResolvedValue(undefined);

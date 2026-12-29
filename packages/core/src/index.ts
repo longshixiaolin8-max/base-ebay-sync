@@ -25,6 +25,7 @@ export * from "./ebay-error-classification.js";
 export * from "./http.js";
 export * from "./provider-pricing.js";
 export * from "./unit-economics.js";
+export * from "./customer-economics.js";
 export * from "./treasury.js";
 export * from "./auto-publish.js";
 export * from "./scaling.js";
