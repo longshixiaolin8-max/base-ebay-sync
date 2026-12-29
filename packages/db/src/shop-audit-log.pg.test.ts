@@ -112,4 +112,20 @@ describe.skipIf(!DATABASE_URL)("listShopAuditLog (real Postgres)", () => {
       await db.execute(sql`DELETE FROM product_master WHERE id IN (${mine}, ${theirs})`);
     }
   });
+
+  it("shows one line a day for a site that was left alone every minute, for each thing it was about", async () => {
+    const [quiet] = await db.execute<{ id: string }>(sql`INSERT INTO tenants (name) VALUES (${NAME}) RETURNING id`);
+    // 00:30 in Japan on 28 December, so that the day before is another day there and the same one in UTC.
+    const midnight = Date.UTC(2026, 11, 27, 15, 30);
+    const at = (minutesAgo: number, action: string, entityId: string) => ({ tenantId: quiet!.id, actor: "x", action, entityType: "channel", entityId, createdAt: new Date(midnight - minutesAgo * 60_000) });
+    await db.insert(auditLog).values([
+      ...Array.from({ length: 60 }, (_, i) => at(i, "channel_isolated_skip", "ebay")),
+      ...Array.from({ length: 5 }, (_, i) => at(i, "channel_isolated_skip", "base")),
+      ...Array.from({ length: 3 }, (_, i) => at(70 + i, "product_edited", "p")),
+    ]);
+    const shown = (await listShopAuditLog(db, quiet!.id, { limit: 6 })).map((e) => `${e.action} ${e.entityId} ${(midnight - e.createdAt.getTime()) / 60_000}`);
+    await db.delete(auditLog).where(eq(auditLog.tenantId, quiet!.id));
+    expect(shown.slice(0, 2).sort()).toEqual(["channel_isolated_skip base 0", "channel_isolated_skip ebay 0"]);
+    expect(shown.slice(2)).toEqual(["channel_isolated_skip ebay 31", "product_edited p 70", "product_edited p 71", "product_edited p 72"]);
+  });
 });

@@ -33,6 +33,7 @@ vi.mock("@ai-ec/lambda-shared", () => ({
   listConnectedAccountIds: (...args: unknown[]) => listConnectedAccountIdsMock(...args),
   pollChannelSales: (...args: unknown[]) => pollChannelSalesMock(...args),
   recordAuditLog: (...args: unknown[]) => recordAuditLogMock(...args),
+  recordSitePause: (...args: unknown[]) => recordAuditLogMock(...args),
   recordSyncError: (...args: unknown[]) => recordSyncErrorMock(...args),
   resolveRecoveredSyncErrors: (...args: unknown[]) => resolveRecoveredSyncErrorsMock(...args),
 }));

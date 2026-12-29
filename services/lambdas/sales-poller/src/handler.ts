@@ -15,7 +15,7 @@ import {
   getQueueUrls,
   hasSubrequestBudget,
   pollChannelSales,
-  recordAuditLog,
+  recordSitePause,
   recordSyncError,
   resolveRecoveredSyncErrors,
   type EbayAppCredentials,
@@ -199,7 +199,7 @@ export async function pollChannelIfHealthy(
   const isolation = await isChannelIsolated(db, tenantId, channel);
   if (isolation.isolated) {
     emitChannelIsolatedMetric(channel);
-    await recordAuditLog(db, {
+    await recordSitePause(db, {
       tenantId,
       actor: "system:sales-poller",
       action: "channel_isolated_skip",

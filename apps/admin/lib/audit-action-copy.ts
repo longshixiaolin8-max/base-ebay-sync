@@ -76,8 +76,8 @@ export const AUDIT_ACTION_LABEL: Record<string, string> = {
   inventory_reconstructed: "在庫を記録に合わせて直しました",
   inventory_zeroed_due_to_sale: "売り切れたので、もう片方のサイトの在庫を0にしました",
   inventory_immediate_sync_after_sale: "売れたので、もう片方のサイトの在庫を合わせました",
-  other_channel_isolated_skip: "相手のサイトが応答しないため、在庫の連絡を待っています(自動で送り直します)",
-  channel_isolated_skip: "BASE または eBay との連携を止めている間だったので、見送りました",
+  other_channel_isolated_skip: "相手のサイトにつながらないため、在庫の連絡を待っています(自動で送り直します)",
+  channel_isolated_skip: "BASE または eBay につながらないため、連携を休んでいます(自動でまた試します)",
   channel_isolation_cleared: "止めていた BASE または eBay との連携を、また始めました",
   // 注文
   order_status_changed: "注文の状態を変えました",

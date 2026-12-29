@@ -1,6 +1,6 @@
 import { ebayImagePlan, type ImageSizeMap } from "@ai-ec/core";
-import { auditLog, channelListings, productMaster, syncErrors, type Database } from "@ai-ec/db";
-import { and, eq, inArray, isNull, like } from "drizzle-orm";
+import { auditLog, channelListings, productMaster, SITE_PAUSE_ACTIONS, syncErrors, type Database } from "@ai-ec/db";
+import { and, eq, gt, inArray, isNull, like } from "drizzle-orm";
 import { emitSyncErrorMetric } from "./metrics.js";
 
 /**
@@ -32,6 +32,30 @@ export async function recordAuditLog(
     before: entry.before ?? null,
     after: entry.after ?? null,
   });
+}
+
+/**
+ * That a site is left alone for now (SITE_PAUSE_ACTIONS): said once a day for the same thing. It
+ * is decided again at every look, once a minute, and four hours of a lost login filled all that
+ * 「操作の記録」 shows, over everything the shop had done itself.
+ */
+export async function recordSitePause(
+  db: Database,
+  entry: { tenantId: string; actor: string; action: (typeof SITE_PAUSE_ACTIONS)[number]; entityType: string; entityId: string; after: unknown },
+): Promise<void> {
+  const [said] = await db
+    .select({ id: auditLog.id })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.tenantId, entry.tenantId),
+        eq(auditLog.action, entry.action),
+        eq(auditLog.entityId, entry.entityId),
+        gt(auditLog.createdAt, new Date(Date.now() - 24 * 3600_000)),
+      ),
+    )
+    .limit(1);
+  if (!said) await recordAuditLog(db, entry);
 }
 
 /**

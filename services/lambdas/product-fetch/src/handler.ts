@@ -42,6 +42,7 @@ import {
   hasSubrequestBudget,
   listConnectedAccountIds,
   recordAuditLog,
+  recordSitePause,
   recordSyncError,
   resolveRecoveredSyncErrors,
   runResumableJob,
@@ -393,7 +394,7 @@ async function pollTenant(
   const isolation = await isChannelIsolated(db, tenantId, "base");
   if (isolation.isolated) {
     emitChannelIsolatedMetric("base");
-    await recordAuditLog(db, {
+    await recordSitePause(db, {
       tenantId,
       actor: "system:product-fetch",
       action: "channel_isolated_skip",
