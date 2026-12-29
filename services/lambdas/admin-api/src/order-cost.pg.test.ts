@@ -22,7 +22,7 @@ describe.skipIf(!DATABASE_URL)("an order without a purchase cost (real Postgres)
   let product: string;
   const one = async (query: ReturnType<typeof sql>) => (await db.execute<{ id: string }>(query))[0]!.id;
   const clear = async () => {
-    for (const t of ["orders", "audit_log", "product_master"]) await db.execute(sql`DELETE FROM ${sql.identifier(t)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
+    for (const t of ["orders", "audit_log", "ai_listing_draft", "product_master"]) await db.execute(sql`DELETE FROM ${sql.identifier(t)} WHERE tenant_id IN (SELECT id FROM tenants WHERE name = ${NAME})`);
     await db.execute(sql`DELETE FROM tenants WHERE name = ${NAME}`);
   };
   async function call(method: string, path: string, body?: unknown, query: Record<string, string> = {}) {
@@ -115,5 +115,30 @@ describe.skipIf(!DATABASE_URL)("an order without a purchase cost (real Postgres)
       expect((await call("POST", `/admin/orders/${ids.unknown}/cost`, { costJpy })).status, String(costJpy)).toBe(400);
     }
     expect((await list()).by.unknown.costJpy).toBeNull();
+  });
+
+  const saved = async (id: string) => (await db.execute<Record<string, unknown>>(sql`SELECT status, return_amount_usd_cents AS back, shipping_cost_jpy AS ship, ebay_fee_usd_cents AS fee FROM orders WHERE id = ${id}`))[0];
+
+  // The screen stops these; the API called directly must as well: a cost below 0 counted as profit.
+  it.each([-1, 99_999_999_999, "500", null, true, [1]])("changes nothing when an amount sent with the status is %j", async (odd) => {
+    for (const key of ["shippingCostJpy", "returnAmountUsdCents", "ebayFeeUsdCents"]) {
+      const res = await call("POST", `/admin/orders/${ids.known}/status`, { status: "ALLOCATED", extra: { shippingCostJpy: 800, [key]: odd } });
+      expect(res).toMatchObject({ status: 400, body: { error: "invalid_amount", message: expect.stringContaining("0以上") } });
+    }
+    expect(await saved(ids.known!)).toEqual({ status: "PAID", back: null, ship: null, fee: null });
+  });
+
+  it("keeps the amounts sent with the status, 0 included, and lets other names be", async () => {
+    const res = await call("POST", `/admin/orders/${ids.known}/status`, { status: "ALLOCATED", extra: { shippingCostJpy: 800, ebayFeeUsdCents: 0, status: "REFUNDED", quantity: -5 } });
+    expect(res.status).toBe(200);
+    expect(await saved(ids.known!)).toEqual({ status: "ALLOCATED", back: null, ship: 800, fee: 0 });
+    expect((await call("POST", `/admin/orders/${ids.free}/status`, { status: "ALLOCATED" })).status).toBe(200);
+  });
+
+  it("takes out a character no text can hold, and leaves one only written about", async () => {
+    await db.execute(sql`INSERT INTO ai_listing_draft (tenant_id, product_id, source_content_hash, title_en, description_html_en, category_candidates, item_specifics, condition, confidence_flags) VALUES (${tenant}, ${product}, 'h', 'x', 'x', '[]'::jsonb, '{}'::jsonb, 'NEW', '{}'::jsonb)`);
+    const res = await call("POST", `/admin/products/${product}/draft-notes`, { internalNotes: "箱\u0000あり \\u0000" });
+    expect(res.status).toBe(200);
+    expect((await db.execute<{ n: string }>(sql`SELECT internal_notes AS n FROM ai_listing_draft WHERE tenant_id = ${tenant}`))[0]!.n).toBe("箱あり \\u0000");
   });
 });

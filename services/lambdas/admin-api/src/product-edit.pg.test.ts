@@ -21,6 +21,9 @@ describe("validateProductEdit", () => {
     expect(() => validateProductEdit({ titleJa: "  " })).toThrow(/入力してください/);
     expect(() => validateProductEdit({ priceJpy: 0 })).toThrow(/1以上の整数/);
     expect(() => validateProductEdit({ priceJpy: 10.5 })).toThrow(/1以上の整数/);
+    // The same limit as a new listing: past it BASE was changed first, and then this service could not keep it.
+    expect(() => validateProductEdit({ priceJpy: 100_000_000 })).toThrow(/99,999,999/);
+    expect(validateProductEdit({ priceJpy: 99_999_999 })).toEqual({ priceJpy: 99_999_999 });
     expect(() => validateProductEdit(null)).toThrow(ProductEditError);
     expect(() => validateProductEdit({ titleJa: "新品 ✨🎮" })).toThrow(/絵文字/);
     expect(() => validateProductEdit({ descriptionJa: "説明😊" })).toThrow(/絵文字/);

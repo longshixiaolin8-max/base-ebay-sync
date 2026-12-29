@@ -71,6 +71,9 @@ export interface ProductEditDeps {
 
 export const EBAY_TITLE_MAX = 80;
 
+/** The highest price taken, here and for a new listing: past the column's limit, BASE would be changed and this service not. */
+export const MAX_PRICE_JPY = 99_999_999;
+
 export class ProductEditError extends Error {
   constructor(
     readonly code:
@@ -138,6 +141,7 @@ export function validateProductEdit(raw: unknown): ProductEdit {
     if (typeof n !== "number" || !Number.isInteger(n) || n < 1) {
       throw new ProductEditError("invalid_edit", "価格(円)は1以上の整数で入力してください。");
     }
+    if (n > MAX_PRICE_JPY) throw new ProductEditError("invalid_edit", `価格(円)は${MAX_PRICE_JPY.toLocaleString("en-US")}円までです。`);
     edit.priceJpy = n;
   }
   return edit;
