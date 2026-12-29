@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MutableRefObject } from "react";
 import { apiErrorText, apiPost } from "@/lib/api-client";
 import { answerLines, appendAnswers, type PhotoDraft, PHOTO_DRAFT_MAX_PHOTOS, PHOTO_DRAFT_NOTES_MAX } from "@/lib/new-listing";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
+
+/** Answers typed and not yet in the description; null when there are none. Calling it puts them there: "unclear" when some cannot be written. */
+export type PendingAnswers = MutableRefObject<(() => "added" | "unclear") | null>;
 
 /**
  * 写真から下書き on /products/new. The AI is asked only when the seller presses the button, once
@@ -26,6 +30,8 @@ export function PhotoDraftPanel(props: {
   beforeDraft: () => Promise<boolean>;
   onFillEmpty: (draft: PhotoDraft) => void;
   onReplace: (field: "titleJa" | "descriptionJa", value: string) => void;
+  /** For the page's own button: what is listed or saved must not leave an answer behind. */
+  pending: PendingAnswers;
 }) {
   const { draftUrl, cacheKey, photoCount } = props;
   const [notes, setNotes] = useState("");
@@ -81,8 +87,8 @@ export function PhotoDraftPanel(props: {
     setError(null);
   }
 
-  function addAnswers() {
-    if (!draft) return;
+  function addAnswers(): "added" | "unclear" {
+    if (!draft) return "added";
     const given = draft.questions.map((q) => ({ field: q.field, question: q.question, answer: answers[q.field] ?? "" }));
     const next = appendAnswers(props.descriptionJa, given);
     if (next !== props.descriptionJa) props.onReplace("descriptionJa", next);
@@ -90,10 +96,18 @@ export function PhotoDraftPanel(props: {
     const { unclear: left } = answerLines(given);
     setUnclear(left);
     setAnswers(Object.fromEntries(draft.questions.filter((q) => left.includes(q.question)).map((q) => [q.field, answers[q.field] ?? ""])));
+    return left.length > 0 ? "unclear" : "added";
   }
 
+  const answered = photoCount > 0 && (draft?.questions.some((q) => (answers[q.field] ?? "").trim() !== "") ?? false);
+  useUnsavedGuard(answered);
+  const { pending } = props;
+  useEffect(() => {
+    pending.current = answered ? addAnswers : null;
+    return () => void (pending.current = null);
+  });
+
   if (photoCount === 0) return null;
-  const answered = draft?.questions.some((q) => (answers[q.field] ?? "").trim() !== "") ?? false;
 
   return (
     <section className="card card-pad photo-draft" aria-label="写真から下書きを作る">
@@ -172,6 +186,7 @@ export function PhotoDraftPanel(props: {
                   {unclear.join(" / ")}
                 </p>
               )}
+              {answered && unclear.length === 0 && <p className="inventory-detail-hint">答えは、まだ説明に入っていません。</p>}
               <button type="button" className="secondary" disabled={props.disabled || !answered} onClick={addAnswers}>
                 答えを説明に追加
               </button>

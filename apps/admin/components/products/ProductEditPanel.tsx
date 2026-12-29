@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { apiErrorText, apiGet, apiPost, ApiError } from "@/lib/api-client";
 import Link from "next/link";
-import { CONDITIONS, conditionInDescription, withCondition, withoutCondition } from "@/lib/new-listing";
+import { answersHeldText, CONDITIONS, conditionInDescription, withCondition, withoutCondition } from "@/lib/new-listing";
 import { EnglishDescriptionField } from "./EnglishDescriptionField";
-import { PhotoDraftPanel } from "@/components/products/PhotoDraftPanel";
+import { PhotoDraftPanel, type PendingAnswers } from "@/components/products/PhotoDraftPanel";
 import { changedMeanwhile, JAPANESE_KEYS, stockShown, stockTyped, typedOver, typedText, withKept, withoutSaved, type EditText, type KeptEdit } from "./kept-edit";
 import { ChangedMeanwhile, RefusedByBase } from "./EditNotes";
 import { farApart } from "./own-price";
@@ -170,6 +170,8 @@ export function ProductEditPanel({
   const [retrying, setRetrying] = useState<string | null>(null);
   const [stockInput, setStockInput] = useState(() => stockShown(stock, kept.current));
   const [savingStock, setSavingStock] = useState(false);
+  /** Answers to the photo questions that are not in the description yet. */
+  const pendingAnswers: PendingAnswers = useRef(null);
   /** Saved a moment ago: the product about to be read again holds it, so it is no longer "typed". */
   const justSaved = useRef<{ text: Array<keyof EditText>; stock: boolean }>({ text: [], stock: false });
 
@@ -292,6 +294,7 @@ export function ProductEditPanel({
 
   async function save() {
     if (changedKeys.length === 0) return;
+    if (pendingAnswers.current) return setError(answersHeldText(pendingAnswers.current(), "保存して反映"));
     if (priceProblem) return setError("価格は、円の数字で入れてください(例: 3500)。");
     const targets = [writesBase ? "BASE" : null, writesEbay ? "eBay" : null].filter(Boolean).join(" と ");
     const slip =
@@ -428,6 +431,7 @@ export function ProductEditPanel({
               beforeDraft={async () => true}
               onFillEmpty={() => undefined}
               onReplace={applySuggestion}
+              pending={pendingAnswers}
             />
           )}
           {ownsJapanese ? (
@@ -563,7 +567,7 @@ export function ProductEditPanel({
               className="secondary"
               disabled={saving}
               onClick={() => {
-                if (changedKeys.length > 0 && !window.confirm("保存していない変更があります。閉じると消えます。よろしいですか？")) return;
+                if ((changedKeys.length > 0 || pendingAnswers.current) && !window.confirm("保存していない変更があります。閉じると消えます。よろしいですか？")) return;
                 show(savedText);
                 setOpen(false);
                 setError(null);

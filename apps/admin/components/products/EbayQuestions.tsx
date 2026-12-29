@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import type { EbayReadiness } from "@/lib/new-listing";
+import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 
 /**
  * 出品時点で eBay に必要な情報: what eBay's rules still need for this listing, asked on the
@@ -28,6 +29,7 @@ export function EbayQuestions({
   const asks = readiness && !readiness.ok ? readiness.words.length + readiness.aspects.length : 0;
   const filled =
     (readiness?.words ?? []).some((w) => (words[w] ?? "").trim() !== "") || (readiness?.aspects ?? []).some((a) => (aspects[a.name] ?? "").trim() !== "");
+  useUnsavedGuard(asks > 0 && filled);
 
   return (
     <section className="card card-pad ebay-questions" aria-labelledby="ebay-questions-title">
