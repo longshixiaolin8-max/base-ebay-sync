@@ -6,6 +6,7 @@ import { apiErrorText, ApiError, apiGet, apiPost } from "@/lib/api-client";
 import { planLabel, relativeTime } from "@/lib/format";
 import { ERROR_CODE_LABEL } from "@/lib/sync-error-copy";
 import { useRequireAuth } from "@/lib/use-require-auth";
+import { BackupPanel } from "@/components/BackupPanel";
 import { ScalingPanel } from "@/components/ScalingPanel";
 import { ServiceMoneyPanel } from "@/components/ServiceMoneyPanel";
 import { ScheduledRunsPanel } from "@/components/ScheduledRunsPanel";
@@ -130,6 +131,7 @@ export default function OpsPage() {
         </div>
 
         {ready && !forbidden && <ServiceMoneyPanel />}
+        {ready && !forbidden && <BackupPanel />}
         {ready && !forbidden && <ScheduledRunsPanel />}
         {ready && !forbidden && <ScalingPanel />}
 

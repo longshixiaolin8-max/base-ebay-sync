@@ -186,6 +186,8 @@ const scheduledPublishesMock = vi.fn().mockResolvedValue(new Map());
 const schedulePublishMock = vi.fn().mockResolvedValue(undefined);
 const hasListingTemplateMock = vi.fn().mockResolvedValue(false);
 let openShortagesFake = new Map<string, unknown>();
+const readBackupPageMock = vi.fn();
+const recordBackupSavedMock = vi.fn();
 vi.mock("@ai-ec/db", () => ({
   withTenantLock: (db: unknown, _tenantId: string, work: (tx: unknown) => unknown) => work(db),
   openShortages: async () => openShortagesFake,
@@ -241,6 +243,12 @@ vi.mock("@ai-ec/db", () => ({
   aspectSpecsCacheKey: (id: string) => `aspectspec:v1:${id}`,
   readTaxonomyCache: (...args: unknown[]) => readTaxonomyCacheMock(...args),
   setMerchantAspects: (...args: unknown[]) => setMerchantAspectsMock(...args),
+  BACKUP_FORMAT: "f/1",
+  BACKUP_TABLES: ["tenants", "orders"],
+  isBackupTable: (t: string) => t === "tenants" || t === "orders",
+  lastBackupSavedAt: async () => null,
+  readBackupPage: (...args: unknown[]) => readBackupPageMock(...args),
+  recordBackupSaved: (...args: unknown[]) => recordBackupSavedMock(...args),
   listScheduledRuns: async () => [
     { route: "/api/cron/price-guard", lastOkAt: new Date("2026-12-15T12:23:00Z"), lastErrorAt: null, lastError: null, lastDurationMs: 310, consecutiveFailures: 0, updatedAt: new Date() },
   ],
@@ -4943,6 +4951,52 @@ describe("admin-api handler", () => {
       expect(res.statusCode).toBe(200);
       expect(JSON.parse(res.body!).tenants).toHaveLength(1);
       expect(listTenantsOpsSummaryMock).toHaveBeenCalledWith(fakeDb);
+    });
+
+    describe("控え (/admin/ops/backup)", () => {
+      const calls = [
+        ["GET", "/admin/ops/backup"],
+        ["GET", "/admin/ops/backup/orders"],
+        ["POST", "/admin/ops/backup"],
+      ] as const;
+
+      it("is for the operator alone: every shop's data is in it", async () => {
+        process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
+        fakeDb = createFakeDb([]);
+        readBackupPageMock.mockClear();
+        recordBackupSavedMock.mockClear();
+        for (const [method, path] of calls) {
+          expect((await callHandler(opsEvent(method, path, { rows: 3 }, "someone-else@example.com"))).statusCode, path).toBe(403);
+        }
+        expect(readBackupPageMock).not.toHaveBeenCalled();
+        expect(recordBackupSavedMock).not.toHaveBeenCalled();
+      });
+
+      it("gives children before parents, and the pages of known tables only", async () => {
+        process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
+        fakeDb = createFakeDb([]);
+        readBackupPageMock.mockResolvedValue({ rows: ['{"id":1}'], next: null });
+        const plan = await callHandler(opsEvent("GET", "/admin/ops/backup"));
+        expect(JSON.parse(plan.body)).toEqual({ format: "f/1", tables: ["orders", "tenants"], lastSavedAt: null });
+        expect((await callHandler(opsEvent("GET", "/admin/ops/backup/signup_verifications"))).statusCode).toBe(404);
+        const bad = opsEvent("GET", "/admin/ops/backup/orders");
+        bad.queryStringParameters = { after: "not json" };
+        expect((await callHandler(bad)).statusCode).toBe(400);
+        const page = await callHandler(opsEvent("GET", "/admin/ops/backup/orders"));
+        expect(JSON.parse(page.body)).toEqual({ rows: ['{"id":1}'], next: null });
+      });
+
+      it("remembers when it was saved, not a number that is none", async () => {
+        process.env.OPERATOR_EMAIL = OPERATOR_EMAIL;
+        fakeDb = createFakeDb([]);
+        recordBackupSavedMock.mockClear();
+        for (const rows of ["3", 0, -1, 1.5, null]) {
+          expect((await callHandler(opsEvent("POST", "/admin/ops/backup", { rows }))).statusCode, String(rows)).toBe(400);
+        }
+        expect(recordBackupSavedMock).not.toHaveBeenCalled();
+        expect((await callHandler(opsEvent("POST", "/admin/ops/backup", { rows: 3 }))).statusCode).toBe(200);
+        expect(recordBackupSavedMock).toHaveBeenCalledWith(expect.anything(), 3, OPERATOR_EMAIL);
+      });
     });
 
     describe("DELETE /admin/ops/tenants/{id}", () => {
