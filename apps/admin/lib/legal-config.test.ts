@@ -15,4 +15,10 @@ describe("public legal configuration", () => {
     expect(signup).toContain(`const TERMS_VERSION = "${TERMS_VERSION}";`);
     expect(signup).toContain(`const PRIVACY_VERSION = "${PRIVACY_VERSION}";`);
   });
+
+  it("names the companies the service really uses in the privacy policy", () => {
+    const page = readFileSync(new URL("../app/privacy/page.tsx", import.meta.url), "utf8");
+    for (const name of ["Supabase", "Cloudflare", "Stripe", "Resend", "BASE", "eBay", "Google"]) expect(page).toContain(name);
+    expect(page).not.toMatch(/AWS|Secrets Manager|Cognito/);
+  });
 });
