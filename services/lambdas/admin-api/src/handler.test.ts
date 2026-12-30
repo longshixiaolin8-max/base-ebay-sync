@@ -4483,6 +4483,22 @@ describe("admin-api handler", () => {
       );
     });
 
+    it("billing routes act on the caller's own contract, whatever contract the request names", async () => {
+      getTenantBillingStatusMock.mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: "cus_own", stripeSubscriptionId: "sub_own" });
+      resolvePlanPriceIdsMock.mockReturnValueOnce({ standard: "price_standard", pro: "price_pro" });
+      subscriptionsRetrieveMock.mockResolvedValueOnce({ items: { data: [{ id: "si_own" }] } });
+      const other = { plan: "pro", tenantId: "tenant_other", customer: "cus_other", stripeCustomerId: "cus_other", subscription: "sub_other", stripeSubscriptionId: "sub_other", return_url: "https://evil.example" };
+
+      await callHandler(makeEvent("POST", "/admin/billing/change-plan", {}, other));
+      await callHandler(makeEvent("POST", "/admin/billing/portal-session", {}, other));
+
+      expect(subscriptionsUpdateMock).toHaveBeenCalledWith("sub_own", expect.anything());
+      expect(billingPortalSessionsCreateMock).toHaveBeenCalledWith(expect.objectContaining({ customer: "cus_own" }));
+      for (const mock of [subscriptionsRetrieveMock, subscriptionsUpdateMock, billingPortalSessionsCreateMock]) {
+        expect(JSON.stringify(mock.mock.calls)).not.toMatch(/_other|evil/);
+      }
+    });
+
     it("POST /admin/billing/change-plan returns 409 when already on the requested plan", async () => {
       getTenantBillingStatusMock.mockResolvedValue({ plan: "pro", status: "active", stripeSubscriptionId: "sub_1" });
 
