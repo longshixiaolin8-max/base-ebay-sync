@@ -7,6 +7,7 @@ import { billingErrorMessage } from "@/lib/billing-error-copy";
 import { PLAN_CATALOG, isPlanId, productLimitNoticeLevel, sellablePlanIds, type PlanId } from "@ai-ec/core/pricing";
 import { likelyAddress } from "@/lib/email-typo";
 import { formatStripeAmount, planLabel } from "@/lib/format";
+import { afterTrial, freeForGood, priceShown } from "@/lib/discount-copy";
 import { contractLine, planChangeLines } from "@/lib/plan-change";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { LoadFailed } from "@/components/Skeleton";
@@ -48,11 +49,6 @@ const STATUS_MESSAGE: Record<BillingStatus["status"], string | null> = {
 /** Whole days left in a trial, rounded up so the last partial day still reads "1日". */
 function trialDaysLeft(trialEndsAt: string): number {
   return Math.max(0, Math.ceil((new Date(trialEndsAt).getTime() - Date.now()) / 86_400_000));
-}
-
-function formatPrice(amount: number, currency: string, interval: string | null): string {
-  const formatted = formatStripeAmount(amount, currency);
-  return interval ? `${formatted} / ${interval === "month" ? "月" : interval === "year" ? "年" : interval}` : formatted;
 }
 
 /** What happens at 80% / 90% / 100% of the managed-product limit, and what to do about it. */
@@ -250,6 +246,7 @@ export default function PlanTab() {
 
   if (loading) return <div className="card card-pad">読み込み中...</div>;
 
+  const price = details?.subscription ? priceShown(details.subscription) : null;
   const cameBack = billing?.status === "canceled" || billing?.status === "canceled_grace";
   const canStartContract = cameBack || billing?.status === "pending_payment" || billing?.status === "trialing" || billing?.status === "trial_expired";
 
@@ -319,14 +316,11 @@ export default function PlanTab() {
             <Badge tone={billing.status === "active" ? "ok" : "warn"}>{STATUS_LABEL[billing.status]}</Badge>
           </div>
 
-          {details?.subscription?.priceAmount != null && details.subscription.priceCurrency && (
-            <div style={{ marginTop: "0.75rem", fontSize: "1.1rem", fontWeight: 700 }}>
-              {formatPrice(details.subscription.priceAmount, details.subscription.priceCurrency, details.subscription.priceInterval)}
-            </div>
-          )}
+          {price && <div style={{ marginTop: "0.75rem", fontSize: "1.1rem", fontWeight: 700 }}>{price.price}</div>}
+          {price?.note && <p style={{ margin: "0.2rem 0 0", fontSize: "0.82rem", color: "var(--fg-muted)" }}>{price.note}</p>}
           {details?.subscription?.currentPeriodEnd && (
             <p style={{ margin: "0.3rem 0 0", fontSize: "0.82rem", color: "var(--fg-subtle)" }}>
-              {details.subscription.cancelAtPeriodEnd ? "契約終了日" : details.subscription.trialEnd ? "無料期間終了日(初回請求日)" : "次回更新日"}:{" "}
+              {details.subscription.cancelAtPeriodEnd ? "契約終了日" : details.subscription.trialEnd ? (freeForGood(details.subscription) ? "無料期間終了日" : "無料期間終了日(初回請求日)") : "次回更新日"}:{" "}
               {new Date(details.subscription.currentPeriodEnd).toLocaleDateString("ja-JP")}
             </p>
           )}
@@ -334,7 +328,7 @@ export default function PlanTab() {
             <div className="auth-callout" style={{ marginTop: "0.75rem" }}>
               <span>
                 現在無料期間中です。{new Date(details.subscription.trialEnd).toLocaleDateString("ja-JP")}
-                まではご利用料金は発生しません。それ以降は登録済みのお支払い方法へ自動的に請求されます。
+                まではご利用料金は発生しません。{afterTrial(details.subscription)}
               </span>
             </div>
           )}
@@ -467,6 +461,7 @@ export default function PlanTab() {
                       : "次回更新日"}
                     にご利用が終了します。それまでは引き続きご利用いただけます。終わったあと、このサービスから eBay
                     に出した商品は順に取り下げます。BASE のお店と商品はそのままです。
+                    {details.subscription.discount && "いまの割引もなくなります。もう一度契約しても、割引は付きません。"}
                   </p>
                   <div style={{ display: "flex", gap: "0.6rem" }}>
                     <button type="button" className="secondary" onClick={() => setConfirmingCancel(false)} style={{ flex: 1 }}>

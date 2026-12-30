@@ -35,6 +35,10 @@ describe("what the seller reads before the plan changes", () => {
   it("shows what an older contract really costs", () => {
     expect(said({ priceNow: 7000 })).toContain("毎月7,000円 → 毎月7,980円");
   });
+  it("says that the prices are before the discount, only when there is one", () => {
+    expect(said({ subscription: { ...trial, discount: { priceAmount: 0, until: null } } })).toContain("割引の前の金額です");
+    expect(said({ subscription: { ...trial, discount: null } })).not.toContain("割引");
+  });
   it("warns when the smaller plan does not hold the shop's products", () => {
     const down = { from: "pro", to: "standard", priceNow: 7980 } as const;
     expect(said({ ...down, managedProducts: 1500 })).toContain("新しい商品は取り込まれなくなります");

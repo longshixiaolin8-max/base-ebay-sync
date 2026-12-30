@@ -4027,13 +4027,14 @@ describe("admin-api handler", () => {
           priceAmount: 980000,
           priceCurrency: "usd",
           priceInterval: "month",
+          discount: null,
           trialEnd: null,
         },
         billingEmail: "demo@example.com",
       });
     });
 
-    it("GET /admin/billing/details reports trialEnd while the free trial is running", async () => {
+    it("GET /admin/billing/details reports trialEnd and the price after a discount while the free trial is running", async () => {
       getTenantBillingStatusMock.mockResolvedValue({
         plan: "standard",
         status: "active",
@@ -4055,12 +4056,15 @@ describe("admin-api handler", () => {
             },
           ],
         },
+        discounts: [{ end: null, source: { type: "coupon", coupon: { duration: "forever", percent_off: 100, amount_off: null, currency: null } } }],
       });
 
       const res = await callHandler(makeEvent("GET", "/admin/billing/details"));
 
       expect(res.statusCode).toBe(200);
-      expect(JSON.parse(res.body!).subscription).toMatchObject({ trialEnd: new Date(1738368000 * 1000).toISOString() });
+      expect(JSON.parse(res.body!).subscription).toMatchObject({ discount: { priceAmount: 0, until: null }, trialEnd: new Date(1738368000 * 1000).toISOString() });
+      // Unexpanded, a discount is only an id and says nothing about the price.
+      expect(subscriptionsRetrieveMock).toHaveBeenLastCalledWith("sub_1", { expand: expect.arrayContaining(["discounts.source.coupon.applies_to"]) });
     });
 
     it("GET /admin/billing/details returns 400 when the (active) tenant somehow has no Stripe customer id", async () => {

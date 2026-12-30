@@ -51,6 +51,8 @@ export interface BillingDetails {
     priceAmount: number | null;
     priceCurrency: string | null;
     priceInterval: string | null;
+    /** On the next charge. priceAmount null: there is one, but how much is not certain; until null: no end. */
+    discount?: { priceAmount: number | null; until: string | null } | null;
     trialEnd: string | null;
   } | null;
   billingEmail: string | null;
