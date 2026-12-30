@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { apiErrorText, apiGet, apiPatch, apiPost } from "@/lib/api-client";
 import { billingErrorMessage } from "@/lib/billing-error-copy";
 // Browser-safe subpath: the package root also exports node:crypto-based helpers.
-import { PLAN_CATALOG, productLimitNoticeLevel, sellablePlanIds } from "@ai-ec/core/pricing";
+import { PLAN_CATALOG, isPlanId, productLimitNoticeLevel, sellablePlanIds, type PlanId } from "@ai-ec/core/pricing";
 import { likelyAddress } from "@/lib/email-typo";
 import { formatStripeAmount, planLabel } from "@/lib/format";
+import { contractLine, planChangeLines } from "@/lib/plan-change";
 import { useUnsavedGuard } from "@/lib/use-unsaved-guard";
 import { LoadFailed } from "@/components/Skeleton";
 import { useToast } from "@/components/Toast";
@@ -98,6 +99,9 @@ export function UsageRow({ label, used, limit, unit = "" }: { label: string; use
 /** The address and what it is for: nothing else in this card changes how the service works. */
 const TENANT_FIELDS = ["name", "address", "contactEmail"] as const;
 type TenantForm = Pick<TenantInfo, (typeof TENANT_FIELDS)[number]>;
+/** Stripe tells this service about the new plan a few seconds after it accepts the change. */
+const PLAN_CHECKS = 10;
+const PLAN_CHECK_MS = 2_000;
 const HINT = { fontSize: "0.75rem", color: "var(--fg-subtle)", fontWeight: 400 } as const;
 const formOf = ({ name, address, contactEmail }: TenantInfo): TenantForm => ({ name, address, contactEmail });
 
@@ -118,7 +122,11 @@ export default function PlanTab() {
   const [openingCheckout, setOpeningCheckout] = useState(false);
   const [canceling, setCanceling] = useState(false);
   const [confirmingCancel, setConfirmingCancel] = useState(false);
-  const [changingPlan, setChangingPlan] = useState<string | null>(null);
+  const [changingPlan, setChangingPlan] = useState<PlanId | null>(null);
+  const [confirmingPlan, setConfirmingPlan] = useState<PlanId | null>(null);
+  /** Accepted by Stripe, and not yet the plan this service knows. */
+  const [planOnTheWay, setPlanOnTheWay] = useState<PlanId | null>(null);
+  const left = useRef(false);
 
   function loadTenant() {
     setTenantFailed(false);
@@ -133,7 +141,15 @@ export default function PlanTab() {
       });
   }
 
+  function loadUsageAndDetails() {
+    return Promise.all([
+      apiGet<UsageStatus>("/admin/usage").then(setUsage).catch(() => undefined),
+      apiGet<BillingDetails>("/admin/billing/details").then(setDetails).catch(() => undefined),
+    ]);
+  }
+
   useEffect(() => {
+    left.current = false;
     apiGet<BillingStatus>("/admin/billing/status")
       .then(setBilling)
       .catch((err) => notify(`請求情報を読み込めませんでした: ${apiErrorText(err)}`))
@@ -141,9 +157,11 @@ export default function PlanTab() {
     // /admin/usage and /admin/billing/details both sit behind the normal billing-active
     // gate -- an inactive tenant simply won't get these numbers, which is fine since the
     // status card above already explains why access is blocked.
-    apiGet<UsageStatus>("/admin/usage").then(setUsage).catch(() => undefined);
-    apiGet<BillingDetails>("/admin/billing/details").then(setDetails).catch(() => undefined);
+    void loadUsageAndDetails();
     loadTenant();
+    return () => {
+      left.current = true;
+    };
   }, []);
 
   async function openPortal() {
@@ -157,20 +175,30 @@ export default function PlanTab() {
     }
   }
 
-  async function changePlan(plan: string) {
+  async function changePlan(plan: PlanId) {
     setChangingPlan(plan);
     try {
       await apiPost("/admin/billing/change-plan", { plan });
-      // Stripe's own customer.subscription.updated webhook is what actually persists the
-      // new plan (see stripe-webhook's handler) once Stripe confirms the change -- this
-      // response only means the request was accepted, so billing.plan here deliberately
-      // isn't optimistically updated to avoid showing a plan that hasn't actually taken
-      // effect yet.
-      notify("プラン変更をリクエストしました。反映まで少し時間がかかる場合があります。", "success");
     } catch (err) {
       notify(billingErrorMessage(err, "プラン変更に失敗しました。しばらくしてからもう一度お試しください。"));
+      return;
     } finally {
       setChangingPlan(null);
+    }
+    setConfirmingPlan(null);
+    setPlanOnTheWay(plan);
+    // Stripe's customer.subscription.updated webhook is what stores the new plan. Until it has,
+    // the old plan's name and price here would say that nothing happened.
+    for (let i = 0; i < PLAN_CHECKS && !left.current; i++) {
+      await new Promise((done) => setTimeout(done, PLAN_CHECK_MS));
+      const now = await apiGet<BillingStatus>("/admin/billing/status").catch(() => null);
+      if (now?.plan !== plan) continue;
+      await loadUsageAndDetails();
+      if (left.current) return;
+      setBilling(now);
+      setPlanOnTheWay(null);
+      notify(`「${planLabel(plan)}」に変更しました。`, "success");
+      return;
     }
   }
 
@@ -342,6 +370,9 @@ export default function PlanTab() {
           {STATUS_MESSAGE[billing.status] && (
             <p style={{ marginTop: "1rem", fontSize: "0.85rem", color: "var(--fg-muted)" }}>{STATUS_MESSAGE[billing.status]}</p>
           )}
+          {canStartContract && isPlanId(billing.plan) && (
+            <p style={{ margin: "1rem 0 0", fontSize: "0.85rem" }}>{contractLine(billing.plan, billing.status)}</p>
+          )}
           {canStartContract ? (
             <button type="button" onClick={resumeCheckout} disabled={openingCheckout} style={{ marginTop: "1.25rem", width: "100%" }}>
               {openingCheckout
@@ -360,20 +391,55 @@ export default function PlanTab() {
           {billing.status === "active" && (
             <div style={{ marginTop: "1rem", borderTop: "1px solid var(--border)", paddingTop: "0.75rem" }}>
               <p style={{ margin: "0 0 0.6rem", fontSize: "0.82rem", color: "var(--fg-muted)" }}>プランを変更</p>
-              <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                {AVAILABLE_PLANS.map((plan) => (
-                  <button
-                    key={plan}
-                    type="button"
-                    className={plan === billing.plan ? undefined : "secondary"}
-                    disabled={plan === billing.plan || changingPlan !== null}
-                    onClick={() => changePlan(plan)}
-                    style={{ flex: 1 }}
-                  >
-                    {changingPlan === plan ? "変更中..." : planLabel(plan)}
-                  </button>
-                ))}
-              </div>
+              {planOnTheWay ? (
+                <p role="status" className="settings-disabled-note">
+                  <span>
+                    「{planLabel(planOnTheWay)}」への変更を受け付けました。画面に出るまで1分ほどかかることがあります。変わらないときは、この画面を開き直してください。
+                  </span>
+                </p>
+              ) : confirmingPlan && isPlanId(billing.plan) ? (
+                <div
+                  role="alertdialog"
+                  aria-label={`${planLabel(confirmingPlan)}に変更しますか？`}
+                  className="connection-card-confirm"
+                  style={{ borderTop: 0, paddingTop: 0 }}
+                >
+                  <strong>{planLabel(confirmingPlan)}に変更しますか？</strong>
+                  <ul>
+                    {planChangeLines({
+                      from: billing.plan,
+                      to: confirmingPlan,
+                      priceNow: details?.subscription?.priceCurrency === "jpy" ? details.subscription.priceAmount : null,
+                      subscription: details?.subscription ?? null,
+                      managedProducts: usage?.products.used ?? null,
+                    }).map((line) => (
+                      <li key={line}>{line}</li>
+                    ))}
+                  </ul>
+                  <div style={{ display: "flex", gap: "0.6rem" }}>
+                    <button type="button" className="secondary" onClick={() => setConfirmingPlan(null)} disabled={changingPlan !== null} style={{ flex: 1 }}>
+                      やめる
+                    </button>
+                    <button type="button" onClick={() => changePlan(confirmingPlan)} disabled={changingPlan !== null} style={{ flex: 1 }}>
+                      {changingPlan ? "変更中..." : "変更する"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ display: "grid", gap: "0.5rem" }}>
+                  {AVAILABLE_PLANS.map((plan) =>
+                    plan === billing.plan ? (
+                      <p key={plan} style={{ margin: 0, fontSize: "0.85rem" }}>
+                        いまのプラン: <strong>{planLabel(plan)}</strong>
+                      </p>
+                    ) : (
+                      <button key={plan} type="button" className="secondary" onClick={() => setConfirmingPlan(plan)}>
+                        {planLabel(plan)}(月{PLAN_CATALOG[plan].monthlyPriceJpy.toLocaleString("ja-JP")}円)に変更する
+                      </button>
+                    ),
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -386,7 +452,7 @@ export default function PlanTab() {
             </p>
           )}
           {details?.billingEmail && (
-            <p style={{ margin: "0.3rem 0 0", fontSize: "0.8rem", color: "var(--fg-subtle)" }}>請求先メール: {details.billingEmail}</p>
+            <p style={{ margin: "0.75rem 0 0", fontSize: "0.8rem", color: "var(--fg-subtle)" }}>請求先メール: {details.billingEmail}</p>
           )}
 
           {billing.status === "active" && details?.subscription && !details.subscription.cancelAtPeriodEnd && (

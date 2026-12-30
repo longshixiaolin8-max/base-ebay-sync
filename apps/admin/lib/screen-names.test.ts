@@ -60,6 +60,11 @@ describe("names in the guidance", () => {
     expect(SCREENS.filter((f) => !known.test(f)).flatMap((f) => shown(f).map((line) => `${f}: ${line.trim()}`))).toEqual([]);
   });
 
+  it("never ask for a card: its number is typed on Stripe's own page", () => {
+    const card = /cc-(number|csc|exp)|cardNumber|card_number|\bcvc\b/i;
+    expect([...SCREENS, ...SERVER].filter((f) => card.test(text(f)))).toEqual([]);
+  });
+
   it("call what the seller paid for a product by one name", () => {
     const other = /仕入(原価|価格|れ価格)/;
     expect([...SCREENS, ...SERVER].filter((f) => other.test(text(f)))).toEqual([]);
