@@ -19,6 +19,7 @@ import { addProductToBase, addProductToEbay, CrossListError } from "./cross-list
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { orderRange } from "./order-range.js";
+import { DISCOUNT_EXPAND, discountedPrice, type DiscountedPrice } from "./discounted-price.js";
 import { putAwayGone } from "./gone-from-base.js";
 import { declineRestock, orderRestockState, restockOrder } from "./order-restock.js";
 import { refusedAspectsJa } from "./aspect-refusal.js";
@@ -1069,11 +1070,12 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
             priceAmount: number | null;
             priceCurrency: string | null;
             priceInterval: string | null;
+            discount: DiscountedPrice | null;
             trialEnd: string | null;
           }
         | null = null;
       if (billing.stripeSubscriptionId) {
-        const sub = await stripe.subscriptions.retrieve(billing.stripeSubscriptionId);
+        const sub = await stripe.subscriptions.retrieve(billing.stripeSubscriptionId, { expand: DISCOUNT_EXPAND });
         // Stripe moved the billing-period fields off the subscription itself and onto
         // each subscription item in newer API versions -- this platform's subscriptions
         // are always single-item (one flat plan, see plan-limits.ts), so the first item
@@ -1087,6 +1089,7 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
           priceAmount: item?.price.unit_amount ?? null,
           priceCurrency: item?.price.currency ?? null,
           priceInterval: item?.price.recurring?.interval ?? null,
+          discount: discountedPrice(sub),
           // Set only while the free trial (signup's own subscription_data.trial_period_days)
           // is still running; null once it ends, whether the card was successfully charged
           // or the subscription lapsed -- the billing page uses this to show the operator

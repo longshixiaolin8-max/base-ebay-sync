@@ -11,7 +11,7 @@ export interface PlanChange {
   /** What Stripe charges now, in yen: an older contract can cost other than today's price. */
   priceNow: number | null;
   /** null: Stripe could not be read. */
-  subscription: { currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; trialEnd: string | null } | null;
+  subscription: { currentPeriodEnd: string | null; cancelAtPeriodEnd: boolean; trialEnd: string | null; discount?: object | null } | null;
   managedProducts: number | null;
 }
 
@@ -20,6 +20,9 @@ export function planChangeLines({ from, to, priceNow, subscription, managedProdu
   const [a, b] = [PLAN_CATALOG[from], PLAN_CATALOG[to]];
   const old = priceNow ?? a.monthlyPriceJpy;
   const lines = [`料金: ${yen(old)} → ${yen(b.monthlyPriceJpy)}(税込)`];
+  if (subscription?.discount) {
+    lines.push("いまの契約には割引が付いています。ここに出ている料金は、どれも割引の前の金額です。割引後の金額は、変更したあとにこの画面で確かめてください。");
+  }
 
   const end = subscription?.currentPeriodEnd ?? null;
   if (subscription?.cancelAtPeriodEnd) {
