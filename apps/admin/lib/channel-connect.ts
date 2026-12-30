@@ -97,6 +97,9 @@ const RESULT_MESSAGES: Record<string, string> = {
     "の別のお店でログインしていたので、つなぎませんでした。いまのお店とのつなぎは、そのままです。つなげるお店は1つです。いまのお店をつなぎ直すときは、BASE でそのお店にログインしてから、もう一度押してください。",
 };
 
+const NEW_SHOP =
+  "前とは別のお店です。前のお店の商品もここに残っていますが、もう在庫は合わせられません。前のお店に戻すときは「接続解除」を押し、BASE で前のお店にログインしてから、つなぎ直してください。";
+
 /**
  * The toast for the `?oauth=<channel>&result=<outcome>` query the OAuth callbacks redirect
  * back with (see lambda-shared's oauthCallbackResult). null for anything unrecognized.
@@ -104,6 +107,7 @@ const RESULT_MESSAGES: Record<string, string> = {
 export function oauthResultMessage(channel: string | null, result: string | null): { message: string; type: "success" | "error" } | null {
   if (!channel || !result || !(channel in CHANNEL_META)) return null;
   const title = CHANNEL_META[channel as DisplayedChannel].title;
+  if (result === "connected_new_shop") return { message: `${title}と接続しました。${NEW_SHOP}`, type: "error" };
   if (result === "connected") return { message: `${title}と接続しました。`, type: "success" };
   const suffix = RESULT_MESSAGES[result];
   return suffix ? { message: `${title}${suffix}`, type: "error" } : null;

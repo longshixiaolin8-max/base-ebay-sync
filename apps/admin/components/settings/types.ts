@@ -92,4 +92,6 @@ export interface ConnectionsResponseLite {
   base: ConnectionDetailLite;
   ebay: ConnectionDetailLite;
   shopify: ConnectionDetailLite;
+  /** Products on eBay now that are left without that site when it is disconnected. */
+  onEbay?: { base: number; ebay: number };
 }

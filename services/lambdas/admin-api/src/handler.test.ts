@@ -86,6 +86,7 @@ const markSnsStatusMock = vi.fn();
 const transitionOrderStatusMock = vi.fn();
 const upsertSnsScriptMock = vi.fn();
 const computeChannelSyncStateMock = vi.fn();
+const onEbayNowMock = vi.fn().mockResolvedValue({ base: 0, ebay: 0 });
 const getLatestSyncedAtMock = vi.fn().mockResolvedValue(null);
 const getTenantBillingStatusMock = vi.fn().mockResolvedValue({ plan: "standard", status: "active", stripeCustomerId: null });
 const countProductsMock = vi.fn().mockResolvedValue(0);
@@ -307,6 +308,7 @@ vi.mock("@ai-ec/db", () => ({
   transitionOrderStatus: (...args: unknown[]) => transitionOrderStatusMock(...args),
   upsertSnsScript: (...args: unknown[]) => upsertSnsScriptMock(...args),
   computeChannelSyncState: (...args: unknown[]) => computeChannelSyncStateMock(...args),
+  onEbayNow: (...args: unknown[]) => onEbayNowMock(...args),
   getTenantBillingStatus: (...args: unknown[]) => getTenantBillingStatusMock(...args),
   // Same logic as @ai-ec/db's real effectiveBillingStatus (pure; tested there).
   effectiveBillingStatus: (row: { status: string; trialEndsAt?: Date | null }) =>
@@ -926,9 +928,12 @@ describe("admin-api handler", () => {
       computeChannelSyncStateMock.mockImplementation((..._args: unknown[]) => Promise.resolve({ channel: "base", state: "HEALTHY", reasons: [] }));
       getLatestSyncedAtMock.mockResolvedValue(null);
 
+      onEbayNowMock.mockResolvedValueOnce({ base: 2, ebay: 3 });
       const res = await callHandler(makeEvent("GET", "/admin/sync/connections"));
       expect(res.statusCode).toBe(200);
       const parsed = JSON.parse(res.body!);
+      expect(parsed.onEbay).toEqual({ base: 2, ebay: 3 });
+      expect(onEbayNowMock).toHaveBeenLastCalledWith(fakeDb, TENANT_A);
       expect(parsed.base).toEqual({ connected: false, externalAccountId: null, expiresAt: null, lastSyncedAt: null, state: "HEALTHY", reasons: [] });
       expect(parsed.ebay).toEqual({ connected: false, externalAccountId: null, expiresAt: null, lastSyncedAt: null, state: "HEALTHY", reasons: [] });
       expect(parsed.shopify).toEqual({ connected: false, externalAccountId: null, expiresAt: null, lastSyncedAt: null, state: "HEALTHY", reasons: [] });

@@ -35,7 +35,8 @@ vi.mock("@ai-ec/lambda-shared", () => ({
 }));
 
 const resumeJobsMock = vi.fn().mockResolvedValue(0);
-vi.mock("@ai-ec/db", () => ({ resumeJobsAfterReconnect: (...args: unknown[]) => resumeJobsMock(...args) }));
+const otherShopMock = vi.fn().mockResolvedValue(false);
+vi.mock("@ai-ec/db", () => ({ otherBaseShopsProducts: (...args: unknown[]) => otherShopMock(...args), resumeJobsAfterReconnect: (...args: unknown[]) => resumeJobsMock(...args) }));
 
 const handlerModule = await import("./handler.js");
 const { callback } = handlerModule;
@@ -68,6 +69,19 @@ describe("oauth-base callback", () => {
     expect(res.statusCode).toBe(200);
     expect(resumeJobsMock.mock.calls).toEqual([[expect.anything(), "tenant-a", "base"]]);
     logged.mockRestore();
+  });
+
+  it("says that it is another shop, and sends that shop nothing of the old one", async () => {
+    getAuthenticatedShopIdMock.mockResolvedValue("shop-2");
+    resumeJobsMock.mockClear();
+    otherShopMock.mockResolvedValueOnce(true);
+    const res = (await callback(makeEvent({ code: "abc", state: "s" }))) as { statusCode: number };
+    expect(res.statusCode).toBe(200);
+    expect(otherShopMock).toHaveBeenLastCalledWith(expect.anything(), "tenant-a", "shop-2");
+    expect(oauthCallbackResultMock).toHaveBeenLastCalledWith("base", "connected_new_shop", expect.anything());
+    expect(resumeJobsMock).not.toHaveBeenCalled();
+    // Asked before this connection is itself the last one in the log.
+    expect(otherShopMock.mock.invocationCallOrder.at(-1)!).toBeLessThan(recordAuditLogMock.mock.invocationCallOrder.at(-1)!);
   });
 
   it("never echoes state errors, tokens or external API error messages", async () => {

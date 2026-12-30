@@ -81,6 +81,7 @@ describe("channel-connect", () => {
 
   it("turns the OAuth callback's redirect query into a toast", () => {
     expect(oauthResultMessage("base", "connected")).toEqual({ message: "BASEと接続しました。", type: "success" });
+    expect(oauthResultMessage("base", "connected_new_shop")).toMatchObject({ type: "error", message: expect.stringMatching(/^BASEと接続しました。前とは別のお店です。/) });
     expect(oauthResultMessage("base", "other_shop")).toMatchObject({ type: "error", message: expect.stringMatching(/^BASEの別のお店でログインしていたので/) });
     expect(oauthResultMessage("shopify", "denied")?.type).toBe("error");
     expect(oauthResultMessage("amazon", "connected")).toBeNull();

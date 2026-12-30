@@ -33,3 +33,25 @@ export function connectionText(
       return { label: "不安定", tone: "warn", text: "うまくいかないことが増えています。「同期エラー」で確かめてください。" };
   }
 }
+
+/**
+ * What disconnecting does, before the seller confirms. `onEbay`: products on eBay that are left
+ * without this site; null when the number is not known.
+ */
+export function disconnectWarning(channel: "base" | "ebay" | "shopify", onEbay: number | null): string[] {
+  const again = "あとで同じところにつなぎ直せば、続きから使えます。";
+  if (channel === "shopify") return ["商品と注文のやりとりが止まります。", again];
+  const number = onEbay === null ? "eBay に出品中の商品があれば、そのまま売られ続けます。" : `eBay に出品中の${onEbay}件は、そのまま売られ続けます。`;
+  if (channel === "base") {
+    return [
+      "BASE の商品・在庫・注文を読めなくなります。",
+      ...(onEbay === 0 ? [] : [`${number}BASE で売れても eBay の在庫は減らないので、同じ商品が2回売れることがあります。`]),
+      again,
+    ];
+  }
+  return [
+    "eBay への出品と、eBay の注文の読み込みが止まります。",
+    ...(onEbay === 0 ? [] : [`${number}売れても BASE の在庫は減りません。止めたい商品は、解除の前に eBay の出品を終えてください。`]),
+    again,
+  ];
+}

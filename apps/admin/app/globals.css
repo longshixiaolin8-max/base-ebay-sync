@@ -5309,6 +5309,21 @@ tr[data-active="true"] {
 }
 
 /* Connection settings: what "接続する" does, and Shopify's inline store-domain field. */
+.connection-card-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  border-top: 1px solid var(--border);
+  padding-top: 0.75rem;
+  font-size: 0.82rem;
+  line-height: 1.6;
+}
+
+.connection-card-confirm ul {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
 .connection-card-hint {
   margin: 0;
   font-size: 0.75rem;

@@ -4,13 +4,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { apiErrorText, apiGet, apiPost } from "@/lib/api-client";
 import { connectReturnPath, describeConnectError, describeConnectionsLoadError, goConnect, oauthResultMessage } from "@/lib/channel-connect";
-import { connectionText } from "@/lib/connection-copy";
+import { connectionText, disconnectWarning } from "@/lib/connection-copy";
 import { relativeTime } from "@/lib/format";
 import { CHANNEL_META, DISPLAYED_CHANNELS, type DisplayedChannel } from "@/lib/channel-meta";
 import { useToast } from "@/components/Toast";
-import { Card } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
-import { PlugIcon } from "@/components/icons";
 import type { ConnectionDetailLite, ConnectionsResponseLite } from "./types";
 
 function ConnectionRow({
@@ -21,6 +19,10 @@ function ConnectionRow({
   onCheck,
   onConnect,
   onDisconnect,
+  onEbay,
+  confirming,
+  onCancelDisconnect,
+  onConfirmDisconnect,
   checking,
   disconnecting,
   redirecting,
@@ -32,6 +34,10 @@ function ConnectionRow({
   onCheck: () => void;
   onConnect: (shop?: string) => void;
   onDisconnect: () => void;
+  onEbay: number | null;
+  confirming: boolean;
+  onCancelDisconnect: () => void;
+  onConfirmDisconnect: () => void;
   checking: boolean;
   disconnecting: boolean;
   redirecting: boolean;
@@ -126,7 +132,26 @@ function ConnectionRow({
         </form>
       )}
 
-      {!askingShop && (
+      {confirming && (
+        <div role="alertdialog" aria-label={`${meta.title}の接続を解除しますか？`} className="connection-card-confirm">
+          <strong>{meta.title}の接続を解除しますか？</strong>
+          <ul>
+            {disconnectWarning(channel, onEbay).map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+          <div className="connection-card-actions">
+            <button type="button" className="secondary" onClick={onCancelDisconnect} disabled={disconnecting}>
+              やめる
+            </button>
+            <button type="button" className="danger" onClick={onConfirmDisconnect} disabled={disconnecting}>
+              {disconnecting ? "解除中..." : "接続を解除する"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!askingShop && !confirming && (
         <div className="connection-card-actions">
           <button type="button" className={connected ? "secondary" : undefined} onClick={handleConnectClick} disabled={redirecting || loading}>
             {connectLabel}
@@ -135,8 +160,8 @@ function ConnectionRow({
             {checking ? "確認中..." : "接続確認"}
           </button>
           {connected && (
-            <button type="button" className="secondary" style={{ color: "var(--danger)" }} onClick={onDisconnect} disabled={disconnecting}>
-              {disconnecting ? "解除中..." : "接続解除"}
+            <button type="button" className="secondary" style={{ color: "var(--danger)" }} onClick={onDisconnect}>
+              接続解除
             </button>
           )}
         </div>
@@ -236,50 +261,13 @@ export default function ConnectionsTab() {
             }}
             onConnect={(shop) => void handleConnect(channel, shop)}
             onDisconnect={() => setConfirmDisconnect(channel)}
+            onEbay={channel === "shopify" ? null : (connections?.onEbay?.[channel] ?? null)}
+            confirming={confirmDisconnect === channel}
+            onCancelDisconnect={() => setConfirmDisconnect(null)}
+            onConfirmDisconnect={() => void handleDisconnect(channel)}
           />
         ))}
       </div>
-
-      {confirmDisconnect && (
-        <Card style={{ marginTop: "1.25rem", maxWidth: 480 }}>
-          <p style={{ margin: "0 0 0.75rem", fontSize: "0.85rem" }}>
-            {CHANNEL_META[confirmDisconnect].title}
-            の接続を解除すると、以降の同期・出品操作が行えなくなります。よろしいですか？
-          </p>
-          <div style={{ display: "flex", gap: "0.6rem" }}>
-            <button type="button" className="secondary" onClick={() => setConfirmDisconnect(null)} style={{ flex: 1 }}>
-              やめる
-            </button>
-            <button
-              type="button"
-              onClick={() => handleDisconnect(confirmDisconnect)}
-              disabled={disconnecting !== null}
-              style={{ flex: 1, background: "var(--danger)" }}
-            >
-              接続を解除する
-            </button>
-          </div>
-        </Card>
-      )}
-
-      <Card style={{ marginTop: "1.25rem" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "0.6rem" }}>
-          <PlugIcon width={18} height={18} />
-          <h2 style={{ fontSize: "0.95rem", margin: 0 }}>外部サービスを追加</h2>
-        </div>
-        <p className="settings-disabled-note">
-          このプラットフォームが対応する外部サービスは現在BASE・eBay・Shopifyの3つのみです。他サービスとの連携は未提供のため、追加ボタンは無効化しています。
-        </p>
-        <button
-          type="button"
-          className="secondary"
-          disabled
-          title="このプラットフォームが対応する外部サービスは現在BASE・eBay・Shopifyの3つのみです。他サービスとの連携は未提供です"
-          style={{ marginTop: "0.75rem" }}
-        >
-          外部サービスを追加(未提供)
-        </button>
-      </Card>
     </div>
   );
 }
