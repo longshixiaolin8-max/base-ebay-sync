@@ -17,4 +17,4 @@ if (process.env.NODE_ENV === "production" && !LEGAL_INFO.email) {
 }
 
 export const TERMS_VERSION = "2026-10-03";
-export const PRIVACY_VERSION = "2026-10-11";
+export const PRIVACY_VERSION = "2026-12-30";
