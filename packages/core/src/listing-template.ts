@@ -145,14 +145,16 @@ function sameText(a: string, b: string): boolean {
  */
 export function baseSideEdit(
   product: { title: string; descriptionJa: string; priceJpy: number },
-  item: { title: string; descriptionHtml: string; priceJpy: number },
+  /** As BASE gives it: a value it leaves out says nothing of a change. */
+  item: { title: string | null; descriptionHtml: string | null; priceJpy: number | null },
   template: string | null | undefined,
 ): { titleJa?: string; descriptionJa?: string; priceJpy?: number } | null {
   const edit: { titleJa?: string; descriptionJa?: string; priceJpy?: number } = {};
-  if (item.title.trim() && item.title.trim() !== product.title.trim()) edit.titleJa = item.title.trim();
-  const description = stripBaseTemplate(item.descriptionHtml, template);
-  if (!sameText(description, product.descriptionJa)) edit.descriptionJa = description;
-  if (Number.isInteger(item.priceJpy) && item.priceJpy > 0 && item.priceJpy !== product.priceJpy) edit.priceJpy = item.priceJpy;
+  const title = item.title?.trim();
+  if (title && title !== product.title.trim()) edit.titleJa = title;
+  const description = typeof item.descriptionHtml === "string" ? stripBaseTemplate(item.descriptionHtml, template) : null;
+  if (description !== null && !sameText(description, product.descriptionJa)) edit.descriptionJa = description;
+  if (item.priceJpy !== null && Number.isInteger(item.priceJpy) && item.priceJpy > 0 && item.priceJpy !== product.priceJpy) edit.priceJpy = item.priceJpy;
   return Object.keys(edit).length > 0 ? edit : null;
 }
 

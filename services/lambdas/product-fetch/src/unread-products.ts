@@ -32,7 +32,7 @@ export class UnreadProducts {
   private readonly before: Set<string>;
   private readonly again: Set<string>;
   private readonly settled = new Set<string>();
-  private failed: Array<{ item: ExternalProduct; tell: boolean }> = [];
+  private failed: Array<{ item: ExternalProduct; tell: boolean; madeHere?: string }> = [];
   private inARow = 0;
 
   constructor(before: readonly string[], now: Date) {
@@ -66,10 +66,11 @@ export class UnreadProducts {
     return !known && ++this.inARow >= FAILED_IN_A_ROW;
   }
 
-  /** Read, and not kept: the database would not hold what BASE says of it. Told once, like the others. */
-  unsaved(item: ExternalProduct): void {
+  /** Read, and not kept: the database would not hold what BASE says of it. Told once, like the others.
+   *  `madeHere`: the product of this service's own it is the BASE listing of; its stock comes another way. */
+  unsaved(item: ExternalProduct, madeHere?: string): void {
     this.settled.delete(item.externalId);
-    this.failed.push({ item, tell: !this.before.has(item.externalId) });
+    this.failed.push({ item, tell: !this.before.has(item.externalId), madeHere });
   }
 
   /** The shop's whole list was read: one not in it is gone from BASE. */
@@ -85,9 +86,9 @@ export class UnreadProducts {
       const skus = failed.map((f) => `base-${f.item.externalId}`);
       const rows = await db.select({ id: productMaster.id, sku: productMaster.sku }).from(productMaster).where(and(eq(productMaster.tenantId, tenantId), inArray(productMaster.sku, skus)));
       const productIds = new Map(rows.map((r) => [r.sku, r.id]));
-      for (const { item, tell } of failed) {
-        const productId = productIds.get(`base-${item.externalId}`) ?? null;
-        if (productId) await stockOnly(db, tenantId, productId, item);
+      for (const { item, tell, madeHere } of failed) {
+        const productId = madeHere ?? productIds.get(`base-${item.externalId}`) ?? null;
+        if (productId && !madeHere) await stockOnly(db, tenantId, productId, item);
         if (!tell) continue;
         const title = (item.title ?? "") || "名前のない商品";
         await recordSyncError(db, {
@@ -96,7 +97,9 @@ export class UnreadProducts {
           channel: null,
           productId,
           errorCode: BASE_PRODUCT_UNREAD_CODE,
-          errorMessage: productId
+          errorMessage: madeHere
+            ? `「${title}」の、BASE で直した内容を取り込めません。`
+            : productId
             ? `「${title}」の、BASE で直した内容を読み込めません。在庫の数は取り込んでいます。`
             : `BASE の商品「${title}」が、まだこのサービスに入っていません。`,
           payload: { externalProductId: item.externalId },

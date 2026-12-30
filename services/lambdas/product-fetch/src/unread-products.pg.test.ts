@@ -207,6 +207,32 @@ describe.skipIf(!DATABASE_URL)("a product BASE cannot show (real Postgres)", () 
     expect(await notices()).toEqual([]);
   });
 
+  it.each([
+    ["a price past any limit", { price: 3_000_000_000 }, true],
+    // Left out by BASE: no change, nothing to tell.
+    ["no price", { price: null }, false],
+    ["no name", { title: null }, false],
+    ["no text", { detail: null }, false],
+  ])("goes on when a product made here is changed on BASE to %s, and takes the next change", async (_what, bad, told) => {
+    const [mine] = await db.execute<{ id: string }>(sql`INSERT INTO product_master (tenant_id, sku, source_channel, title, description_ja, price_jpy, content_hash, updated_at)
+      VALUES (${tenantId}, 'app-NL00000000000000A2', 'ebay', 'ここで作った商品', '見本です。', 5000, 'h', '2026-01-01') RETURNING id`);
+    await db.execute(sql`INSERT INTO channel_listings (tenant_id, product_id, channel, status, external_id) VALUES (${tenantId}, ${mine!.id}, 'base', 'published', '1')`);
+    const now = async () => (await db.execute<{ title: string; price_jpy: number }>(sql`SELECT title, price_jpy FROM product_master WHERE id = ${mine!.id}`))[0];
+    add(1, 2);
+    shop[0]!.title = "ここで作った商品";
+    odd[1] = bad;
+    await poll();
+    await poll(15);
+    expect(await stock()).toEqual({ "base-2": 1 });
+    expect(await now()).toEqual({ title: "ここで作った商品", price_jpy: 5000 });
+    expect(await notices()).toEqual(told ? [["base_product_unread", "1", false, null, true]] : []);
+
+    odd[1] = { price: 6000 };
+    await poll(30);
+    expect((await now())!.price_jpy).toBe(6000);
+    expect(await notices()).toEqual(told ? [["base_product_unread", "1", true, null, true]] : []);
+  });
+
   it("does not blame a product when the database itself fails", async () => {
     add(1, 2);
     await poll();
