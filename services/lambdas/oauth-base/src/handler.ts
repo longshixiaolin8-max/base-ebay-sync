@@ -10,7 +10,7 @@ import {
   verifyState,
   type BaseAppCredentials,
 } from "@ai-ec/lambda-shared";
-import { resumeJobsAfterReconnect } from "@ai-ec/db";
+import { otherBaseShopsProducts, resumeJobsAfterReconnect } from "@ai-ec/db";
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from "aws-lambda";
 
 function redirectUri(): string {
@@ -73,10 +73,13 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
   if (!(await saveOnlyOAuthToken(db, tenantId, "base", externalAccountId, tokens))) {
     return oauthCallbackResult("base", "other_shop", { statusCode: 409, body: "Another BASE shop is already connected" });
   }
-  // eBay sales BASE's stock was never told about while the login was broken go now. The shop is
-  // connected either way, so a failure here only gets logged.
+  // eBay sales BASE's stock was never told about while the login was broken go now -- not to
+  // another shop, which does not have those products. The shop is connected either way, so a
+  // failure here only gets logged.
+  let newShop = false;
   try {
-    await resumeJobsAfterReconnect(db, tenantId, "base");
+    newShop = await otherBaseShopsProducts(db, tenantId, externalAccountId);
+    if (!newShop) await resumeJobsAfterReconnect(db, tenantId, "base");
   } catch (err) {
     console.error(`could not resume jobs after the BASE reconnect: ${(err as Error).message.slice(0, 300)}`);
   }
@@ -88,5 +91,5 @@ export async function callback(event: APIGatewayProxyEventV2): Promise<APIGatewa
     entityId: `base/${externalAccountId}`,
   });
 
-  return oauthCallbackResult("base", "connected", { statusCode: 200, body: "BASE connected successfully. You may close this window." });
+  return oauthCallbackResult("base", newShop ? "connected_new_shop" : "connected", { statusCode: 200, body: "BASE connected successfully. You may close this window." });
 }

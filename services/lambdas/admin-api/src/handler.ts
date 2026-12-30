@@ -248,6 +248,7 @@ import {
   isUndefinedTable,
   upsertSnsScript,
   replaceAppProductImages,
+  onEbayNow,
 } from "@ai-ec/db";
 import {
   baseQuotaScope,
@@ -5019,8 +5020,11 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       // Built from IMPLEMENTED_CHANNELS (today: exactly base/ebay, same wire shape as before
       // this loop) rather than two hand-written connectionDetail("base")/("ebay") calls -- a
       // 3rd channel added to IMPLEMENTED_CHANNELS shows up here with zero further edits.
-      const entries = await Promise.all(IMPLEMENTED_CHANNELS.map(async (channel) => [channel, await connectionDetail(channel)] as const));
-      return json(200, Object.fromEntries(entries));
+      const [entries, onEbay] = await Promise.all([
+        Promise.all(IMPLEMENTED_CHANNELS.map(async (channel) => [channel, await connectionDetail(channel)] as const)),
+        onEbayNow(db, tenantId),
+      ]);
+      return json(200, { ...Object.fromEntries(entries), onEbay });
     }
 
     // 請求・設定ページの「接続解除」ボタン。deleteOAuthConnectionsForTenant が

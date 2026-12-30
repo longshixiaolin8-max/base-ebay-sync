@@ -3,6 +3,8 @@ import type { APIGatewayProxyResultV2 } from "aws-lambda";
 /** Why an OAuth callback ended the way it did -- the admin UI turns each into a message. */
 export type OAuthCallbackOutcome =
   | "connected"
+  /** Connected, and the products here are of the shop that was connected before. */
+  | "connected_new_shop"
   | "denied"
   | "invalid_request"
   | "invalid_state"
