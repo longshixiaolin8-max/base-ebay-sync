@@ -4977,13 +4977,13 @@ describe("admin-api handler", () => {
         fakeDb = createFakeDb([]);
         readBackupPageMock.mockResolvedValue({ rows: ['{"id":1}'], next: null });
         const plan = await callHandler(opsEvent("GET", "/admin/ops/backup"));
-        expect(JSON.parse(plan.body)).toEqual({ format: "f/1", tables: ["orders", "tenants"], lastSavedAt: null });
+        expect(JSON.parse(plan.body!)).toEqual({ format: "f/1", tables: ["orders", "tenants"], lastSavedAt: null });
         expect((await callHandler(opsEvent("GET", "/admin/ops/backup/signup_verifications"))).statusCode).toBe(404);
         const bad = opsEvent("GET", "/admin/ops/backup/orders");
         bad.queryStringParameters = { after: "not json" };
         expect((await callHandler(bad)).statusCode).toBe(400);
         const page = await callHandler(opsEvent("GET", "/admin/ops/backup/orders"));
-        expect(JSON.parse(page.body)).toEqual({ rows: ['{"id":1}'], next: null });
+        expect(JSON.parse(page.body!)).toEqual({ rows: ['{"id":1}'], next: null });
       });
 
       it("remembers when it was saved, not a number that is none", async () => {
