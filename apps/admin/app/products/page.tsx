@@ -7,7 +7,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { EBAY_INSERTION_FEE_NOTICE } from "@ai-ec/core/ebay-fee-preset";
 import { relativeTime } from "@/lib/format";
-import { BASE_FILTER_LABEL, baseBadge, type CatalogViews, chosenProducts, ebayBadge, EBAY_FILTER_LABEL, emptyListJa, PRODUCT_STATUS_LABEL, productTabs } from "@/lib/product-list";
+import { BASE_FILTER_LABEL, baseBadge, type CatalogViews, chosenProducts, ebayBadge, EBAY_FILTER_LABEL, emptyListJa, oldBaseStateJa, PRODUCT_STATUS_LABEL, productTabs } from "@/lib/product-list";
 import { useIsPhone } from "@/lib/use-is-phone";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
@@ -57,6 +57,7 @@ interface ProductListResponse {
   kpi: { total: number };
   /** How many products each tab holds, whatever is searched. */
   views: CatalogViews;
+  base?: { connected: boolean; unreadSince: string | null };
 }
 
 function formatJpy(value: number): string {
@@ -246,6 +247,7 @@ function ProductsPageInner() {
     void load();
   }
 
+  const oldBase = oldBaseStateJa(data?.base, rows);
   const selectedCount = selected.size;
   const none = selectedCount === 0 || bulkRunning;
   const searchBox = (
@@ -376,6 +378,14 @@ function ProductsPageInner() {
                 </div>
               )}
 
+              {oldBase && (
+                <p className="settings-disabled-note" role="status">
+                  <span>
+                    {oldBase}{" "}
+                    {data.base?.connected ? <Link href="/channel-sync">「同期の状況」で確かめる</Link> : <Link href="/onboarding">「BASE・eBayの接続」でつなぐ</Link>}
+                  </span>
+                </p>
+              )}
               <div className="products-list" aria-busy={loading}>
               {rows.length === 0 ? (
                 <div className="table-wrapper">

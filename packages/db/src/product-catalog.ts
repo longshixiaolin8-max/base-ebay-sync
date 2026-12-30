@@ -68,6 +68,8 @@ export interface CatalogPage {
   kpi: CatalogKpi;
   /** How many products each tab holds, whatever is searched. */
   views: Record<CatalogView, number>;
+  /** Whether the BASE states above can be old: no shop connected, or reading it has failed ever since `unreadSince`. */
+  base: { connected: boolean; unreadSince: string | null };
 }
 
 interface RawCatalogRow extends Record<string, unknown> {
@@ -76,6 +78,8 @@ interface RawCatalogRow extends Record<string, unknown> {
   kpi_draft: number;
   kpi_sold_out: number;
   kpi_needs_attention: number;
+  base_connected: boolean;
+  base_unread_since: Date | string | null;
   id: string | null;
   sku: string;
   title: string;
@@ -173,7 +177,10 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
         (SELECT count(*) FROM product_master WHERE tenant_id = ${tenantId} AND status = 'ai_generated')::int AS kpi_draft,
         (SELECT count(*) FROM product_master WHERE tenant_id = ${tenantId} AND status = 'sold_out')::int AS kpi_sold_out,
         (SELECT count(*) FROM channel_listings WHERE tenant_id = ${tenantId} AND channel = 'ebay'
-          AND (status = 'error' OR (status = 'published' AND last_error IS NOT NULL)))::int AS kpi_needs_attention
+          AND (status = 'error' OR (status = 'published' AND last_error IS NOT NULL)))::int AS kpi_needs_attention,
+        EXISTS (SELECT 1 FROM oauth_connections WHERE tenant_id = ${tenantId} AND channel = 'base') AS base_connected,
+        (SELECT min(created_at) FROM sync_errors WHERE tenant_id = ${tenantId} AND channel = 'base'
+          AND error_code = 'product_fetch_failed' AND product_id IS NULL AND NOT resolved) AS base_unread_since
     ),
     v AS (
       SELECT ${sql.join(
@@ -267,5 +274,7 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
   }
 
   const views = Object.fromEntries(CATALOG_VIEWS.map((name) => [name, Number(first?.[`view_${name}`] ?? 0)])) as Record<CatalogView, number>;
-  return { products, total, kpi, views };
+  // One read that goes through closes every failure before it (resolveRecoveredSyncErrors), so the oldest open one is when it began.
+  const unread = first?.base_unread_since ?? null;
+  return { products, total, kpi, views, base: { connected: Boolean(first?.base_connected), unreadSince: unread === null ? null : toIso(unread) } };
 }

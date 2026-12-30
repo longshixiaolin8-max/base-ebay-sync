@@ -35,6 +35,20 @@ export function baseStateOf(listing: { status: string; lastError?: string | null
   return listing.status === "published" && (listing.lastError === "hidden" || listing.lastError === "gone") ? listing.lastError : listing.status;
 }
 
+/**
+ * Said above the list when what it shows of BASE can be old. One failed read is tried again 15
+ * minutes later and is not worth a word, so it is said from the second on. Null: up to date.
+ */
+export function oldBaseStateJa(base: { connected: boolean; unreadSince: string | null } | undefined, products: { baseListingState: string | null }[], now = Date.now()): string | null {
+  if (!base || !products.some((p) => p.baseListingState !== null)) return null;
+  if (!base.connected) return "BASE とつながっていません。「BASE の状態」は、つながっていたときの内容です。";
+  const since = base.unreadSince ? Date.parse(base.unreadSince) : NaN;
+  if (!(now - since >= 20 * 60_000)) return null;
+  const minutes = Math.floor((now - since) / 60_000);
+  const ago = minutes < 60 ? `${minutes}分` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}時間` : `${Math.floor(minutes / 1440)}日`;
+  return `${ago}前から BASE を読み込めていません。「BASE の状態」は、それより前の内容です。`;
+}
+
 export interface CatalogViews {
   both: number;
   base_only: number;

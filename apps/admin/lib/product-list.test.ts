@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { baseBadge, baseStateOf, chosenProducts, ebayBadge, emptyListJa, productTabs } from "./product-list";
+import { baseBadge, baseStateOf, chosenProducts, ebayBadge, emptyListJa, oldBaseStateJa, productTabs } from "./product-list";
 
 describe("the product list", () => {
   it("says where each product stands on eBay, and why eBay refused it", () => {
@@ -31,6 +31,22 @@ describe("the product list", () => {
     expect(productTabs(3, none, "sold_out").at(-1)).toMatchObject({ id: "sold_out", count: 0 });
     expect(emptyListJa("both", false)).toContain("まだありません");
     expect(emptyListJa("both", true)).toBe("該当する商品がありません。");
+  });
+
+  it("says when the BASE states can be old, and not for one failed read", () => {
+    const now = Date.parse("2026-12-30T12:00:00Z");
+    const ago = (minutes: number) => ({ connected: true, unreadSince: new Date(now - minutes * 60_000).toISOString() });
+    const on = [{ baseListingState: "published" }];
+    expect(oldBaseStateJa({ connected: true, unreadSince: null }, on, now)).toBeNull();
+    expect(oldBaseStateJa(ago(14), on, now)).toBeNull();
+    expect(oldBaseStateJa(ago(25), on, now)).toContain("25分前から");
+    expect(oldBaseStateJa(ago(47 * 60 + 59), on, now)).toContain("47時間前から");
+    expect(oldBaseStateJa(ago(72 * 60), on, now)).toContain("3日前から");
+    expect(oldBaseStateJa({ connected: false, unreadSince: null }, on, now)).toContain("つながっていません");
+    // Nothing from BASE on the page: nothing that could be old. An answer without it says nothing either.
+    expect(oldBaseStateJa({ connected: false, unreadSince: null }, [{ baseListingState: null }], now)).toBeNull();
+    expect(oldBaseStateJa(undefined, on, now)).toBeNull();
+    expect(oldBaseStateJa({ connected: true, unreadSince: "?" }, on, now)).toBeNull();
   });
 
   it("keeps what was chosen on another page, with the newest state of what is on this one", () => {
