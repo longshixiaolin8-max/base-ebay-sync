@@ -62,6 +62,13 @@ function changed(now: number): ProductEditError {
   );
 }
 
+/** The item on BASE now; null when BASE says it does not have it. BASE's refusal is said in words, not as a failure of this service. */
+export async function readFromBase(access: BaseItemAccess) {
+  return access.getItem().catch((err: unknown) => {
+    throw new ProductEditError("base_unread", `BASE の今の内容を確かめられなかったため、何も変えていません。${baseRefusal(err)}`);
+  });
+}
+
 function busy(): ProductEditError {
   return new ProductEditError("stock_busy", "eBay で売れた分を BASE に反映しているところです。数分後にもう一度試してください。");
 }
@@ -86,7 +93,7 @@ export async function editStock(deps: ProductEditDeps, productId: string, edit: 
 
   const access = await deps.baseItem(itemId!);
   if (!access) throw new ProductEditError("base_not_connected", "BASE が接続されていません。設定から BASE を接続してください。");
-  const remote = await access.getItem();
+  const remote = await readFromBase(access);
   if (!remote) return writeStock(deps, productId, product, edit, null);
   if (inventory.ebaySoldSinceBaseSync > 0) throw busy();
   if (remote.hasVariations) {
@@ -145,7 +152,7 @@ async function editAppStock(
   if (baseItemId) {
     access = await deps.baseItem(baseItemId);
     if (!access) throw new ProductEditError("base_not_connected", "BASE が接続されていません。設定から BASE を接続してください。");
-    const remote = await access.getItem();
+    const remote = await readFromBase(access);
     if (remote && inventory.ebaySoldSinceBaseSync > 0) throw busy();
     if (remote && remote.quantity !== edit.seen) throw changed(remote.quantity);
     if (!remote) access = null;
@@ -154,7 +161,7 @@ async function editAppStock(
 }
 
 /** The number, on BASE first when the item is there, then here, then on eBay. */
-async function writeStock(deps: ProductEditDeps, productId: string, product: { contentHash: string }, edit: StockEdit, access: BaseItemAccess | null): Promise<StockEditResult> {
+export async function writeStock(deps: ProductEditDeps, productId: string, product: { contentHash: string }, edit: StockEdit, access: BaseItemAccess | null): Promise<StockEditResult> {
   const { db, tenantId } = deps;
   const fields = { stock: { before: edit.seen, after: edit.stock } } as unknown as FieldDiff;
   const changeId = await recordProductChange(db, {

@@ -289,7 +289,7 @@ vi.mock("@ai-ec/db", () => ({
   getInventoryBreakdown: (...args: unknown[]) => getInventoryBreakdownMock(...args),
   listCatalogProducts: (...args: unknown[]) => listCatalogProductsMock(...args),
   BASE_LISTING_STATES: ["published", "hidden", "none", "waiting", "failed", "gone"],
-  CATALOG_VIEWS: ["both", "base_only", "ebay_only", "nowhere", "sold_out", "attention"],
+  CATALOG_VIEWS: ["both", "base_only", "ebay_only", "nowhere", "sold_out", "attention", "gone"],
   getLiveOrderProfit: (...args: unknown[]) => getLiveOrderProfitMock(...args),
   getSnsContent: (...args: unknown[]) => getSnsContentMock(...args),
   InvalidOrderTransitionError: InvalidOrderTransitionErrorFake,

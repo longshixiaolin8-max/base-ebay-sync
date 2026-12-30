@@ -98,7 +98,7 @@ describe.skipIf(!DATABASE_URL)("listCatalogProducts (real Postgres)", () => {
     ]);
     const page = await list({});
     expect(page.products.map((p) => p.baseListingState)).toEqual(["published", "hidden", "published", null]);
-    expect(page.views).toEqual({ both: 1, base_only: 1, ebay_only: 0, nowhere: 2, sold_out: 1, attention: 1 });
+    expect(page.views).toEqual({ both: 1, base_only: 1, ebay_only: 0, nowhere: 2, sold_out: 1, attention: 1, gone: 0 });
     // The tabs' counts are the lists they open, and stay the same while one is open.
     for (const [view, n] of Object.entries(page.views)) {
       const open = await list({ view });

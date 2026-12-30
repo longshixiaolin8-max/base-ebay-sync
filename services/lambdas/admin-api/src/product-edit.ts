@@ -86,6 +86,12 @@ export class ProductEditError extends Error {
       | "not_retryable"
       | "nothing_to_restore"
       | "stock_changed"
+      /** BASE did not say what it holds now. */
+      | "base_unread"
+      /** Putting away a product deleted on BASE (gone-from-base.ts): still on eBay, on BASE after all, or being worked on. */
+      | "on_ebay"
+      | "still_on_base"
+      | "job_in_progress"
       /** A field is no longer what the screen showed when the seller typed over it. */
       | "changed_meanwhile"
       | "stock_busy"

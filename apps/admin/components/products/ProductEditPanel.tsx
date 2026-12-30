@@ -123,6 +123,7 @@ export function ProductEditPanel({
   ebayPublished,
   sellersOwnOnEbay = false,
   baseListed = false,
+  baseGone = false,
   stock,
   kept,
   onSaved,
@@ -135,6 +136,8 @@ export function ProductEditPanel({
   sellersOwnOnEbay?: boolean;
   /** A product of this service's own that is also listed on BASE (sent there directly). */
   baseListed?: boolean;
+  /** BASE says it does not have this item any more: the stock is this service's own. */
+  baseGone?: boolean;
   /** Stock on hand in this service (BASE is its source); null when there is no record yet. */
   stock: number | null;
   /** Held by the page, which draws this panel anew each time it reads the product again. */
@@ -360,7 +363,7 @@ export function ProductEditPanel({
   async function saveStock() {
     if (stock === null || !stockChanged || typeof typedStock !== "number") return;
     const next = typedStock;
-    const to = isApp ? (ebayPublished ? "このサービスと eBay" : "このサービス") : ebayPublished ? "BASE と eBay" : "BASE";
+    const to = isApp || baseGone ? (ebayPublished ? "このサービスと eBay" : "このサービス") : ebayPublished ? "BASE と eBay" : "BASE";
     if (!window.confirm(`${to} の在庫数を ${stock}個 → ${next}個 に変えます。よろしいですか?`)) return;
     setSavingStock(true);
     setError(null);

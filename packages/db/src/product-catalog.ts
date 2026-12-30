@@ -59,7 +59,7 @@ export interface CatalogKpi {
 export const BASE_LISTING_STATES = ["published", "hidden", "none", "waiting", "failed", "gone"] as const;
 
 /** The 商品 page's tabs: where products are on sale, and what needs a look. */
-export const CATALOG_VIEWS = ["both", "base_only", "ebay_only", "nowhere", "sold_out", "attention"] as const;
+export const CATALOG_VIEWS = ["both", "base_only", "ebay_only", "nowhere", "sold_out", "attention", "gone"] as const;
 export type CatalogView = (typeof CATALOG_VIEWS)[number];
 
 export interface CatalogPage {
@@ -122,6 +122,8 @@ const VIEW: Record<CatalogView, SQL> = {
   ebay_only: sql`(${onBase} IS NOT TRUE AND ${onEbay} IS TRUE)`,
   nowhere: sql`(${onBase} IS NOT TRUE AND ${onEbay} IS NOT TRUE)`,
   sold_out: sql`(p.status = 'sold_out')`,
+  // Deleted on BASE and not put away yet: each still takes one of the plan's slots.
+  gone: sql`(b.status = 'published' AND b.last_error = ${BASE_GONE} AND p.source_channel = 'base' AND p.status <> 'archived')`,
   attention: sql`(l.status = 'error' OR (l.status = 'published' AND l.last_error IS NOT NULL) OR b.status = 'failed')`,
 };
 
