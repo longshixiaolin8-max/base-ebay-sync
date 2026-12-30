@@ -36,7 +36,7 @@ const source = readFileSync(new URL("./handler.ts", import.meta.url), "utf8");
 /** Something for every route to read, so that it gets as far as looking for the number. */
 const EVERY_FIELD = {
   title: "x", titleJa: "x", descriptionJa: "x", priceJpy: 9999, suggestedPriceUsd: 99, stock: 7, quantity: 7, seen: 1, expected: 1, status: "PAID",
-  trackingNumber: "123456789", shippingCarrierCode: "japan_post", condition: "NEW", itemSpecifics: { Brand: "x" }, aspects: { Brand: "x" }, seoKeywords: ["x"],
+  trackingNumber: "123456789", shippingCarrierCode: "japan_post", condition: "NEW", itemSpecifics: { Brand: "x" }, aspects: { Brand: "x" },
   notes: "x", internalNotes: "x", costJpy: 1, shippingCostUsd: 1, targetMarginRatio: 0.1, pinned: true, target: "ebay", channel: "ebay", itemId: "100000000001", externalId: "100000000001", percent: 10, priceUsdCents: 5000, live: 2,
 };
 

@@ -57,7 +57,6 @@ export interface AiListingDraftRow {
   descriptionHtmlEn: string;
   categoryCandidates: Array<{ ebayCategoryId: string; label: string }>;
   itemSpecifics: Record<string, string | null>;
-  seoKeywords: string[];
   /** Cents, despite the name -- see services/lambdas/admin-api's own comment on this same
    *  pre-existing column. Divide by 100 for display. */
   suggestedPriceUsd: number | null;
