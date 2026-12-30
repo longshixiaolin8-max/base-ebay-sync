@@ -427,17 +427,14 @@ export default function PlanTab() {
                 </div>
               ) : (
                 <div style={{ display: "grid", gap: "0.5rem" }}>
-                  {AVAILABLE_PLANS.map((plan) =>
-                    plan === billing.plan ? (
-                      <p key={plan} style={{ margin: 0, fontSize: "0.85rem" }}>
-                        いまのプラン: <strong>{planLabel(plan)}</strong>
-                      </p>
-                    ) : (
-                      <button key={plan} type="button" className="secondary" onClick={() => setConfirmingPlan(plan)}>
-                        {planLabel(plan)}(月{PLAN_CATALOG[plan].monthlyPriceJpy.toLocaleString("ja-JP")}円)に変更する
-                      </button>
-                    ),
-                  )}
+                  <p style={{ margin: 0, fontSize: "0.85rem" }}>
+                    いまのプラン: <strong>{planLabel(billing.plan)}</strong>
+                  </p>
+                  {AVAILABLE_PLANS.filter((plan) => plan !== billing.plan).map((plan) => (
+                    <button key={plan} type="button" className="secondary" onClick={() => setConfirmingPlan(plan)}>
+                      {planLabel(plan)}(月{PLAN_CATALOG[plan].monthlyPriceJpy.toLocaleString("ja-JP")}円)に変更する
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
