@@ -117,6 +117,31 @@ describe.skipIf(!DATABASE_URL)("listCatalogProducts (real Postgres)", () => {
     await db.execute(sql`DELETE FROM channel_listings WHERE channel = 'base' AND product_id IN (${ids.error!}, ${ids.noInventory!})`);
   });
 
+  it("says since when BASE has not been read, and whether a shop is connected at all", async () => {
+    const base = async () => (await listCatalogProducts(db, tenantId, { limit: 1, offset: 0 })).base;
+    const fail = (t: string, ago: string, over: { code?: string; resolved?: boolean; channel?: string; product?: string | null } = {}) =>
+      db.execute(sql`INSERT INTO sync_errors (tenant_id, channel, error_code, error_message, resolved, product_id, created_at) VALUES (${t}, ${over.channel ?? "base"}, ${over.code ?? "product_fetch_failed"}, 'x', ${over.resolved ?? false}, ${over.product ?? null}, now() - ${ago}::interval)`);
+    const connect = (t: string, channel: string) => db.execute(sql`INSERT INTO oauth_connections (tenant_id, channel, external_account_id, encrypted_token, expires_at) VALUES (${t}, ${channel}, 'shop', 'x', now())`);
+    try {
+      await connect(otherTenantId, "base");
+      await connect(tenantId, "ebay");
+      await fail(otherTenantId, "9 hours");
+      await fail(tenantId, "8 hours", { resolved: true });
+      await fail(tenantId, "7 hours", { code: "sales_poll_failed" });
+      await fail(tenantId, "6 hours", { channel: "ebay" });
+      await fail(tenantId, "5 hours", { product: ids.listed! }); // one product, not the whole shop
+      expect(await base()).toEqual({ connected: false, unreadSince: null });
+      await connect(tenantId, "base");
+      await fail(tenantId, "3 hours");
+      await fail(tenantId, "1 hour");
+      const now = await base();
+      expect(now.connected).toBe(true);
+      expect(Math.round((Date.now() - Date.parse(now.unreadSince!)) / 3600_000)).toBe(3);
+    } finally {
+      for (const t of ["sync_errors", "oauth_connections"]) await db.execute(sql`DELETE FROM ${sql.identifier(t)} WHERE tenant_id IN (${tenantId}, ${otherTenantId})`);
+    }
+  });
+
   it("returns the tenant's rows newest first, with the same inventory and KPIs as the general list", async () => {
     const page = await listCatalogProducts(db, tenantId, { limit: 10, offset: 0 });
     expect(page.products.map((p) => p.sku)).toEqual(["pc-listed", "pc-error", "pc-noinv", "pc-soldout"]);
