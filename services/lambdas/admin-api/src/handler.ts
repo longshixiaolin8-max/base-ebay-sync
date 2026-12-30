@@ -19,6 +19,7 @@ import { addProductToBase, addProductToEbay, CrossListError } from "./cross-list
 import { boundedDashboardLimit } from "./query-limits.js";
 import { editStock, validateStockEdit } from "./product-stock.js";
 import { orderRange } from "./order-range.js";
+import { putAwayGone } from "./gone-from-base.js";
 import { declineRestock, orderRestockState, restockOrder } from "./order-restock.js";
 import { refusedAspectsJa } from "./aspect-refusal.js";
 import { changeLiveDetails, DetailsRefused, planAspects, saveAspects, saveCondition } from "./live-details.js";
@@ -2352,6 +2353,22 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
           return json(status, { error: err.code, message: err.message, ...(err.problems.length ? { problems: err.problems } : {}) });
         }
         if (err instanceof SyntaxError) return json(400, { error: "invalid_json" });
+        throw err;
+      }
+    }
+
+    // A product deleted on BASE, with stock left here: stock 0 and archived. See gone-from-base.ts.
+    if (method === "POST" && /^\/admin\/products\/[^/]+\/put-away$/.test(path)) {
+      const productId = path.split("/")[3]!;
+      const actor = actorFromEvent(event);
+      try {
+        const done = await inTurn(db, tenantId, productId, () => putAwayGone(productEditDeps(db, tenantId, actor), productId));
+        if (!done.alreadyArchived) {
+          await recordAuditLog(db, { tenantId, actor, action: "product_archived", entityType: "product", entityId: productId, before: { stock: done.stockBefore }, after: { stock: 0 } });
+        }
+        return json(200, { status: "archived" });
+      } catch (err) {
+        if (err instanceof ProductEditError || err instanceof BaseQuotaSpentError) return productEditErrorResponse(err);
         throw err;
       }
     }

@@ -18,7 +18,7 @@ export const BASE_FILTER_LABEL: Record<string, string> = {
   none: "未出品",
   waiting: "接続待ち",
   failed: "出品できませんでした",
-  gone: "BASE に見つかりません",
+  gone: "見つかりません",
 };
 
 const BASE_TONE: Record<string, BadgeTone> = { published: "ok", waiting: "warn", failed: "error", gone: "error" };
@@ -56,6 +56,7 @@ export interface CatalogViews {
   nowhere: number;
   sold_out: number;
   attention: number;
+  gone: number;
 }
 
 /** The tabs above the list, each with how many products it holds. The first four always show; the rest while they hold something or are open. */
@@ -66,7 +67,7 @@ export function productTabs(total: number, views: CatalogViews, active: string):
     tab("both", "両方で公開中"),
     tab("base_only", "BASE だけ"),
     tab("ebay_only", "eBay だけ"),
-    ...[tab("nowhere", "どちらにも出ていない"), tab("sold_out", "売り切れ"), tab("attention", "直す必要あり")].filter((t) => t.count > 0 || t.id === active),
+    ...[tab("nowhere", "どちらにも出ていない"), tab("sold_out", "売り切れ"), tab("attention", "直す必要あり"), tab("gone", "BASE に見つからない")].filter((t) => t.count > 0 || t.id === active),
   ];
 }
 

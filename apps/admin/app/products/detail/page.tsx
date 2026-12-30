@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { GoneFromBase } from "@/components/products/GoneFromBase";
 import { ProductSlotActions } from "@/components/products/ProductSlotActions";
 import { canRelistOnEbay, EbayEnded } from "@/components/products/EbayEnded";
 import { MakeEnglishDraft } from "@/components/products/MakeEnglishDraft";
@@ -35,6 +36,7 @@ import { guessedAspects, guessWords } from "@/components/drafts/guessed-aspects"
 import { aspectLabel, aspectWord } from "@/lib/aspect-label";
 import { sanitizeDraftHtml } from "@/lib/sanitize-html";
 import { channelStatusList, lastEbayRefusal } from "@/lib/channel-status";
+import { baseStateOf } from "@/lib/product-list";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { SkeletonRows } from "@/components/Skeleton";
 import { Topbar } from "@/components/Topbar";
@@ -270,6 +272,7 @@ function ProductDetailInner() {
   /** The shop has not saved its price settings: only then is the rate on this page used. */
   const noPriceSettings = profit !== null && !profit.ok && profit.reasons.includes("profit_policy_missing");
   /** Its listing on eBay, whose price is the one there and not the one a first listing would get. */
+  const goneFromBase = product?.sourceChannel === "base" && product.status !== "archived" && baseStateOf(listings.find((l) => l.channel === "base")) === "gone";
   const onEbay = listings.find((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId));
   const sendCents = draft ? priceToSendCents(draft, profit) : null;
   const hasPendingEdits = editedKeys.length > 0;
@@ -452,6 +455,19 @@ function ProductDetailInner() {
               </section>
             )}
 
+            {goneFromBase && (
+              <GoneFromBase
+                key={`gone-${product.id}`}
+                productId={product.id}
+                title={product.title}
+                onEbay={onEbay !== undefined && (inventory?.onHand ?? 0) > 0}
+                onDone={(message) => {
+                  notify(message, "success");
+                  void load();
+                }}
+              />
+            )}
+
             {/* 1. 商品写真 */}
             <section className="card card-pad">
               <ProductPhotos images={product.images} title={product.title} />
@@ -520,6 +536,7 @@ function ProductDetailInner() {
               draft={draft}
               ebayPublished={listings.some((l) => l.channel === "ebay" && l.status === "published" && Boolean(l.externalId))}
               sellersOwnOnEbay={onEbay?.publishedAt === null}
+              baseGone={goneFromBase}
               baseListed={listings.some((l) => l.channel === "base" && l.status === "published" && Boolean(l.externalId))}
               stock={inventory?.onHand ?? null}
               kept={keptEdit}

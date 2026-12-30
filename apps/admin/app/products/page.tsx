@@ -8,6 +8,7 @@ import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { EBAY_INSERTION_FEE_NOTICE } from "@ai-ec/core/ebay-fee-preset";
 import { relativeTime } from "@/lib/format";
 import { BASE_FILTER_LABEL, baseBadge, type CatalogViews, chosenProducts, ebayBadge, EBAY_FILTER_LABEL, emptyListJa, oldBaseStateJa, PRODUCT_STATUS_LABEL, productTabs } from "@/lib/product-list";
+import { putAwayQuestion, putAwayResult, stopsPuttingAway, toPutAway } from "@/lib/gone-from-base";
 import { useIsPhone } from "@/lib/use-is-phone";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
@@ -247,6 +248,38 @@ function ProductsPageInner() {
     void load();
   }
 
+  // Products deleted on BASE: each is asked about on BASE again by the server, one at a time.
+  async function bulkPutAway() {
+    const targets = toPutAway(chosenProducts(selected, rows));
+    if (targets.length === 0) {
+      notify("選んだ商品の中に、BASE に見つからない商品がありません。");
+      return;
+    }
+    if (!window.confirm(putAwayQuestion(targets.map((t) => t.title)))) return;
+    setBulkRunning(true);
+    let done = 0;
+    let left = 0;
+    const refused: string[] = [];
+    for (const [i, t] of targets.entries()) {
+      setBulkProgress(`片づけています ${i + 1}/${targets.length}`);
+      try {
+        await apiPost(`/admin/products/${t.id}/put-away`, {});
+        done++;
+      } catch (err) {
+        refused.push(`${t.title}: ${apiErrorText(err)}`);
+        if (stopsPuttingAway(err)) {
+          left = targets.length - i - 1;
+          break;
+        }
+      }
+    }
+    setBulkRunning(false);
+    setBulkProgress(null);
+    clearSelection();
+    notify(putAwayResult(done, refused, left), refused.length === 0 ? "success" : undefined);
+    void load();
+  }
+
   const oldBase = oldBaseStateJa(data?.base, rows);
   const selectedCount = selected.size;
   const none = selectedCount === 0 || bulkRunning;
@@ -291,6 +324,11 @@ function ProductsPageInner() {
   const bulkBar = (
     <div className="products-bulk-bar">
       <span>{bulkProgress ?? `${selectedCount}件を選択中`}</span>
+      {isPhone && !bulkRunning && !allOnPageSelected && (
+        <button type="button" className="secondary" onClick={() => toggleAll(true)}>
+          このページを全部選ぶ
+        </button>
+      )}
       {(selectedCount > 0 || choosing) && !bulkRunning && (
         <button type="button" className="secondary" onClick={clearSelection}>
           選ぶのをやめる
@@ -313,6 +351,11 @@ function ProductsPageInner() {
         <button type="button" className="dropdown-menu-item" disabled={none} onClick={() => void bulkCrossList("base")}>
           選んだ eBay の商品を BASE にも出品
         </button>
+        {(data?.views.gone ?? 0) > 0 && (
+          <button type="button" className="dropdown-menu-item" disabled={none} onClick={() => void bulkPutAway()}>
+            BASE に見つからない商品を片づける
+          </button>
+        )}
       </DropdownMenu>
     </div>
   );
@@ -383,6 +426,13 @@ function ProductsPageInner() {
                   <span>
                     {oldBase}{" "}
                     {data.base?.connected ? <Link href="/channel-sync">「同期の状況」で確かめる</Link> : <Link href="/onboarding">「BASE・eBayの接続」でつなぐ</Link>}
+                  </span>
+                </p>
+              )}
+              {tab === "gone" && rows.length > 0 && (
+                <p className="settings-disabled-note">
+                  <span>
+                    BASE で削除したか、BASE の別のお店につなぎ替えた商品です。もう扱わない商品は、選んで「一括操作」の「BASE に見つからない商品を片づける」を押すと、プランで扱える商品の数に空きができます。
                   </span>
                 </p>
               )}

@@ -17,14 +17,14 @@ describe("the product list", () => {
     expect(label()).toBe("未出品");
     expect(label({ status: "published", lastError: null })).toBe("公開中");
     expect(label({ status: "published", lastError: "hidden" })).toBe("非公開");
-    expect(label({ status: "published", lastError: "gone" })).toBe("BASE に見つかりません");
+    expect(label({ status: "published", lastError: "gone" })).toBe("見つかりません");
     expect(label({ status: "published", lastError: "an older failure" })).toBe("公開中");
     expect(label({ status: "failed", lastError: "hidden" })).toBe("出品できませんでした");
     expect(baseBadge("something new")).toEqual({ label: "準備中", tone: "warn" });
   });
 
   it("always shows the tabs per site, and the others only while they hold something", () => {
-    const none = { both: 0, base_only: 3, ebay_only: 0, nowhere: 0, sold_out: 0, attention: 0 };
+    const none = { both: 0, base_only: 3, ebay_only: 0, nowhere: 0, sold_out: 0, attention: 0, gone: 0 };
     expect(productTabs(3, none, "").map((t) => `${t.label} ${t.count}`)).toEqual(["すべて 3", "両方で公開中 0", "BASE だけ 3", "eBay だけ 0"]);
     expect(productTabs(3, { ...none, attention: 1 }, "").at(-1)).toEqual({ id: "attention", label: "直す必要あり", count: 1 });
     // The open one stays when its last product is dealt with.
