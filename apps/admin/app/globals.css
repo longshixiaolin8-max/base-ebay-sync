@@ -4057,61 +4057,6 @@ input.otp-digit {
   font-size: 0.7rem;
 }
 
-/* SEO keywords editor */
-
-.seo-keywords-editor {
-  margin-top: 0.5rem;
-}
-
-.seo-keywords-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-}
-
-.seo-keyword-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  padding: 0.2rem 0.5rem;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 0.75rem;
-  font-weight: 600;
-}
-
-.seo-keyword-chip button {
-  all: unset;
-  cursor: pointer;
-  font-weight: 700;
-  line-height: 1;
-}
-
-.seo-keywords-input-row {
-  display: flex;
-  gap: 0.4rem;
-  margin-top: 0.6rem;
-}
-
-.seo-keywords-input-row input {
-  flex: 1;
-  padding: 0.4rem 0.55rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
-  color: var(--fg);
-  font-size: 0.82rem;
-  font-family: inherit;
-}
-
-.seo-keywords-count {
-  margin-top: 0.4rem;
-  font-size: 0.7rem;
-  color: var(--fg-subtle);
-  text-align: right;
-}
-
 .draft-notes-textarea {
   width: 100%;
   margin-top: 0.5rem;

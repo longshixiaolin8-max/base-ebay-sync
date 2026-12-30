@@ -71,7 +71,7 @@ describe("before a listing goes to eBay", () => {
 
   it("puts the words into the advice, and general advice where there are none", () => {
     const why = (titleWords: string[]) => listingGaps({ photos: 9, onBase: true, english: { title: "Ring", emptyDetails: [], titleWords } })[0]!.why;
-    expect(why(["Silver", "Vintage"])).toContain("題名にまだ無い言葉: Silver、Vintage。");
+    expect(why(["Silver", "Vintage"])).toContain("タイトルにまだ無い言葉: Silver、Vintage。");
     expect(why([])).toContain("BASE に書いてあるものを足してください");
   });
 

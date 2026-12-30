@@ -64,6 +64,7 @@ export const AIGeneratedListing = z.object({
   descriptionHtmlEn: z.string().min(1),
   categoryCandidates: z.array(z.object({ ebayCategoryId: z.string(), label: z.string() })).min(1),
   itemSpecifics: z.record(z.string(), z.string().nullable()),
+  /** Not asked for any more: eBay has no field for them and nothing reads them. An older answer may still hold some. */
   seoKeywords: z.array(z.string()).default([]),
   suggestedPriceUsd: z.number().positive().nullable(),
   /** Must be derived from what the source text actually says; see guardrail.ts. */

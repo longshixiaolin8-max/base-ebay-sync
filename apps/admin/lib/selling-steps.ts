@@ -61,9 +61,9 @@ export function listingGaps(listing: {
   if (title.length < TITLE_SHORT) {
     const add =
       titleWords.length > 0
-        ? `詳細項目にあって、題名にまだ無い言葉: ${titleWords.join("、")}。`
+        ? `詳細項目にあって、タイトルにまだ無い言葉: ${titleWords.join("、")}。`
         : "色・素材・大きさ・型番など、BASE に書いてあるものを足してください。";
-    gaps.push({ id: "title", what: "英語の題名に言葉を足す", why: `いまは${title.length}文字で、${TITLE_MAX}文字まで使えます。買い手は題名の言葉で探します。${add}` });
+    gaps.push({ id: "title", what: "英語のタイトルに言葉を足す", why: `いまは${title.length}文字で、${TITLE_MAX}文字まで使えます。買い手はタイトルの言葉で探します。${add}` });
   }
   if (emptyDetails.length > 0) {
     const shown = emptyDetails.slice(0, NAMES_SHOWN).map(aspectWord).join("、");

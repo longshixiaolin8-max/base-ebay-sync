@@ -1677,24 +1677,6 @@ describe("admin-api handler", () => {
     );
   });
 
-  it("POST /admin/products/{id}/draft-seo-keywords returns 400 when seoKeywords isn't a string array", async () => {
-    const res = await callHandler(makeEvent("POST", "/admin/products/p1/draft-seo-keywords", {}, { seoKeywords: "not-an-array" }));
-    expect(res.statusCode).toBe(400);
-  });
-
-  it("POST /admin/products/{id}/draft-seo-keywords replaces the keyword list, trimming and de-duplicating", async () => {
-    fakeDb = createFakeDb([[{ id: "draft-1", seoKeywords: ["old"] }]]);
-    const res = await callHandler(
-      makeEvent("POST", "/admin/products/p1/draft-seo-keywords", {}, { seoKeywords: [" mug ", "mug", "ceramic", ""] }),
-    );
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body!)).toEqual({ productId: "p1", seoKeywords: ["mug", "ceramic"] });
-    expect(recordAuditLogMock).toHaveBeenCalledWith(
-      fakeDb,
-      expect.objectContaining({ action: "ai_draft_seo_keywords_corrected", entityId: "draft-1" }),
-    );
-  });
-
   it("POST /admin/products/{id}/draft-notes returns 404 when no draft exists", async () => {
     fakeDb = createFakeDb([[]]);
     const res = await callHandler(makeEvent("POST", "/admin/products/p1/draft-notes", {}, { internalNotes: "追加撮影を依頼済み" }));

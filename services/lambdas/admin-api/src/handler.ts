@@ -2844,41 +2844,6 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
       return json(200, { productId: id, suggestedPriceUsdCents: priceUsdCents });
     }
 
-    // AI出品下書き画面: the SEO keyword chips are fully replaced by whatever list the
-    // operator saves (unlike draft-item-specifics' merge-by-key semantics) -- there's no
-    // stable "key" to merge keyword entries by, and the frontend always sends its own
-    // current, complete chip list back.
-    if (method === "POST" && /^\/admin\/products\/[^/]+\/draft-seo-keywords$/.test(path)) {
-      const id = path.split("/")[3]!;
-      const body = JSON.parse(event.body ?? "{}") as { seoKeywords?: unknown };
-      if (!Array.isArray(body.seoKeywords) || !body.seoKeywords.every((k) => typeof k === "string")) {
-        return json(400, { error: "seoKeywords_required" });
-      }
-      const seoKeywords = [...new Set(body.seoKeywords.map((k) => k.trim()).filter(Boolean))];
-
-      const [draft] = await db
-        .select()
-        .from(aiListingDraft)
-        .where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.productId, id)))
-        .orderBy(desc(aiListingDraft.createdAt))
-        .limit(1);
-      if (!draft) return json(404, { error: "no_draft_for_product" });
-
-      await db.update(aiListingDraft).set({ seoKeywords }).where(and(eq(aiListingDraft.tenantId, tenantId), eq(aiListingDraft.id, draft.id)));
-
-      await recordAuditLog(db, {
-        tenantId,
-        actor: actorFromEvent(event),
-        action: "ai_draft_seo_keywords_corrected",
-        entityType: "ai_listing_draft",
-        entityId: draft.id,
-        before: { seoKeywords: draft.seoKeywords },
-        after: { seoKeywords },
-      });
-
-      return json(200, { productId: id, seoKeywords });
-    }
-
     // AI出品下書き画面: free-text internal note ("作業メモ") -- never sent to eBay, purely
     // for the admin team. No before/after diff worth recording in the audit log (unlike the
     // other draft-* routes' structured fields, an arbitrary text note isn't meaningfully

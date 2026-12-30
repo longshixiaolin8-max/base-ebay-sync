@@ -276,6 +276,7 @@ export function DraftEditorPanel({
       <section className="card card-pad">
         <div className="section-eyebrow">英語のタイトル</div>
         <h3>{draft.titleEn}</h3>
+        <p className="draft-editor-readonly-note">買い手が eBay で探すときは、このタイトルと「商品の詳細項目」の言葉が手がかりになります。</p>
         {englishEditLink}
         {unknownFacts.length > 0 && (
           <p className="draft-editor-readonly-note">

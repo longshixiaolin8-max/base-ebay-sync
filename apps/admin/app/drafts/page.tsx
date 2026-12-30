@@ -25,7 +25,6 @@ import { DraftHistoryPanel } from "@/components/drafts/DraftHistoryPanel";
 import { ProductPhotoAdd } from "@/components/products/ProductPhotoAdd";
 import type { PhotoStop } from "@/lib/photo-add-run";
 import { photoEditPlace } from "@/components/products/photo-order";
-import { SeoKeywordsEditor } from "@/components/drafts/SeoKeywordsEditor";
 import { Fold } from "@/components/drafts/Fold";
 import { HoldDetail, HoldsEstimateCallout, ListingHoldsPanel, useListingHolds } from "@/components/drafts/ListingHoldsPanel";
 import { PhoneReviewList } from "@/components/drafts/PhoneReviewList";
@@ -100,7 +99,6 @@ export default function DraftsPage() {
   const [priceInput, setPriceInput] = useState("");
   const [initialPriceInput, setInitialPriceInput] = useState("");
   const [profitPreview, setProfitPreview] = useState<ProfitPreviewData | null>(null);
-  const [seoKeywords, setSeoKeywords] = useState<string[]>([]);
   const [internalNotes, setInternalNotes] = useState("");
   const [saving, setSaving] = useState(false);
   const [approving, setApproving] = useState(false);
@@ -227,7 +225,6 @@ export default function DraftsPage() {
         setPriceInput(startPrice);
         setInitialPriceInput(startPrice);
         setProfitPreview(profit);
-        setSeoKeywords(d.draft.seoKeywords);
         setInternalNotes(d.draft.internalNotes ?? "");
         setInventory(inv);
         setPreflight(pre);
@@ -258,10 +255,9 @@ export default function DraftsPage() {
     const specDirty = JSON.stringify(itemSpecifics) !== JSON.stringify(detail.draft.itemSpecifics);
     const conditionDirty = condition !== detail.draft.condition;
     const priceDirty = priceInput !== initialPriceInput;
-    const seoDirty = JSON.stringify(seoKeywords) !== JSON.stringify(detail.draft.seoKeywords);
     const notesDirty = internalNotes !== (detail.draft.internalNotes ?? "");
-    return specDirty || conditionDirty || priceDirty || seoDirty || notesDirty;
-  }, [detail, itemSpecifics, condition, priceInput, initialPriceInput, seoKeywords, internalNotes]);
+    return specDirty || conditionDirty || priceDirty || notesDirty;
+  }, [detail, itemSpecifics, condition, priceInput, initialPriceInput, internalNotes]);
 
   unsaved.current = dirty;
   useUnsavedGuard(dirty);
@@ -288,9 +284,6 @@ export default function DraftsPage() {
       const typed = typedDollars(priceInput);
       if (priceInput !== initialPriceInput && typed.kind === "ok") {
         await apiPost(`/admin/products/${selectedProductId}/draft-price`, { suggestedPriceUsd: typed.usdCents / 100 });
-      }
-      if (JSON.stringify(seoKeywords) !== JSON.stringify(detail.draft.seoKeywords)) {
-        await apiPost(`/admin/products/${selectedProductId}/draft-seo-keywords`, { seoKeywords });
       }
       if (internalNotes !== (detail.draft.internalNotes ?? "")) {
         await apiPost(`/admin/products/${selectedProductId}/draft-notes`, { internalNotes: internalNotes || null });
@@ -437,7 +430,6 @@ export default function DraftsPage() {
     />
   );
   const history = detail && <DraftHistoryPanel entries={detail.history} />;
-  const keywords = <SeoKeywordsEditor keywords={seoKeywords} onChange={setSeoKeywords} />;
   const notes = (
     <textarea
       className="draft-notes-textarea"
@@ -507,8 +499,7 @@ export default function DraftsPage() {
                 editor(
                   <>
                     <Fold title="BASE の商品情報と見くらべる">{comparison}</Fold>
-                    <Fold title="検索キーワード・メモ・履歴">
-                      {keywords}
+                    <Fold title="メモ・履歴">
                       {notes}
                       {history}
                     </Fold>
@@ -640,10 +631,6 @@ export default function DraftsPage() {
                       <Card>
                         <div className="section-eyebrow">履歴</div>
                         {history}
-                      </Card>
-                      <Card>
-                        <div className="section-eyebrow">検索キーワード</div>
-                        {keywords}
                       </Card>
                       <Card>
                         <div className="section-eyebrow">自分用のメモ（買い手には見えません）</div>
