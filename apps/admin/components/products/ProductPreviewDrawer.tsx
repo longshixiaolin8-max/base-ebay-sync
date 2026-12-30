@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import { apiErrorText, apiGet } from "@/lib/api-client";
 import { ebayConditionLabel } from "@/lib/ai-draft-copy";
 import { ebayUpdateRefused, productOriginLabel } from "@/lib/channel-status";
-import { ebayBadge, PRODUCT_STATUS_LABEL } from "@/lib/product-list";
+import { baseBadge, baseStateOf, ebayBadge, PRODUCT_STATUS_LABEL } from "@/lib/product-list";
 import { useToast } from "@/components/Toast";
 import { LoadFailed, SkeletonRows } from "@/components/Skeleton";
 import { Drawer } from "@/components/ui/Drawer";
@@ -114,6 +114,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
   const ebayListing = listings.find((l) => l.channel === "ebay");
   const ebay = ebayBadge({ ebayListingStatus: ebayListing?.status ?? null, ebayListingError: ebayListing?.lastError ?? null });
   const baseListing = listings.find((l) => l.channel === "base");
+  const base = baseBadge(baseStateOf(baseListing));
   const editHref = productId ? `/products/detail?id=${productId}` : "#";
 
   return (
@@ -146,7 +147,7 @@ export function ProductPreviewDrawer({ productId, onClose }: { productId: string
                 ? "英語の下書き前"
                 : (PRODUCT_STATUS_LABEL[product.status] ?? product.status)}
             </Badge>
-            {baseListing && <Badge tone="neutral">BASE</Badge>}
+            <Badge tone={base.tone}>BASE: {base.label}</Badge>
             {ebayListing && (
               <Badge tone={ebay.tone} title={ebay.why}>
                 eBay: {ebay.label}

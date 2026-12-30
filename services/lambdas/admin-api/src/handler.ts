@@ -201,6 +201,8 @@ import {
   listSyncErrors,
   orderStatusCondition,
   getInventoryBreakdown,
+  BASE_LISTING_STATES,
+  CATALOG_VIEWS,
   listCatalogProducts,
   getLatestSyncedAt,
   getLiveOrderProfit,
@@ -1661,6 +1663,8 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
           status: statusParsed.success ? statusParsed.data : undefined,
           sourceChannel: channelParsed.success ? channelParsed.data : undefined,
           ebaySyncStatus: syncStatus,
+          baseState: BASE_LISTING_STATES.find((s) => s === event.queryStringParameters?.baseStatus),
+          view: CATALOG_VIEWS.find((v) => v === event.queryStringParameters?.tab),
         });
         return json(200, page);
       }

@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { productOriginLabel } from "@/lib/channel-status";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { apiGet, apiPost, apiErrorText } from "@/lib/api-client";
 import { EBAY_INSERTION_FEE_NOTICE } from "@ai-ec/core/ebay-fee-preset";
 import { relativeTime } from "@/lib/format";
-import { chosenProducts, ebayBadge, EBAY_FILTER_LABEL, PRODUCT_STATUS_LABEL } from "@/lib/product-list";
+import { BASE_FILTER_LABEL, baseBadge, type CatalogViews, chosenProducts, ebayBadge, EBAY_FILTER_LABEL, emptyListJa, PRODUCT_STATUS_LABEL, productTabs } from "@/lib/product-list";
 import { useIsPhone } from "@/lib/use-is-phone";
 import { useRequireAuth } from "@/lib/use-require-auth";
 import { EmptyState, LoadFailed, SkeletonRows } from "@/components/Skeleton";
@@ -15,13 +15,12 @@ import { Topbar } from "@/components/Topbar";
 import { useToast } from "@/components/Toast";
 import { MoreIcon } from "@/components/icons";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { KpiCard } from "@/components/ui/KpiCard";
+import { Tabs } from "@/components/ui/Tabs";
 import { Badge } from "@/components/ui/Badge";
 import { Select } from "@/components/ui/Select";
 import { Checkbox } from "@/components/ui/Checkbox";
 import { Pagination } from "@/components/ui/Pagination";
 import { DropdownMenu } from "@/components/ui/DropdownMenu";
-import { BoxIcon, TagIcon, FileIcon, CartIcon, AlertIcon } from "@/components/icons";
 import { lookFirstJa, splitForApproval } from "@/lib/bulk-approval";
 import { Fold } from "@/components/drafts/Fold";
 import { PhoneProductList } from "@/components/products/PhoneProductList";
@@ -44,6 +43,7 @@ interface ProductListRow {
   images: string[];
   priceJpy: number;
   costJpy: number | null;
+  baseListingState: string | null;
   ebayListingStatus: string | null;
   ebayListingError: string | null;
   inventory: InventoryBreakdown | null;
@@ -54,7 +54,9 @@ interface ProductListRow {
 interface ProductListResponse {
   products: ProductListRow[];
   total: number;
-  kpi: { total: number; published: number; draft: number; soldOut: number; needsAttention: number };
+  kpi: { total: number };
+  /** How many products each tab holds, whatever is searched. */
+  views: CatalogViews;
 }
 
 function formatJpy(value: number): string {
@@ -76,6 +78,8 @@ function ProductsPageInner() {
   const [status, setStatus] = useState(() => searchParams.get("status") ?? "");
   const [channel, setChannel] = useState(() => searchParams.get("channel") ?? "");
   const [syncStatus, setSyncStatus] = useState(() => searchParams.get("syncStatus") ?? "");
+  const [baseStatus, setBaseStatus] = useState(() => searchParams.get("baseStatus") ?? "");
+  const [tab, setTab] = useState(() => searchParams.get("tab") ?? "");
   const [selected, setSelected] = useState<Map<string, ProductListRow>>(new Map());
   // On a phone the boxes show only while choosing several.
   const [choosing, setChoosing] = useState(false);
@@ -92,7 +96,10 @@ function ProductsPageInner() {
       .catch(() => setEbayFeeMatters(true));
   }, [ready]);
 
+  // Tabs are pressed one after another: only the newest question's answer is shown.
+  const asked = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++asked.current;
     setLoading(true);
     setLoadError(false);
     try {
@@ -101,15 +108,18 @@ function ProductsPageInner() {
       if (status) params.set("status", status);
       if (channel) params.set("channel", channel);
       if (syncStatus) params.set("syncStatus", syncStatus);
+      if (baseStatus) params.set("baseStatus", baseStatus);
+      if (tab) params.set("tab", tab);
       const res = await apiGet<ProductListResponse>(`/admin/products/list?${params.toString()}`);
-      setData(res);
+      if (mine === asked.current) setData(res);
     } catch (err) {
+      if (mine !== asked.current) return;
       setLoadError(true);
       notify(`商品一覧を読み込めませんでした: ${apiErrorText(err)}`);
     } finally {
-      setLoading(false);
+      if (mine === asked.current) setLoading(false);
     }
-  }, [page, pageSize, query, status, channel, syncStatus, notify]);
+  }, [page, pageSize, query, status, channel, syncStatus, baseStatus, tab, notify]);
 
   useEffect(() => {
     if (ready) void load();
@@ -119,7 +129,7 @@ function ProductsPageInner() {
   // that now has 2 matching pages would just show an empty page.
   useEffect(() => {
     setPage(1);
-  }, [query, status, channel, syncStatus, pageSize]);
+  }, [query, status, channel, syncStatus, baseStatus, tab, pageSize]);
 
   const rows = data?.products ?? [];
   const totalPages = data ? Math.max(1, Math.ceil(data.total / pageSize)) : 1;
@@ -245,6 +255,14 @@ function ProductsPageInner() {
   );
   const filters = (
     <>
+      <Select label="BASE の状態" value={baseStatus} onChange={setBaseStatus}>
+        <option value="">すべて</option>
+        {Object.entries(BASE_FILTER_LABEL).map(([v, l]) => (
+          <option key={v} value={v}>
+            {l}
+          </option>
+        ))}
+      </Select>
       <Select label="eBay の状態" value={syncStatus} onChange={setSyncStatus}>
         <option value="">すべて</option>
         {Object.entries(EBAY_FILTER_LABEL).map(([v, l]) => (
@@ -297,21 +315,7 @@ function ProductsPageInner() {
     </div>
   );
 
-  const numbers = data && (
-    <div className="kpi-grid">
-      <KpiCard icon={BoxIcon} color="blue" value={data.kpi.total.toLocaleString()} label="すべての商品" />
-      <KpiCard icon={TagIcon} color="green" value={data.kpi.published.toLocaleString()} label="出品済み" />
-      <KpiCard icon={FileIcon} color="purple" value={data.kpi.draft.toLocaleString()} label="下書き" />
-      <KpiCard icon={CartIcon} color="orange" value={data.kpi.soldOut.toLocaleString()} label="売り切れ" />
-      <KpiCard
-        icon={AlertIcon}
-        color={data.kpi.needsAttention > 0 ? "red" : "green"}
-        value={data.kpi.needsAttention.toLocaleString()}
-        label="直す必要あり"
-        href="/sync-errors"
-      />
-    </div>
-  );
+  const tabs = data && <Tabs tabs={productTabs(data.kpi.total, data.views, tab)} active={tab} onChange={setTab} />;
 
   return (
     <>
@@ -348,12 +352,12 @@ function ProductsPageInner() {
         ) : (
           data && (
             <>
-              {!isPhone && numbers}
+              {tabs}
 
               {isPhone ? (
                 <div className="products-phone-bar">
                   {searchBox}
-                  <Fold title="しぼり込み" open={Boolean(status || channel || syncStatus)}>
+                  <Fold title="しぼり込み" open={Boolean(status || channel || syncStatus || baseStatus)}>
                     <div className="products-phone-filters">{filters}</div>
                   </Fold>
                   {choosing || selectedCount > 0 ? (
@@ -372,9 +376,10 @@ function ProductsPageInner() {
                 </div>
               )}
 
+              <div className="products-list" aria-busy={loading}>
               {rows.length === 0 ? (
                 <div className="table-wrapper">
-                  <EmptyState>該当する商品がありません。</EmptyState>
+                  <EmptyState>{emptyListJa(tab, Boolean(query.trim() || status || channel || syncStatus || baseStatus))}</EmptyState>
                 </div>
               ) : isPhone ? (
                 <PhoneProductList products={rows} chosen={choosing || selectedCount > 0 ? selected : null} onOpen={setPreviewId} onChoose={toggleOne} />
@@ -389,6 +394,7 @@ function ProductsPageInner() {
                         <th>商品</th>
                         <th>価格</th>
                         <th>在庫</th>
+                        <th>BASE の状態</th>
                         <th>eBay の状態</th>
                         <th>英語の出品文</th>
                         <th>最終更新</th>
@@ -423,9 +429,13 @@ function ProductsPageInner() {
                           </td>
                           <td>{r.inventory ? r.inventory.available.toLocaleString() : "—"}</td>
                           <td>
+                            <Badge tone={baseBadge(r.baseListingState).tone}>{baseBadge(r.baseListingState).label}</Badge>
+                          </td>
+                          <td>
                             <Badge tone={ebayBadge(r).tone} title={ebayBadge(r).why}>
                               {ebayBadge(r).label}
                             </Badge>
+                            {ebayBadge(r).why && <span className="products-why">{ebayBadge(r).why}</span>}
                           </td>
                           <td>{r.aiDraftCount > 0 ? "あり" : "まだ"}</td>
                           <td style={{ whiteSpace: "nowrap", color: "var(--fg-subtle)", fontSize: "0.8rem" }}>{relativeTime(r.updatedAt)}</td>
@@ -446,8 +456,9 @@ function ProductsPageInner() {
                 </div>
               )}
 
+              </div>
+
               <Pagination page={page} totalPages={totalPages} onPageChange={setPage} pageSize={pageSize} onPageSizeChange={setPageSize} totalCount={data.total} />
-              {isPhone && <div className="products-phone-numbers">{numbers}</div>}
             </>
           )
         )}

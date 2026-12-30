@@ -31,6 +31,7 @@ import {
   applyJapaneseEdit,
   listingHolds,
   listListingTemplates,
+  recordBaseVisibility,
 } from "@ai-ec/db";
 import {
   baseQuotaScope,
@@ -56,7 +57,7 @@ import { and, desc, eq, inArray, like } from "drizzle-orm";
 import { closeLeftOut, reportLeftOut } from "./limit-notice.js";
 import { LIST_IMAGE_SLOTS, listKey, storedListKey } from "./list-key.js";
 import { reportLiveVariations } from "./live-variations.js";
-import { reportDeletedOnBase, reportHiddenOnBase } from "./off-base.js";
+import { markGoneFromBase, reportDeletedOnBase, reportHiddenOnBase } from "./off-base.js";
 import { openUnreadProducts, UnreadProducts } from "./unread-products.js";
 
 /** What `db.transaction` hands to its callback. */
@@ -519,6 +520,7 @@ async function pollShop(
     } catch (err) {
       console.error("live variations check failed", { tenantId, error: err instanceof Error ? err.message.slice(0, 300) : String(err) });
     }
+    await pollDeps.recordBaseVisibility(db, tenantId, items).catch((err: unknown) => console.error("BASE visibility", (err as Error).message));
     await pollDeps.reportHiddenOnBase(db, tenantId, items).catch((err: unknown) => console.error("hidden on BASE notice", (err as Error).message));
     const page: ExternalProduct[] = [];
     let stop: "budget" | "quota" | { error: unknown } | undefined;
@@ -578,6 +580,7 @@ async function pollShop(
     unread.gone(listed);
     await saveUnread();
     const ask = async (id: string) => (grant.remaining() < 1 || !hasSubrequestBudget(1) ? undefined : adapter.getProduct(accessToken, id));
+    await pollDeps.markGoneFromBase(db, tenantId, listed, ask).catch((err: unknown) => console.error("gone from BASE", (err as Error).message));
     await pollDeps.reportDeletedOnBase(db, tenantId, listed, ask).catch((err: unknown) => console.error("deleted on BASE notice", (err as Error).message));
     await pollDeps.forgetGoneCandidates(db, tenantId, listed).catch((err: unknown) => console.error("gone candidates", (err as Error).message));
   }
@@ -595,6 +598,8 @@ export const pollDeps = {
   upsertProducts: (...args: Parameters<typeof upsertProducts>) => upsertProducts(...args),
   reconcileAppBaseItems: (...args: Parameters<typeof reconcileAppBaseItems>) => reconcileAppBaseItems(...args),
   reportLiveVariations: (...args: Parameters<typeof reportLiveVariations>) => reportLiveVariations(...args),
+  recordBaseVisibility: (...args: Parameters<typeof recordBaseVisibility>) => recordBaseVisibility(...args),
+  markGoneFromBase: (...args: Parameters<typeof markGoneFromBase>) => markGoneFromBase(...args),
   reportHiddenOnBase: (...args: Parameters<typeof reportHiddenOnBase>) => reportHiddenOnBase(...args),
   reportDeletedOnBase: (...args: Parameters<typeof reportDeletedOnBase>) => reportDeletedOnBase(...args),
   forgetGoneCandidates: (...args: Parameters<typeof forgetGoneCandidates>) => forgetGoneCandidates(...args),

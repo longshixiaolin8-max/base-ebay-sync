@@ -288,6 +288,8 @@ vi.mock("@ai-ec/db", () => ({
   lastSaleDates: (...args: unknown[]) => lastSaleDatesMock(...args),
   getInventoryBreakdown: (...args: unknown[]) => getInventoryBreakdownMock(...args),
   listCatalogProducts: (...args: unknown[]) => listCatalogProductsMock(...args),
+  BASE_LISTING_STATES: ["published", "hidden", "none", "waiting", "failed", "gone"],
+  CATALOG_VIEWS: ["both", "base_only", "ebay_only", "nowhere", "sold_out", "attention"],
   getLiveOrderProfit: (...args: unknown[]) => getLiveOrderProfitMock(...args),
   getSnsContent: (...args: unknown[]) => getSnsContentMock(...args),
   InvalidOrderTransitionError: InvalidOrderTransitionErrorFake,
@@ -699,7 +701,7 @@ describe("admin-api handler", () => {
       listCatalogProductsMock.mockResolvedValueOnce(page);
       fakeDb = createFakeDb([]);
       const res = await callHandler(
-        makeEvent("GET", "/admin/products/list", { view: "catalog", limit: "500", offset: "20", q: " ring ", status: "sold_out", channel: "base", syncStatus: "error" }),
+        makeEvent("GET", "/admin/products/list", { view: "catalog", limit: "500", offset: "20", q: " ring ", status: "sold_out", channel: "base", syncStatus: "error", baseStatus: "hidden", tab: "base_only" }),
       );
       expect(res.statusCode).toBe(200);
       expect(JSON.parse(res.body!)).toEqual(page);
@@ -710,6 +712,8 @@ describe("admin-api handler", () => {
         status: "sold_out",
         sourceChannel: "base",
         ebaySyncStatus: "error",
+        baseState: "hidden",
+        view: "base_only",
       });
       expect(getInventoryBreakdownMock).not.toHaveBeenCalled();
     });
@@ -718,7 +722,7 @@ describe("admin-api handler", () => {
       listCatalogProductsMock.mockReset();
       listCatalogProductsMock.mockResolvedValueOnce({ products: [], total: 0, kpi: { total: 0, published: 0, draft: 0, soldOut: 0, needsAttention: 0 } });
       fakeDb = createFakeDb([]);
-      const res = await callHandler(makeEvent("GET", "/admin/products/list", { view: "catalog", status: "bogus", channel: "x", syncStatus: "nope" }));
+      const res = await callHandler(makeEvent("GET", "/admin/products/list", { view: "catalog", status: "bogus", channel: "x", syncStatus: "nope", baseStatus: "visible", tab: "all" }));
       expect(res.statusCode).toBe(200);
       expect(listCatalogProductsMock).toHaveBeenCalledWith(expect.anything(), expect.any(String), {
         limit: 10,

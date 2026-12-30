@@ -335,6 +335,7 @@ export const channelListings = pgTable(
     externalId: text("external_id"),
     status: text("status").notNull().default("pending"),
     lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    /** eBay: why it was refused or waits. BASE, once published: BASE_HIDDEN or BASE_GONE (base-import.ts). */
     lastError: text("last_error"),
     /**
      * The price this platform actually pushed to this channel the last time a sync

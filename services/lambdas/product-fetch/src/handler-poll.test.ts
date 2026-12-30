@@ -110,6 +110,8 @@ const variationsSpy = vi.spyOn(pollDeps, "reportLiveVariations").mockResolvedVal
 
 // And those about items hidden or deleted on BASE (off-base.pg.test.ts).
 const hiddenSpy = vi.spyOn(pollDeps, "reportHiddenOnBase").mockResolvedValue({ reported: 0, closed: 0 });
+const visibilitySpy = vi.spyOn(pollDeps, "recordBaseVisibility").mockResolvedValue(undefined);
+const markGoneSpy = vi.spyOn(pollDeps, "markGoneFromBase").mockResolvedValue(0);
 const deletedSpy = vi.spyOn(pollDeps, "reportDeletedOnBase").mockResolvedValue({ reported: 0, closed: 0 });
 // Candidates no longer on BASE are let go (product-selection.pg.test.ts).
 const goneSpy = vi.spyOn(pollDeps, "forgetGoneCandidates").mockResolvedValue(0);
@@ -197,8 +199,12 @@ describe("product-fetch handler", () => {
     pages();
     deletedSpy.mockClear();
     hiddenSpy.mockClear();
+    visibilitySpy.mockClear();
+    markGoneSpy.mockClear();
     await handler({ after: "tenant-b|0|0" });
     expect(hiddenSpy).toHaveBeenCalledTimes(2); // once per page
+    expect(visibilitySpy.mock.calls.map((c) => c[2].map((i) => i.externalId))).toEqual([["1"], ["2"]]);
+    expect(markGoneSpy).toHaveBeenCalledOnce();
     expect(deletedSpy).toHaveBeenCalledOnce();
     expect([...deletedSpy.mock.calls[0]![2]]).toEqual(["1", "2"]);
     expect([...goneSpy.mock.calls.at(-1)![2]]).toEqual(["1", "2"]);
@@ -209,6 +215,7 @@ describe("product-fetch handler", () => {
     expect(await ask("9")).toBeUndefined();
 
     budget = Infinity;
+    markGoneSpy.mockClear();
     deletedSpy.mockClear();
     goneSpy.mockClear();
     await handler({ after: "tenant-b|0|100" }); // the rest of a list begun earlier
@@ -223,6 +230,7 @@ describe("product-fetch handler", () => {
     listProductsMock.mockReset().mockRejectedValue(new Error("BASE 500"));
     await handler({ after: "tenant-b|0|0" });
     expect(deletedSpy).not.toHaveBeenCalled();
+    expect(markGoneSpy).not.toHaveBeenCalled();
     expect(goneSpy).not.toHaveBeenCalled();
   });
 

@@ -8,7 +8,7 @@
  * not have (`no_item`): one call per item, and only once per deletion.
  */
 import type { ExternalProduct } from "@ai-ec/core";
-import type { Database } from "@ai-ec/db";
+import { baseItemsNotListed, recordGoneFromBase, type Database } from "@ai-ec/db";
 import { recordSyncError } from "@ai-ec/lambda-shared";
 import { sql } from "drizzle-orm";
 import { closeNotices, keepLiveNotice, liveOnEbay, standingNotices } from "./live-notice.js";
@@ -34,6 +34,27 @@ export async function reportHiddenOnBase(db: Database, tenantId: string, items: 
     () => liveOnEbay(db, tenantId, hidden, inStock),
     hidden.length > 0,
   );
+}
+
+/**
+ * Products whose BASE item is not in the shop's whole list: marked as gone once BASE itself says
+ * it does not have the item, so the 商品 page does not call them 公開中. A few a round.
+ */
+export async function markGoneFromBase(
+  db: Database,
+  tenantId: string,
+  listed: ReadonlySet<string>,
+  ask: (externalId: string) => Promise<ExternalProduct | null | undefined>,
+): Promise<number> {
+  let marked = 0;
+  for (const externalId of await baseItemsNotListed(db, tenantId, listed, MAX_ASKED)) {
+    const item = await ask(externalId);
+    if (item === undefined) break;
+    if (item !== null) continue; // moved between two pages while they were read
+    await recordGoneFromBase(db, tenantId, externalId);
+    marked++;
+  }
+  return marked;
 }
 
 /**

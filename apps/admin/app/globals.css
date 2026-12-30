@@ -1037,6 +1037,12 @@ a.stat-card:hover {
   border-color: var(--fg);
 }
 
+.filter-tab-count {
+  margin-left: 0.4rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
 .detail-panel {
   position: sticky;
   top: calc(var(--header-h) + 1rem);
@@ -3262,8 +3268,20 @@ input.otp-digit {
   margin-left: 0;
 }
 
-.products-phone-numbers {
-  margin-top: 1.25rem;
+/* The rows of the tab before, until the new ones are here. */
+.products-list[aria-busy="true"] {
+  opacity: 0.45;
+}
+
+/* Why eBay refused it, right under the badge: a tooltip cannot be read on a phone. */
+.products-why {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin-top: 0.25rem;
+  font-size: 0.78rem;
+  color: var(--fg-muted);
 }
 
 .products-phone-filters {

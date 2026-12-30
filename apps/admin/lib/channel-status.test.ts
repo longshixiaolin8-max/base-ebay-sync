@@ -56,4 +56,11 @@ describe("productOriginLabel", () => {
     expect(productOriginLabel({ sku: "base-100000001", sourceChannel: "base" })).toBe("BASE");
     expect(productOriginLabel({ sku: "EB-1", sourceChannel: "ebay" })).toBe("eBay");
   });
+
+  it("does not call a BASE item on sale when BASE hides it or no longer has it", () => {
+    const base = (lastError: string | null) => channelStatusView({ channel: "base", status: "published", lastError });
+    expect(base(null).label).toBe("出品中");
+    expect(base("hidden")).toMatchObject({ label: "非公開(BASE のお店には出ていません)", tone: "wait" });
+    expect(base("gone")).toMatchObject({ label: "BASE のお店に見つかりません", tone: "bad" });
+  });
 });
