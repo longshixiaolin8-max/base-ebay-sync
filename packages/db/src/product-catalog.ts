@@ -1,4 +1,5 @@
 import { sql, type SQL } from "drizzle-orm";
+import { BASE_GONE, BASE_HIDDEN } from "./base-import.js";
 import type { Database } from "./client.js";
 import { calculateChannelAvailableQuantity } from "./inventory.js";
 import type { InventoryBreakdown } from "./inventory-breakdown.js";
@@ -14,6 +15,9 @@ export interface CatalogFilter {
   sourceChannel?: string;
   /** The eBay listing's status; "none" for products without one. */
   ebaySyncStatus?: string;
+  baseState?: (typeof BASE_LISTING_STATES)[number];
+  /** One of the 商品 page's tabs. */
+  view?: CatalogView;
   /** Only these products (the 在庫監視 page's difference filters); empty matches nothing. */
   productIds?: string[];
   /** Only products whose central stock is flagged sold out. */
@@ -29,6 +33,8 @@ export interface CatalogRow {
   images: string[];
   priceJpy: number;
   costJpy: number | null;
+  /** On BASE: "published", "hidden" (非公開), "gone" (deleted there), a listing on its way, or null. */
+  baseListingState: string | null;
   ebayListingStatus: string | null;
   ebayListingError: string | null;
   inventory: InventoryBreakdown | null;
@@ -49,10 +55,19 @@ export interface CatalogKpi {
   needsAttention: number;
 }
 
+/** What the 「BASE の状態」 filter takes: baseListingState's values, "none" for null. */
+export const BASE_LISTING_STATES = ["published", "hidden", "none", "waiting", "failed", "gone"] as const;
+
+/** The 商品 page's tabs: where products are on sale, and what needs a look. */
+export const CATALOG_VIEWS = ["both", "base_only", "ebay_only", "nowhere", "sold_out", "attention"] as const;
+export type CatalogView = (typeof CATALOG_VIEWS)[number];
+
 export interface CatalogPage {
   products: CatalogRow[];
   total: number;
   kpi: CatalogKpi;
+  /** How many products each tab holds, whatever is searched. */
+  views: Record<CatalogView, number>;
 }
 
 interface RawCatalogRow extends Record<string, unknown> {
@@ -71,6 +86,7 @@ interface RawCatalogRow extends Record<string, unknown> {
   cost_jpy: number | null;
   created_at: Date | string;
   updated_at: Date | string;
+  base_state: string | null;
   ebay_status: string | null;
   ebay_error: string | null;
   ebay_last_synced_at: Date | string | null;
@@ -91,6 +107,19 @@ function asStringArray(value: unknown): string[] {
   const parsed = typeof value === "string" ? (JSON.parse(value) as unknown) : value;
   return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
 }
+
+/** The base listing's row (b): "published" only while BASE shows the item to buyers. */
+const baseListingState = sql`CASE WHEN b.status = 'published' AND b.last_error IN (${BASE_HIDDEN}, ${BASE_GONE}) THEN b.last_error ELSE b.status END`;
+const onBase = sql`(${baseListingState} = 'published')`;
+const onEbay = sql`(l.status IN ('published', 'update_pending'))`;
+const VIEW: Record<CatalogView, SQL> = {
+  both: sql`(${onBase} IS TRUE AND ${onEbay} IS TRUE)`,
+  base_only: sql`(${onBase} IS TRUE AND ${onEbay} IS NOT TRUE)`,
+  ebay_only: sql`(${onBase} IS NOT TRUE AND ${onEbay} IS TRUE)`,
+  nowhere: sql`(${onBase} IS NOT TRUE AND ${onEbay} IS NOT TRUE)`,
+  sold_out: sql`(p.status = 'sold_out')`,
+  attention: sql`(l.status = 'error' OR (l.status = 'published' AND l.last_error IS NOT NULL) OR b.status = 'failed')`,
+};
 
 /**
  * The product table and its KPI cards in ONE database round trip (the 商品 page, and the
@@ -114,6 +143,9 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
   if (filter.ebaySyncStatus === "error") conditions.push(sql`(l.status = 'error' OR (l.status = 'published' AND l.last_error IS NOT NULL))`);
   else if (filter.ebaySyncStatus === "none") conditions.push(sql`l.status IS NULL`);
   else if (filter.ebaySyncStatus) conditions.push(sql`l.status = ${filter.ebaySyncStatus}`);
+  if (filter.baseState === "none") conditions.push(sql`b.status IS NULL`);
+  else if (filter.baseState) conditions.push(sql`${baseListingState} = ${filter.baseState}`);
+  if (filter.view) conditions.push(VIEW[filter.view]);
   if (filter.productIds) {
     conditions.push(
       filter.productIds.length > 0
@@ -143,9 +175,20 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
         (SELECT count(*) FROM channel_listings WHERE tenant_id = ${tenantId} AND channel = 'ebay'
           AND (status = 'error' OR (status = 'published' AND last_error IS NOT NULL)))::int AS kpi_needs_attention
     ),
+    v AS (
+      SELECT ${sql.join(
+        CATALOG_VIEWS.map((name) => sql`(count(*) FILTER (WHERE ${VIEW[name]}))::int AS ${sql.identifier(`view_${name}`)}`),
+        sql`, `,
+      )}
+      FROM product_master p
+      LEFT JOIN channel_listings l ON l.product_id = p.id AND l.channel = 'ebay'
+      LEFT JOIN channel_listings b ON b.product_id = p.id AND b.channel = 'base'
+      WHERE p.tenant_id = ${tenantId}
+    ),
     r AS (
       SELECT
         p.id, p.sku, p.title, p.source_channel, p.status, p.images, p.price_jpy, p.cost_jpy, p.created_at, p.updated_at,
+        ${baseListingState} AS base_state,
         l.status AS ebay_status,
         l.last_error AS ebay_error,
         l.last_synced_at AS ebay_last_synced_at,
@@ -160,12 +203,13 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
         (count(*) OVER ())::int AS total
       FROM product_master p
       LEFT JOIN channel_listings l ON l.product_id = p.id AND l.channel = 'ebay'
+      LEFT JOIN channel_listings b ON b.product_id = p.id AND b.channel = 'base'
       LEFT JOIN inventory_master i ON i.product_id = p.id AND i.tenant_id = p.tenant_id
       WHERE ${where}
       ORDER BY p.updated_at DESC, p.id
       LIMIT ${filter.limit} OFFSET ${filter.offset}
     )
-    SELECT k.*, r.* FROM k LEFT JOIN r ON true
+    SELECT k.*, v.*, r.* FROM k CROSS JOIN v LEFT JOIN r ON true
     ORDER BY r.updated_at DESC NULLS LAST, r.id`);
 
   const rows = [...result];
@@ -196,6 +240,7 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
         images: asStringArray(r.images),
         priceJpy: Number(r.price_jpy),
         costJpy: r.cost_jpy === null ? null : Number(r.cost_jpy),
+        baseListingState: r.base_state,
         ebayListingStatus: r.ebay_status,
         ebayListingError: r.ebay_error,
         inventory: r.has_inventory
@@ -215,10 +260,12 @@ export async function listCatalogProducts(db: Database, tenantId: string, filter
     const countRows = await db.execute<{ n: number }>(sql`
       SELECT count(*)::int AS n FROM product_master p
       LEFT JOIN channel_listings l ON l.product_id = p.id AND l.channel = 'ebay'
+      LEFT JOIN channel_listings b ON b.product_id = p.id AND b.channel = 'base'
       LEFT JOIN inventory_master i ON i.product_id = p.id AND i.tenant_id = p.tenant_id
       WHERE ${where}`);
     total = Number([...countRows][0]?.n ?? 0);
   }
 
-  return { products, total, kpi };
+  const views = Object.fromEntries(CATALOG_VIEWS.map((name) => [name, Number(first?.[`view_${name}`] ?? 0)])) as Record<CatalogView, number>;
+  return { products, total, kpi, views };
 }

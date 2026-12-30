@@ -41,6 +41,45 @@ export interface ImportBaseItemOptions {
   hash?: string;
 }
 
+/**
+ * What BASE last said about an item that has a BASE listing here, kept in the listing's
+ * last_error (its status stays "published": stock still goes to a hidden item). Shown to the
+ * seller through baseListingState, never as text.
+ */
+export const BASE_HIDDEN = "hidden";
+export const BASE_GONE = "gone";
+
+/** BASE's own word on the items of one list page: shown, or hidden (非公開). Writes only what changed. */
+export async function recordBaseVisibility(db: Pick<Database, "execute">, tenantId: string, items: Pick<ExternalProduct, "externalId" | "hidden">[]): Promise<void> {
+  if (items.length === 0) return;
+  const list = (hidden: boolean) => items.filter((i) => Boolean(i.hidden) === hidden).map((i) => i.externalId).join(",");
+  await db.execute(sql`
+    UPDATE channel_listings l SET last_error = v.said, updated_at = now()
+    FROM (
+      SELECT unnest(string_to_array(${list(false)}, ',')) AS id, NULL::text AS said
+      UNION ALL SELECT unnest(string_to_array(${list(true)}, ',')), ${BASE_HIDDEN}
+    ) v
+    WHERE l.tenant_id = ${tenantId} AND l.channel = 'base' AND l.status = 'published'
+      AND l.external_id = v.id AND l.last_error IS DISTINCT FROM v.said`);
+}
+
+/** BASE answered that it does not have the item (deleted there). Its listing coming back in the list undoes this. */
+export async function recordGoneFromBase(db: Pick<Database, "execute">, tenantId: string, externalId: string): Promise<void> {
+  await db.execute(sql`
+    UPDATE channel_listings SET last_error = ${BASE_GONE}, updated_at = now()
+    WHERE tenant_id = ${tenantId} AND channel = 'base' AND status = 'published' AND external_id = ${externalId}`);
+}
+
+/** BASE items this service lists that are not in the shop's whole list and not yet known to be gone. */
+export async function baseItemsNotListed(db: Pick<Database, "execute">, tenantId: string, listed: ReadonlySet<string>, limit: number): Promise<string[]> {
+  const rows = await db.execute<{ external_id: string }>(sql`
+    SELECT external_id FROM channel_listings
+    WHERE tenant_id = ${tenantId} AND channel = 'base' AND status = 'published' AND external_id IS NOT NULL
+      AND external_id <> ALL (string_to_array(${[...listed].join(",")}, ',')) AND last_error IS DISTINCT FROM ${BASE_GONE}
+    ORDER BY external_id LIMIT ${limit}`);
+  return [...rows].map((r) => r.external_id);
+}
+
 /** Inserts the product and everything that comes with it. Call inside the quota transaction. */
 export async function insertImportedBaseProduct(tx: Tx, tenantId: string, item: ExternalProduct, opts: ImportBaseItemOptions): Promise<string> {
   const [inserted] = await tx
@@ -76,6 +115,7 @@ export async function insertImportedBaseProduct(tx: Tx, tenantId: string, item: 
     channel: "base",
     externalId: item.externalId,
     status: "published",
+    lastError: item.hidden ? BASE_HIDDEN : null,
     lastSyncedAt: new Date(),
   });
 

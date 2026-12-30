@@ -1,6 +1,8 @@
 export interface TabItem {
   id: string;
   label: string;
+  /** How many things it holds. */
+  count?: number;
 }
 
 interface TabsProps {
@@ -27,6 +29,7 @@ export function Tabs({ tabs, active, onChange }: TabsProps) {
           onClick={() => onChange(t.id)}
         >
           {t.label}
+          {t.count !== undefined && <span className="filter-tab-count">{t.count.toLocaleString()}</span>}
         </button>
       ))}
     </div>

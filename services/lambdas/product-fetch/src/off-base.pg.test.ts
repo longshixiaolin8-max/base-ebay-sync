@@ -1,8 +1,8 @@
 import type { ExternalProduct } from "@ai-ec/core";
-import { createDbClient, type Database } from "@ai-ec/db";
+import { createDbClient, recordBaseVisibility, type Database } from "@ai-ec/db";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { reportDeletedOnBase, reportHiddenOnBase } from "./off-base.js";
+import { markGoneFromBase, reportDeletedOnBase, reportHiddenOnBase } from "./off-base.js";
 
 const DATABASE_URL = process.env.DATABASE_URL;
 const NAME = "off-base-test";
@@ -78,6 +78,29 @@ describe.skipIf(!DATABASE_URL)("an item taken off BASE while it is on eBay (real
     await setStock(0);
     expect(await reportDeletedOnBase(db, tenant, new Set(["1", "3"]), ask)).toEqual({ reported: 0, closed: 1 });
     expect(await notices()).toEqual(["base-2 base_item_deleted_live closed"]);
+  });
+
+  it("keeps what BASE says of each item: shown, hidden, gone, and shown again (decision 283)", async () => {
+    for (const id of ["1", "2", "3"]) await add(tenant, id, { status: "pending_approval" });
+    await add(other, "1");
+    await db.execute(sql`UPDATE channel_listings SET status = 'failed', last_error = '写真を送れませんでした' WHERE tenant_id = ${tenant} AND channel = 'base' AND external_id = '3'`);
+    const said = async () => (await db.execute<{ s: string }>(sql`SELECT (CASE WHEN tenant_id = ${other} THEN 'other ' ELSE '' END) || external_id || ' ' || status || ' ' || coalesce(last_error, '-') AS s FROM channel_listings WHERE tenant_id IN (${tenant}, ${other}) AND channel = 'base' ORDER BY tenant_id = ${other}, external_id`)).map((r) => r.s);
+    await recordBaseVisibility(db, tenant, [item("1", true), item("2"), item("3", true), item("9", true)]);
+    const failed = "3 failed 写真を送れませんでした";
+    expect(await said()).toEqual(["1 published hidden", "2 published -", failed, "other 1 published -"]);
+    await recordBaseVisibility(db, tenant, []);
+    await recordBaseVisibility(db, tenant, [item("1")]);
+    expect(await said()).toEqual(["1 published -", "2 published -", failed, "other 1 published -"]);
+
+    expect(await markGoneFromBase(db, tenant, new Set(["2"]), async () => undefined)).toBe(0); // may not ask now
+    expect(await markGoneFromBase(db, tenant, new Set(["2"]), async (id) => item(id))).toBe(0); // BASE has it after all
+    const ask = vi.fn(async () => null);
+    expect(await markGoneFromBase(db, tenant, new Set(["2"]), ask)).toBe(1);
+    expect(await markGoneFromBase(db, tenant, new Set(["2"]), ask)).toBe(0);
+    expect(ask).toHaveBeenCalledTimes(1); // asked once
+    expect(await said()).toEqual(["1 published gone", "2 published -", failed, "other 1 published -"]);
+    await recordBaseVisibility(db, tenant, [item("1")]);
+    expect((await said())[0]).toBe("1 published -");
   });
 
   it("says nothing when BASE does not answer or may not be asked, and stays within a few at a time", async () => {

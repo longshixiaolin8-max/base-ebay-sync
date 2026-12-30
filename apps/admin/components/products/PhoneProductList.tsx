@@ -1,12 +1,13 @@
 import { Badge } from "@/components/ui/Badge";
 import { ChevronIcon } from "@/components/icons";
-import { ebayBadge } from "@/lib/product-list";
+import { baseBadge, ebayBadge } from "@/lib/product-list";
 
 export interface PhoneProduct {
   id: string;
   title: string;
   images: string[];
   priceJpy: number;
+  baseListingState: string | null;
   ebayListingStatus: string | null;
   ebayListingError: string | null;
   inventory: { available: number } | null;
@@ -28,6 +29,7 @@ export function PhoneProductList({
   return (
     <ul className="review-list">
       {products.map((p) => {
+        const base = baseBadge(p.baseListingState);
         const ebay = ebayBadge(p);
         const on = chosen?.has(p.id) ?? false;
         return (
@@ -47,8 +49,10 @@ export function PhoneProductList({
               <span className="review-list-body">
                 <span className="review-list-title">{p.title}</span>
                 <span className="order-list-line">
+                  <Badge tone={base.tone}>BASE: {base.label}</Badge>
                   <Badge tone={ebay.tone}>eBay: {ebay.label}</Badge>
                 </span>
+                {ebay.why && <span className="products-why">{ebay.why}</span>}
                 <span className="order-list-line">
                   <span>¥{p.priceJpy.toLocaleString()}</span>
                   {p.inventory && (p.inventory.available > 0 ? <span>在庫 {p.inventory.available}点</span> : <strong>在庫なし</strong>)}

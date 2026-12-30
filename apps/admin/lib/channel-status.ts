@@ -47,6 +47,11 @@ export function channelStatusView(l: ChannelListingLike): ChannelStatusView {
   if (l.channel === "ebay" && ebayUpdateRefused(l)) {
     return { site: SITE.ebay!, label: "出品中(最後の変更は届いていません)", tone: "bad", detail: ebayRefusalJa(l.lastError!.trim()) };
   }
+  if (l.channel === "base" && l.status === "published" && (l.lastError === "hidden" || l.lastError === "gone")) {
+    return l.lastError === "gone"
+      ? { site: SITE.base!, label: "BASE のお店に見つかりません", tone: "bad", detail: null }
+      : { site: SITE.base!, label: "非公開(BASE のお店には出ていません)", tone: "wait", detail: null };
+  }
   const known = STATUS[l.status];
   return {
     site: SITE[l.channel] ?? l.channel.toUpperCase(),

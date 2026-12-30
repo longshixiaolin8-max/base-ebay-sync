@@ -11,6 +11,60 @@ export const PRODUCT_STATUS_LABEL: Record<string, string> = {
   archived: "アーカイブ",
 };
 
+/** What the 「BASE の状態」 filter offers, from what BASE last told this service. "none": no item on BASE. */
+export const BASE_FILTER_LABEL: Record<string, string> = {
+  published: "公開中",
+  hidden: "非公開",
+  none: "未出品",
+  waiting: "接続待ち",
+  failed: "出品できませんでした",
+  gone: "BASE に見つかりません",
+};
+
+const BASE_TONE: Record<string, BadgeTone> = { published: "ok", waiting: "warn", failed: "error", gone: "error" };
+
+/** One badge for where the product stands on BASE. */
+export function baseBadge(state: string | null): { label: string; tone: BadgeTone } {
+  const key = state ?? "none";
+  return { label: BASE_FILTER_LABEL[key] ?? "準備中", tone: key in BASE_FILTER_LABEL ? (BASE_TONE[key] ?? "neutral") : "warn" };
+}
+
+/** The same, for a listing row as the product pages read it: what BASE said is kept beside its status. */
+export function baseStateOf(listing: { status: string; lastError?: string | null } | undefined): string | null {
+  if (!listing) return null;
+  return listing.status === "published" && (listing.lastError === "hidden" || listing.lastError === "gone") ? listing.lastError : listing.status;
+}
+
+export interface CatalogViews {
+  both: number;
+  base_only: number;
+  ebay_only: number;
+  nowhere: number;
+  sold_out: number;
+  attention: number;
+}
+
+/** The tabs above the list, each with how many products it holds. The first four always show; the rest while they hold something or are open. */
+export function productTabs(total: number, views: CatalogViews, active: string): { id: string; label: string; count: number }[] {
+  const tab = (id: keyof CatalogViews, label: string) => ({ id: id as string, label, count: views[id] });
+  return [
+    { id: "", label: "すべて", count: total },
+    tab("both", "両方で公開中"),
+    tab("base_only", "BASE だけ"),
+    tab("ebay_only", "eBay だけ"),
+    ...[tab("nowhere", "どちらにも出ていない"), tab("sold_out", "売り切れ"), tab("attention", "直す必要あり")].filter((t) => t.count > 0 || t.id === active),
+  ];
+}
+
+/** What an empty list says, so a tab with nothing in it is not taken for a failure. */
+export function emptyListJa(tab: string, narrowed: boolean): string {
+  if (narrowed) return "該当する商品がありません。";
+  if (tab === "both") return "BASE と eBay の両方で公開中の商品は、まだありません。";
+  if (tab === "ebay_only") return "eBay だけで公開中の商品はありません。";
+  if (tab === "base_only") return "BASE だけで公開中の商品はありません。";
+  return "該当する商品がありません。";
+}
+
 /** What the 「eBay の状態」 filter offers. "none": not sent to eBay yet. */
 export const EBAY_FILTER_LABEL: Record<string, string> = {
   none: "未出品",

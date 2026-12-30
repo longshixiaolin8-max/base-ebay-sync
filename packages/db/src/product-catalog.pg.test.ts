@@ -89,6 +89,34 @@ describe.skipIf(!DATABASE_URL)("listCatalogProducts (real Postgres)", () => {
     expect(found.kpi).toMatchObject({ published: 1, needsAttention: 2 });
   });
 
+  it("says where each product is on BASE, and counts the tabs over both sites", async () => {
+    const list = (filter: object) => listCatalogProducts(db, tenantId, { limit: 10, offset: 0, ...filter });
+    const skus = async (filter: object) => (await list(filter)).products.map((p) => p.sku);
+    await db.insert(channelListings).values([
+      { tenantId, productId: ids.error!, channel: "base", status: "published", lastError: "hidden" },
+      { tenantId, productId: ids.noInventory!, channel: "base", status: "published" },
+    ]);
+    const page = await list({});
+    expect(page.products.map((p) => p.baseListingState)).toEqual(["published", "hidden", "published", null]);
+    expect(page.views).toEqual({ both: 1, base_only: 1, ebay_only: 0, nowhere: 2, sold_out: 1, attention: 1 });
+    // The tabs' counts are the lists they open, and stay the same while one is open.
+    for (const [view, n] of Object.entries(page.views)) {
+      const open = await list({ view });
+      expect([view, open.total, open.views]).toEqual([view, n, page.views]);
+    }
+    expect(await skus({ view: "base_only" })).toEqual(["pc-noinv"]);
+    expect(await skus({ baseState: "hidden" })).toEqual(["pc-error"]);
+    expect(await skus({ baseState: "published" })).toEqual(["pc-listed", "pc-noinv"]);
+    expect(await skus({ baseState: "none" })).toEqual(["pc-soldout"]);
+    // Hidden on BASE while on sale on eBay is "eBay だけ".
+    await db.update(channelListings).set({ lastError: "hidden" }).where(sql`product_id = ${ids.listed!} AND channel = 'base'`);
+    expect((await list({})).views).toMatchObject({ both: 0, ebay_only: 1 });
+    expect((await listCatalogProducts(db, otherTenantId, { limit: 10, offset: 0 })).views).toMatchObject({ both: 0, base_only: 0, ebay_only: 1 });
+    expect((await list({ offset: 50, view: "ebay_only" })).total).toBe(1);
+    await db.update(channelListings).set({ lastError: null }).where(sql`product_id = ${ids.listed!} AND channel = 'base'`);
+    await db.execute(sql`DELETE FROM channel_listings WHERE channel = 'base' AND product_id IN (${ids.error!}, ${ids.noInventory!})`);
+  });
+
   it("returns the tenant's rows newest first, with the same inventory and KPIs as the general list", async () => {
     const page = await listCatalogProducts(db, tenantId, { limit: 10, offset: 0 });
     expect(page.products.map((p) => p.sku)).toEqual(["pc-listed", "pc-error", "pc-noinv", "pc-soldout"]);
