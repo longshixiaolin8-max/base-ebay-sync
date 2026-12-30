@@ -150,6 +150,12 @@ import {
   aspectSpecsCacheKey,
   listListingHolds,
   listCustomerUse,
+  BACKUP_FORMAT,
+  BACKUP_TABLES,
+  isBackupTable,
+  lastBackupSavedAt,
+  readBackupPage,
+  recordBackupSaved,
   listScheduledRuns,
   measureCapacityAdmission,
   readTaxonomyCache,
@@ -5160,6 +5166,34 @@ export async function handler(request: APIGatewayProxyEventV2): Promise<APIGatew
           consecutiveFailures: r.consecutiveFailures,
         })),
       });
+    }
+
+    // 控えを保存: the whole database for the operator to keep, page by page; the screen makes the file.
+    if (method === "GET" && path === "/admin/ops/backup") {
+      const authError = requireOperator(event);
+      if (authError) return authError;
+      const last = await lastBackupSavedAt(db);
+      return json(200, { format: BACKUP_FORMAT, tables: [...BACKUP_TABLES].reverse(), lastSavedAt: last?.toISOString() ?? null });
+    }
+
+    if (method === "GET" && /^\/admin\/ops\/backup\/[^/]+$/.test(path)) {
+      const authError = requireOperator(event);
+      if (authError) return authError;
+      const table = path.split("/")[4]!;
+      if (!isBackupTable(table)) return json(404, { error: "not_found" });
+      const after = event.queryStringParameters?.after ?? null;
+      if (after !== null && !isJsonObject(after)) return json(400, { error: "invalid_after" });
+      return json(200, await readBackupPage(db, table, after));
+    }
+
+    if (method === "POST" && path === "/admin/ops/backup") {
+      const authError = requireOperator(event);
+      if (authError) return authError;
+      const { rows } = JSON.parse(event.body || "{}") as { rows?: unknown };
+      if (!Number.isSafeInteger(rows) || (rows as number) < 1) return json(400, { error: "invalid_rows" });
+      await recordBackupSaved(db, rows as number, actorFromEvent(event));
+      await recordAuditLog(db, { tenantId: null, actor: actorFromEvent(event), action: "backup_saved", entityType: "platform", entityId: "backup", after: { rows } });
+      return json(200, { saved: true });
     }
 
     if (method === "GET" && path === "/admin/ops/scaling") {
