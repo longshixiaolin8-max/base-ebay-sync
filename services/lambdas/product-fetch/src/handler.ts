@@ -511,7 +511,8 @@ async function pollShop(
     const notOurs = unknown.length > 0 ? await baseItemsToLeaveAlone(db, tenantId, unknown) : new Set<string>();
     // Their BASE listings are still read from this list (no extra call): a change the seller
     // made on BASE itself comes into this service.
-    await pollDeps.reconcileAppBaseItems(db, tenantId, items.filter((i) => notOurs.has(i.externalId)));
+    const refused = new Map<ExternalProduct, string>();
+    await pollDeps.reconcileAppBaseItems(db, tenantId, items.filter((i) => notOurs.has(i.externalId)), (item, productId) => refused.set(item, productId));
     // Only a notice to the seller: the import goes on without it.
     try {
       await pollDeps.reportLiveVariations(db, tenantId, items);
@@ -564,6 +565,7 @@ async function pollShop(
       if (isNew) room.newProducts -= 1;
     }
     for (const item of await pollDeps.upsertProducts(db, tenantId, page, canOnboardNewProducts)) unread.unsaved(item);
+    for (const [item, productId] of refused) unread.unsaved(item, productId);
     await saveUnread();
     if (typeof stop === "object") throw stop.error;
     // Same page again next call: the items just upserted now read as unchanged.
@@ -611,7 +613,13 @@ export const pollDeps = {
  * edit being written to BASE right now is waited for. Title, description and price only:
  * stock goes through the sales and stock paths, photos are not compared (the list holds 5).
  */
-export async function reconcileAppBaseItems(db: Database, tenantId: string, items: ExternalProduct[]): Promise<number> {
+export async function reconcileAppBaseItems(
+  db: Database,
+  tenantId: string,
+  items: ExternalProduct[],
+  /** A change the database would not hold (a price past any limit): the other products go on. */
+  refused: (item: ExternalProduct, productId: string) => void = () => undefined,
+): Promise<number> {
   if (items.length === 0) return 0;
   const rows = await db
     .select({ externalId: channelListings.externalId, product: productMaster })
@@ -641,7 +649,7 @@ export async function reconcileAppBaseItems(db: Database, tenantId: string, item
     if (!edit) continue;
     if (await hasPendingChange(db, tenantId, product.id, "base")) continue;
     const before = { title: product.title, descriptionJa: product.descriptionJa, priceJpy: product.priceJpy };
-    await db.transaction(async (tx) => {
+    const takeIn = db.transaction(async (tx) => {
       const hash = await applyJapaneseEdit(tx, tenantId, product.id, edit);
       await recordChangeFromBase(tx, {
         tenantId,
@@ -665,6 +673,13 @@ export async function reconcileAppBaseItems(db: Database, tenantId: string, item
       const after = { title: edit.titleJa ?? product.title, descriptionJa: edit.descriptionJa ?? product.descriptionJa, priceJpy: edit.priceJpy ?? product.priceJpy, images: product.images, contentHash: hash };
       await rewriteEnglishAfterBaseEdit(tx as unknown as Database, tenantId, product, after, item.updatedAt);
     });
+    try {
+      await takeIn;
+    } catch (err) {
+      if (!isRefusedRow(err)) throw err;
+      refused(item, product.id);
+      continue;
+    }
     changed += 1;
   }
   return changed;
